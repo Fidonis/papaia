@@ -23,6 +23,10 @@ services:
       # Use the model cost map bundled in the image; without it LiteLLM fetches
       # the map from the internet at every start (docs/hosted-test-model.md).
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      # The gateway delivers its outbox (below) to papaia-audit as the audit source
+      # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
+      # (docs/audit.md). Without the certificate the rows wait in the outbox.
+      PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
     volumes:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/ai/litellm/config.yaml
@@ -59,6 +63,9 @@ services:
         target: /run/papaia-audit/litellm.seq
         bind:
           create_host_path: false
+      # The client certificate of the audit source litellm, which `start` issues: the
+      # folder, not the files, because `papaia-ctl audit cert litellm` replaces them.
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro
       # The platform halt (docs/halt.md): the folder, never the file, which is replaced
       # by a rename. `render` makes it; Compose must not.
       - type: bind
@@ -80,6 +87,8 @@ services:
       - papaia-net
       # papaia-replay: usage per end user and keys, for the core start gate (docs/replay.md).
       - papaia-replay-gw-net
+      # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.
+      - papaia-audit-ingest-net
     labels:
       de.fidonis.module: papaia-litellm
       de.fidonis.role:   llm-proxy

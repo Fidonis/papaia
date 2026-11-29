@@ -2,9 +2,11 @@
 "Certificates of the sources").
 
 Mein Bereich (`me-web`, `prefs`) and the connection registry (`connect`) mount
-`infra/audit/clients/<source>` and refuse to run without a certificate of the ingest CA.
-`start` issues it for each source of an enabled core profile when it is missing or
-unusable, and never replaces a usable one; `papaia-ctl audit cert` stays the rotation.
+`infra/audit/clients/<source>` and refuse to run without a certificate of the ingest CA;
+the model gateway (`litellm`) mounts it to deliver its outbox and keeps the rows there
+without one. `start` issues it for each source of an enabled core profile when it is
+missing or unusable, and never replaces a usable one; `papaia-ctl audit cert` stays the
+rotation.
 
 The certificates are made with the real `openssl`, as in test_audit.py. The order of the
 steps in `start` is checked with stubs that record their calls.
@@ -29,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
 LIFECYCLE = TOOLS / "lib" / "sh" / "lifecycle.sh"
 BASH = shutil.which("bash")
-KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connect", "rag"}
+KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connect", "rag", "litellm"}
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is needed")
 
@@ -434,10 +436,34 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
     _ensure(config, sorted(KNOWN))
 
     assert sorted(p.name for p in _clients(config).iterdir()) == [
+        "litellm",
         "papaia-connect",
         "papaia-me",
     ]
-    assert sorted(audit.load_sources(config)) == ["papaia-connect", "papaia-me"]
+    assert sorted(audit.load_sources(config)) == ["litellm", "papaia-connect", "papaia-me"]
+
+
+def test_the_gateway_profile_gets_the_certificate_of_the_source_litellm(tmp_path):
+    # The model gateway delivers the refusals of its class guard as the source litellm
+    # (ADR 0031): papaia-audit takes the source from the common name, and the writer
+    # litellm/class-guard must name that source.
+    config = _prepared(tmp_path)
+
+    issued = _ensure(config, ["keycloak", "audit", "litellm"])
+
+    assert [(entry.source, entry.reason) for entry in issued] == [("litellm", "missing")]
+    folder = _clients(config) / "litellm"
+    ingest_ca = config / "infra" / "audit" / "pki" / "ca.crt"
+    _openssl("verify", "-CAfile", str(ingest_ca), "-purpose", "sslclient",
+             str(folder / "client.crt"))  # fmt: skip
+    subject = _openssl("x509", "-in", str(folder / "client.crt"), "-noout", "-subject")
+    assert "CN=litellm" in subject.replace(" = ", "=")
+    assert _mode(folder / "client.key") == 0o600
+    assert audit.load_sources(config)["litellm"] == [_fingerprint(config, "litellm")]
+    (row,) = _rows(config)
+    assert row["operation"] == "audit_cert.issue_missing"
+    assert row["object_ref"]["id"].startswith("litellm/sha256:")
+    assert _ensure(config, ["litellm"]) == []
 
 
 @pytest.mark.parametrize("profiles", [["me", "nonesuch"], ["me", "../me"], ["ME"], [""]])
@@ -649,6 +675,27 @@ def test_not_as_root_on_linux_the_step_warns_that_the_services_cannot_read_it(
     assert again.issued == [] and again.warnings == result.warnings
 
 
+def test_the_gateway_runs_as_root_and_its_files_stay_roots(tmp_path, monkeypatch):
+    # The gateway's image runs as root, which reads the files of any owner: as root they
+    # are handed to root (the folder 0711), and a start that is not root says nothing.
+    assert audit.SOURCE_READERS["litellm"] == 0
+    config = _prepared(tmp_path)
+    owners = _Owners(monkeypatch, euid=os.getuid())
+
+    result = _run(config, ["litellm"])
+
+    assert [entry.reason for entry in result.issued] == ["missing"]
+    assert owners.calls == [] and result.warnings == []
+
+    (tmp_path / "as-root").mkdir()
+    root_config = _prepared(tmp_path / "as-root")
+    owners = _Owners(monkeypatch, euid=0)
+    result = _run(root_config, ["litellm"])
+    assert [entry.reason for entry in result.issued] == ["missing"]
+    _assert_handed(owners, _clients(root_config) / "litellm", 0)
+    assert _run(root_config, ["litellm"]).issued == []
+
+
 def test_not_as_root_on_macos_nothing_is_said(tmp_path, monkeypatch):
     # Docker Desktop's file sharing does not enforce the owner of a bind mount.
     config = _prepared(tmp_path)
@@ -857,11 +904,13 @@ def test_every_client_folder_the_core_mounts_is_issued_for_its_profile():
     mounts = audit.client_mounts(files)
 
     assert audit.unmapped_client_mounts(files) == []
-    # The guard reads what it is meant to read: Me's two services and the registry.
+    # The guard reads what it is meant to read: Me's two services, the registry and the
+    # model gateway.
     assert {(m.service, m.source) for m in mounts} >= {
         ("me-web", "papaia-me"),
         ("prefs", "papaia-me"),
         ("connect", "papaia-connect"),
+        ("litellm", "litellm"),
     }
     # Every table entry belongs to a profile the core declares and to a known source.
     declared = audit.declared_profiles(files)
@@ -916,8 +965,13 @@ def test_the_guard_finds_a_client_folder_of_an_unmapped_profile(tmp_path):
 def test_the_issued_folders_are_where_their_services_run():
     # A distributed installation runs these profiles on the controller only, which keeps
     # the configuration directory: the folder start fills is the folder the service
-    # mounts, and no node bundle has to carry it.
+    # mounts, and no node bundle has to carry it. The model gateway may run on another
+    # node; there it reaches no papaia-audit, its key never leaves the controller
+    # (test_topology.py) and its rows wait in that node's outbox (docs/model-gateway.md).
     for profile in audit.PROFILE_SOURCES:
+        if profile == "litellm":
+            assert profile not in topology.CONTROLLER_ONLY
+            continue
         assert profile in topology.CONTROLLER_ONLY
 
 

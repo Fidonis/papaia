@@ -286,7 +286,12 @@ mit dem Hauptschlüssel (Chat) werden nicht geprüft.
 Jede Ablehnung ist eine Zeile `papaia.audit/1` in
 `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.jsonl` (Zähler in `litellm.seq` daneben): Modul,
 Alias, Klasse der Anfrage, Fehlercode und Korrelationskennung, nie Inhalt oder Schlüssel.
-`papaia-ctl start` legt beide Dateien an; Docker darf sie nicht anlegen.
+`papaia-ctl start` legt beide Dateien an; Docker darf sie nicht anlegen. Das Gateway liefert
+die Zeilen als Audit-Quelle `litellm` an `papaia-audit`, mit dem Client-Zertifikat, das
+`start` für das Profil `litellm` ausstellt (erneuern: `papaia-ctl audit cert litellm`); eine
+Zeile verlässt die Datei erst, wenn `papaia-audit` sie bestätigt hat. Läuft das Gateway in
+einer verteilten Installation nicht auf dem Controller, bleiben die Zeilen in der Datei
+seines Knotens.
 
 Modulschlüssel erreichen nur noch die Chat- und Embedding-Routen und die Modellliste; jede
 andere Route des Gateways antwortet `403`. Der erste `papaia-ctl start` nach dem Update

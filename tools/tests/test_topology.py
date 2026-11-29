@@ -658,6 +658,22 @@ def test_no_bundle_contains_the_ca_key(full: Installation):
     assert not (topology.bundle_dir(full.config, "internal") / "certs/keycloak.key").exists()
 
 
+def test_the_audit_key_of_the_gateway_never_leaves_the_controller(full: Installation):
+    # `start` issues the gateway's certificate of the audit source litellm on the
+    # controller. A gateway on another node gets an empty folder of its own instead: it
+    # reaches no papaia-audit there, and its rows wait in that node's outbox.
+    folder = full.config / "infra/audit/clients/litellm"
+    folder.mkdir(parents=True)
+    for name in ("client.key", "client.crt", "ca.crt"):
+        (folder / name).write_text(f"{name}\n", encoding="utf-8")
+    project(full, dmz_split())
+    edge = topology.bundle_dir(full.config, "edge")
+    assert not (edge / "infra/audit/clients/litellm").exists()
+    assert "client.key" not in {p.name for p in bundle_files(full, "edge")}
+    manifest = json.loads((edge / "node.json").read_text(encoding="utf-8"))
+    assert "infra/audit/clients/litellm" in manifest["state_dirs"]
+
+
 def _secrets_by_dir(inst: Installation) -> dict[str, set[str]]:
     seed = envtree.load_seed_tree(inst.repo)
     tree = envtree.load_config_dir_tree(inst.config, inst.repo)
