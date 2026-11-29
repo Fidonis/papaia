@@ -3045,7 +3045,10 @@ backup made with `backup --only=module:me` is restored with `restore-scoped --on
 `papaia-me` in the realm with the generated `ME_OIDC_CLIENT_SECRET`, and the realm sync manages it
 together with the bearer client of the audience `papaia-prefs` and the role `prefs-read`
 (declared in `src/infra/me/exposes.yaml`; with the profile off, none of them is planned). The
-client redirects only to `<ME_PUBLIC_URL>/auth/callback`. Mein Bereich may write to `prefs` only
+client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external identity provider
+(`--auth-provider=external_oidc`) you create these in the provider: `setup` lists them in its
+manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
+secret there. Mein Bereich may write to `prefs` only
 after its pairing is confirmed and, as a write pairing, approved by a second host account:
 
 ```bash

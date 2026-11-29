@@ -373,6 +373,7 @@ settings mirror the bundled realm (`src/infra/keycloak/realm-import/papaia-realm
 | `litellm` | — | `*` | `GENERIC_CLIENT_SECRET` in `src/ai/litellm/.env` |
 | `oauth2-proxy` | — | `*` | `OAUTH2_PROXY_CLIENT_SECRET` in `src/infra/oauth2-proxy/.env` |
 | `localai` | — | `{LOCALAI_PUBLIC_URL}/api/auth/oidc/callback` | `LOCALAI_OIDC_CLIENT_SECRET` in `src/ai/localai/.env` |
+| `papaia-me` | required | `{ME_PUBLIC_URL}/auth/callback` | `ME_OIDC_CLIENT_SECRET` in `src/infra/me/.env` (profile `me`) |
 
 All clients need a **realm-roles protocol mapper** (type: User Realm Role, claim name `roles`,
 multivalued, included in ID token, Access token, and userinfo).
@@ -381,8 +382,10 @@ Active MCP profiles additionally need their **resource-server clients** (no
 login flows) plus an **audience mapper** for each on the `librechat` client's
 access tokens, mirroring the bundled realm: `mcp-qdrant` and
 `mcp-qdrant-ingest` for the `rag` profile, `mcp-knowledge-map` for the
-`knowledge-map` profile. `papaia-ctl setup` prints the profile-specific
-checklist.
+`knowledge-map` profile. Mein Bereich (profile `me`) needs token exchange for
+`papaia-me` to the audience `papaia-prefs`: a resource-server client `papaia-prefs`
+(no login flows) with an audience mapper for it, and the realm role `prefs-read`.
+`papaia-ctl setup` prints the profile-specific checklist.
 
 The `oauth2-proxy` client additionally needs a **second** copy of that same
 mapper with claim name `groups` instead of `roles` — oauth2-proxy's generic
