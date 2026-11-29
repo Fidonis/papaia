@@ -27,6 +27,13 @@ based on merged pull requests; this file mirrors the published releases.
   index digest (linux/amd64, linux/arm64), with the lists of the variables each image
   reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`;
   the manager is the one module image still listed there.
+- fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
+  the audit source `litellm`, as ADR 0031 describes; until now they stayed in
+  `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the
+  profile `litellm` (`audit cert litellm` rotates it), the gateway mounts it read-only and
+  joins `papaia-audit-ingest-net`, and a thread of the gateway sends the outbox over mutual
+  TLS, at most 500 rows per request; a row leaves the outbox only once acknowledged. A
+  gateway on another node than the controller keeps its rows in that node's outbox.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release

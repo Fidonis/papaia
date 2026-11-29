@@ -211,6 +211,12 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   `[A-Za-z0-9-]` and not shaped like a key, otherwise a new UUIDv7. The row carries no
   message content, no header value off the scale, no key and no key hash. A row that cannot
   be written leaves the request refused and logs `audit_unavailable` with the code only.
+- **Delivery.** The gateway is the audit source `litellm` ([audit.md](audit.md)): a thread
+  of the gateway sends the outbox to `https://papaia-audit:8443/v1/ingest`
+  (`PAPAIA_AUDIT_URL`) on `papaia-audit-ingest-net`, with the client certificate `start`
+  issues for the profile `litellm` (`infra/audit/clients/litellm`, mounted read-only at
+  `/run/papaia/audit`). A row leaves the outbox only after `papaia-audit` acknowledged it;
+  until then it waits, and the gateway logs the reason code only.
 
 Behaviour of the pinned LiteLLM (`1.110.2`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
@@ -229,10 +235,9 @@ Behaviour of the pinned LiteLLM (`1.110.2`), checked with the image and covered 
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
 request within its declared class, never raise it above). Requests of the chat with the
-master key are not judged. A route class is the operator's statement about a model. The
-gateway's outbox is not yet delivered to `papaia-audit`: the rows are written in the
-submission form of source `litellm` and wait in the outbox, like the outbox of
-`papaia-ctl`.
+master key are not judged. A route class is the operator's statement about a model. A
+gateway placed on another node than the controller of a distributed installation reaches
+no `papaia-audit` and holds no certificate there: its rows wait in that node's outbox.
 
 ## Revocation and the erasure journal
 

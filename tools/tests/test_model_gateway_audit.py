@@ -1,0 +1,533 @@
+"""The model gateway as the audit source `litellm` (ADR 0031, docs/audit.md).
+
+The class guard writes one `papaia.audit/1` row per refusal into the gateway's outbox. A
+thread of `papaia_hooks` delivers the outbox to papaia-audit, `POST /v1/ingest` over mutual
+TLS with the client certificate of the source `litellm`: in `source_seq` order, at most 500
+rows per call, and a row leaves the outbox only after papaia-audit acknowledged it.
+
+The hook is loaded from the source tree with the stand-ins of
+test_model_gateway_class_guard.py. papaia-audit is its own ingest logic
+(src/infra/audit/papaia_audit/core.py) over the in-memory store of test_audit.py: called
+directly, and behind a loopback TLS server that checks the client certificate as
+papaia-audit does, with the ingest CA and the certificates `papaia-ctl` makes
+(lib/audit.py). The pinned gateway image with papaia-audit and PostgreSQL is
+test_model_gateway_audit_docker.py.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import shutil
+import socket
+import ssl
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+from test_audit import CHECK, FakeStore, core
+from test_model_gateway_class_guard import MARKER, ROUTES, TOKEN, Gateway, Key, load_hooks
+
+from lib import audit
+
+REPO = Path(__file__).resolve().parents[2]
+SOURCE = "litellm"
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    return load_hooks(monkeypatch)
+
+
+class Ingest:
+    """papaia-audit's ingest for one source, called in place of the HTTPS request: the
+    lines of the body go through its checks into its store, and the answer is the one
+    papaia-audit gives."""
+
+    def __init__(self, hooks, source: str = SOURCE) -> None:
+        self.hooks = hooks
+        self.source = source
+        self.store = FakeStore()
+        self.batches: list[list[int]] = []
+        self.fail = None
+        self.limit: int | None = None
+        self.during = None
+
+    def __call__(self, body: bytes) -> bytes:
+        lines = core.split_batch(body)
+        self.batches.append([json.loads(line)["source_seq"] for line in lines])
+        if self.during is not None:
+            self.during()
+        if self.fail is not None:
+            raise self.fail
+        result = core.ingest(self.store, CHECK, self.source, lines)
+        acknowledged = result.acknowledged
+        if self.limit is not None:
+            acknowledged = acknowledged[: self.limit]
+        if result.refused is not None and not acknowledged:
+            raise self.hooks.DeliveryError(
+                "rejected", f"status {result.refused.status} {result.refused.code}"
+            )
+        return json.dumps({"acknowledged": acknowledged}).encode("utf-8")
+
+    def stored(self) -> list[dict]:
+        return [row.body for row in self.store.rows.get(self.source, [])]
+
+
+@pytest.fixture
+def gw(hooks, tmp_path):
+    return Gateway(hooks, tmp_path, ROUTES)
+
+
+def _delivery(hooks, gw: Gateway, send, **kwargs):
+    delivery = hooks._Delivery(str(gw.outbox), send, **kwargs)
+    assert delivery.claim()
+    return delivery
+
+
+def _refuse(gw: Gateway, count: int = 1) -> None:
+    for _ in range(count):
+        gw.refused(Key(metadata={}))
+
+
+def _counter(gw: Gateway) -> str:
+    return gw.outbox.with_name("litellm.seq").read_text(encoding="ascii").strip()
+
+
+# ── delivery ───────────────────────────────────────────────────────────────
+
+
+def test_refusals_reach_papaia_audit_as_the_source_litellm(hooks, gw):
+    _refuse(gw, 3)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (3, 3, None)
+
+    stored = ingest.stored()
+    assert [row["source_seq"] for row in stored] == [1, 2, 3]
+    # papaia-audit takes a row of the source only with a writer that names it.
+    assert {row["writer"] for row in stored} == {"litellm/class-guard"}
+    assert {row["error_code"] for row in stored} == {"class_exceeded"}
+    # Acknowledged rows leave the outbox; the counter keeps the numbering.
+    assert gw.outbox.read_bytes() == b""
+    assert _counter(gw) == "3"
+    _refuse(gw)
+    assert [row["source_seq"] for row in gw.rows()] == [4]
+    assert delivery.deliver_once() == (1, 1, None)
+    assert [row.seq for row in ingest.store.rows[SOURCE]] == [1, 2, 3, 4]
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_a_writer_of_another_source_is_refused_by_papaia_audit(hooks, gw):
+    # The source comes from the certificate: rows of the gateway delivered with the
+    # certificate of another source are refused and stay.
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks, source="papaia-flow"))
+
+    sent, acknowledged, error = delivery.deliver_once()
+
+    assert (sent, acknowledged) == (1, 0)
+    assert error == f"rejected (status 422 {core.INVALID})"
+    assert len(gw.rows()) == 1
+
+
+def test_an_empty_outbox_sends_nothing(hooks, gw):
+    ingest = Ingest(hooks)
+    assert _delivery(hooks, gw, ingest).deliver_once() == (0, 0, None)
+    assert ingest.batches == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [("unreachable", "ConnectionRefusedError"), ("tls", "SSLCertVerificationError"),
+     ("certificate", "FileNotFoundError"), ("rejected", "status 503 audit.storage_unavailable")],
+)  # fmt: skip
+def test_rows_stay_in_the_outbox_while_papaia_audit_does_not_take_them(hooks, gw, error):
+    _refuse(gw, 2)
+    before = gw.outbox.read_bytes()
+    ingest = Ingest(hooks)
+    ingest.fail = hooks.DeliveryError(*error)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (2, 0, f"{error[0]} ({error[1]})")
+    assert gw.outbox.read_bytes() == before
+    assert ingest.stored() == []
+
+    ingest.fail = None
+    assert delivery.deliver_once() == (2, 2, None)
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2]
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_a_partly_acknowledged_batch_keeps_the_rest_and_sends_it_next(hooks, gw):
+    _refuse(gw, 3)
+    ingest = Ingest(hooks)
+    ingest.limit = 2
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (3, 2, None)
+    # Not every row is acknowledged: the file stays as it is.
+    assert len(gw.rows()) == 3
+    ingest.limit = None
+    assert delivery.deliver_once() == (1, 1, None)
+    assert ingest.batches == [[1, 2, 3], [3]]
+    assert gw.outbox.read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"acknowledged": [{"source_seq": 2, "seq": 2}]},  # not the leading row
+        {"acknowledged": [{"source_seq": 1, "seq": 5}, {"source_seq": 2, "seq": 5}]},
+        {"acknowledged": [{"source_seq": 1, "seq": 1, "hash": "x"}]},
+        {"acknowledged": [{"source_seq": True, "seq": 1}]},
+        {"acknowledged": [{"source_seq": 1, "seq": 1}] * 3},  # longer than the batch
+        {"acknowledged": [], "extra": 1},
+        [1],
+        "not json",
+    ],
+)
+def test_an_answer_that_is_no_acknowledgement_removes_nothing(hooks, gw, answer):
+    _refuse(gw, 2)
+    before = gw.outbox.read_bytes()
+    raw = answer.encode() if isinstance(answer, str) else json.dumps(answer).encode()
+    delivery = _delivery(hooks, gw, lambda body: raw)
+
+    assert delivery.deliver_once() == (2, 0, "bad_ack")
+    assert gw.outbox.read_bytes() == before
+
+
+def test_an_empty_acknowledgement_removes_nothing(hooks, gw):
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, lambda body: b'{"acknowledged": []}')
+    assert delivery.deliver_once() == (1, 0, "not_acknowledged")
+    assert len(gw.rows()) == 1
+
+
+def test_at_most_500_rows_go_in_one_call(hooks, gw):
+    _refuse(gw, 501)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (500, 500, None)
+    assert delivery.deliver_once() == (1, 1, None)
+    assert [len(batch) for batch in ingest.batches] == [500, 1]
+    assert [row["source_seq"] for row in ingest.stored()] == list(range(1, 502))
+
+
+def test_a_restart_sends_acknowledged_rows_again_and_papaia_audit_keeps_them_once(hooks, gw):
+    _refuse(gw, 3)
+    ingest = Ingest(hooks)
+    ingest.limit = 2
+    first = _delivery(hooks, gw, ingest)
+    first.deliver_once()
+    first.close()  # the gateway restarts before the last row was acknowledged
+    ingest.limit = None
+
+    again = _delivery(hooks, gw, ingest)
+    assert again.deliver_once() == (3, 3, None)
+
+    assert ingest.batches[-1] == [1, 2, 3]
+    assert [row.seq for row in ingest.store.rows[SOURCE]] == [1, 2, 3]
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_a_row_written_while_a_batch_is_underway_stays_for_the_next(hooks, gw):
+    _refuse(gw, 2)
+    ingest = Ingest(hooks)
+    ingest.during = lambda: _refuse(gw)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (2, 2, None)
+    assert [row["source_seq"] for row in gw.rows()] == [1, 2, 3]
+    ingest.during = None
+    assert delivery.deliver_once() == (1, 1, None)
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2, 3]
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_the_numbering_never_falls_back_below_a_delivered_row(hooks, gw):
+    # A counter that lags behind the outbox (a write stopped between row and counter):
+    # emptying the outbox must not let the writer reuse a number papaia-audit holds, which
+    # it would take for a repeat and never store.
+    _refuse(gw, 3)
+    gw.outbox.with_name("litellm.seq").write_text("1\n", encoding="ascii")
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (3, 3, None)
+    assert _counter(gw) == "3"
+    _refuse(gw)
+    assert delivery.deliver_once() == (1, 1, None)
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [b"not json", b"[1]", b'{"source_seq": 0}', b'{"source_seq": "2"}', b"   ",
+     b'{"source_seq": 1}'],  # the last: not above the row before it
+)  # fmt: skip
+def test_a_line_that_is_no_row_holds_the_delivery_there(hooks, gw, line):
+    _refuse(gw)
+    with gw.outbox.open("ab") as fh:
+        fh.write(line + b"\n")
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    # The row before it is delivered; the line itself is never sent or removed.
+    assert delivery.deliver_once() == (1, 1, "corrupt_row")
+    assert delivery.deliver_once() == (0, 0, "corrupt_row")
+    assert ingest.batches == [[1]]
+    assert gw.outbox.read_bytes().endswith(line + b"\n")
+
+
+def test_a_last_line_without_its_newline_waits(hooks, gw):
+    _refuse(gw)
+    with gw.outbox.open("ab") as fh:
+        fh.write(b'{"source_seq": 2')
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (0, 0, None)
+    assert ingest.batches == [[1]]
+    # Not every byte is acknowledged, so the file is not emptied under the writer.
+    assert gw.outbox.read_bytes().endswith(b'\n{"source_seq": 2')
+
+
+def test_one_delivery_per_outbox(hooks, gw):
+    first = hooks._Delivery(str(gw.outbox), Ingest(hooks))
+    second = hooks._Delivery(str(gw.outbox), Ingest(hooks))
+
+    assert first.claim()
+    assert not second.claim()
+    first.close()
+    assert second.claim()
+    second.close()
+
+
+def test_the_loop_retries_with_backoff_and_logs_reason_codes_only(hooks, gw, capsys):
+    _refuse(gw, 2)
+    ingest = Ingest(hooks)
+    ingest.fail = hooks.DeliveryError("unreachable", "ConnectionRefusedError")
+    stop = threading.Event()
+    waits: list[float] = []
+
+    class Stop:
+        def is_set(self):
+            return stop.is_set()
+
+        def wait(self, seconds):
+            waits.append(seconds)
+            if len(waits) == 3:
+                ingest.fail = None
+            if len(waits) == 5:
+                stop.set()
+
+    delivery = hooks._Delivery(str(gw.outbox), ingest, idle=1.0, base=1.0, cap=60.0)
+    delivery.run(Stop())
+
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2]
+    assert gw.outbox.read_bytes() == b""
+    # Three failures with a growing ceiling (equal jitter: half of it at least), then the
+    # idle interval.
+    assert 0.5 <= waits[0] <= 1 and 1 <= waits[1] <= 2 and 2 <= waits[2] <= 4
+    assert waits[3:] == [1.0, 1.0]
+    err = capsys.readouterr().err
+    assert err.count("papaia_audit_delivery: failed unreachable (ConnectionRefusedError)") == 3
+    for secret in (MARKER, TOKEN, "module-flow", "papaia-chat"):
+        assert secret not in err
+
+
+def test_the_loop_outlives_a_missing_outbox(hooks, tmp_path, capsys):
+    calls = []
+
+    class Stop:
+        def is_set(self):
+            return len(calls) >= 2
+
+        def wait(self, seconds):
+            calls.append(seconds)
+
+    delivery = hooks._Delivery(str(tmp_path / "missing" / "litellm.jsonl"), Ingest(hooks))
+    delivery.run(Stop())
+
+    assert len(calls) == 2
+    assert "failed outbox_unavailable (FileNotFoundError)" in capsys.readouterr().err
+
+
+# ── starting the delivery ──────────────────────────────────────────────────
+
+
+def test_the_delivery_starts_only_where_the_ingest_is_named_and_once(hooks, gw):
+    assert hooks.start_delivery({}, outbox=str(gw.outbox)) is None
+    _refuse(gw)
+    stop = threading.Event()
+    environ = {"PAPAIA_AUDIT_URL": "https://papaia-audit:8443/v1/ingest"}
+    thread = hooks.start_delivery(environ, outbox=str(gw.outbox), stop=stop)
+    try:
+        assert thread is not None and thread.daemon and thread.name == "papaia-audit-delivery"
+        # LiteLLM executes the module once per registered callback: one thread only.
+        assert hooks.start_delivery(environ, outbox=str(gw.outbox), stop=stop) is None
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://papaia-audit:8443/v1/ingest", "https://user@papaia-audit:8443/v1/ingest",
+     "https://papaia-audit:8443/v1/ingest?x=1", "https:///v1/ingest"],
+)  # fmt: skip
+def test_the_ingest_url_is_https_without_user_or_query(hooks, gw, url, capsys):
+    with pytest.raises(ValueError):
+        hooks.HttpsIngest(url)
+    assert hooks.start_delivery({"PAPAIA_AUDIT_URL": url}, outbox=str(gw.outbox)) is None
+    assert "not started" in capsys.readouterr().err
+
+
+def test_the_module_reads_the_mounted_client_folder(hooks):
+    ingest = hooks.HttpsIngest("https://papaia-audit:8443/v1/ingest")
+    assert ingest.client_dir == "/run/papaia/audit"
+    assert (ingest.host, ingest.port, ingest.path) == ("papaia-audit", 8443, "/v1/ingest")
+
+
+# ── mutual TLS ─────────────────────────────────────────────────────────────
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """papaia-audit's ingest route: the source is the client certificate's common name,
+    and the certificate counts only while its fingerprint is listed for that source."""
+
+    def log_message(self, *args) -> None:
+        return
+
+    def _reply(self, status: int, document: dict) -> None:
+        body = json.dumps(document).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802
+        der = self.request.getpeercert(binary_form=True)
+        subject = dict(item[0] for item in self.request.getpeercert()["subject"])
+        source = subject.get("commonName", "")
+        listed = audit.load_sources(self.server.config).get(source, [])
+        if "sha256:" + hashlib.sha256(der).hexdigest() not in listed:
+            return self._reply(403, {"error_code": core.UNKNOWN_SOURCE})
+        self.server.requests.append((self.path, self.headers["Content-Type"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        result = core.ingest(self.server.store, CHECK, source, core.split_batch(body))
+        if result.refused is not None and not result.acknowledged:
+            return self._reply(result.refused.status, {"error_code": result.refused.code})
+        self._reply(200, {"acknowledged": result.acknowledged})
+
+
+@pytest.fixture
+def ingest_server(tmp_path, monkeypatch):
+    """papaia-audit on loopback, reached as papaia-audit:<port>, with the ingest CA and
+    the server certificate `papaia-ctl` makes."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is needed")
+    config = tmp_path / "ingest-config"
+    config.mkdir()
+    audit.prepare(config)
+    service = config / "infra" / "audit" / "service"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(service / "server.crt", service / "server.key")
+    context.load_verify_locations(service / "ca.crt")
+    context.verify_mode = ssl.CERT_REQUIRED
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.config, server.store, server.requests = config, FakeStore(), []
+    port = server.server_address[1]
+    real = socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        host, target = address
+        return real(("127.0.0.1" if host == "papaia-audit" else host, target), *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, config, f"https://papaia-audit:{port}/v1/ingest"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_rows_go_over_mutual_tls_with_the_certificate_of_the_source(
+    hooks, gw, ingest_server
+):
+    server, config, url = ingest_server
+    folder = audit.issue_source_certificate(config, SOURCE)
+    _refuse(gw, 2)
+    delivery = _delivery(hooks, gw, hooks.HttpsIngest(url, client_dir=str(folder)))
+
+    assert delivery.deliver_once() == (2, 2, None)
+
+    assert server.requests == [("/v1/ingest", "application/x-ndjson")]
+    assert [row.body["source_seq"] for row in server.store.rows[SOURCE]] == [1, 2]
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_a_certificate_no_longer_listed_is_refused_and_the_rows_stay(hooks, gw, ingest_server):
+    server, config, url = ingest_server
+    folder = audit.issue_source_certificate(config, SOURCE)
+    listed = config / "infra" / "audit" / "service" / "sources.json"
+    document = json.loads(listed.read_text(encoding="utf-8"))
+    del document["sources"][SOURCE]
+    listed.write_text(json.dumps(document), encoding="utf-8")
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, hooks.HttpsIngest(url, client_dir=str(folder)))
+
+    assert delivery.deliver_once() == (1, 0, f"rejected (status 403 {core.UNKNOWN_SOURCE})")
+    assert len(gw.rows()) == 1 and server.store.rows == {}
+
+
+def test_a_server_of_another_ingest_ca_is_never_sent_to(hooks, gw, ingest_server, tmp_path):
+    server, _, url = ingest_server
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    folder = audit.issue_source_certificate(foreign, SOURCE)
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, hooks.HttpsIngest(url, client_dir=str(folder)))
+
+    sent, acknowledged, error = delivery.deliver_once()
+
+    assert (sent, acknowledged) == (1, 0) and error.startswith("tls (")
+    assert server.requests == [] and len(gw.rows()) == 1
+
+
+def test_without_a_certificate_the_rows_wait(hooks, gw, ingest_server, tmp_path):
+    _, _, url = ingest_server
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, hooks.HttpsIngest(url, client_dir=str(tmp_path / "none")))
+
+    assert delivery.deliver_once() == (1, 0, "certificate (FileNotFoundError)")
+    assert len(gw.rows()) == 1
+
+
+# ── wiring ─────────────────────────────────────────────────────────────────
+
+
+def test_the_gateway_is_wired_as_the_audit_source_litellm():
+    compose = yaml.safe_load((REPO / "src/ai/litellm/docker-compose.yml").read_text("utf-8"))
+    service = compose["services"]["litellm"]
+    assert service["environment"]["PAPAIA_AUDIT_URL"] == "https://papaia-audit:8443/v1/ingest"
+    # The folder `start` issues the certificate into, read-only, at the path the hook reads.
+    assert "${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro" in (
+        service["volumes"]
+    )
+    assert "papaia-audit-ingest-net" in service["networks"]
+    assert SOURCE in audit.SOURCES
+    assert audit.PROFILE_SOURCES["litellm"] == (SOURCE,)
+    # papaia-audit takes the source from the certificate and the writer must name it.
+    assert core.SOURCE_RE.match(SOURCE)

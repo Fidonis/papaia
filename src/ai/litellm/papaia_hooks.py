@@ -36,15 +36,28 @@
 # reads, logs or stores message content. Each refusal is one papaia.audit/1 row in the
 # gateway's own outbox (/run/papaia-audit/litellm.jsonl, source_seq counted in
 # litellm.seq next to it); a row that cannot be written leaves the request refused.
+#
+# The outbox is delivered to papaia-audit (docs/audit.md) by one thread of the gateway,
+# started when this module is loaded inside the gateway (PAPAIA_AUDIT_URL is set): the
+# gateway is the audit source `litellm`, with the client certificate of the ingest CA
+# mounted read-only at /run/papaia/audit. Rows go in source_seq order, at most 500 per
+# call, over mutual TLS, and leave the outbox only after papaia-audit acknowledged them,
+# as the platform kit's audit writer does. The thread holds a lock on the outbox, so a
+# second worker process delivers nothing twice; it logs reason codes and counts only.
 
 import fcntl
+import http.client
 import json
 import os
+import random
 import re
+import ssl
 import stat
 import sys
+import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from litellm.integrations.custom_logger import CustomLogger
 
@@ -444,3 +457,324 @@ class _ClassGuard(CustomLogger):
 
 
 papaia_class_guard = _ClassGuard()
+
+
+# ── delivery of the outbox to papaia-audit ──────────────────────────────────
+
+AUDIT_URL_ENV = "PAPAIA_AUDIT_URL"
+# The client folder of the audit source litellm (client.crt, client.key, ca.crt), mounted
+# read-only; `papaia-ctl audit cert litellm` replaces the files in it.
+AUDIT_CLIENT_DIR = "/run/papaia/audit"
+INGEST_CONTENT_TYPE = "application/x-ndjson"
+# Rows per ingest call and the largest acknowledgement, as in the platform kit's writer.
+MAX_BATCH = 500
+MAX_ACK_BYTES = 256 * 1024
+# Far above any row papaia-audit stores (16 KiB): a longer line is no row of this writer.
+_ROW_MAX_BYTES = 64 * 1024
+_READ_BYTES = 64 * 1024
+DELIVERY_THREAD = "papaia-audit-delivery"
+_INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
+
+
+def _delivery_log(reason):
+    print(f"papaia_audit_delivery: {reason}", file=sys.stderr, flush=True)
+
+
+class DeliveryError(Exception):
+    """A batch was not acknowledged. `reason` is a code; `detail` a status or an
+    exception name, never a body."""
+
+    def __init__(self, reason, detail=""):
+        super().__init__(reason)
+        self.reason, self.detail = reason, detail
+
+    def text(self):
+        return f"{self.reason} ({self.detail})" if self.detail else self.reason
+
+
+def _no_constant(name):
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
+def _positive(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def parse_ack(raw, sent):
+    """source_seq -> seq of the rows papaia-audit stored. They must be the leading rows of
+    `sent`, in that order, with rising seq (the rule of the platform kit's writer); anything
+    else is `bad_ack` and nothing leaves the outbox, so no later row overtakes an earlier."""
+    if len(raw) > MAX_ACK_BYTES:
+        raise DeliveryError("bad_ack")
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        raise DeliveryError("bad_ack") from None
+    if not isinstance(data, dict) or set(data) != {"acknowledged"}:
+        raise DeliveryError("bad_ack")
+    entries = data["acknowledged"]
+    if not isinstance(entries, list) or len(entries) > len(sent):
+        raise DeliveryError("bad_ack")
+    acknowledged, last = {}, 0
+    for expected, entry in zip(sent, entries, strict=False):
+        if not isinstance(entry, dict) or set(entry) != {"source_seq", "seq"}:
+            raise DeliveryError("bad_ack")
+        source_seq, seq = entry["source_seq"], entry["seq"]
+        if not (_positive(source_seq) and _positive(seq)):
+            raise DeliveryError("bad_ack")
+        if source_seq != expected or seq <= last:
+            raise DeliveryError("bad_ack")
+        acknowledged[source_seq] = seq
+        last = seq
+    return acknowledged
+
+
+class HttpsIngest:
+    """POST of one batch to papaia-audit over TLS with the client certificate of the source
+    litellm. Only https: the server must chain to the ingest CA of the client folder and
+    carry the host name of the URL. The files are read for every call, so a certificate
+    `papaia-ctl audit cert litellm` replaced counts at the next batch."""
+
+    def __init__(self, url, client_dir=AUDIT_CLIENT_DIR, timeout=10.0):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("the ingest URL must be https://host[:port]/path")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("the ingest URL takes no user, query or fragment")
+        self.host, self.port = parts.hostname, parts.port or 443
+        self.path = parts.path or "/"
+        self.client_dir = client_dir
+        self.timeout = timeout
+
+    def context(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            context.load_verify_locations(cafile=os.path.join(self.client_dir, "ca.crt"))
+            context.load_cert_chain(
+                certfile=os.path.join(self.client_dir, "client.crt"),
+                keyfile=os.path.join(self.client_dir, "client.key"),
+            )
+        except (OSError, ssl.SSLError) as error:
+            raise DeliveryError("certificate", type(error).__name__) from None
+        return context
+
+    def __call__(self, body):
+        conn = http.client.HTTPSConnection(
+            self.host, self.port, context=self.context(), timeout=self.timeout
+        )
+        try:
+            conn.request(
+                "POST",
+                self.path,
+                body=body,
+                headers={"Content-Type": INGEST_CONTENT_TYPE, "Accept": "application/json"},
+            )
+            response = conn.getresponse()
+            payload = response.read(MAX_ACK_BYTES + 1)
+        except ssl.SSLError as error:
+            raise DeliveryError("tls", type(error).__name__) from None
+        except (OSError, http.client.HTTPException) as error:
+            raise DeliveryError("unreachable", type(error).__name__) from None
+        finally:
+            conn.close()
+        if response.status != 200:
+            # papaia-audit answers a refusal with its reason code alone (docs/audit.md).
+            code = ""
+            try:
+                found = json.loads(payload.decode("utf-8")).get("error_code")
+                if isinstance(found, str) and _INGEST_CODE_RE.fullmatch(found):
+                    code = f" {found}"
+            except (UnicodeDecodeError, ValueError, AttributeError):
+                pass
+            raise DeliveryError("rejected", f"status {response.status}{code}")
+        return payload
+
+
+def _row_seq(line):
+    """The source_seq of one outbox line, or None when the line is no row."""
+    if len(line) > _ROW_MAX_BYTES:
+        return None
+    try:
+        row = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    seq = row.get("source_seq") if isinstance(row, dict) else None
+    return seq if _positive(seq) else None
+
+
+class _Delivery:
+    """Delivers the gateway's outbox to papaia-audit. A row leaves the outbox only after
+    papaia-audit acknowledged it: once every row in the file is acknowledged, the file is
+    emptied in place (it is a single-file mount and cannot be replaced) under the writer's
+    lock, the flock on the counter next to it. Until then the acknowledged rows are passed
+    over by their offset; after a restart they are sent again, and papaia-audit
+    acknowledges a repeat with the seq it already has. A row that is no row of this writer
+    holds the delivery at that row (papaia-audit would refuse every later one as a gap)."""
+
+    def __init__(self, outbox=OUTBOX_FILE, send=None, *, url=None, idle=1.0, base=1.0,
+                 cap=60.0, rng=None):
+        self.outbox = outbox
+        self.seq_path = os.path.join(os.path.dirname(outbox), "litellm.seq")
+        self._send = send if send is not None else HttpsIngest(url)
+        self.idle, self.base, self.cap = idle, base, cap
+        self._rng = rng or random.Random()  # noqa: S311 - jitter, not a secret
+        self._fd = None
+        # The bytes at the start of the outbox papaia-audit acknowledged, and the highest
+        # source_seq it acknowledged.
+        self.offset = 0
+        self.acknowledged = 0
+
+    def claim(self):
+        """Open the outbox and lock it for this delivery: False while another delivery
+        (a second worker process) holds it."""
+        if self._fd is not None:
+            return True
+        fd = os.open(self.outbox, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("the outbox is not a file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd, self.offset = fd, 0
+        return True
+
+    def close(self):
+        if self._fd is not None:
+            os.close(self._fd)  # releases the lock
+            self._fd = None
+
+    def _pending(self):
+        """Up to MAX_BATCH complete rows after the acknowledged ones, each as (source_seq,
+        line, offset after it), and `corrupt_row` when a line that is no row stops them.
+        A last line without its newline is still being written and waits. A row must be
+        numbered above every acknowledged one: papaia-audit would take it for a repeat."""
+        size = os.fstat(self._fd).st_size
+        if size < self.offset:
+            # Shortened by someone else: read it from the start, as after a restart.
+            self.offset, self.acknowledged = 0, 0
+        rows, last = [], self.acknowledged
+        position, end, buffer = self.offset, self.offset, b""
+        while len(rows) < MAX_BATCH:
+            newline = buffer.find(b"\n")
+            if newline < 0:
+                if len(buffer) > _ROW_MAX_BYTES:
+                    return rows, "corrupt_row"
+                if position >= size:
+                    break
+                chunk = os.pread(self._fd, min(_READ_BYTES, size - position), position)
+                if not chunk:
+                    break
+                position += len(chunk)
+                buffer += chunk
+                continue
+            line, buffer = buffer[:newline], buffer[newline + 1 :]
+            end += newline + 1
+            seq = _row_seq(line)
+            if seq is None or seq <= last:
+                return rows, "corrupt_row"
+            rows.append((seq, line, end))
+            last = seq
+        return rows, None
+
+    def _compact(self):
+        """Empty the outbox in place when every row in it is acknowledged. Under the
+        writer's lock, so no row is appended meanwhile; the counter is raised to the last
+        acknowledged row first, so the writer never numbers a row with a source_seq that
+        papaia-audit already holds (it would take it for a repeat)."""
+        fd = os.open(self.seq_path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if os.fstat(self._fd).st_size != self.offset:
+                return
+            raw = os.pread(fd, 32, 0).decode("ascii").strip()
+            if raw and not raw.isdigit():
+                raise ValueError("counter")
+            if int(raw or 0) < self.acknowledged:
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, f"{self.acknowledged}\n".encode("ascii"), 0)
+                os.fsync(fd)
+            os.ftruncate(self._fd, 0)
+            os.fsync(self._fd)
+            self.offset = 0
+        finally:
+            os.close(fd)  # releases the lock
+
+    def deliver_once(self):
+        """Send the oldest batch: (rows sent, rows acknowledged, error text or None)."""
+        rows, problem = self._pending()
+        if not rows:
+            if problem is None and self.offset:
+                self._compact()
+            return 0, 0, problem
+        seqs = [seq for seq, _, _ in rows]
+        body = b"".join(line + b"\n" for _, line, _ in rows)
+        try:
+            acknowledged = parse_ack(self._send(body), seqs)
+        except DeliveryError as error:
+            return len(rows), 0, error.text()
+        if not acknowledged:
+            return len(rows), 0, "not_acknowledged"
+        count = len(acknowledged)
+        self.offset = rows[count - 1][2]
+        self.acknowledged = max(self.acknowledged, seqs[count - 1])
+        self._compact()
+        return len(rows), count, problem if count == len(rows) else None
+
+    def delay(self, attempt):
+        """Exponential backoff with equal jitter, as the platform kit's writer."""
+        ceiling = min(self.cap, self.base * 2.0 ** min(attempt, 62))
+        return ceiling / 2 + self._rng.random() * ceiling / 2
+
+    def run(self, stop):
+        """Deliver until `stop` is set; meant for a thread of its own."""
+        attempt = 0
+        while not stop.is_set():
+            sent, error = 0, None
+            try:
+                if not self.claim():
+                    stop.wait(self.idle)  # another delivery holds the outbox
+                    continue
+                sent, _, error = self.deliver_once()
+            except Exception as exc:  # noqa: BLE001 - the loop outlives a broken outbox
+                self.close()
+                error = f"outbox_unavailable ({type(exc).__name__})"
+            if error:
+                kept = "rows held" if error == "corrupt_row" else f"{sent} rows kept"
+                _delivery_log(f"failed {error}, {kept}")
+                wait, attempt = self.delay(attempt), attempt + 1
+            else:
+                wait, attempt = (0 if sent == MAX_BATCH else self.idle), 0
+            if wait:
+                stop.wait(wait)
+        self.close()
+
+
+def start_delivery(environ=None, outbox=OUTBOX_FILE, stop=None):
+    """Start the delivery thread when the gateway's compose file names the ingest
+    (PAPAIA_AUDIT_URL) and none runs in this process yet: LiteLLM executes this module once
+    for every callback it registers. Returns the thread, or None."""
+    url = (os.environ if environ is None else environ).get(AUDIT_URL_ENV, "")
+    if not url:
+        return None
+    if any(t.name == DELIVERY_THREAD and t.is_alive() for t in threading.enumerate()):
+        return None
+    try:
+        delivery = _Delivery(outbox, url=url)
+    except ValueError:
+        _delivery_log(f"not started: {AUDIT_URL_ENV} is not https://host[:port]/path")
+        return None
+    thread = threading.Thread(
+        target=delivery.run, args=(stop or threading.Event(),), name=DELIVERY_THREAD,
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+start_delivery()

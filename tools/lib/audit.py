@@ -76,6 +76,8 @@ SOURCES = (
     "papaia-lifecycle",
     "papaia-egress",
     "papaia-audit",
+    # The model gateway: the refusals of its class guard (ADR 0031).
+    "litellm",
     "mcp-paperless",
     "mcp-qdrant",
     "mcp-mssql",
@@ -500,16 +502,19 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
 PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
     "connect": ("papaia-connect",),
+    "litellm": ("litellm",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
 # that can read the 0600 key. Run as root, papaia-ctl hands the three files to it and
 # keeps the folder itself (root, 0711): that user opens the files by name but can never
 # add, replace or remove an entry that a later run as root would then act on. A test
-# holds the table to the compose files.
+# holds the table to the compose files. The gateway's image runs as root (0), which reads
+# the files of any owner; handed over, they stay root's.
 SOURCE_READERS: dict[str, int] = {
     "papaia-me": 10001,
     "papaia-connect": 10001,
+    "litellm": 0,
 }
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
@@ -897,7 +902,8 @@ def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
     warnings = []
     for source in sources:
         folder, reader = base / "clients" / source, SOURCE_READERS[source]
-        if folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
+        # Root in the container (the gateway) reads the files of any owner.
+        if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
             warnings.append(
                 f"audit source {source}: the folder {folder} belongs to uid {os.geteuid()}, "
                 f"its services run as uid {reader} and cannot read it; run 'papaia-ctl "

@@ -51,6 +51,10 @@ CORRELATION = "0f0e0d0c-0b0a-4909-8807-060504030201"
 
 @pytest.fixture
 def hooks(monkeypatch):
+    return load_hooks(monkeypatch)
+
+
+def load_hooks(monkeypatch):
     """papaia_hooks with stand-ins for the LiteLLM and FastAPI names it uses."""
 
     class CustomLogger:
@@ -602,7 +606,13 @@ def test_the_gateway_mounts_its_outbox_and_nothing_else_writable():
             "bind": {"create_host_path": False},
         },
     ]
-    assert service["networks"] == ["papaia-net", "papaia-replay-gw-net"]
+    # The client folder of the audit source litellm, read-only (test_model_gateway_audit.py).
+    assert "${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro" in (
+        service["volumes"]
+    )
+    assert service["networks"] == [
+        "papaia-net", "papaia-replay-gw-net", "papaia-audit-ingest-net"
+    ]
     assert "ports" not in service
 
 
