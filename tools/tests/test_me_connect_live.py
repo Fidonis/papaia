@@ -26,8 +26,8 @@ import pytest
 from lib import realm_sync as rs
 from tests.test_me_connect import _modules
 from tests.test_realm_sync import REGISTER, TWO_PERSONS, _pairings
-from tests.test_realm_sync_live import URL, _admin, _client, pytestmark, realm  # noqa: F401
-from tests.test_realm_sync_policies_live import USER, _exchange, _token_request
+from tests.test_realm_sync_live import URL, _admin, pytestmark, realm  # noqa: F401
+from tests.test_realm_sync_policies_live import USER, _exchange, _person_token
 
 AUDIENCE = "papaia-connect"
 SCOPE = "aud-papaia-connect"
@@ -66,28 +66,6 @@ def _person(password: str) -> None:
             f"/papaia/users/{user['id']}/reset-password",
             {"type": "password", "value": password, "temporary": False},
         )
-
-
-def _person_token(client_id: str, password: str) -> str:
-    """A person's own token of `client_id`. The password grant is switched on for this one
-    request, with the policy `papaia-hardening` (which refuses it) set aside meanwhile;
-    both are put back before the test goes on."""
-    path = "/papaia/client-policies/policies"
-    policies = _admin("GET", path)["policies"]
-    _admin("PUT", path, {"policies": [p for p in policies if p["name"] != "papaia-hardening"]})
-    client = {k: v for k, v in _client(client_id).items() if k != "secret"}
-    try:
-        opened = dict(client, directAccessGrantsEnabled=True)
-        _admin("PUT", f"/papaia/clients/{client['id']}", opened)
-        status, body = _token_request(
-            client_id,
-            {"grant_type": "password", "username": USER, "password": password, "scope": "openid"},
-        )
-    finally:
-        _admin("PUT", f"/papaia/clients/{client['id']}", client)
-        _admin("PUT", path, {"policies": policies})
-    assert status == 200, body.get("error")
-    return body["access_token"]
 
 
 @pytest.fixture(scope="module")

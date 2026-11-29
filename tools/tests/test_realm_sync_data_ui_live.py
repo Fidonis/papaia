@@ -31,7 +31,15 @@ import pytest
 from lib import realm_sync as rs
 from tests.test_realm_sync import REGISTER, _flow, _pairings, _paperless
 from tests.test_realm_sync_data_ui import _studio_with_handover
-from tests.test_realm_sync_live import URL, _admin, _client, pytestmark, realm  # noqa: F401
+from tests.test_realm_sync_live import (  # noqa: F401
+    URL,
+    _admin,
+    _client,
+    _password_grant,
+    _put_client,
+    pytestmark,
+    realm,
+)
 from tests.test_realm_sync_policies import _data
 from tests.test_realm_sync_policies_live import ACCESS_TOKEN, TE, USER, _claims, _secret
 
@@ -120,18 +128,14 @@ def _token_request(client_id: str, form: dict, key: _Key) -> tuple[int, dict]:
 
 
 def _person_token(client_id: str, password: str, key: _Key, scope: str = "openid") -> str:
-    """A person's own token of `client_id`; the password grant is switched on for this one
-    request and off again (the sync would remove it)."""
-    client = _client(client_id)
-    _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": True})
-    try:
+    """A person's own token of `client_id`, with the password grant for this one request
+    (`_password_grant`)."""
+    with _password_grant(client_id):
         status, body = _token_request(
             client_id,
             {"grant_type": "password", "username": USER, "password": password, "scope": scope},
             key,
         )
-    finally:
-        _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": False})
     assert status == 200, body.get("error")
     return body["access_token"]
 
@@ -159,7 +163,7 @@ def synced(realm, tmp_path_factory):  # noqa: F811
     # the module's own setup registers its public key; the sync leaves it in place
     ui = _client(UI)
     attributes = dict(ui["attributes"], **{"jwt.credential.certificate": key.certificate})
-    _admin("PUT", f"/papaia/clients/{ui['id']}", {"attributes": attributes})
+    _put_client(ui, attributes=attributes)
     second = rs.reconcile(api.call, plan, apply=True)
     check = rs.reconcile(api.call, plan, apply=False)
     password = secrets.token_urlsafe(24)
@@ -289,7 +293,7 @@ def test_the_mark_on_another_client_is_reported_and_removed(synced):
     api, plan, *_ = synced
     gateway = _client("papaia-studio-gateway")
     attributes = dict(gateway["attributes"], **{"papaia.chain-holder": "true"})
-    _admin("PUT", f"/papaia/clients/{gateway['id']}", {"attributes": attributes})
+    _put_client(gateway, attributes=attributes)
     drift = rs.reconcile(api.call, plan, apply=False)
     assert [(c.kind, c.name) for c in drift] == [("client", "papaia-studio-gateway")]
     rs.reconcile(api.call, plan, apply=True)

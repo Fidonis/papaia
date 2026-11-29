@@ -30,7 +30,15 @@ import pytest
 
 from lib import realm_sync as rs
 from tests.test_realm_sync import REGISTER, _flow, _pairings, _paperless
-from tests.test_realm_sync_live import URL, _admin, _client, pytestmark, realm  # noqa: F401
+from tests.test_realm_sync_live import (  # noqa: F401
+    URL,
+    _admin,
+    _client,
+    _password_grant,
+    _put_client,
+    pytestmark,
+    realm,
+)
 from tests.test_realm_sync_policies import _assist, _data
 from tests.test_realm_sync_policies_live import ACCESS_TOKEN, TE, USER, _claims, _secret
 from tests.test_realm_sync_task_sources import CONSOLE, TASK_SOURCES, _me, _studio_api
@@ -141,18 +149,14 @@ def _request(key: ConsoleKey, client_id: str, form: dict) -> tuple[int, dict]:
 
 
 def _person_token(key: ConsoleKey, client_id: str, password: str, scope: str = "openid") -> dict:
-    """A person's own token of `client_id`. The managed clients have no password grant;
-    it is switched on for this one request and off again (the sync would remove it)."""
-    client = _client(client_id)
-    _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": True})
-    try:
+    """A person's own token of `client_id`, with the password grant for this one request
+    (`_password_grant`)."""
+    with _password_grant(client_id):
         status, body = _request(
             key,
             client_id,
             {"grant_type": "password", "username": USER, "password": password, "scope": scope},
         )
-    finally:
-        _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": False})
     assert status == 200, (client_id, body.get("error"))
     return body
 
@@ -214,11 +218,7 @@ def synced(realm, tmp_path_factory):  # noqa: F811
     console = _client(CONSOLE)
     attributes = dict(console.get("attributes") or {})
     attributes.update({"use.jwks.string": "true", "jwks.string": json.dumps({"keys": [key.jwk]})})
-    _admin(
-        "PUT",
-        f"/papaia/clients/{console['id']}",
-        {"attributes": attributes, "redirectUris": [REDIRECT]},
-    )
+    _put_client(console, attributes=attributes, redirectUris=[REDIRECT])
     second = rs.reconcile(api.call, plan, apply=True)
     check = rs.reconcile(api.call, plan, apply=False)
     password = secrets.token_urlsafe(24)
@@ -374,3 +374,14 @@ def test_neither_console_nor_engine_is_an_audience(synced):
         assert status == 400, audience
     scopes = _admin("GET", "/papaia/client-scopes")
     assert not {"aud-flow-console", "aud-flow-engine"} & {s["name"] for s in scopes}
+
+
+def test_the_realm_stays_in_line_after_persons_signed_in(realm, synced):  # noqa: F811
+    """Keycloak writes `multivalued` into the configuration of the `groups` mapper of
+    `papaia-person` when it maps its first token; the next run still finds the scope as
+    it wants it."""
+    api, _ = realm
+    key, *_, password = synced
+    _person_token(key, CONSOLE, password)
+    assert rs.reconcile(api.call, _plan(), apply=False) == []
+    assert rs.reconcile(api.call, _plan(), apply=True) == []

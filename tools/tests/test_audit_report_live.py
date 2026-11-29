@@ -169,7 +169,9 @@ def test_the_account_reads_the_report_and_nothing_beyond_it(realm):
     assert first["checksum"] != third["checksum"]
     assert [key for key in before if before[key] != after[key]] == [f"person:{ben['id']}"]
 
-    # The account's own token reaches nothing outside the report's reads.
+    # The account's own token reaches nothing outside the report's reads. `view-users` is a
+    # composite of `query-users` and `query-groups` (lib/audit_report_account.py), so the
+    # group list is one of them.
     token = reader._bearer()
     for path in ("", "/clients", "/roles", "/groups"):
         request = urllib.request.Request(
@@ -178,8 +180,9 @@ def test_the_account_reads_the_report_and_nothing_beyond_it(realm):
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 body = json.loads(response.read())
+            assert path in ("", "/groups"), path
             # With view-users alone the realm answers without its settings.
-            assert path == "" and "offlineSessionIdleTimeout" not in body
+            assert "offlineSessionIdleTimeout" not in json.dumps(body)
         except urllib.error.HTTPError as error:
             assert error.code == 403, (path, error.code)
 

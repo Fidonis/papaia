@@ -58,12 +58,23 @@ def _request(client_id: str, form: dict) -> tuple[int, dict]:
 
 
 def _signed(client_id: str, keys: _Keys, name: str, jwk: dict) -> int:
-    assertion = sak.client_assertion(keys.path(name), jwk, client_id, TOKEN_URL)
+    """Whether Keycloak authenticates `client_id` by an assertion signed with this key: the
+    status of a token introspection (200, or 401 for a client it does not authenticate).
+    Unlike a grant it needs no setting of the client that the sync would take back."""
     form = {
+        "client_id": client_id,
         "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": assertion,
+        "client_assertion": sak.client_assertion(keys.path(name), jwk, client_id, TOKEN_URL),
+        "token": "not-a-token",
     }
-    return _request(client_id, form)[0]
+    data = urllib.parse.urlencode(form).encode()
+    req = urllib.request.Request(f"{TOKEN_URL}/introspect", data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert json.loads(resp.read()) == {"active": False}
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
 
 
 @pytest.fixture(scope="module")
@@ -82,11 +93,6 @@ def realm(tmp_path_factory):
     _write(folder, [jwks[ENGINE]])
     _write(folder, [jwks[CONSOLE]], "console.jwks.json")
     rs.reconcile(api.call, _plan(_module(folder)), apply=True)
-    # client_credentials only to prove the client authentication itself.
-    for client_id in (ENGINE, CONSOLE):
-        client = _client(client_id)
-        client["serviceAccountsEnabled"] = True
-        _admin("PUT", f"/papaia/clients/{client['id']}", client)
     return api, folder, keys, jwks
 
 

@@ -18,6 +18,7 @@ import urllib.request
 
 import pytest
 
+from lib import delegation_lifetime as dl
 from lib import realm_hardening as rh
 from lib import realm_sync as rs
 from tests.test_realm_hardening import HOSTS, LIBRECHAT, _template_client
@@ -133,9 +134,11 @@ def test_the_sync_hardens_the_realm_and_a_second_run_changes_nothing(realm):
     assert settings["bruteForceProtected"] is True
     assert settings["editUsernameAllowed"] is False
     assert settings["registrationAllowed"] is False
-    assert settings["offlineSessionIdleTimeout"] <= 30 * DAY
+    # the delegation lifetime of the profile `standard` without a setting of its own
+    idle_days, max_days = dl.DEFAULTS["standard"]
+    assert settings["offlineSessionIdleTimeout"] == idle_days * DAY
     assert settings["offlineSessionMaxLifespanEnabled"] is True
-    assert settings["offlineSessionMaxLifespan"] <= 180 * DAY
+    assert settings["offlineSessionMaxLifespan"] == max_days * DAY
 
 
 def test_no_client_has_a_wildcard_redirect_or_the_password_grant(realm):
