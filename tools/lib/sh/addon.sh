@@ -11,7 +11,7 @@ _addon_path() {
 
 cmd_addon_install() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" addon_path="" addon_version="" force=0
-    local node=""
+    local node="" insecure_images=0 accept_unlisted=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -19,6 +19,8 @@ cmd_addon_install() {
             --path=*) addon_path="${1#*=}" ;;
             --version=*) addon_version="${1#*=}" ;;
             --force) force=1 ;;
+            --insecure-images) insecure_images=1 ;;
+            --accept-unlisted-images) accept_unlisted=1 ;;
             -h|--help) usage; exit 0 ;;
             -*) error "Unknown option: $1"; exit 2 ;;
             *) addon_name="$1" ;;
@@ -31,13 +33,46 @@ cmd_addon_install() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # One correlation id for the check, the registration and the acceptance.
+    IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+    # The add-on's images before it is registered: listed with digest and signature
+    # in the bill of materials, or shown and, with --accept-unlisted-images, kept in a
+    # pending file. Without --path the registered directory; an add-on that is neither
+    # is refused by addon-install below, before anything is written.
+    local image_path="$addon_path" pending=""
+    [ -z "$image_path" ] && image_path="$(_addon_path "$addon_name" 2>/dev/null || true)"
+    if [ -n "$image_path" ]; then
+        local -a image_flags=(--addon="$addon_name" --addon-path="$image_path")
+        if [ "$accept_unlisted" -eq 1 ]; then
+            pending="$(mktemp)"
+            _ADDON_TMPFILES+=("$pending")
+            trap _addon_cleanup EXIT INT TERM
+            image_flags+=(--accept-unlisted-images --pending-file="$pending")
+        fi
+        _verify_addon_images addon-install "$insecure_images" "$addon_name" "$image_path" \
+            ${image_flags[@]+"${image_flags[@]}"}
+    fi
     local -a extra=()
     [ -n "$addon_path" ]    && extra+=(--path="$addon_path")
     [ -n "$addon_version" ] && extra+=(--version="$addon_version")
     [ "$force" -eq 1 ]      && extra+=(--force)
     [ -n "$node" ]          && extra+=(--node="$node")
-    py_cli addon-install --name="$addon_name" ${extra[@]+"${extra[@]}"}
-    if declare -F _pki_sync >/dev/null; then _pki_sync || exit 3; fi
+    local rc=0
+    py_cli addon-install --name="$addon_name" ${extra[@]+"${extra[@]}"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        [ -s "$pending" ] && error "The add-on was not installed; no image was accepted."
+        exit "$rc"
+    fi
+    # Only now that the add-on is registered: the images the operator accepted, recorded
+    # and audited (checked once more against the bill of materials).
+    if [ -n "$pending" ] && [ -s "$pending" ]; then
+        if ! py_cli image-accept --addon="$addon_name" --pending-file="$pending" \
+                --correlation-id="$IMAGES_CORRELATION_ID"; then
+            error "The add-on is registered, but its images were not accepted; 'addon start'"
+            error "refuses them. Re-run 'papaia-ctl addon install $addon_name --accept-unlisted-images'."
+            exit 2
+        fi
+    fi
     success "addon install complete: $addon_name"
 }
 
@@ -85,17 +120,37 @@ _addon_compose() {
         _addon_compose_by_name "$verb" "$addon_name" "$addon_path" ${extra[@]+"${extra[@]}"}
         return
     fi
+    _addon_compose_files "$verb" "$addon_name" "$addon_path" ${extra[@]+"${extra[@]}"}
+}
+
+# `docker compose` for one add-on with its files, env files and project name on this
+# host (the body of _addon_compose). $1 verb, $2 addon_name, $3 addon_path, rest = args.
+_addon_compose_files() {
+    local verb="$1" addon_name="$2" addon_path="$3"; shift 3
+    _addon_compose_with_env "$verb" "$addon_name" "$addon_path" "$addon_path/.env" "$@"
+}
+
+# The same with the add-on env file $4 in place of the checkout's .env.
+_addon_compose_with_env() {
+    local verb="$1" addon_name="$2" addon_path="$3" addon_env="$4"; shift 4
+    local -a extra=("$@")
     local -a compose_files=(-f "$addon_path/docker-compose.yml")
     if [ -d "$CONFIG_DIR/overrides/addons" ]; then
         local f
+        # A verb that starts containers leaves out the join of a network another add-on
+        # offers while that network does not exist (addon_api 17); the warning names the
+        # add-on and the network, and the add-on starts without the join.
+        local -a selection=(--name="$addon_name")
+        case "$verb" in
+            up|run|create|start|restart) selection+=(--usable) ;;
+        esac
         while IFS= read -r f; do
             [ -n "$f" ] && [ -f "$f" ] && compose_files+=(-f "$f")
-        done < <(py_cli addon-override-files --name="$addon_name" 2>/dev/null)
+        done < <(py_cli addon-override-files ${selection[@]+"${selection[@]}"} 2> >(grep '^WARNING: ' >&2 || true))
     fi
     local -a env_files=()
     local root_env="$REPO_ROOT/src/.env"
     [ -f "$root_env" ] && env_files+=(--env-file "$root_env")
-    local addon_env="$addon_path/.env"
     [ -f "$addon_env" ] && env_files+=(--env-file "$addon_env")
     # Pin the compose project name to the addon directory basename. Without this,
     # the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which would
@@ -143,7 +198,113 @@ _addon_compose_by_name() {
     )
 }
 
+# The add-on env `up` interpolates with: the bundle .env of the configuration, which
+# `start` (lib.addons.materialize_addon_env) and a node (lib/node_shell.py) copy over
+# the checkout's before `up`; the checkout's while the add-on has no bundle .env.
+_addon_env_for_up() {
+    local addon_name="$1" addon_path="$2"
+    local bundle_env="$CONFIG_DIR/addons/$addon_name/.env"
+    if [ -f "$bundle_env" ]; then
+        printf '%s\n' "$bundle_env"
+    else
+        printf '%s\n' "$addon_path/.env"
+    fi
+}
+
+# Append the images the add-on $1 at $2 starts to the list file $3, resolved by compose
+# with the same files and env files as `up`, the env being the one `up` will see (see
+# _addon_env_for_up). Read on this host also in a distributed installation: only the
+# files are needed, not the node.
+_addon_image_list() {
+    local addon_name="$1" addon_path="$2" out="$3" addon_env
+    if [ ! -f "$addon_path/docker-compose.yml" ]; then
+        error "Add-on $addon_name: $addon_path/docker-compose.yml not found; its images cannot be checked."
+        exit 2
+    fi
+    addon_env="$(_addon_env_for_up "$addon_name" "$addon_path")"
+    if ! _addon_compose_with_env config "$addon_name" "$addon_path" "$addon_env" \
+            --images >> "$out"; then
+        error "Could not list the images of add-on $addon_name. Nothing was started."
+        exit 2
+    fi
+}
+
+# Check the images of one add-on before it is registered or started (lib/images.py).
+# $1 command, $2 1 for --insecure-images, $3 addon_name, $4 addon_path,
+# rest = extra image-verify flags
+_verify_addon_images() {
+    local command="$1" insecure="$2" addon_name="$3" addon_path="$4"
+    shift 4
+    local list verified=0
+    list="$(mktemp)"
+    ( _addon_image_list "$addon_name" "$addon_path" "$list" &&
+        _verify_images "$command" "$REPO_ROOT" "" 0 "$insecure" \
+            --addon-images="$addon_name=$list" "$@" ) || verified=$?
+    rm -f "$list"
+    [ "$verified" -eq 0 ] || exit 2
+}
+
+# What a restore left due before add-on $1 (at $2) starts (lib/module_actions.py): its
+# erasure journal applied again (`erasure-replay`) and the holder's own step
+# (`post-restore`), each as `docker compose run --rm` of the service the add-on declares,
+# which starts its databases first and no other service. A failed or unreadable step keeps
+# the add-on down and stays due for its next start. Returns 0 when nothing is due.
+_module_actions_before_up() {
+    local addon_name="$1" addon_path="$2"
+    local marker="$CONFIG_DIR/module-actions.pending"
+    [ -e "$marker" ] || [ -L "$marker" ] || return 0
+    local plan="" rc=0
+    plan="$(py_cli module-actions-pending --name="$addon_name")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        error "Add-on $addon_name was not started: the steps a restore left due before its"
+        error "start cannot be read ($marker)."
+        return 3
+    fi
+    [ -n "$plan" ] || return 0
+    local trigger="" cid="" action status output recorded
+    local -a parts=() piped=()
+    while IFS=$'\t' read -r -a parts; do
+        case "${parts[0]:-}" in
+            TRIGGER) trigger="${parts[1]:-}"; cid="${parts[2]:-}" ;;
+            ACTION)
+                action="${parts[1]}"
+                info "  addon $addon_name: $action of the $trigger before it starts"
+                status=0
+                # Standard input closed: the step reads nothing from the operator, and the
+                # loop's own input must stay with the loop. The output is kept as well: an
+                # `erasure-replay` that prints its `erasure_replayed` row reports its counts.
+                output="$(mktemp)"
+                if ! _addon_compose run "$addon_name" "$addon_path" --rm -T \
+                        -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
+                        "${parts[@]:2}" < /dev/null | tee "$output"; then
+                    piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
+                    status="${piped[0]:-1}"
+                fi
+                recorded=""
+                if ! recorded="$(py_cli module-actions-done --name="$addon_name" \
+                        --action="$action" --exit-code="$status" --output="$output")"; then
+                    rm -f "$output"
+                    error "Could not record $action of add-on $addon_name; it was not started."
+                    return 3
+                fi
+                rm -f "$output"
+                case "$recorded" in
+                    COUNT$'\t'*) info "  addon $addon_name: ${recorded#COUNT$'\t'}" ;;
+                esac
+                if [ "$status" -ne 0 ]; then
+                    error "$action of add-on $addon_name failed (exit $status); the add-on was"
+                    error "not started. The step stays due: 'papaia-ctl start --addons' or"
+                    error "'papaia-ctl addon start $addon_name' runs it again first."
+                    return 3
+                fi
+                ;;
+        esac
+    done <<< "$plan"
+    return 0
+}
+
 _addon_compose_up() {
+    _module_actions_before_up "$1" "$2" || return $?
     local up_flags=(-d)
     if _stopped_containers_go_stale; then
         up_flags+=(--force-recreate)
@@ -179,12 +340,43 @@ _addon_compose_distributed() {
     py_cli cluster-addon --name="$addon_name" --verb="$verb"
 }
 
+# After `addon start`, the add-on's egress network exists. papaia-egress joins it at
+# once (recreated with every usable core override), so the add-on's way out does not
+# stay closed until the next `papaia-ctl start`. A failure is reported, not fatal: the
+# add-on runs, and its egress stays closed until the operator starts the core again.
+# $1 = addon name
+_egress_attach() {
+    local addon_name="$1"
+    local attachment="$CONFIG_DIR/overrides/docker-compose.$addon_name.egress.override.yml"
+    [ -f "$attachment" ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _core_overrides quiet
+    local entry found=0
+    for entry in ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}; do
+        [ "$entry" = "$attachment" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+        warn "The egress network of $addon_name does not exist; its egress stays closed."
+        warn "Run 'papaia-ctl start' once the add-on runs."
+        return 0
+    fi
+    info "Joining papaia-egress to the egress network of $addon_name"
+    if ! docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
+            --env-file "$REPO_ROOT/src/.env" up -d --no-deps papaia-egress; then
+        warn "papaia-egress did not join the egress network of $addon_name; its egress stays"
+        warn "closed. Run 'papaia-ctl start' to retry."
+    fi
+}
+
 cmd_addon_start() {
-    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0
+    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --force) force=1 ;;
+            --insecure-images) insecure_images=1 ;;
             -h|--help) usage; exit 0 ;;
             -*) error "Unknown option: $1"; exit 2 ;;
             *) addon_name="$1" ;;
@@ -197,17 +389,21 @@ cmd_addon_start() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _require_no_pending_post_restore
     local -a extra=()
     [ "$force" -eq 1 ] && extra+=(--force)
     # Materialize .env from the config bundle into the checkout, then
     # render. Gates on compatibility -- a non-zero exit (set -e) must
     # abort here, before _addon_compose_up brings containers up.
     py_cli addon-start --name="$addon_name" ${extra[@]+"${extra[@]}"}
-    if declare -F _pki_sync >/dev/null; then _pki_sync || exit 3; fi
+    # The add-on's certificates from its `pki:` request, before it starts.
+    py_cli pki-issue || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
+    _verify_addon_images addon-start "$insecure_images" "$addon_name" "$addon_path"
     info "Starting addon $addon_name from $addon_path"
     _addon_compose_up "$addon_name" "$addon_path"
+    _egress_attach "$addon_name"
     success "addon start complete: $addon_name"
 }
 
@@ -294,6 +490,9 @@ cmd_addon_stop() {
         info "Stopping addon $addon_name..."
         _addon_compose stop "$addon_name" "$addon_path"
     fi
+    # The catalog keeps the add-on, marked stopped (`addon start` marks it running).
+    py_cli addon-state --name="$addon_name" --state=stopped \
+        || warn "Addon $addon_name is stopped, but the platform catalog was not updated."
     success "addon stop complete: $addon_name"
 }
 
@@ -329,9 +528,6 @@ cmd_addon_remove() {
     py_cli addon-remove --name="$addon_name"
     if [ "$chat_content" -eq 1 ]; then
         _librechat_sync_addon_content "$addon_name"
-    fi
-    if declare -F _pki_sync >/dev/null; then
-        _pki_sync || warn "The certificates of $addon_name stay until the next 'papaia-ctl pki renew'."
     fi
     success "addon remove complete: $addon_name"
 }
@@ -432,9 +628,14 @@ _addon_backup() {
 
 # Recreate an add-on's containers from the directory it is now registered at.
 # --remove-orphans drops the services a newer version no longer has.
+# $1 addon name, $2 command for the image check (addon-upgrade, addon-rollback),
+# $3 1 for --insecure-images
 _addon_recreate() {
-    local addon_name="$1" addon_path
+    local addon_name="$1" command="${2:-addon-upgrade}" insecure="${3:-0}" addon_path
     addon_path="$(_addon_path "$addon_name")"
+    # The images of the version it now points at, before any of them starts; a refusal
+    # is a failed recreate, reported with the way back like any other.
+    ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
     info "Recreating addon $addon_name from $addon_path..."
     local up_flags=(-d --remove-orphans)
     if _pull_quietly; then
@@ -449,10 +650,11 @@ _addon_recreate() {
 # restore point is taken or a file is written.
 cmd_addon_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" new_path="" answers_file=""
-    local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0
+    local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
+            --insecure-images) insecure_images=1 ;;
             --path=*) new_path="${1#*=}" ;;
             --answers-file=*) answers_file="${1#*=}" ;;
             --dry-run) dry_run=1 ;;
@@ -468,7 +670,7 @@ cmd_addon_upgrade() {
         shift
     done
     if [ -z "$addon_name" ] || [ -z "$new_path" ]; then
-        error "Usage: papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--force] [-y]"
+        error "Usage: papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--force] [--insecure-images] [-y]"
         exit 2
     fi
     if [ "$json" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
@@ -531,7 +733,7 @@ cmd_addon_upgrade() {
     py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
 
     if [ "$was_running" -eq 1 ]; then
-        if ! _addon_recreate "$addon_name"; then
+        if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the new version."
             error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
             exit 3
@@ -551,10 +753,11 @@ cmd_addon_upgrade() {
 # configuration directory).
 cmd_addon_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name=""
-    local restore_data=0 no_restart=0 force=0 assume_yes=0
+    local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
+            --insecure-images) insecure_images=1 ;;
             --restore-data) restore_data=1 ;;
             --no-restart) no_restart=1 ;;
             --force) force=1 ;;
@@ -566,7 +769,7 @@ cmd_addon_rollback() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--force] [-y]"
+        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--force] [--insecure-images] [-y]"
         exit 2
     fi
     if [ "$restore_data" -eq 1 ] && [ "$no_restart" -eq 1 ]; then
@@ -630,10 +833,14 @@ cmd_addon_rollback() {
     if [ "$restore_data" -eq 1 ]; then
         # Brings the add-on down, restores its volumes and starts it again from
         # the directory it is registered at now.
-        cmd_restore_scoped --only="addon:$addon_name" --restore-point="$restore_point" \
-            --config-dir="$CONFIG_DIR" -y
+        local -a restore_flags=(--only="addon:$addon_name" --restore-point="$restore_point"
+            --config-dir="$CONFIG_DIR" -y)
+        [ "$insecure_images" -eq 1 ] && restore_flags+=(--insecure-images)
+        # shellcheck disable=SC2034  # read by cmd_restore (backup.sh)
+        RESTORE_TRIGGER="rollback"
+        cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
     elif [ "$was_running" -eq 1 ]; then
-        if ! _addon_recreate "$addon_name"; then
+        if ! _addon_recreate "$addon_name" addon-rollback "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the old version."
             exit 3
         fi
@@ -658,7 +865,7 @@ cmd_addon_list() {
     py_cli addon-list ${extra[@]+"${extra[@]}"}
 }
 
-# Runs the clean-up action an add-on marks with `on_uninstall: true` (addon_api 8), as
+# Runs the clean-up action an add-on marks with `on_uninstall: true`, as
 # `docker compose run --rm <service> <args>` in its project like `addon run`, while the
 # add-on is still installed: it removes what the add-on wrote outside its own volumes,
 # for instance records in other add-ons, which `down -v` cannot reach. A failure stops
@@ -743,11 +950,12 @@ _addon_has_chat_content() {
 }
 
 cmd_addon_uninstall() {
-    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" clean_up=0 force=0
+    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
-            --clean-up) clean_up=1 ;;
+            # --clean-up is the older name of --purge-data.
+            --purge-data|--clean-up) purge_data=1 ;;
             --force) force=1 ;;
             -h|--help) usage; exit 0 ;;
             -*) error "Unknown option: $1"; exit 2 ;;
@@ -756,7 +964,7 @@ cmd_addon_uninstall() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon uninstall <name> [--clean-up] [--force]"
+        error "Usage: papaia-ctl addon uninstall <name> [--purge-data] [--force]"
         exit 2
     fi
     CONFIG_DIR="$config_dir"
@@ -764,25 +972,125 @@ cmd_addon_uninstall() {
     _addon_refuse_while_required "$addon_name" "$force"
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
-    # Only --clean-up deletes the add-on's own data. Without it the data stays for a
-    # later install, and so does what the add-on wrote elsewhere.
-    if [ "$clean_up" -eq 1 ]; then
+    # Only --purge-data deletes the add-on's own data, and only then does the clean-up
+    # action it marks with `on_uninstall: true` run first. Without it the data stays for
+    # a later install, and so does what the add-on wrote elsewhere.
+    if [ "$purge_data" -eq 1 ]; then
         _addon_run_uninstall_action "$addon_name" "$addon_path" "$force"
     fi
     local chat_content=0
     _addon_has_chat_content "$addon_name" && chat_content=1
-    info "Removing containers for addon $addon_name..."
-    if [ "$clean_up" -eq 1 ]; then
+    info "Removing containers and networks of addon $addon_name..."
+    if [ "$purge_data" -eq 1 ]; then
         _addon_compose down "$addon_name" "$addon_path" -v
     else
         _addon_compose down "$addon_name" "$addon_path"
     fi
-    py_cli addon-uninstall --name="$addon_name"
+    local -a uninstall_flags=(--name="$addon_name")
+    [ "$purge_data" -eq 1 ] && uninstall_flags+=(--purge-data)
+    py_cli addon-uninstall ${uninstall_flags[@]+"${uninstall_flags[@]}"}
+    # What was accepted for it outside the bill of materials goes with it (audited). The
+    # add-on is gone by now, so a file that cannot be updated is reported, not a failure.
+    if ! py_cli image-accept --addon="$addon_name" --forget; then
+        warn "Addon $addon_name is uninstalled, but its accepted images could not be removed from"
+        warn "$CONFIG_DIR/trust/accepted-images.json. Repair or remove the file; an acceptance"
+        warn "left in it applies only if an add-on named $addon_name is installed again."
+    fi
     if [ "$chat_content" -eq 1 ]; then
         _librechat_sync_addon_content "$addon_name"
     fi
-    if declare -F _pki_sync >/dev/null; then
-        _pki_sync || warn "The certificates of $addon_name stay until the next 'papaia-ctl pki renew'."
-    fi
+    _addon_uninstall_sync "$addon_name"
+    [ "$purge_data" -eq 0 ] && info "The volumes of $addon_name are kept; a later 'addon install' uses them again."
     success "addon uninstall complete: $addon_name"
+}
+
+# The proxy hosts and the realm clients of an uninstalled add-on go in the steps that own
+# them (lib/uninstall_journal.py). Run here so they are gone at once while the stack runs;
+# otherwise the next 'papaia-ctl start' removes them. $1 = addon name
+_addon_uninstall_sync() {
+    local addon_name="$1" step
+    for step in npm-provision keycloak-role-sync; do
+        if ! ( cmd_"${step//-/_}" --config-dir="$CONFIG_DIR" ); then
+            warn "$step did not finish; the proxy hosts and realm clients of $addon_name are"
+            warn "removed at the next 'papaia-ctl start' (or run 'papaia-ctl $step')."
+        fi
+    done
+}
+
+# `papaia-ctl addon chat allow|revoke|list` (ADR 0029, lib/chat_optin.py): the operator's
+# opt-in of an add-on outside the suite for the chat, through the core chat relay. `allow`
+# shows the add-on, its audience, its tools and the data class cap, then asks; without a
+# terminal the audience that was shown is named with --approve=<audience>. -y never
+# allows: the opt-in grants an exchange right. A write opt-in, and every opt-in while
+# four eyes are in effect, waits for a second host account running the same command.
+cmd_addon_chat() {
+    local config_dir="$DEFAULT_CONFIG_DIR" action="${1:-}" addon_name="" json=0 approve=""
+    shift || true
+    case "$action" in
+        allow|revoke|list) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'addon chat' subcommand: '${action:-<none>}'. Valid: allow, revoke, list."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --json) json=1 ;;
+            --approve=*) approve="${1#*=}" ;;
+            -y|--yes)
+                error "addon chat $action takes no -y: the opt-in is confirmed explicitly (--approve=<audience>)."
+                exit 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            -*) error "Unknown option for addon chat $action: $1"; exit 2 ;;
+            *)
+                if [ -n "$addon_name" ]; then
+                    error "addon chat $action takes one add-on name."; exit 2
+                fi
+                addon_name="$1"
+                ;;
+        esac
+        shift
+    done
+    if [ "$json" -eq 1 ] && [ "$action" != "list" ]; then
+        error "--json is an option of 'addon chat list' only."; exit 2
+    fi
+    if [ -n "$approve" ] && [ "$action" != "allow" ]; then
+        error "--approve is an option of 'addon chat allow' only."; exit 2
+    fi
+    if [ "$action" = "list" ] && [ -n "$addon_name" ]; then
+        error "addon chat list takes no add-on name."; exit 2
+    fi
+    if [ "$action" != "list" ] && [ -z "$addon_name" ]; then
+        error "Usage: papaia-ctl addon chat $action <name>"; exit 2
+    fi
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    case "$action" in
+        list)
+            if [ "$json" -eq 1 ]; then
+                py_cli addon-chat-list --json
+            else
+                py_cli addon-chat-list
+            fi
+            ;;
+        revoke)
+            py_cli addon-chat-revoke --name="$addon_name"
+            ;;
+        allow)
+            py_cli addon-chat-show --name="$addon_name" || exit 2
+            if [ -z "$approve" ]; then
+                if ! is_tty; then
+                    error "Without a terminal, name the audience shown above: --approve=<audience>."
+                    exit 2
+                fi
+                approve="$(py_cli addon-chat-show --name="$addon_name" --audience-only)" || exit 2
+                if ! confirm "Allow $addon_name in the chat (audience $approve)?" "N"; then
+                    warn "Nothing was allowed."
+                    exit 1
+                fi
+            fi
+            py_cli addon-chat-allow --name="$addon_name" --approve="$approve"
+            ;;
+    esac
 }

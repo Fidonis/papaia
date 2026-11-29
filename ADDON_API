@@ -8,5 +8,38 @@
 # Bump rules (see docs/adr/0002-addon-core-compatibility-gating.md):
 #   breaking seam change  -> current += 1 and min = current
 #   additive seam change  -> current += 1, min unchanged
-current=8
+#
+# Generations (all additive, so `min` stays 1). Binding meaning; the same table
+# is ADDON_API_GENERATIONS in tools/lib/compat.py and in the contract snapshot.
+#   1  base contract: `networks.app_network`, `networks.attach`, `integration.<service>`
+#      fragments, Keycloak clients, `env_prompts`, `requires.addon_api`
+#   2  `networks.app_network` may be the `${PAPAIA_PROJECT:-papaia}-<name>-net` template
+#   3  `smtp-relay` (profile `smtp`) attachable
+#   4  `requires.addons`, `networks.join_addons`, `exports`,
+#      `env_prompts.<key>.default_from_addon`, `actions`, LibreChat agents and prompts,
+#      managed Keycloak clients
+#   5  `speaches` and `chatterbox` (profile `voice`) attachable, render target
+#      `ai/voice/chatterbox.yaml`
+#   6  `knowledge:` (ADR 0014)
+#   7  `exposes:` (also `exposes.yaml` of core profiles), rendering of `services.json` and
+#      `groups.json`, declared roles, exchange scopes `aud-<addon>`, service accounts,
+#      `models.needs`; `keycloak`, `litellm`, `papaia-audit`, `papaia-egress` attachable
+#      (ADR 0017, 0018)
+#   8  `personal_settings:`; `me-web` and `prefs` attachable (ADR 0020)
+#   9  `connections` attachable, registry client (ADR 0021)
+#   10  install-time approval hook: approval at install up to the highest declared class
+#      (ADR 0017 addendum)
+#   11  `pki:`, internal TLS under the `kritis` security profile (ADR 0019, 0022)
+#   12  add-on ingress `integration.nginx` (ADR 0023)
+#   13  `volumes[]` with `backup: include|exclude` and a reason, read by `backup`
+#   14  reserved `actions` `erasure-replay` and `post-restore`, run by `restore` before the
+#      add-on starts
+#   15  reserved `actions` `person-export`, `person-erase` and `transfer-ownership`, run by
+#      `papaia-ctl person export|erase`
+#   16  `networks.isolated`: internal add-on networks only `litellm` joins (ADR 0026)
+#   17  `networks.join_addons[].network`: join the internal network a required add-on offers
+#      through an `exposes` entry instead of its `app_network` (ADR 0027)
+#   18  `client_addresses`: the realm sync sets the sign-in addresses of a client the add-on
+#      owns as exact paths on its own interface (ADR 0028)
+current=18
 min=1

@@ -93,10 +93,8 @@ _librechat_sync_addon_content() {
         info "Addon $addon_name contributed LibreChat agents or prompts. $restart_hint"
         return 0
     fi
-    _core_compose_overrides
-    local -a compose=(docker compose -f "$COMPOSE_FILE"
-        ${CORE_COMPOSE_OVERRIDES[@]+"${CORE_COMPOSE_OVERRIDES[@]}"}
-        --env-file "$REPO_ROOT/src/.env")
+    _core_compose_args 0
+    local -a compose=(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
     local running
     running="$(${compose[@]+"${compose[@]}"} ps -q --status running librechat 2>/dev/null)" || running=""
     if [ -z "${running//[$'\r\n']/}" ]; then

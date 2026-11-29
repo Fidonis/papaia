@@ -59,9 +59,20 @@ next to it, even when it has an inline `:-` default.
 | `PAPAIA_PROJECT` | Mirrors `COMPOSE_PROJECT_NAME` under a key Compose does not special-case; scopes add-on Seam-1 networks per deployment (`${PAPAIA_PROJECT:-papaia}-<addon>-net`) |
 | `PAPAIA_CONFIG_DIR` | Absolute host path holding all generated state and operator-editable config |
 | `PAPAIA_WORKSPACE_DIR` | Parent directory containing the papaia checkout and add-ons, stamped by setup |
-| `PAPAIA_BACKUP_DIR` | Default target of `papaia-ctl backup`; derived by setup as `$PAPAIA_WORKSPACE_DIR/backup` unless `--backup-dir` was passed |
+| `PAPAIA_BACKUP_DIR` | Directory `papaia-ctl backup` writes to; derived by setup as `$PAPAIA_WORKSPACE_DIR/backup` unless `--backup-dir` was passed. A backup only runs once the directory was confirmed with `papaia-ctl backup target init`. It must exist before `start`: the audit store keeps its signed chain heads in `audit-heads/` there |
+| `PAPAIA_AUDIT_RETENTION_MONTHS` | Months the audit store keeps events, 6 to 36, default 12 ([audit.md](audit.md#retention)) |
+| `PAPAIA_AUDIT_SIEM_TARGET`, `_PEN`, `_IDENTITY`, `_BASIS` | SIEM export of the audit store; empty target: none ([audit.md](audit.md#siem)) |
+| `PAPAIA_RECERTIFICATION_DAYS` | Optional. Days after which a confirmed row of the permission report is due again, 30 to 730, default 180 ([permission-report.md](permission-report.md#recertification)) |
+| `PAPAIA_BACKUP_RECIPIENTS` | Public age keys every backup archive is encrypted to (`NAME:age1...`, comma-separated); empty means `backup` refuses to run. Set with `papaia-ctl backup keys generate` or `backup recipients add` |
+| `PAPAIA_ERASURE_MIRROR_DIR` | Optional. Folder in a second place (a mounted share outside the house) that every backup copies the erasure journal to; `restore` and `recover-snapshot` read the union. An absolute path outside the backup target; empty: no mirror. Set with `papaia-ctl backup mirror --erasure-mirror=PATH\|none` ([wiederherstellung.md](de/wiederherstellung.md#kopien-außer-haus)) |
+| `PAPAIA_OFFSITE_RETENTION_DAYS` | The longest time a copy of the backup target is kept outside the house, 0 to 3650 days, default 90; the mirror keeps journal entries at least this long plus 30 days. Set with `papaia-ctl backup mirror --offsite-retention=DAYS` |
 | `UID` / `GID` | Host ownership for bind-mounted files (Linux only) |
-| `HOST_IP` | Bind address for published ports — the network layer |
+| `HOST_IP` | Bind address of the edge ports and, with direct port access, of the core ports — the network layer |
+| `INGRESS_HTTP_EXT_PORT` / `INGRESS_HTTPS_EXT_PORT` | Host ports of the edge proxy (`internal_nginx`), default 80/443; bound to `HOST_IP` |
+| `INGRESS_HOST_IP` | Bind address of the edge ports only; empty falls back to `HOST_IP`. Set per node of a distributed installation |
+| `INGRESS_DOMAIN` | Domain of the web interfaces (`<name>.<domain>`) when it differs from the one of `PAPAIA_HOST`; empty for a local installation, which uses `<name>.<env>.papaia.localhost` |
+| `INGRESS_APP_DOMAIN` | Second domain of the app host (host key `apps`), a site of its own; locally `<env>.papaia-apps.localhost`. The edge refuses writes whose `Origin` is a host of it or of `apps.<domain>` (README, "Studio app hosts at the edge") |
+| `INGRESS_HOST_<KEY>` | Renames an interface's host key to another single DNS label |
 | `PAPAIA_HOST` | Public base URL of the server — the application layer |
 | `AUTH_HOST` | Public Keycloak URL; ends up in token `iss` claims |
 | `AUTH_PROVIDER` | `internal_keycloak` or `external_oidc` |
@@ -70,23 +81,27 @@ next to it, even when it has an inline `:-` default.
 | `OIDC_AUTH_URL` | Browser-facing login redirect |
 | `OIDC_TOKEN_URL` | Server-side token exchange (internal Docker DNS) |
 | `OIDC_JWKS_URL` | Server-side JWKS fetch (internal Docker DNS) |
-| `OAUTH2_PROXY_EXT_PORT` | External port of the standalone forward-auth proxy |
+| `OAUTH2_PROXY_EXT_PORT` | Host port of the standalone forward-auth proxy with direct port access only |
+| `OAUTH2_PROXY_PUBLIC_URL` | Browser-facing URL of the forward-auth proxy (its sign-in callback), derived by setup: `oauth2.<domain>` on the edge and behind an external proxy (no port), `PAPAIA_HOST:OAUTH2_PROXY_EXT_PORT` with direct port access only; a value set by hand is kept in every mode |
 | `OAUTH2_PROXY_CLIENT_ID` | OIDC client ID shared by all three sidecars |
 | `OAUTH2_PROXY_CLIENT_SECRET` | Matching client secret (generated) |
 | `OAUTH2_PROXY_COOKIE_SECRET` | Session cookie key, 32 bytes base64 (generated) |
 | `OAUTH2_PROXY_COOKIE_SECURE` | Re-derived every run from the `PAPAIA_HOST` scheme |
 | `REVERSE_PROXY_PROVIDER` | `internal_nginx`, `external_proxy` or `no_proxy` |
-| `*_EXT_PORT` | External port allocation — kept together to stay collision-free |
+| `*_EXT_PORT` | Host ports of the core services with direct port access only (`no_proxy` or `--allow-direct-port-access`, written to the generated `overrides/docker-compose.direct-ports.override.yml`); behind the edge no core service publishes a port |
 | `LOCALAI_PUBLIC_URL` | Browser-facing LocalAI URL, derived by setup |
 | `LOCALAI_IMAGE_VARIANT` | LocalAI accelerator image chosen during setup (`cpu`, `nvidia-cuda-12`, `nvidia-cuda-13`, `intel`, `hipblas`, `vulkan`); drives the generated GPU override |
+| `PAPAIA_DEFAULT_MODEL` | Model the aliases `papaia-chat` and `papaia-structured` map onto (a `model_name` of LiteLLM's model list). `setup --local-ai` names the shipped default model when it is empty (`qwen2.5-7b-instruct-q4`, or `qwen2.5-7b-instruct-q8` with an accelerator variant), and the render adds its download to LocalAI's list; `--no-local-ai` drops a shipped default. See [model gateway](./model-gateway.md) |
+| `PAPAIA_DEFAULT_EMBED_MODEL` | Model the alias `papaia-embed` maps onto (an embedding model); empty means no `papaia-embed` |
 | `LOCALAI_RUNTIME` | Where LocalAI runs: `container` (default) or `native`, a process on an Apple Silicon Mac with Docker Desktop (ADR 0012); drives the generated runtime override |
 | `VOICE_TTS_IMAGE_VARIANT` | Voice TTS accelerator image chosen during setup (`cpu`, `nvidia`, `hipblas`; set via `setup --voice-variant`); drives the generated GPU override, which only materializes while the `voice` profile is active — the image pins live in `src/ai/voice/docker-compose.yml` |
 | `NPM_ADMIN_HOST` | Public URL of the Nginx Proxy Manager admin UI |
-| `MANAGER_EXT_PORT` | External port the manager (profile `manager`) is published on |
+| `MANAGER_EXT_PORT` | Host port of the manager (profile `manager`) with direct port access only |
 | `MANAGER_PUBLIC_URL` | Browser-facing papaia-manager URL, derived by setup — interpolated as `MANAGER_HOST` in `src/manager/docker-compose.yml` |
-| `QDRANT_EXT_PORT` | Host port of the Qdrant REST API and dashboard (profile `rag`) |
+| `ME_PUBLIC_URL` | Browser-facing URL of Mein Bereich (`me-web`, profile `me`), derived by setup as `me.<domain>` on the edge and behind an external proxy; never a port address, since `me-web` publishes no port ([ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)); its overview is the entry page: the main address `https://<domain>/` redirects there (bundled proxy; `papaia-ctl proxy list` names the redirect for an external proxy; [Anmeldung und Einstieg](de/betrieb/anmeldung-und-einstieg.md)); the profile's own settings are under [Mein Bereich variables](#mein-bereich-variables) |
+| `QDRANT_EXT_PORT` | Host port of the Qdrant REST API and dashboard (profile `rag`) with direct port access only, on `127.0.0.1` |
 | `QDRANT_PUBLIC_URL` | Browser-facing Qdrant URL — the dashboard lives under `/dashboard` |
-| `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`); the ingester has no web interface, papaia-manager manages it |
+| `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`) with direct port access only, on `127.0.0.1`; the ingester has no web interface, papaia-manager manages it |
 
 The `OIDC_*` endpoint variables are provider-independent: they apply to
 `AUTH_PROVIDER=external_oidc` exactly as they do to the bundled Keycloak. Do not
@@ -169,10 +184,11 @@ configured".
 | `SMTP_RELAY_UPSTREAM_HOST`, `SMTP_RELAY_UPSTREAM_PORT` | The mail server the relay forwards to: host name or IPv4 address, and its port (587 for `starttls`, 465 for `tls`, 25 for `none`) |
 | `SMTP_RELAY_UPSTREAM_SECURITY` | `starttls`, `tls` (implicit TLS) or `none`. The first two verify the server's certificate against the system CAs; `none` allows no login |
 | `SMTP_RELAY_UPSTREAM_USER` | Login at the mail server. Empty: the server needs none |
-| `SMTP_RELAY_FROM_ADDRESS`, `SMTP_RELAY_FROM_NAME` | The address the mails are sent from and the name shown next to it. Keycloak's `from` and `fromDisplayName` |
+| `SMTP_RELAY_FROM_ADDRESS` | The address the mails are sent from. Keycloak's `from` |
+| `SMTP_RELAY_FROM_NAME`, `SMTP_RELAY_FROM_HEADER` | Derived by setup from the name of the installation (`name` in `overlay/platform/branding.yaml`) and the sender address — do not edit. The name is Keycloak's `fromDisplayName`; the header is the `From` the relay writes into every mail |
 | `SMTP_RELAY_SENDER_DOMAINS`, `SMTP_RELAY_TLS_LEVEL`, `SMTP_RELAY_TLS_WRAPPER` | Derived by setup from the sender address and the security mode — do not edit |
 | `SMTP_RELAY_PASSWORD_REV` | Raised by setup whenever the password changes, so that Compose recreates the relay (it reads the password file once, at start) |
-| `SMTP_RELAY_ALLOWED_CLIENTS` | Optional, commented out. The networks allowed to send, comma separated; the default is the private IPv4 ranges Docker hands out |
+| `SMTP_RELAY_ALLOWED_CLIENTS` | Optional, commented out. The networks allowed to send, comma separated; the default is the private IPv4 ranges Docker hands out, with `PAPAIA_SUBNET_POOL` the pool. Set here or in the root `.env`, the list is kept as it is ([network.md](network.md)) |
 
 The upstream password is not a variable. `setup` keeps it in
 `$PAPAIA_CONFIG_DIR/infra/smtp-relay/upstream-password` (mode 0600, empty when the mail server
@@ -183,16 +199,289 @@ keeps it byte for byte. A non-interactive `setup` takes it from the environment 
 as soon as it has been read. The file is written only after the whole setup has passed its checks:
 a refused `setup` leaves the stored password as it was.
 
-## Internal CA variables
+## Mein Bereich variables
 
-Root `.env`, profile `pki` ([pki.md](pki.md)). None of them exists while the profile is off;
-they are not in the shipped `.env.example` and are kept under the papaia-ctl banner.
+`src/infra/me/.env` (profile `me`, [ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)).
+The profile has no `setup` option: it is on while `me` is in `COMPOSE_PROFILES` (see
+[Mein Bereich in the README](../README.md#mein-bereich-me)). The compose file reads every key
+through `${VAR}` interpolation (path 1); `python -m lib.me_profile check` keeps this file, the
+compose file and the variables the image reads in step. The browser address is
+`ME_PUBLIC_URL` in the root `.env` (above).
 
 | Variable | Purpose |
 |---|---|
-| `PAPAIA_PKI_DIR` | Where the internal certificates go (default `<PAPAIA_CONFIG_DIR>/pki`). Written by `setup --pki`, removed by `setup --no-pki`. Add-on compose files can mount `${PAPAIA_PKI_DIR}/<module>/<service>` |
-| `PAPAIA_PKI_MODE` | Optional. `issue` (default) or `external` for certificates issued outside papAIa |
-| `PAPAIA_PKI_LEAF_DAYS` | Optional. Lifetime of a leaf certificate, 1 to 90 days (default 90); renewed after two thirds |
+| `ME_OIDC_CLIENT_SECRET` | Generated. Secret of the confidential client `papaia-me`, which signs the person in and exchanges the person's token per module |
+| `ME_SESSION_SECRET` | Generated. Signing key of the session cookie, at least 32 bytes |
+| `PREFS_DB_PASSWORD` | Generated. Password of `prefs-db`; it reaches `prefs` and `prefs-db` as a secret file under `/run/secrets`, never as a variable of either service. `papaia-ctl` writes it to `infra/me/secrets/prefs-db-password` (folder mode 0700) before every start: `prefs` runs read-only, and Compose takes no `environment:` secret for a read-only service |
+| `ME_OIDC_LOGOUT_URL`, `ME_OIDC_INTERNAL_ISSUER` | Sign-in details beyond the shared `OIDC_*` variables. Empty: derived from the issuer (end-session endpoint, back channel on the issuer itself) |
+| `ME_OIDC_SCOPE` | Scopes of the sign-in (default `openid profile`) |
+| `ME_ACCOUNT_URL` | Account console of the sign-in service. Empty: `<issuer>/account` |
+| `ME_SECURITY_PROFILE` | Empty follows `PAPAIA_SECURITY_PROFILE`; `kritis` turns off plain-http module calls of the area even under `standard`. Stricter than the platform only |
+| `ME_MODULE_TIMEOUT` | Seconds after which a module that does not answer is shown as unreachable (default 2) |
+| `ME_EXPORT_TIMEOUT`, `ME_EXPORT_MAX_BYTES` | Time limit in seconds and size limit in bytes of one module's part of an export (defaults 10 and 16777216) |
+| `ME_MODULE_PORT` | Port of a module's API when its declaration names none (default 8080) |
+| `ME_DEFAULT_LANG` | Language of the area for a person without a saved language: `de` or `en` (default `de`) |
+| `ME_INSTALLATION_NAME` | Name of the installation in page titles while the catalog carries no branding, at most 60 characters. Empty: the name the image ships |
+| `ME_LOG_LEVEL` | Log level of `me-web`: `DEBUG`, `INFO`, `WARNING` or `ERROR` (default `INFO`); its own name, apart from the manager's log level |
+| `PREFS_DEFAULT_TIME_ZONE` | Time zone of a person who never saved one (default `Europe/Berlin`). `me-web` gets the same value, the time zone its "Auf Standard zurücksetzen" writes |
+| `PREFS_DEFAULT_CHANNEL` | Notification channel of a person who never saved one: `mail` or `chat_window` (default `mail`) |
+| `PREFS_DISABLED_CHANNELS` | Notification channels switched off for the installation, comma-separated: `chat_window`, `mail`. Empty (default): both on. Switch `mail` off while the installation has no mail relay; a person then cannot choose it. `python -m lib.me_profile check` refuses a name the store does not know |
+| `PREFS_LANG` | Language of the store's messages: `de` or `en` (default `de`) |
+| `PREFS_SMTP_HOST`, `PREFS_MAIL_FROM`, `PREFS_INSTALLATION_NAME`, `PREFS_NOTIFICATIONS_URL` | Derived by setup and by every `start` — do not edit. The test message by mail of the page "Benachrichtigungen": with the profiles `me` and `smtp` on, the relay `smtp-relay` (port 587, fixed in the compose file), the relay's sender address (mail relay variables, above), the name of the installation (the one the relay writes into `From`) and the https link `<ME_PUBLIC_URL>/notifications` for the footer. Without `smtp` all four are empty and the mail test answers that the mail exit is not set up. A sender address outside the relay's sender domains, an `ME_PUBLIC_URL` without https or a name `prefs` cannot send under stops setup and `start` with the variable named |
+
+`prefs` hands a test mail to `smtp-relay:587` on `papaia-net` as plain SMTP without a
+login; it holds no credential of a mail server, and the relay's sender domain check and its
+`From` rewrite apply to the test mail as to every other mail. In a distributed installation
+whose relay runs on another node than the controller (the preset `dmz-split` puts it at the
+edge), the controller's link gateway carries the name `smtp-relay` and passes port 587 over
+the mutual-TLS link to the relay's node, as it already does for Keycloak's password reset
+mail; `topology firewall` lists `smtp-relay:587` on the controller's link to that node.
+
+Set in the compose file, not in `.env`: `me-web` reaches `prefs` at `http://prefs:8080`
+and reads the audit reads of its page "Aktivität" from `papaia-audit` at
+`https://papaia-audit:8443` (on `papaia-audit-ingest-net`) over mutual TLS with the source
+certificate of `papaia-me`: the folder `infra/audit/clients/papaia-me` that `start` fills
+while the profile `me` is on and the certificate there is missing or unusable (`papaia-ctl
+audit cert papaia-me` rotates it, docs/audit.md) and `prefs` delivers its audit rows with.
+Mein Bereich is one audit source with one outbox in `prefs-db`: `me-web` signs its own
+`papaia.audit/1` rows with the key of that certificate and hands them to `prefs` before it
+answers; `prefs` checks the signature with the same certificate and delivers them with its
+own rows. `me-web` does not start when the key in the folder does not load or does not
+match the certificate, and answers a request with an error when `prefs` does not take its
+rows.
+
+The volume `prefs-pgdata` belongs to the module `me` in a backup
+(`papaia-ctl restore --only=module:me`).
+
+## Connection registry variables
+
+`src/infra/connections/.env` (profile `connections`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
+written by `papaia-ctl setup --connections`. The profile is off on a fresh install. How to enable,
+address and disable it: [Connection registry in the README](../README.md#connection-registry-connections). The compose
+file reads every key through `${VAR}` interpolation (path 1).
+
+| Variable | Purpose |
+|---|---|
+| `CONNECTIONS_OWNER_DB_PASSWORD` | Generated. The owner of the schema; only the one-shot container `connections-migrate` uses it |
+| `CONNECTIONS_SERVICE_DB_PASSWORD` | Generated. The registry's own login, with data rights only. Both passwords reach the database as secret files; a new value locks the registry out of its database |
+| `CONNECTIONS_PERSON_CLIENTS`, `CONNECTIONS_SERVICE_CLIENTS`, `CONNECTIONS_DELEGATE_CLIENTS` | The OIDC clients whose tokens the registry accepts: as a person, as a service account (`client=service`), or as a gate with the person's own token. Empty in the core; a module that uses the registry names its entries. While the profile `me` is on, `papaia-ctl` adds `papaia-me` to the person clients in a generated override and keeps the value set here; while it is off, `papaia-me` is taken out ([README, Mein Bereich](../README.md#mein-bereich-me)) |
+| `CONNECTIONS_MANDATE_DAYS` | Days after which a mandate ends unless the person is active. Empty: the registry's default |
+| `CONNECTIONS_PERSON_TOKEN_SERVICES` | Services that never use an account without the person's own token |
+| `CONNECTIONS_USE_PERSONS_PER_HOUR` | Brake: a service asking for credentials of more persons within an hour is held until an administrator releases it (default 500, 0 = off) |
+| `CONNECTIONS_PROFILE` | `standard` or `kritis`. Empty: `PAPAIA_SECURITY_PROFILE`. It may be stricter than the platform, never weaker |
+| `CONNECTIONS_TLS_CLIENT_CA` | The CA whose client certificates every caller needs (default: the platform CA). Empty allows one-sided TLS; `kritis` refuses that |
+| `CONNECTIONS_KEY_PROVIDER` | `file` (key files in the volume `connections-keys`, default; refused under `kritis`), `openbao` or `pkcs11`, with the `CONNECTIONS_OPENBAO_*` and `CONNECTIONS_PKCS11_*` settings |
+
+The volumes `connections-db` and `connections-keys` belong to the module `connections` in a
+backup and are restored together (`papaia-ctl restore --only=module:connections`); a database
+without its keys cannot be read. `papaia-ctl secrets rotate connections/credentials` makes a new
+master key active in the running registry and seals every stored credential again; it writes one
+`papaia.audit/1` row.
+
+## Egress variables
+
+Root `.env`, read by `papaia-ctl` when it renders `$PAPAIA_CONFIG_DIR/infra/egress/egress.json`
+for the single exit `papaia-egress` (profile `egress`, always on; [egress.md](egress.md)). Both
+are empty by default: the exit connects directly.
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_EGRESS_UPSTREAM_PROXY` | Corporate proxy behind the exit, `http://host:port` or `http://user@host:port`. A URL with a password, another scheme or no port stops the render |
+| `PAPAIA_EGRESS_NO_PROXY` | Comma-separated host names (with their subdomains) the exit reaches directly although a corporate proxy is set |
+
+The password of the proxy user is not a variable: it goes into
+`$PAPAIA_CONFIG_DIR/infra/egress/upstream-proxy-password` with mode 0600, which the render
+checks. The allow lists come from the add-on manifests (`networks.egress`), the protected
+hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal ranges an
+add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
+
+## SQL uplink variable
+
+Root `.env`, read by `papaia-ctl` when a SQL source is configured ([network.md](network.md)).
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_SQL_UPLINK_SUBNET` | Fixed range of the network `<project>-sql-uplink`, the direct route of `mcp-mssql` to the SQL source. A private IPv4 range from /24 to /29 that overlaps no SQL source; empty means `10.255.254.0/29`. The host rules are written for this range |
+
+## Address range variables
+
+Root `.env`, set by `papaia-ctl setup --subnet-pool=CIDR [--subnet-block=N]`
+([network.md](network.md#address-range-of-the-networks)).
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_SUBNET_POOL` | Private IPv4 range every network of the installation takes its range from, /8 to /20 for blocks of /24. Empty means Docker's default address pools. `--no-subnet-pool` empties it. |
+| `PAPAIA_SUBNET_BLOCK` | Prefix length of one block, 24 to 28; the pool holds at least 16 blocks. Empty means 24. |
+
+## Federation variable
+
+Root `.env`, read by `papaia-ctl` while `$PAPAIA_CONFIG_DIR/security/idp.yaml` exists
+([federation.md](federation.md)). Empty by default.
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_OPERATIONS_MAIL` | The operations address. `papaia-lifecycle` sends one warning mail to it through the mail relay (profile `smtp`) when the status sync with the upstream directory fails for longer than 300 s. One address; anything else stops the render. Empty sends no mail; `doctor identity` reports the failure either way |
+
+## Hosted test model variable
+
+Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
+([hosted-test-model.md](hosted-test-model.md)). Empty by default.
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_TEST_EXTERNAL_MODEL` | `1` allows one route of LiteLLM to a model hosted outside the stack, for a test stack with synthetic data only. Any other value: a route outside the stack stops the render |
+
+The key of the hosted model is not a variable of `ai/litellm/.env`: it goes into
+`$PAPAIA_CONFIG_DIR/ai/litellm/test-hosted.env` with mode 0600, which no backup archives,
+under a name `TEST_HOSTED_<NAME>`; the file holds nothing else.
+
+## Security profile and realm hardening variables
+
+`PAPAIA_SECURITY_PROFILE` in the root `.env` and a variable of `infra/keycloak/.env`,
+read by `papaia-ctl` when it renders the realm of a new installation and by
+`papaia-ctl realm sync` (every `start`), which applies the same values to an existing
+realm through the Admin API without ending any session. The lifetime of offline sessions
+is no variable but a setting, see [Delegation lifetime](#delegation-lifetime).
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_SECURITY_PROFILE` | `standard` (default) or `kritis`. Any other value stops the render and the realm sync |
+| `KC_REALM_ADMIN_PASSWORD` | Password of the realm account `admin` (role `papaia-admin`), generated by setup. The rendered realm gives it to `admin` as a temporary password, to be changed at the first sign-in; unset, `admin` gets no password. A value shorter than 16 characters or a template password stops the render and the realm sync |
+
+### What each security profile means
+
+`PAPAIA_SECURITY_PROFILE` has exactly one definition, `tools/lib/security_profile.py`
+([ADR 0022](adr/0022-one-security-profile-for-the-whole-installation.md)). Every part of
+`papaia-ctl` asks it, and modules read this variable from the root `.env` instead of a
+switch of their own. The table is the same as in that module (a test compares them):
+
+| Setting | `standard` | `kritis` |
+|---|---|---|
+| Realm `sslRequired` | `external` | `all` |
+| Configured public hosts | http or https | https only |
+| Offline sessions, idle / max age (days) | default 90 / 180, up to 365 / 365 | default and upper bound 7 / 30 |
+| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
+| Platform certificates | issued for every `pki:` request | issued for every `pki:` request |
+| Add-on without a `pki:` request | allowed | refused |
+
+The table says what the core enforces today. Under `kritis` an add-on cannot run without
+certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces
+of Flow, the assistant and Me (`me-web`) with https, checks the certificate against the
+platform CA under the service's name and presents its own client certificate; the catalog
+gives Flow, the assistant and the connection registry https addresses, so Me calls the
+assistant over TLS. A module service without a server certificate for the name it is
+reached under stops the render ([pki.md](pki.md#tls-to-the-module-services)). Whether
+another add-on uses its certificates on its own links is up to the add-on; the other core
+services do not use their platform certificates yet.
+
+### Realm settings per profile
+
+| Setting of the `papaia` realm | `standard` | `kritis` |
+|---|---|---|
+| `sslRequired` | `external` | `all`; every configured host must be `https` |
+| Offline sessions: idle / maximum age (maximum age always on) | the delegation lifetime: default 90 / 180 days, up to 365 / 365 | the delegation lifetime: default and upper bound 7 / 30 days |
+| Access token lifetime | 240 s | 240 s |
+| Refresh tokens | replaced on every use (`revokeRefreshToken`, no reuse) | same |
+| Brute-force protection | 5 failures, wait from 60 s rising to 15 min, no permanent lockout | same |
+| Username change, self-registration | off | off |
+
+`papaia-ctl realm sync` prints the current offline-session values
+(`offline sessions: idle 90 d, max age 180 d (profile standard)`), `--check` the values
+the realm has.
+
+Clients: no client has the password grant or the implicit flow; a public client with the
+code flow uses PKCE S256. The redirect URIs, web origins and post-logout redirects of
+LibreChat, LiteLLM, LocalAI, papaia-manager and oauth2-proxy are computed from
+`DOMAIN_CLIENT` / `DOMAIN_SERVER`, `LITELLM_PUBLIC_URL`, `LOCALAI_PUBLIC_URL`,
+`MANAGER_PUBLIC_URL`, and `OAUTH2_PROXY_PUBLIC_URL` (with direct port access
+`PAPAIA_HOST:OAUTH2_PROXY_EXT_PORT`) and `NPM_ADMIN_HOST` (exact `/oauth2/callback`): `<URL>/*`, never `*` or `+`. Any other client keeps only entries with
+a fully named host and a wildcard at most as the last character of the path. A client
+policy `papaia-hardening` enforces PKCE and rejects the password grant and the implicit
+flow at every client with `papaia.managed=true`; Keycloak then refuses an update of such a
+client that does not name its switches and its PKCE method (send the whole client). A
+public client never carries `standard.token.exchange.enabled`.
+
+Redirect URIs and web origins start with `https://` only when the configured hosts do. The
+`standard` profile accepts a plain-`http` host (the local defaults such as
+`http://host.docker.internal`) and names it in a note of the render and of the realm
+sync; `sslRequired external` still makes Keycloak refuse plain http from a non-private
+address. A production installation in the `standard` profile therefore needs `https`
+hosts for every entry to start with `https://`; the `kritis` profile refuses a plain-`http`
+host.
+
+Accounts: the realm ships no test account. Its only account, `admin`, has the generated
+`KC_REALM_ADMIN_PASSWORD` as a temporary password. On an existing installation
+`papaia-ctl realm sync` looks for the accounts earlier realm templates created
+(`admin` / `admin`, `testuser` / `testuser`: the template's user name and e-mail address,
+the password never changed since the account was created, no password change pending).
+`admin` gets `KC_REALM_ADMIN_PASSWORD` as a temporary password (disabled instead while that
+variable is not set); `testuser` is disabled. `--check` reports such an account. An
+account whose password was changed is left alone.
+
+### User events of the realm
+
+With the `lifecycle` profile, `papaia-ctl realm sync` sets the realm to store the user events
+`UPDATE_PASSWORD`, `REMOVE_CREDENTIAL`, `LOGOUT` and `LOGIN`, next to the service-account
+sign-ins `CLIENT_LOGIN` it stores in any case. `LOGIN` is stored for every person's sign-in, with account,
+client, IP address and session. papaia-lifecycle needs it to alert on a sign-in of the
+emergency account ([permission-report.md](permission-report.md),
+[lifecycle.md](lifecycle.md#what-it-does)). Keycloak keeps all user events of a realm for
+one period, `eventsExpiration`: 180 days (`EVENTS_EXPIRATION`, two rotation intervals of
+a service account) unless the operator set a retention, which is kept. A shorter
+retention also shortens the record of service-account sign-ins. Name the stored sign-ins
+and their retention in the records of processing.
+
+## Delegation lifetime
+
+A delegation is the offline session a person grants Flow (`flow-engine`) or the assistant
+(`assist-gate`) to act on their behalf. How long it lives is one setting of the
+installation, the same for both holders because Keycloak keeps it per realm:
+
+| Setting | Meaning | `standard` | `kritis` |
+|---|---|---|---|
+| `delegations.idle_days` | days without use after which a delegation ends (Offline Session Idle) | default 90, 1 to 365 | default 7, at most 7 |
+| `delegations.max_days` | days after the grant after which a delegation ends, however often it is used (Offline Session Max, always on) | default 180, 1 to 365 | default 30, at most 30 |
+
+`idle_days` is never greater than `max_days`. With an external identity provider
+(federation) 7 / 30 days are recommended in profile `standard` as well.
+
+```sh
+papaia-ctl delegations lifetime                      # show the values in effect
+papaia-ctl delegations lifetime --json               # the same as JSON (permission report)
+papaia-ctl delegations lifetime --idle-days=30 --max-days=90
+```
+
+A change is kept in `$PAPAIA_CONFIG_DIR/settings/delegations.json` (mode 0600, part of the
+backup of the configuration directory); without that file the defaults of the profile
+apply. Then the command renders the platform catalog, which publishes the values as
+`delegations {idle_days, max_days}` (holders and the personal area compute expiry dates
+from them), and runs `papaia-ctl realm sync`, which writes them into the realm. When the
+stack is not running, the value is saved and applied by the next `papaia-ctl start`.
+A value left out keeps the one in effect.
+
+- Values outside the bounds are refused and nothing changes (exit status 2); in profile
+  `kritis` every value above 7 / 30 days is refused.
+- A stored value above the bound of the profile (for example one set before the profile
+  was changed to `kritis`) is never used: render, realm sync and catalog stop with a
+  message until a value within the bound is set. The command shows such values with
+  `"within_bound": false` and exit status 1, and takes new values within the bound (give
+  both, as a value left out keeps the stored one); the audit row names the stored values
+  as the old ones.
+- A settings file that is not the documented document (not JSON, unknown fields, values
+  outside 1 to 365 days) is neither shown nor replaced (exit status 1); restore it from the
+  backup of the configuration directory.
+- Every change writes one audit row `delegation_lifetime_changed` with the values before
+  and after, the host account and the time; a refused change writes one with
+  `result: denied`, `error_code: PK-INPUT-001` and no values. The row is written before
+  the file; when the file cannot be written, a second row with the same correlation id
+  follows (`result: error`, `error_code: io`) and the values in effect stay as they were.
+- A shorter value applies to existing delegations at their next renewal; a delegation
+  that is older than the new maximum age ends then and is granted anew.
+
+The command runs on a single-node installation; it is not available in a distributed one
+yet. The variables `KC_OFFLINE_SESSION_IDLE_DAYS` and `KC_OFFLINE_SESSION_MAX_DAYS` of
+1.10.0 pre-releases are no longer read; the realm sync names them in a note when they are
+still set.
 
 ## Where values come from
 
@@ -212,7 +501,9 @@ previous `PAPAIA_HOST`: it follows a changed `--app-host` (or a new answer to th
 For a local host the match ignores the scheme, since older releases derived those as
 `http`; a domain name must match with its scheme. A value stored while an external OIDC
 provider was in use is not kept either: switching back to the bundled Keycloak derives it
-again. The interactive prompt pre-fills by the same rules. After changing
+again. The interactive prompt pre-fills by the same rules. Behind the bundled proxy a value
+that is the port address an earlier release derived (`https://<host>:8110`) moves to the
+edge name, since that port is no longer published. With direct port access, after changing
 `KEYCLOAK_EXT_PORT` on a local host, pass `--auth-host` with the new port.
 
 When a plain-http browser URL (`PAPAIA_HOST`, `MANAGER_PUBLIC_URL`,
@@ -238,8 +529,8 @@ is on `http://localhost:8000` by default and is not affected), or remove the ent
 the browser (Chrome: `chrome://net-internals/#hsts`, *Delete domain security
 policies*). Serving the plain-http services on a hostname of their own avoids the
 problem completely, e.g. `--manager-host=http://localhost:8120
---litellm-host=http://localhost:8200` on a new setup (an existing realm keeps the
-redirect URIs it was imported with).
+--litellm-host=http://localhost:8200`; `papaia-ctl realm sync` gives an existing realm
+the redirect URIs of the new hosts on the next `start`.
 
 See `tools/lib/resolve.py` for the exact derivation logic, or run
 `tools/papaia-ctl setup --help` for the flag reference.
@@ -301,6 +592,11 @@ back on every re-run. Neither is ever committed. The generated Keycloak realm im
 (`$PAPAIA_CONFIG_DIR/infra/keycloak/realm-import/papaia-realm.json`) has every
 `${env.…}` placeholder substituted with its real value before Keycloak imports it; this
 supersedes Keycloak's own import-time substitution, which was found unreliable.
+
+The audit store is the exception: its database passwords, its signing key and the key of
+its pseudonyms are files under `$PAPAIA_CONFIG_DIR/infra/audit/secrets/`, handed to the
+containers as Docker secrets, never `.env` variables. `papaia-ctl start` creates missing ones and keeps existing
+ones ([audit.md](audit.md)).
 
 ## Migrating an existing installation
 

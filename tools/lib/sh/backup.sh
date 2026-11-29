@@ -4,8 +4,9 @@
 # shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
 # Sidecar image used to tar/untar volumes and host directories. Pinned to a
-# major so a broken :latest cannot silently change archive behaviour.
-BACKUP_IMAGE="alpine:3"
+# version and its digest so neither a moved tag nor a new release can change
+# archive behaviour; lib/node_shell.py pins the same image.
+BACKUP_IMAGE="alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 
 # ─────────────────────────────────────────────────────────────────────────
 # Pause bookkeeping
@@ -37,6 +38,7 @@ _unpause_all() {
 
 _backup_cleanup() {
     _unpause_all
+    _restore_close_pending
     local f
     if [ ${#_BACKUP_TMPFILES[@]} -gt 0 ]; then
         for f in ${_BACKUP_TMPFILES[@]+"${_BACKUP_TMPFILES[@]}"}; do
@@ -141,12 +143,19 @@ _resolve_backup_dir() {
 # backup
 # ─────────────────────────────────────────────────────────────────────────
 cmd_backup() {
-    local config_dir="$DEFAULT_CONFIG_DIR" backup_dir="" retention="" only="" only_given=0
+    case "${1:-}" in
+        recipients|keys|target|key-check|mirror) _backup_admin "$@"; return ;;
+    esac
+    local config_dir="$DEFAULT_CONFIG_DIR" backup_dir="" retention="" keep="" only="" only_given=0
+    local rollback_key=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --backup-dir=*) backup_dir="${1#*=}" ;;
+            # Set by `upgrade` for its restore point R0 (lib/rollback_key.py).
+            --rollback-key=*) rollback_key="${1#*=}" ;;
             --retention-period-days=*) retention="${1#*=}" ;;
+            --keep=*) keep="${1#*=}" ;;
             --only=*) only="${1#*=}"; only_given=1 ;;
             -h|--help) usage; exit 0 ;;
             *) error "Unknown option for backup: $1"; exit 2 ;;
@@ -157,6 +166,10 @@ cmd_backup() {
         error "--retention-period-days must be a whole number of days (got: $retention)"
         exit 2
     fi
+    if [ -n "$keep" ] && ! [[ "$keep" =~ ^[1-9][0-9]{0,3}$ ]]; then
+        error "--keep must be the number of restore points to keep, 1 or more (got: $keep)"
+        exit 2
+    fi
     # An empty --only= is a mistake worth stopping on: quietly backing up the
     # whole stack is the opposite of what the caller asked for.
     if [ "$only_given" -eq 1 ] && [ -z "$only" ]; then
@@ -165,17 +178,29 @@ cmd_backup() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # One correlation id for every audit row of this run (papaia.audit/1), across the
+    # separate py_cli calls below; a caller such as `upgrade` may already have set one.
+    if [ -z "${PAPAIA_CORRELATION_ID:-}" ]; then
+        PAPAIA_CORRELATION_ID="$(py_cli new-correlation-id | tr -d '\r')" || exit 3
+    fi
+    export PAPAIA_CORRELATION_ID
     local mode
     mode="$(_topology_mode)" || exit 3
     if [ "$mode" = "distributed" ]; then
-        _backup_distributed "$backup_dir" "$retention" "$only" "$only_given"
+        if [ -n "$rollback_key" ]; then
+            error "A rollback key is not available for a distributed installation."
+            exit 2
+        fi
+        _backup_distributed "$backup_dir" "$retention" "$only" "$only_given" "$keep"
         return
     fi
 
     trap _backup_cleanup EXIT INT TERM
 
+    # No mkdir: there is no default target, and a missing directory (an unmounted share)
+    # must stop the backup instead of filling the local disk (RE-33). backup-plan checks
+    # the directory, its .papaia-target and the recipients before anything is written.
     backup_dir="$(_resolve_backup_dir "$backup_dir")" || exit 3
-    mkdir -p "$backup_dir"
     info "Backup target: $backup_dir"
 
     # One docker call yields every volume with its compose project label; the
@@ -190,6 +215,7 @@ cmd_backup() {
     plan_file="$(_new_tmpfile)"
     local -a plan_extra=()
     [ "$only_given" -eq 1 ] && plan_extra+=(--only="$only")
+    [ -n "$rollback_key" ] && plan_extra+=(--rollback-key="$rollback_key")
     # `tr -d '\r'`: on Windows the Python interpreter emits CRLF, and IFS=$'\t'
     # leaves the CR attached to the last field -- a snapshot path ending in CR
     # makes docker bind-mount (and auto-create) a second, wrong directory.
@@ -243,6 +269,12 @@ cmd_backup() {
         result="failed"
     fi
 
+    # The erasure journal to its mirror, so a copy of this target kept outside the house
+    # never outlives a deletion (BE-16, RE-86).
+    if ! _erasure_mirror_sync "$backup_dir" && [ "$result" = "ok" ]; then
+        result="partial"
+    fi
+
     local summary
     if ! summary="$(py_cli backup-finish --backup-dir="$backup_dir" --snapshot="$snapshot" \
             --result="$result" | tr -d '\r')"; then
@@ -268,6 +300,17 @@ cmd_backup() {
     _backup_log "$backup_dir" backup "$backup_id" "$result" \
         "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}"
 
+    if [ -n "$keep" ]; then
+        info "Applying retention: keeping the $keep newest restore points..."
+        local dropped
+        while IFS= read -r dropped; do
+            [ -z "$dropped" ] && continue
+            info "  removed restore point: $dropped"
+            _backup_log "$backup_dir" prune "$dropped" ok "reason=retention keep=$keep"
+        done < <(py_cli backup-prune --backup-dir="$backup_dir" --keep="$keep" \
+                    | tr -d '\r')
+    fi
+
     if [ -n "$retention" ]; then
         info "Applying retention: keeping backups newer than $retention day(s)..."
         local removed
@@ -276,7 +319,7 @@ cmd_backup() {
             info "  removed restore point: $removed"
             _backup_log "$backup_dir" prune "$removed" ok "reason=retention days=$retention"
         done < <(py_cli backup-prune --backup-dir="$backup_dir" \
-                    --retention-period-days="$retention" 2>/dev/null | tr -d '\r')
+                    --retention-period-days="$retention" | tr -d '\r')
     fi
 
     case "$result" in
@@ -290,9 +333,10 @@ cmd_backup() {
 # data streamed into it (lib/cluster_data.py). Sets LAST_BACKUP_ID like cmd_backup.
 # $1 backup dir (may be empty), $2 retention days, $3 selection, $4 1 if --only was given
 _backup_distributed() {
-    local backup_dir="$1" retention="$2" only="$3" only_given="$4"
+    local backup_dir="$1" retention="$2" only="$3" only_given="$4" keep="${5:-}"
     _cluster_require_unlocked
     local -a extra=()
+    [ -n "$keep" ] && extra+=(--keep="$keep")
     [ -n "$backup_dir" ] && extra+=(--backup-dir="$backup_dir")
     [ -n "$retention" ] && extra+=(--retention-period-days="$retention")
     [ "$only_given" -eq 1 ] && extra+=(--only="$only")
@@ -375,13 +419,22 @@ _restore_distributed() {
         partial) warn "restore completed with errors: $restore_id" ;;
         *)       error "restore failed: $restore_id"; exit 3 ;;
     esac
+    warn "post-restore does not run in a distributed installation yet: sessions and"
+    warn "delegations from the restore point stay usable until the realm's 'not before' is"
+    warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
+}
+
+# The tar stream of the sidecar never touches the disk in clear: backup-seal encrypts it
+# to the recipients on the way into the snapshot and refuses key material in it
+# (lib/backup_crypt.py). pipefail is set, so a failing tar fails the artifact as well.
+# $1 snapshot, $2 archive (relative to snapshot)
+_backup_seal() {
+    py_cli backup-seal --snapshot="$1" --archive="$2"
 }
 
 # $1 snapshot, $2 kind, $3 archive (relative to snapshot), $4 source, $5 owner
 _backup_artifact() {
     local snapshot="$1" kind="$2" archive="$3" source="$4" owner="$5"
-    local snapshot_mount
-    snapshot_mount="$(_docker_hostpath "$snapshot")"
     local rc=0
 
     case "$kind" in
@@ -391,8 +444,8 @@ _backup_artifact() {
             _pause_containers $(_containers_using_volume "$source")
             _docker_run \
                 -v "${source}:/volume:ro" \
-                -v "${snapshot_mount}:/backup" \
-                "$BACKUP_IMAGE" tar czf "/backup/${archive}" -C /volume . || rc=$?
+                "$BACKUP_IMAGE" tar czf - -C /volume . \
+                | _backup_seal "$snapshot" "$archive" || rc=$?
             _unpause_all
             ;;
         configdir|binddir)
@@ -408,10 +461,18 @@ _backup_artifact() {
                 # shellcheck disable=SC2046
                 _pause_containers $(_containers_of_project "$project")
             fi
+            # The key of the test stack's hosted model never goes into an archive
+            # (lib/hosted_model.py KEY_FILE); a bind mount has no such file to leave out.
+            # Nor does state/ (lib/halt.py): a restore must neither lift
+            # nor set the platform halt, and the rollback keys of an upgrade (state/rollback/,
+            # BE-11) stay on this host. backup-seal refuses the archive should a key get through.
+            local -a exclude=()
+            [ "$kind" = "configdir" ] && exclude=(--exclude=./ai/litellm/test-hosted.env
+                --exclude=./state)
             _docker_run \
                 -v "$(_docker_hostpath "$source"):/src:ro" \
-                -v "${snapshot_mount}:/backup" \
-                "$BACKUP_IMAGE" tar czf "/backup/${archive}" -C /src . || rc=$?
+                "$BACKUP_IMAGE" tar czf - ${exclude[@]+"${exclude[@]}"} -C /src . \
+                | _backup_seal "$snapshot" "$archive" || rc=$?
             _unpause_all
             ;;
         *)
@@ -420,6 +481,95 @@ _backup_artifact() {
             ;;
     esac
     return "$rc"
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# backup recipients | keys | target | key-check
+# ─────────────────────────────────────────────────────────────────────────
+# Keys and the target are kept by lib/backup_crypt.py; this only maps the words of the
+# command line onto it. Private keys pass through standard input or a terminal only.
+_backup_admin() {
+    local area="$1"; shift
+    local config_dir="$DEFAULT_CONFIG_DIR" action="" name="" key="" identity="" point=""
+    local backup_dir="" names="" mirror="" offsite="" mirror_given=0
+    case "$area" in
+        recipients|target|keys) action="${1:-}"; [ $# -gt 0 ] && shift ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --backup-dir=*) backup_dir="${1#*=}" ;;
+            # The one name of the source in the restore part of the handbook (RE-88).
+            --from=*)
+                if [ "$area" != key-check ]; then
+                    error "--from is an option of 'backup key-check'; use --backup-dir here."
+                    exit 2
+                fi
+                backup_dir="${1#*=}"
+                ;;
+            --name=*) name="${1#*=}" ;;
+            --key=*) key="${1#*=}" ;;
+            --names=*) names="${1#*=}" ;;
+            --identity=*) identity="${1#*=}" ;;
+            --restore-point=*) point="${1#*=}" ;;
+            --erasure-mirror=*) mirror="${1#*=}"; mirror_given=1 ;;
+            --offsite-retention=*) offsite="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for backup $area: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    local -a extra=()
+    [ -n "$backup_dir" ] && extra+=(--backup-dir="$backup_dir")
+    case "$area" in
+        recipients)
+            case "$action" in
+                list) ;;
+                add) extra+=(--name="$name" --key="$key") ;;
+                remove) extra+=(--name="$name") ;;
+                *) error "backup recipients list|add|remove"; exit 2 ;;
+            esac
+            py_cli backup-recipients "$action" ${extra[@]+"${extra[@]}"}
+            ;;
+        keys)
+            [ "$action" = "generate" ] || { error "backup keys generate [--names=A,B]"; exit 2; }
+            if [ -n "$names" ]; then
+                py_cli backup-keygen --names="$names"
+            else
+                py_cli backup-keygen
+            fi
+            ;;
+        target)
+            case "$action" in
+                init|check) ;;
+                *) error "backup target init|check [--backup-dir=PATH]"; exit 2 ;;
+            esac
+            py_cli backup-target "$action" ${extra[@]+"${extra[@]}"}
+            ;;
+        mirror)
+            # Without values show them; with values set them (lib/erasure_mirror.py).
+            action=show
+            if [ "$mirror_given" -eq 1 ]; then
+                action=configure
+                extra+=(--erasure-mirror="$mirror")
+            fi
+            if [ -n "$offsite" ]; then
+                action=configure
+                extra+=(--offsite-retention="$offsite")
+            fi
+            py_cli erasure-mirror "$action" ${extra[@]+"${extra[@]}"}
+            ;;
+        key-check)
+            if [ -z "$identity" ]; then
+                error "backup key-check needs --identity=FILE or --identity=- (standard input)."
+                exit 2
+            fi
+            [ -n "$point" ] && extra+=(--restore-point="$point")
+            py_cli backup-key-check --identity="$identity" ${extra[@]+"${extra[@]}"}
+            ;;
+    esac
 }
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -501,12 +651,40 @@ cmd_backup_delete() {
 # ─────────────────────────────────────────────────────────────────────────
 # restore
 # ─────────────────────────────────────────────────────────────────────────
+# Why the add-ons' restore steps run (lib/module_actions.py): `restore`, or `rollback` when
+# an add-on rollback restores its data through restore-scoped.
+RESTORE_TRIGGER="restore"
+
+# Is there a setup in $CONFIG_DIR? Asks _require_setup_done itself, in a subshell so its
+# exit only ends that.
+_restore_setup_present() {
+    ( _require_setup_done ) >/dev/null 2>&1
+}
+
 cmd_restore() {
     local config_dir="$DEFAULT_CONFIG_DIR" backup_dir="" restore_point="" only=""
-    local no_restart=0 restart_clean=0 list_only=0 assume_yes=0
+    local no_restart=0 restart_clean=0 list_only=0 assume_yes=0 insecure_images=0
+    local identity="" host_loss=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
+            # The backup target to restore from (BE-18a, RE-88). --backup-dir below is the
+            # older spelling, kept for callers that still pass it.
+            --from=*)
+                backup_dir="${1#*=}"
+                if [ -z "$backup_dir" ]; then
+                    error "--from needs the backup target, for example --from=/mnt/papaia-backup."
+                    exit 2
+                fi
+                ;;
+            --identity=*)
+                identity="${1#*=}"
+                if [ -z "$identity" ]; then
+                    error "--identity needs a key file or - (the key on standard input)."
+                    exit 2
+                fi
+                ;;
+            --insecure-images) insecure_images=1 ;;
             --backup-dir=*) backup_dir="${1#*=}" ;;
             --restore-point=*) restore_point="${1#*=}" ;;
             --only=*) only="${1#*=}" ;;
@@ -519,10 +697,37 @@ cmd_restore() {
         esac
         shift
     done
+    # Standard input carries the key, so it cannot also carry the answer to the
+    # confirmation; refuse before the key is read.
+    if [ "$identity" = "-" ] && [ "$assume_yes" -eq 0 ] && [ "$list_only" -eq 0 ]; then
+        error "--identity=- reads the key from standard input, which then cannot answer"
+        error "the confirmation. Add -y to confirm the restore, or pass --identity=FILE."
+        exit 2
+    fi
     CONFIG_DIR="$config_dir"
-    _require_setup_done
+    # After the loss of the host there is no setup, only the target and the key: the
+    # restore point brings the configuration back (BE-18a).
+    if ! _restore_setup_present; then
+        if [ -z "$backup_dir" ]; then
+            error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first, or restore"
+            error "after the loss of the host with 'papaia-ctl restore --from=<target>"
+            error "--identity=-' (see docs/de/wiederherstellung.md)."
+            exit 2
+        fi
+        if [ -n "$only" ]; then
+            error "Without a setup only the whole restore point can be restored (no --only)."
+            exit 2
+        fi
+        host_loss=1
+    else
+        _require_setup_done
+    fi
     local mode
     mode="$(_topology_mode)" || exit 3
+    if [ "$mode" = "distributed" ] && [ -n "$identity" ]; then
+        error "--identity is not available in a distributed installation yet."
+        exit 2
+    fi
     if [ "$mode" = "distributed" ] && [ "$list_only" -eq 0 ]; then
         _restore_distributed "$backup_dir" "$restore_point" "$only" "$no_restart" \
             "$restart_clean" "$assume_yes"
@@ -554,9 +759,27 @@ cmd_restore() {
         restart_clean=0
     fi
 
+    # One correlation id for every audit row of this run and for the add-ons' restore steps.
+    if [ -z "${PAPAIA_CORRELATION_ID:-}" ]; then
+        PAPAIA_CORRELATION_ID="$(py_cli new-correlation-id | tr -d '\r')" || exit 3
+    fi
+    export PAPAIA_CORRELATION_ID
+
+    # The operator's key is read once (a protected key file asks for its passphrase once)
+    # and stays in this process: piped to each Python step, never into a file, an argument
+    # or the environment.
+    _RESTORE_IDENTITIES=""
+    if [ -n "$identity" ]; then
+        _RESTORE_IDENTITIES="$(py_cli backup-identities --identity="$identity")" || exit 2
+    fi
+
     local -a extra=()
     [ -n "$restore_point" ] && extra+=(--restore-point="$restore_point")
     [ -n "$only" ] && extra+=(--only="$only")
+    [ -n "$_RESTORE_IDENTITIES" ] && extra+=(--identity=-)
+    [ "$host_loss" -eq 1 ] && extra+=(--host-loss)
+    # The release of the point against this checkout (RE-88).
+    extra+=(--check-release)
     local plan_file
     plan_file="$(mktemp)"
     _BACKUP_TMPFILES+=("$plan_file")
@@ -565,9 +788,17 @@ cmd_restore() {
     # otherwise end up inside a snapshot path or a docker volume name.
     # Status 2 is a request that does not fit the restore point (a scoped backup
     # asked for as a whole); the reason is already on stderr.
+    # With a key, restore-resolve also checks that it opens every archive and that none
+    # changed, before anything below touches the stack.
     local resolve_rc=0
-    py_cli restore-resolve --backup-dir="$backup_dir" ${extra[@]+"${extra[@]}"} \
+    if [ -n "$_RESTORE_IDENTITIES" ]; then
+        printf '%s\n' "$_RESTORE_IDENTITIES" \
+            | py_cli restore-resolve --backup-dir="$backup_dir" ${extra[@]+"${extra[@]}"} \
             | tr -d '\r' > "$plan_file" || resolve_rc=$?
+    else
+        py_cli restore-resolve --backup-dir="$backup_dir" ${extra[@]+"${extra[@]}"} \
+            | tr -d '\r' > "$plan_file" || resolve_rc=$?
+    fi
     if [ "$resolve_rc" -eq 2 ]; then
         exit 2
     elif [ "$resolve_rc" -ne 0 ]; then
@@ -576,6 +807,8 @@ cmd_restore() {
     fi
 
     local snapshot="" restore_id="" sel_profiles="" sel_addons="" has_configdir=0
+    _RESTORE_ENCRYPTED=0
+    _RESTORE_MARKED=0
     local kind archive target owner
     local -a kinds=() archives=() targets=() owners=()
     while IFS=$'\t' read -r kind archive target owner; do
@@ -585,6 +818,7 @@ cmd_restore() {
             ID) restore_id="$archive"; continue ;;
             PROFILES) sel_profiles="$archive"; continue ;;
             ADDONS) sel_addons="$archive"; continue ;;
+            ENCRYPTED) _RESTORE_ENCRYPTED=1; continue ;;
         esac
         [ "$kind" = "configdir" ] && has_configdir=1
         kinds+=("$kind"); archives+=("$archive"); targets+=("$target"); owners+=("$owner")
@@ -619,6 +853,9 @@ cmd_restore() {
         warn "  the config directory $CONFIG_DIR"
         warn "  ${#kinds[@]} archived volumes / directories"
     fi
+    if [ "$host_loss" -eq 1 ]; then
+        warn "  no setup at $CONFIG_DIR: the restore point brings the configuration back"
+    fi
     if [ "$no_restart" -eq 1 ]; then
         warn "  --no-restart: containers are neither stopped nor recreated. Volumes"
         warn "  will be overwritten underneath live processes, which usually corrupts"
@@ -646,8 +883,16 @@ cmd_restore() {
     fi
 
     local started=$SECONDS
+    # Every token issued before this second belongs to the stack the restore replaces;
+    # post-restore below revokes what the restore point brings back from before it.
+    local since
+    since="$(date +%s)"
 
-    if [ "$no_restart" -eq 0 ]; then
+    if [ "$host_loss" -eq 1 ]; then
+        # Nothing of this installation runs here yet, and there is no configuration for
+        # compose to stop it with.
+        info "No setup on this host: nothing to stop."
+    elif [ "$no_restart" -eq 0 ]; then
         if [ -n "$only" ]; then
             _restore_teardown_scoped "$sel_profiles" "$sel_addons"
         else
@@ -660,9 +905,12 @@ cmd_restore() {
         _restore_step artifact "${targets[$i]}" begin
         # A scoped teardown leaves most of the stack up, so a volume can still
         # have a user here -- an override outside the selected profiles, or a
-        # container the teardown could not reach. Wiping it underneath a live
-        # process corrupts both sides, so skip it and say which containers hold it.
-        if [ -n "$only" ] && [ "${kinds[$i]}" = "volume" ] && [ "$no_restart" -eq 0 ]; then
+        # container the teardown could not reach. After a whole teardown a user is a
+        # container of another compose project on the same Docker engine, such as the
+        # installation this point was taken of while it is restored next to it (RS-2).
+        # Wiping it underneath a live process corrupts both sides, so skip it and say
+        # which containers hold it.
+        if [ "${kinds[$i]}" = "volume" ] && [ "$no_restart" -eq 0 ]; then
             local holders
             holders="$(_containers_using_volume "${targets[$i]}")"
             if [ -n "$holders" ]; then
@@ -682,29 +930,468 @@ cmd_restore() {
         fi
     done
 
+    # The key is not needed after the last archive.
+    _RESTORE_IDENTITIES=""
+
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"
     [ "$failed" -eq "${#kinds[@]}" ] && result="failed"
 
-    if [ "$no_restart" -eq 0 ]; then
-        if [ -n "$only" ]; then
-            _restore_restart_scoped "$sel_profiles" "$sel_addons"
-        else
-            info "Starting the stack again..."
-            cmd_start --addons --config-dir="$CONFIG_DIR"
-        fi
-    fi
-
     local op="restore"
     [ -n "$only" ] && op="restore-scoped"
-    _backup_log "$backup_dir" "$op" "$restore_id" "$result" \
-        "artifacts=$(( ${#kinds[@]} - failed ))/${#kinds[@]} duration=$((SECONDS - started))s"
+    local details="artifacts=$(( ${#kinds[@]} - failed ))/${#kinds[@]}"
+
+    # Any restore, scoped or not, may bring back Keycloak's sessions or a holder's
+    # delegations; once something was written, the step is pending until it succeeds
+    # (BE-17). The marker makes every later `start` run it before the first module, and
+    # the EXIT trap logs and names it should this command stop before it is done.
+    local post_restore="skipped"
+    POST_RESTORE_STATUS=""
+    if [ "$result" != "failed" ]; then
+        if ! _post_restore_mark "$since"; then
+            _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
+                "post_restore=failed"
+            error "Could not record the pending post-restore step in $CONFIG_DIR; the stack"
+            error "was not started again."
+            _post_restore_hint "$since"
+            exit 3
+        fi
+        post_restore="pending"
+        # The target may be an older copy (one kept outside the house): what only the
+        # mirror holds goes to it first, so every module applies the union (RE-86).
+        if ! _erasure_mirror_union "$backup_dir" 1; then
+            _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
+                "post_restore=pending erasure_mirror=failed"
+            error "The erasure journal mirror could not be merged into the backup target; the"
+            error "stack was not started again. Mount the mirror, then run the restore again."
+            exit 3
+        fi
+        # The erasure journal of every add-on of this restore, and the holders' own step,
+        # before that add-on starts (lib/module_actions.py); _addon_compose_up runs them.
+        local -a mark_flags=(--trigger="$RESTORE_TRIGGER" --restore-point="$restore_id")
+        [ -n "$only" ] && mark_flags+=(--addons="$sel_addons")
+        local marked="" name actions
+        if ! marked="$(py_cli module-actions-mark ${mark_flags[@]+"${mark_flags[@]}"})"; then
+            _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
+                "post_restore=pending module_actions=failed"
+            error "Could not record the erasure journals due before the add-ons start; the"
+            error "stack was not started again. Fix the reason above, then run the restore again."
+            exit 3
+        fi
+        _RESTORE_MARKED=0
+        while IFS=$'\t' read -r name actions; do
+            [ -n "$name" ] || continue
+            _RESTORE_MARKED=1
+            info "  add-on $name: $actions due before it starts"
+        done <<< "$marked"
+        py_cli state-epoch-confirm --backup-dir="$backup_dir" --by=restore > /dev/null \
+            || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
+        _restore_open "$backup_dir" "$op" "$restore_id" "$result" "$details" "$since" "$started"
+    fi
+
+    # cmd_start and the scoped restart run the pending step themselves: Keycloak alone
+    # first, then the step, and no module before it succeeded. They are called plainly so
+    # `set -e` keeps applying inside them; when one fails or exits, the EXIT trap writes
+    # the log entry and names the way to finish the step (_restore_close_pending).
+    if [ "$no_restart" -eq 0 ]; then
+        if [ -n "$only" ]; then
+            _restore_restart_scoped "$sel_profiles" "$sel_addons" "$insecure_images"
+        else
+            info "Starting the stack again..."
+            local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
+            [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
+            cmd_start ${start_flags[@]+"${start_flags[@]}"}
+        fi
+        if [ "$post_restore" = "pending" ]; then
+            case "$POST_RESTORE_STATUS" in
+                ok) post_restore="ok" ;;
+                failed) post_restore="failed" ;;
+            esac
+        fi
+    elif [ "$post_restore" = "pending" ]; then
+        # The running Keycloak may answer from its cache over the database replaced
+        # underneath it, so the marker stays and the next start runs the step again.
+        info "Revoking the sessions and delegations of the restore point (post-restore)..."
+        if _post_restore "$since"; then
+            post_restore="ok"
+        else
+            post_restore="failed"
+        fi
+        warn "--no-restart: Keycloak may still serve the replaced database from its cache;"
+        warn "post-restore runs again at the next start, before any module starts."
+    fi
+
+    if [ "$post_restore" = "skipped" ]; then
+        _backup_log "$backup_dir" "$op" "$restore_id" "$result" \
+            "$details duration=$((SECONDS - started))s" "post_restore=skipped"
+        _restore_record "$op" "$restore_id" "$result" "$((SECONDS - started))" skipped none \
+            "$(( ${#kinds[@]} - failed ))/${#kinds[@]}"
+    else
+        _restore_close "$post_restore"
+    fi
+    if [ "$result" != "failed" ]; then
+        info "Restore took $((SECONDS - started)) s (from the confirmation to the stack being up)."
+    fi
+    if [ "$no_restart" -eq 1 ] && [ "${_RESTORE_MARKED:-0}" -eq 1 ]; then
+        warn "--no-restart: the add-ons' erasure journals are applied at their next start,"
+        warn "before they serve anything."
+    fi
+
+    if [ "$post_restore" = "failed" ] || [ "$post_restore" = "pending" ]; then
+        error "Restore point $restore_id was written, but post-restore is $post_restore."
+        _post_restore_hint "$since"
+        exit 3
+    fi
+
+    # The modules are up and their journals applied: check that what was deleted since
+    # the point is gone (RE-88).
+    if [ "$post_restore" = "ok" ] && [ "$no_restart" -eq 0 ]; then
+        _restore_probe "$backup_dir" "$restore_id" "$only" "$sel_addons" || exit 3
+    elif [ "$result" != "failed" ]; then
+        warn "The erasure probe did not run: the modules were not started again."
+    fi
 
     case "$result" in
         ok)      success "restore complete: $restore_id (${#kinds[@]} artifacts)" ;;
         partial) warn "restore completed with errors: $restore_id ($failed of ${#kinds[@]} artifacts failed)" ;;
         failed)  error "restore failed: $restore_id (no artifact could be restored)"; exit 3 ;;
     esac
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# post-restore
+# ─────────────────────────────────────────────────────────────────────────
+# papaia-ctl post-restore [--since=EPOCH]: the realm's "not before" past every token of
+# the restore point, and the consents of flow-engine and assist-gate that predate EPOCH
+# removed (lib/post_restore.py). `restore` runs it; on its own it finishes a restore whose
+# step failed. A second run with the same --since changes nothing.
+cmd_post_restore() {
+    local config_dir="$DEFAULT_CONFIG_DIR" since=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --since=*)
+                since="${1#*=}"
+                if ! [[ "$since" =~ ^[1-9][0-9]{0,9}$ ]]; then
+                    error "--since must be a Unix time in seconds, as restore prints it."
+                    exit 2
+                fi
+                ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for post-restore: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    local mode
+    mode="$(_topology_mode)" || exit 3
+    if [ "$mode" = "distributed" ]; then
+        error "post-restore is not available in a distributed installation yet."
+        exit 2
+    fi
+    local pending="" rc=0
+    pending="$(_post_restore_pending)" || pending="none"
+    _post_restore "$since" || rc=$?
+    # A run from an earlier second than the restore recorded leaves its marker alone.
+    if [ "$rc" -eq 0 ] && [ "$pending" != "none" ]; then
+        if [ -z "$since" ] || [ -z "$pending" ] || [ "$since" -ge "$pending" ]; then
+            _post_restore_clear
+        fi
+    fi
+    return "$rc"
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# the erasure journal mirror
+# ─────────────────────────────────────────────────────────────────────────
+# Before a module applies its journal (restore, recover-snapshot): the entries only the
+# mirror holds go to the target first, so the replay reads the union (lib/erasure_mirror.py,
+# RE-86). $1 backup dir, $2 1 to print the handbook sentence when no mirror is set.
+# Sets MIRROR_ADDED; returns non-zero when a place cannot be read or written.
+MIRROR_ADDED=0
+_erasure_mirror_union() {
+    local backup_dir="$1" sentence="${2:-0}" out="" rc=0 kind module count
+    MIRROR_ADDED=0
+    out="$(py_cli erasure-mirror union --backup-dir="$backup_dir" | tr -d '\r')" || rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    while IFS=$'\t' read -r kind module count; do
+        case "$kind" in
+            NONE)
+                # The handbook sentence (BE-16) comes as the second field.
+                if [ "$sentence" -eq 1 ]; then
+                    warn "No mirror of the erasure journal is set ('papaia-ctl backup mirror'):"
+                    warn "$module"
+                fi
+                return 0
+                ;;
+            ADDED)
+                MIRROR_ADDED=$((MIRROR_ADDED + count))
+                info "  erasure journal $module: $count entr(ies) taken from the mirror"
+                ;;
+        esac
+    done <<< "$out"
+    info "mirror: $MIRROR_ADDED entr(ies) the backup target lacked"
+}
+
+# After a backup: what the target holds goes to the mirror, then the mirror's retention run.
+# A mirror that cannot be written is reported and makes the backup partial. $1 backup dir.
+_erasure_mirror_sync() {
+    local backup_dir="$1" out="" rc=0 kind module count
+    out="$(py_cli erasure-mirror sync --backup-dir="$backup_dir" | tr -d '\r')" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        warn "The erasure journal was not copied to its mirror (see above)."
+        _backup_log "$backup_dir" mirror - failed "erasure_mirror=failed"
+        return 1
+    fi
+    while IFS=$'\t' read -r kind module count; do
+        case "$kind" in
+            COPIED) info "  erasure journal $module: $count entr(ies) copied to the mirror" ;;
+            REMOVED) info "  erasure journal $module: $count old entr(ies) removed from the mirror" ;;
+        esac
+    done <<< "$out"
+    case "$out" in
+        NONE*) ;;
+        *) _backup_log "$backup_dir" mirror - ok "erasure_mirror=ok" ;;
+    esac
+    return 0
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# recover-snapshot
+# ─────────────────────────────────────────────────────────────────────────
+# papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH]: after a VM or volume
+# snapshot came back without `restore` (lib/recover_snapshot.py, BE-16a Nr. 4): the
+# mirror's entries to the target, the rollback keys of the snapshot deleted, the core
+# post-restore (realm-wide "not before") and every add-on's `erasure-replay` and
+# `post-restore` before it comes up again, then doctor. No operator key.
+_RECOVER_OPEN=0
+_RECOVER_KEYS=0
+_RECOVER_BACKUP_DIR=""
+_RECOVER_ID=""
+_RECOVER_STARTED=0
+
+_recover_record() {
+    local result="$1"
+    py_cli recover-snapshot-record --result="$result" --rollback-keys="$_RECOVER_KEYS" \
+        --mirror-added="$MIRROR_ADDED" --duration="$((SECONDS - _RECOVER_STARTED))" \
+        | tr -d '\r'
+}
+
+# The EXIT trap while the stack restarts: a step that failed or stopped the command is
+# recorded as such, and the way to finish it is named.
+_recover_close_failed() {
+    [ "$_RECOVER_OPEN" -eq 1 ] || return 0
+    _RECOVER_OPEN=0
+    _recover_record failed > /dev/null || true
+    _backup_log "$_RECOVER_BACKUP_DIR" recover "$_RECOVER_ID" failed \
+        "duration=$((SECONDS - _RECOVER_STARTED))s"
+    error "recover-snapshot did not finish: an add-on whose erasure journal is not applied"
+    error "stays down. Fix the reason above, then run 'papaia-ctl recover-snapshot' again."
+}
+
+cmd_recover_snapshot() {
+    local config_dir="$DEFAULT_CONFIG_DIR" insecure_images=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --insecure-images) insecure_images=1 ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for recover-snapshot: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    local mode
+    mode="$(_topology_mode)" || exit 3
+    if [ "$mode" = "distributed" ]; then
+        error "recover-snapshot is not available in a distributed installation yet."
+        exit 2
+    fi
+    if [ -z "${PAPAIA_CORRELATION_ID:-}" ]; then
+        PAPAIA_CORRELATION_ID="$(py_cli new-correlation-id | tr -d '\r')" || exit 3
+    fi
+    export PAPAIA_CORRELATION_ID
+    _RECOVER_STARTED=$SECONDS
+    local since
+    since="$(date +%s)"
+    _RECOVER_ID="snapshot-$since"
+    local backup_dir
+    backup_dir="$(_resolve_backup_dir "")" || exit 3
+    _RECOVER_BACKUP_DIR="$backup_dir"
+    if [ ! -d "$backup_dir/erasure-journal" ] || [ -L "$backup_dir/erasure-journal" ]; then
+        error "The erasure journal $backup_dir/erasure-journal is not reachable: mount the"
+        error "backup target and run 'papaia-ctl recover-snapshot' again. Nothing was changed."
+        exit 3
+    fi
+    info "recover-snapshot: applying the erasure journal after a returned snapshot"
+    info "(correlation id $PAPAIA_CORRELATION_ID)."
+
+    if ! _erasure_mirror_union "$backup_dir" 0; then
+        error "The erasure journal mirror could not be merged into the backup target; nothing"
+        error "else was changed. Mount the mirror (or remove it with 'papaia-ctl backup mirror"
+        error "--erasure-mirror=none') and run again."
+        exit 3
+    fi
+
+    local keys=""
+    if ! keys="$(py_cli rollback-key purge --reason=recover-snapshot | tr -d '\r')"; then
+        error "The rollback keys from the snapshot could not be deleted (see above)."
+        exit 3
+    fi
+    _RECOVER_KEYS="${keys:-0}"
+    if [ "$_RECOVER_KEYS" -gt 0 ]; then
+        info "  $_RECOVER_KEYS rollback key(s) from the snapshot deleted; a way back now needs"
+        info "  the operator key ('papaia-ctl rollback --identity=FILE|-')."
+    fi
+
+    _RECOVER_OPEN=1
+    trap _recover_close_failed EXIT
+    if ! _post_restore_mark "$since"; then
+        error "Could not record the pending post-restore step in $CONFIG_DIR."
+        exit 3
+    fi
+    local marked="" name actions
+    if ! marked="$(py_cli module-actions-mark --trigger=recover-snapshot \
+            --restore-point="$_RECOVER_ID")"; then
+        error "Could not record the erasure journals due before the add-ons start."
+        exit 3
+    fi
+    while IFS=$'\t' read -r name actions; do
+        [ -n "$name" ] || continue
+        info "  add-on $name: $actions due before it starts"
+    done <<< "$marked"
+
+    # No add-on serves on while its journal is still due: stopped first, started by `start`,
+    # which runs the core step before the first add-on and each add-on's steps before it.
+    info "Stopping the add-ons until their erasure journal is applied again..."
+    _addon_compose_all stop
+    local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
+    [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
+    cmd_start ${start_flags[@]+"${start_flags[@]}"}
+    if [ -f "$CONFIG_DIR/post-restore.pending" ] \
+        || [ "$(py_cli module-actions-state --marked | tr -d '\r')" != "ok" ]; then
+        error "A step is still due after the start (see above)."
+        exit 3
+    fi
+    _RECOVER_OPEN=0
+    trap - EXIT
+
+    local lines line
+    lines="$(_recover_record ok)" || warn "The audit row of recover-snapshot was not written."
+    while IFS= read -r line; do
+        [ -n "$line" ] && info "  $line"
+    done <<< "$lines"
+    py_cli state-epoch-confirm --by=recover-snapshot > /dev/null \
+        || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
+    _backup_log "$backup_dir" recover "$_RECOVER_ID" ok \
+        "duration=$((SECONDS - _RECOVER_STARTED))s rollback_keys=$_RECOVER_KEYS mirror=$MIRROR_ADDED"
+
+    info "Running doctor..."
+    local doctor_rc=0
+    cmd_doctor --config-dir="$CONFIG_DIR" || doctor_rc=$?
+    if [ "$doctor_rc" -ne 0 ]; then
+        error "recover-snapshot ran, but doctor still reports a failure (see above)."
+        exit "$doctor_rc"
+    fi
+    success "recover-snapshot complete: the erasure journal is applied in every add-on."
+}
+
+# The erasure probe after a restore (lib/host_restore.py). $1 backup dir, $2 restore point,
+# $3 the selection of a scoped restore, $4 its add-ons. Returns 1 when it fails.
+_restore_probe() {
+    local backup_dir="$1" restore_id="$2" only="$3" addons="$4"
+    local -a flags=(--backup-dir="$backup_dir" --restore-point="$restore_id")
+    [ -n "$only" ] && flags+=(--addons="$addons")
+    local out rc=0
+    out="$(py_cli erasure-probe ${flags[@]+"${flags[@]}"} | tr -d '\r')" || rc=$?
+    local kind module state count reason total=0
+    while IFS=$'\t' read -r kind module state count reason; do
+        [ "$kind" = PROBE ] || continue
+        total=$((total + 1))
+        info "erasure probe: $module $state ($count journaled since the point): $reason"
+    done <<< "$out"
+    case "$rc" in
+        0)
+            _backup_log "$backup_dir" probe "$restore_id" ok "modules=$total erasure_probe=pass"
+            success "erasure probe passed: nothing deleted since $restore_id came back"
+            return 0
+            ;;
+        1)
+            _backup_log "$backup_dir" probe "$restore_id" failed "modules=$total erasure_probe=fail"
+            error "erasure probe failed: data deleted since restore point $restore_id may be"
+            error "back. The modules marked 'fail' above did not apply their erasure journal;"
+            error "fix the reason, then run 'papaia-ctl restore' again."
+            return 1
+            ;;
+        *)
+            _backup_log "$backup_dir" probe "$restore_id" failed "erasure_probe=error"
+            error "erasure probe could not run (see above); treat the restore as not verified."
+            return 1
+            ;;
+    esac
+}
+
+# The open restore entry of backup.log: written by _restore_close, or by the EXIT trap
+# (_restore_close_pending) when the command stops first.
+_RESTORE_OPEN_ID=""
+_RESTORE_OPEN=()
+_RESTORE_MARKED=0
+_RESTORE_ENCRYPTED=0
+_RESTORE_IDENTITIES=""
+
+# The audit row of the restore with its duration (the measured RTO). A failure to write
+# it is reported; the restore itself is done by then.
+# $1 op, $2 id, $3 result, $4 seconds, $5 post-restore, $6 module actions, $7 artifacts
+_restore_record() {
+    local -a flags=(--operation="$1" --restore-point="$2" --result="$3" --duration="$4"
+        --post-restore="$5" --module-actions="$6" --artifacts="$7")
+    [ "${_RESTORE_ENCRYPTED:-0}" -eq 1 ] && flags+=(--encrypted)
+    py_cli restore-record ${flags[@]+"${flags[@]}"} \
+        || warn "The audit row of restore $2 could not be written."
+}
+
+# $1 = backup dir, $2 = op, $3 = id, $4 = result, $5 = details, $6 = since, $7 = start
+_restore_open() {
+    _RESTORE_OPEN=("$@")
+    _RESTORE_OPEN_ID="$3"
+}
+
+# $1 = the post-restore field. Logs the open entry once.
+_restore_close() {
+    [ -n "$_RESTORE_OPEN_ID" ] || return 0
+    _RESTORE_OPEN_ID=""
+    local -a marked=()
+    [ "${_RESTORE_MARKED:-0}" -eq 1 ] && marked+=(--marked)
+    local actions_state
+    actions_state="$(py_cli module-actions-state ${marked[@]+"${marked[@]}"})" \
+        || actions_state="pending"
+    local seconds=$((SECONDS - ${_RESTORE_OPEN[6]}))
+    _backup_log "${_RESTORE_OPEN[0]}" "${_RESTORE_OPEN[1]}" "${_RESTORE_OPEN[2]}" \
+        "${_RESTORE_OPEN[3]}" \
+        "${_RESTORE_OPEN[4]} duration=${seconds}s" \
+        "post_restore=$1 module_actions=${actions_state:-pending}"
+    _restore_record "${_RESTORE_OPEN[1]}" "${_RESTORE_OPEN[2]}" "${_RESTORE_OPEN[3]}" \
+        "$seconds" "$1" "${actions_state:-pending}" "${_RESTORE_OPEN[4]#artifacts=}"
+}
+
+# The restart failed or exited: the step ran (ok), failed, or was never reached (pending).
+_restore_close_pending() {
+    [ -n "$_RESTORE_OPEN_ID" ] || return 0
+    local state="pending" id="$_RESTORE_OPEN_ID"
+    case "$POST_RESTORE_STATUS" in
+        ok|failed) state="$POST_RESTORE_STATUS" ;;
+    esac
+    _restore_close "$state"
+    if [ "$state" = "ok" ]; then
+        error "Restore point $id was written and post-restore ran, but the stack did not"
+        error "start again. Fix the cause and run 'papaia-ctl start'."
+        return 0
+    fi
+    error "Restore point $id was written, but the command stopped before post-restore was"
+    error "done (post-restore is $state)."
+    _post_restore_hint "${_RESTORE_OPEN[5]}"
 }
 
 # Tear the stack down before restoring. $1 = 1 to drop named volumes as well.
@@ -833,7 +1520,8 @@ _restore_teardown_scoped() {
     fi
 }
 
-# Bring back only what the selection took down. $1 = profiles, $2 = addon names.
+# Bring back only what the selection took down. $1 = profiles, $2 = addon names,
+# $3 = 1 for --insecure-images (the image checks of this restore only).
 #
 # Add-ons come up before the core on purpose: cmd_start only includes an
 # override from $CONFIG_DIR/overrides/ when its external network already
@@ -841,8 +1529,11 @@ _restore_teardown_scoped() {
 # therefore lose its core-side integration until the next full start.
 # cmd_start --addons orders it the same way.
 _restore_restart_scoped() {
-    local profiles="$1" addons="$2"
+    local profiles="$1" addons="$2" insecure_images="${3:-0}"
     local addon_name addon_path
+
+    # Before the first add-on: Keycloak, then the pending post-restore step (BE-17).
+    _post_restore_before_modules "$insecure_images" || return $?
 
     while IFS= read -r addon_name; do
         [ -z "$addon_name" ] && continue
@@ -851,6 +1542,7 @@ _restore_restart_scoped() {
             _restore_step restart "addon:$addon_name" missing
             continue
         fi
+        _verify_addon_images restore "$insecure_images" "$addon_name" "$addon_path"
         info "Starting addon $addon_name from $addon_path"
         _addon_compose_up "$addon_name" "$addon_path"
         _restore_step restart "addon:$addon_name" ok
@@ -861,7 +1553,9 @@ _restore_restart_scoped() {
         _restore_step restart "$profiles" begin
         # No --addons: they were handled above, and starting the ones outside
         # the selection would turn a scoped restore into a stack-wide operation.
-        cmd_start --profiles="$profiles" --config-dir="$CONFIG_DIR"
+        local -a start_flags=(--profiles="$profiles" --config-dir="$CONFIG_DIR")
+        [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
+        cmd_start ${start_flags[@]+"${start_flags[@]}"}
         _restore_step restart "$profiles" ok
     fi
 }
@@ -882,6 +1576,35 @@ _restore_teardown() {
     docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
 }
 
+# Empties /target, except the entry named by $KEEP, and unpacks $ARCHIVE into it without
+# that entry; ARCHIVE=- reads the stream from standard input (an encrypted archive opened
+# by papaia-ctl). Runs in $BACKUP_IMAGE (busybox sh and tar).
+# shellcheck disable=SC2016  # expanded by the container's shell
+_RESTORE_UNPACK='src="/backup/$ARCHIVE"; [ "$ARCHIVE" = - ] && src=-
+for entry in /target/..?* /target/.[!.]* /target/*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ -n "$KEEP" ] && [ "$entry" = "/target/$KEEP" ] && continue
+    rm -rf "$entry"
+done
+if [ -n "$KEEP" ]; then
+    tar xzf "$src" -C /target --exclude="./$KEEP" --exclude="./$KEEP/*"
+else
+    tar xzf "$src" -C /target
+fi'
+# The same for a named volume, which keeps nothing.
+# shellcheck disable=SC2016  # expanded by the container's shell
+_RESTORE_VOLUME='src="/backup/$ARCHIVE"; [ "$ARCHIVE" = - ] && src=-
+rm -rf /volume/..?* /volume/.[!.]* /volume/* 2>/dev/null
+tar xzf "$src" -C /volume'
+
+# The plain tar.gz stream of an encrypted archive, for `docker run -i` to unpack: the key
+# goes in on standard input, the archive never lies on disk in clear.
+# $1 snapshot, $2 archive
+_restore_open_archive() {
+    printf '%s\n' "$_RESTORE_IDENTITIES" \
+        | py_cli restore-open --snapshot="$1" --archive="$2" --identity=-
+}
+
 # $1 snapshot, $2 kind, $3 archive, $4 target, $5 owner
 _restore_artifact() {
     local snapshot="$1" kind="$2" archive="$3" target="$4" owner="$5"
@@ -892,17 +1615,24 @@ _restore_artifact() {
         warn "  archive missing in snapshot, skipping: $archive"
         return 1
     fi
+    # The archive arrives on standard input (ARCHIVE=-) when it is encrypted.
+    local encrypted="${_RESTORE_ENCRYPTED:-0}"
 
     case "$kind" in
         volume)
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
-            _docker_run \
-                -e "ARCHIVE=$archive" \
-                -v "${target}:/volume" \
-                -v "${snapshot_mount}:/backup" \
-                "$BACKUP_IMAGE" sh -c \
-                'rm -rf /volume/..?* /volume/.[!.]* /volume/* 2>/dev/null; tar xzf "/backup/$ARCHIVE" -C /volume'
+            if [ "$encrypted" -eq 1 ]; then
+                _restore_open_archive "$snapshot" "$archive" \
+                    | _docker_run -i -e "ARCHIVE=-" -v "${target}:/volume" "$BACKUP_IMAGE" \
+                        sh -c "$_RESTORE_VOLUME"
+            else
+                _docker_run \
+                    -e "ARCHIVE=$archive" \
+                    -v "${target}:/volume" \
+                    -v "${snapshot_mount}:/backup" \
+                    "$BACKUP_IMAGE" sh -c "$_RESTORE_VOLUME"
+            fi
             ;;
         configdir|binddir)
             if [ "$kind" = "binddir" ] && [ ! -d "$target" ]; then
@@ -913,12 +1643,23 @@ _restore_artifact() {
             fi
             info "  $([ "$kind" = configdir ] && echo 'config dir' || echo 'bind mount') $target ($owner)"
             mkdir -p "$target"
-            _docker_run \
-                -e "ARCHIVE=$archive" \
-                -v "$(_docker_hostpath "$target"):/target" \
-                -v "${snapshot_mount}:/backup" \
-                "$BACKUP_IMAGE" sh -c \
-                'rm -rf /target/..?* /target/.[!.]* /target/* 2>/dev/null; tar xzf "/backup/$ARCHIVE" -C /target'
+            # The config dir keeps its platform halt (state/): the restore point neither
+            # lifts nor sets it, also when an archive holds one.
+            local keep=""
+            [ "$kind" = "configdir" ] && keep="state"
+            if [ "$encrypted" -eq 1 ]; then
+                _restore_open_archive "$snapshot" "$archive" \
+                    | _docker_run -i -e "ARCHIVE=-" -e "KEEP=$keep" \
+                        -v "$(_docker_hostpath "$target"):/target" \
+                        "$BACKUP_IMAGE" sh -c "$_RESTORE_UNPACK"
+            else
+                _docker_run \
+                    -e "ARCHIVE=$archive" \
+                    -e "KEEP=$keep" \
+                    -v "$(_docker_hostpath "$target"):/target" \
+                    -v "${snapshot_mount}:/backup" \
+                    "$BACKUP_IMAGE" sh -c "$_RESTORE_UNPACK"
+            fi
             ;;
         *)
             warn "  unknown artifact kind '$kind', skipping"

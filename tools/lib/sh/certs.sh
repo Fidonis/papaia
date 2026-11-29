@@ -50,9 +50,11 @@ _openssl_step() {
 # Returns 0 when the Keycloak certificate in $1 has to be issued again: it predates
 # serverAuth, or it ends within _KEYCLOAK_CERT_RENEW_BEFORE.
 _keycloak_cert_outdated() {
-    local crt="$1"
-    openssl x509 -in "$crt" -noout -text 2>/dev/null \
-        | grep -q "TLS Web Server Authentication" || return 0
+    local crt="$1" text=""
+    # Captured first: under pipefail an early `grep -q` lets openssl die of SIGPIPE, and a
+    # current certificate would be issued again. An unreadable one is still outdated.
+    text="$(openssl x509 -in "$crt" -noout -text 2>/dev/null)" || return 0
+    grep -q "TLS Web Server Authentication" <<< "$text" || return 0
     openssl x509 -in "$crt" -noout -checkend "$_KEYCLOAK_CERT_RENEW_BEFORE" >/dev/null 2>&1 \
         || return 0
     return 1
@@ -188,4 +190,62 @@ _macos_local_tls_steps() {
         warn "$host does not resolve on this Mac, so browsers cannot reach Keycloak. Run:"
         printf '  echo "127.0.0.1 %s" | sudo tee -a /etc/hosts\n' "$host" >&2
     fi
+}
+
+# macOS only, once the edge CA exists (ADR 0035): browsers on this Mac check the host names
+# of the bundled proxy against the login keychain. Offers to trust the edge CA for TLS
+# server certificates only, or prints the command, as for the local CA above. The edge CA
+# is name-constrained to the installation's domains, so this trust covers no other name.
+_macos_edge_tls_steps() {
+    local non_interactive="$1"
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    local ca_crt="$CONFIG_DIR/certs/edge-ca.crt"
+    local keychain="$HOME/Library/Keychains/login.keychain-db"
+    [ -f "$ca_crt" ] || return 0
+    # The first leaf in glob order; no pipeline, so no reader stops one early. The leaves
+    # live with the CA key in pki/edge/, which no container mounts.
+    local leaf="" candidate
+    for candidate in "$CONFIG_DIR"/pki/edge/leaves/*/tls.crt; do
+        [ -f "$candidate" ] && { leaf="$candidate"; break; }
+    done
+    # Asked with a leaf under the TLS server policy, as a browser asks (see above).
+    if [ -n "$leaf" ] && security verify-cert -c "$leaf" -c "$ca_crt" -p ssl -L >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ "$non_interactive" -eq 0 ] && is_tty \
+        && confirm "Trust the edge CA in your login keychain, so browsers on this Mac accept the installation's host names?" "Y" \
+        && security add-trusted-cert -r trustRoot -p ssl -k "$keychain" "$ca_crt"; then
+        success "Edge CA trusted for TLS in $keychain."
+    else
+        warn "Browsers on this Mac reject the installation's host names until the edge CA is trusted. Run:"
+        printf '  security add-trusted-cert -r trustRoot -p ssl -k %s %s\n' "$keychain" "$ca_crt" >&2
+    fi
+}
+
+# papaia-ctl certs renew|status — the platform PKI (docs/pki.md). `start` issues and renews
+# on its own; `renew` is for a daily timer, `--force` issues every leaf again, `--ca`
+# replaces the platform CA (the old one stays trusted until its last leaf has ended).
+cmd_certs() {
+    local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR"
+    shift || true
+    local -a flags=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --force) [ "$sub" = "renew" ] && flags+=(--force) || { error "Unknown option for certs $sub: $1"; exit 2; } ;;
+            --ca) [ "$sub" = "renew" ] && flags+=(--rotate-ca) || { error "Unknown option for certs $sub: $1"; exit 2; } ;;
+            --json) [ "$sub" = "status" ] && flags+=(--json) || { error "Unknown option for certs $sub: $1"; exit 2; } ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for certs $sub: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    case "$sub" in
+        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
+        status) py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
+        *) error "Unknown 'certs' subcommand: '${sub:-<none>}'. Valid: renew, status."; exit 2 ;;
+    esac
 }

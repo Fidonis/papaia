@@ -45,7 +45,7 @@ their own (`--manager-host`, `--qdrant-host`, `--localai-host`), the proxy has n
 and they stay reachable from the internal network only. See the security notes before you
 publish the manager through a proxy at the edge.
 
-**Prerequisites on every node:** Docker with the compose plugin (2.20 or newer), Python 3.10
+**Prerequisites on every node:** Docker with the compose plugin (2.20 or newer), Python 3.12
 or newer with PyYAML, an SSH server. The nodes' clocks have to be synchronized: tokens carry
 `exp` and `nbf`, and a node minutes off refuses every sign-in.
 
@@ -139,8 +139,17 @@ This lists every connection between the nodes. For `dmz-split`:
 | internal | edge | 7443/tcp | link: keycloak, litellm, the public auth host |
 | edge | internal | 7443/tcp | link: librechat, and whatever is published (localai, papaia-manager, qdrant) |
 
-Plus 80 and 443 from the users to the proxy's node. papaia never changes a firewall; open
-exactly these. `doctor` names a missing rule when a link cannot be reached.
+With the profile `me` on as well, the internal node's link to the edge also carries
+`smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
+
+Plus 80 and 443 (`INGRESS_HTTP_EXT_PORT`/`INGRESS_HTTPS_EXT_PORT`) from the users to the
+proxy's node. That node's bundle binds the edge ports through `INGRESS_HOST_IP` to the
+node's `ingress_ip` when set, otherwise to the node's address (every address when the node
+is known by name), while its `HOST_IP` keeps the other published ports on loopback. Set
+`ingress_ip` when users reach the node on another interface than the other nodes do; a node
+with an explicit `bind_ip` and no `ingress_ip` uses `bind_ip` for both.
+papaia never changes a firewall; open exactly these. `doctor` names a missing rule when a
+link cannot be reached.
 
 The link port is published by Docker, so its packets are DNATed before routing and traverse
 the host's *forward* chain, never its input chain. Enforce the rules above where forwarded
@@ -207,7 +216,8 @@ tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run]
 All nodes move to the same release in one run ("stop the world"):
 
 1. Every node has to answer, or nothing starts.
-2. A restore point of the whole installation is taken (unless `--no-backup`).
+2. A restore point of the whole installation is taken (R0; mandatory) and the write lock of
+   the staged upgrade is switched on (see the README, `upgrade`).
 3. The installation is **locked**, then stopped on every node, and the controller's checkout
    moves to the release.
 4. Every node gets the release. Each migration runs where its data lives: a migration that
@@ -227,9 +237,10 @@ checkout fails. A retried `upgrade` is not held up by it.
 
 If the upgrade fails, it prints the way back for the controller and for each node:
 `git checkout` of the previous tag and `restore --restore-point=ID`. The restore puts the
-configuration back, and with it every node's previous release. After an upgrade with
-`--no-backup` there is no restore point; `start --addons --unlock` releases the lock and puts
-the checkout's release back on every node.
+configuration back, and with it every node's previous release; `upgrade --release-lock -y`
+then ends the write lock. `start --addons --unlock` still releases the installation lock of an
+upgrade that was abandoned without a restore point (an upgrade from a release before the
+staged upgrade).
 
 ## Add-ons
 

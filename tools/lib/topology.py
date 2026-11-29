@@ -49,6 +49,7 @@ own services references them. The local CA key and the SSH keys never enter a bu
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import shutil
@@ -60,7 +61,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import backup, common, compat, envtree, render_core
+from . import backup, common, compat, envtree, paperless_gate, render_core
 from . import deployment as deployment_module
 
 SINGLE = "single"
@@ -208,6 +209,49 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=0,
         ),
         ServiceSpec(
+            "egress",
+            "papaia-egress (single exit)",
+            ("egress",),
+            (),
+            start_group=0,
+        ),
+        ServiceSpec(
+            "lifecycle",
+            "papaia-lifecycle (account revocation)",
+            ("lifecycle",),
+            (),
+            start_group=1,
+        ),
+        ServiceSpec(
+            "audit",
+            "papaia-audit (audit store)",
+            ("audit",),
+            (),
+            start_group=0,
+        ),
+        ServiceSpec(
+            "people",
+            "papaia-people (people lookup)",
+            ("people",),
+            (),
+            start_group=1,
+        ),
+        ServiceSpec(
+            "connections",
+            "Connection registry",
+            ("connections",),
+            ("infra/connections",),
+            start_group=1,
+        ),
+        ServiceSpec(
+            "me",
+            "Mein Bereich (me-web, prefs)",
+            ("me",),
+            ("infra/me",),
+            start_group=2,
+            public_url=("", "ME_PUBLIC_URL"),
+        ),
+        ServiceSpec(
             "manager",
             "papaia-manager",
             ("manager",),
@@ -221,14 +265,20 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # Services that must run where the configuration tree is: the manager mounts the whole
 # config dir and the Docker socket of the host that runs `papaia-ctl`, the RAG
 # ingester keeps its catalogue and the operator's documents inside the config dir,
-# and knowledge-map-mcp reads the rendered map from it.
-CONTROLLER_ONLY = ("manager", "rag", "knowledge-map")
+# knowledge-map-mcp reads the rendered map from it, papaia-egress reads the allow
+# lists rendered there and joins the egress networks of the add-ons, which run there too,
+# papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
+# registry and catalog from it, and the connection registry mounts its certificates and
+# the rendered catalog from it and shares its network with me-web.
+CONTROLLER_ONLY = ("manager", "rag", "knowledge-map", "egress", "audit", "me", "connections")
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"
 
-# Placed together: web search is a LibreChat feature and talks to nothing else.
-COLOCATED = (("websearch", "librechat"),)
+# Placed together: web search is a LibreChat feature and talks to nothing else;
+# papaia-lifecycle reaches Keycloak only over an internal network of that node, and
+# papaia-people reads the directory over the stack network of that node.
+COLOCATED = (("websearch", "librechat"), ("lifecycle", "keycloak"), ("people", "keycloak"))
 
 # The core overrides `setup` writes into $PAPAIA_CONFIG_DIR/overrides. Everything else in
 # that directory belongs to an add-on.
@@ -238,6 +288,7 @@ CORE_OVERRIDES = (
     "docker-compose.localai-runtime.override.yml",
     "docker-compose.localai-models.override.yml",
     "docker-compose.voice-gpu.override.yml",
+    "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
 )
 
@@ -277,6 +328,9 @@ class Node:
     root: str = DEFAULT_NODE_ROOT
     # The address the node's published ports bind to (HOST_IP there). Empty: derived.
     bind_ip: str = ""
+    # The address the edge proxy's ports bind to on this node (INGRESS_HOST_IP there),
+    # when users reach it on another interface than node.address. Empty: derived.
+    ingress_ip: str = ""
     gpu: str = ""
 
     @property
@@ -302,6 +356,8 @@ class Node:
             data["root"] = self.root
         if self.bind_ip:
             data["bind_ip"] = self.bind_ip
+        if self.ingress_ip:
+            data["ingress_ip"] = self.ingress_ip
         if self.gpu:
             data["gpu"] = self.gpu
         return data
@@ -398,6 +454,7 @@ def _parse_node(name: str, raw: Any) -> Node:
         ssh_host=_str(ssh.get("host"), f"topology.nodes.{name}.ssh.host"),
         root=_str(raw.get("root"), f"topology.nodes.{name}.root") or DEFAULT_NODE_ROOT,
         bind_ip=_str(raw.get("bind_ip"), f"topology.nodes.{name}.bind_ip"),
+        ingress_ip=_str(raw.get("ingress_ip"), f"topology.nodes.{name}.ingress_ip"),
         gpu=_str(raw.get("gpu"), f"topology.nodes.{name}.gpu").lower(),
     )
 
@@ -460,11 +517,11 @@ def is_distributed(config_dir: Path) -> bool:
 # Building a topology from setup's flags
 # ─────────────────────────────────────────────────────────────────────────
 
-_NODE_OPTIONS = ("ssh", "root", "gpu", "bind_ip")
+_NODE_OPTIONS = ("ssh", "root", "gpu", "bind_ip", "ingress_ip")
 
 
 def parse_node_spec(spec: str) -> tuple[str, dict[str, str]]:
-    """`NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,bind_ip=IP]`."""
+    """`NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,bind_ip=IP][,ingress_ip=IP]`."""
     name, sep, rest = spec.partition("=")
     if not sep or not name or not rest:
         raise TopologyError(f"--node needs NAME=ADDRESS[,ssh=USER@HOST[:PORT]], got {spec!r}")
@@ -488,6 +545,7 @@ def _node_from_spec(name: str, values: dict[str, str], *, local: bool) -> Node:
             address=values["address"],
             executor=EXECUTOR_LOCAL,
             bind_ip=values.get("bind_ip", ""),
+            ingress_ip=values.get("ingress_ip", ""),
             gpu=values.get("gpu", ""),
         )
     user, host, port = DEFAULT_SSH_USER, "", DEFAULT_SSH_PORT
@@ -513,6 +571,7 @@ def _node_from_spec(name: str, values: dict[str, str], *, local: bool) -> Node:
         ssh_host="" if host == values["address"] else host,
         root=values.get("root") or DEFAULT_NODE_ROOT,
         bind_ip=values.get("bind_ip", ""),
+        ingress_ip=values.get("ingress_ip", ""),
         gpu=values.get("gpu", ""),
     )
 
@@ -714,6 +773,8 @@ def validate(
             found.errors.append(f"{where}: {node.address!r} is not a host name or IP address")
         if node.bind_ip and not _ADDRESS_RE.match(node.bind_ip):
             found.errors.append(f"{where}: bind_ip {node.bind_ip!r} is not an IP address")
+        if node.ingress_ip and not _is_ip(node.ingress_ip):
+            found.errors.append(f"{where}: ingress_ip {node.ingress_ip!r} is not an IP address")
         if node.gpu and node.gpu not in GPU_HINTS:
             found.errors.append(
                 f"{where}: gpu must be one of {', '.join(GPU_HINTS)}, got {node.gpu!r}"
@@ -761,6 +822,14 @@ def validate(
         if service not in active:
             found.warnings.append(
                 f"placement of '{service}' has no effect: the service is not switched on"
+            )
+    for node in topo.nodes.values():
+        if node.ingress_ip and (
+            PROXY_PROFILE not in active or topo.node_of(PROXY_PROFILE) != node.name
+        ):
+            found.warnings.append(
+                f"node '{node.name}': ingress_ip has no effect, the edge proxy does not run"
+                " on this node"
             )
     for service in CONTROLLER_ONLY:
         if service in active and topo.node_of(service) != topo.controller:
@@ -1051,6 +1120,38 @@ def _bind_ip(node: Node, cluster_profiles: list[str]) -> str:
     return "127.0.0.1" if PROXY_PROFILE in cluster_profiles else node.address
 
 
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def address_bind(node: Node) -> str:
+    """The address a port published "on the node's address" binds to: node.address when
+    it is an IP literal, otherwise every address of the node. Shared by the link port and
+    the edge, so the two cannot drift apart."""
+    return node.address if _is_ip(node.address) else "0.0.0.0"
+
+
+def _ingress_bind_ip(node: Node, services: list[str]) -> str:
+    """The edge's own bind address on this node; empty falls back to HOST_IP.
+
+    With the bundled proxy, HOST_IP of a node is loopback unless set explicitly, so that
+    the ports published outside the edge stay off the network. The edge itself must
+    stay reachable from the users: the node running it binds the edge ports to
+    ingress_ip when set (a dual-homed node whose users come in on another interface),
+    else to its own address, unless an explicit bind_ip already covers the edge."""
+    if PROXY_PROFILE not in services:
+        return ""
+    if node.ingress_ip:
+        return node.ingress_ip
+    if node.bind_ip:
+        return ""
+    return address_bind(node)
+
+
 # What an add-on's directory carries that a node does not need, or must not get.
 _ADDON_EXCLUDE = shutil.ignore_patterns(".git", ".env", "__pycache__", "node_modules", ".venv")
 
@@ -1084,7 +1185,12 @@ class NodeBundle:
 
 
 def _render_dirs() -> set[str]:
-    return {target for target in render_core.BASE_RENDER_TARGETS} | {"infra/keycloak/realm-import"}
+    # The proxy's gate secret is written by `setup` on the controller and travels with
+    # the proxy to its node; it is not state the proxy keeps.
+    return {target for target in render_core.BASE_RENDER_TARGETS} | {
+        "infra/keycloak/realm-import",
+        paperless_gate.PROXY_SECRET_DIR,
+    }
 
 
 def project_node(
@@ -1125,6 +1231,7 @@ def project_node(
     root[ACTIVE_MODULES_KEY] = ",".join(cluster_profiles)
     root["PAPAIA_NODE"] = node.name
     root["HOST_IP"] = _bind_ip(node, cluster_profiles)
+    root["INGRESS_HOST_IP"] = _ingress_bind_ip(node, services)
     root.update(_node_paths(topo, node, config_dir, root))
     librechat_url = tree.get("ai/librechat", {}).get("DOMAIN_SERVER", "")
     if librechat_url:
@@ -1281,18 +1388,25 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
         return []
     require_file_modes(config_dir)
     # Local import: link builds on this module's model.
-    from . import link
+    from . import images, link
 
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
     env = validation_env(config_dir, repo_root)
     link_plan = link.plan(topo, cluster, env)
+    # The gateway is no service of the core project, so the mirror override leaves it
+    # out; its own override carries the mirrored image.
+    try:
+        mirror = images.validate_mirror(tree.get("", {}).get(images.MIRROR_VAR, "").strip())
+        gateway = mirror + link.gateway_image(repo_root) if mirror else ""
+    except (images.ImageError, link.LinkError, OSError, yaml.YAMLError) as exc:
+        raise TopologyError(f"link gateway image: {exc}") from exc
 
     def writer_for(node: Node) -> Callable[[Path], None]:
         bundle_root = node_bundle_root(topo, node, config_dir)
         return lambda staging: link.write_node_files(
-            staging, config_dir, link_plan, node, bundle_root
+            staging, config_dir, link_plan, node, bundle_root, gateway
         )
 
     bundles = [

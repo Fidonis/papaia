@@ -124,7 +124,8 @@ def test_clean_up_runs_the_action_before_anything_is_removed(tmp_path: Path) -> 
     action = _index(calls, " run --rm job purge two words")
     assert calls[action].startswith("docker compose -p importer -f ")
     assert action < _index(calls, " down -v")
-    assert _index(calls, " down -v") < _index(calls, "py_cli addon-uninstall --name=importer")
+    uninstall = _index(calls, "py_cli addon-uninstall --name=importer --purge-data")
+    assert _index(calls, " down -v") < uninstall
 
 
 def test_a_failing_action_stops_the_uninstall(tmp_path: Path) -> None:
@@ -168,7 +169,7 @@ def test_force_uninstalls_a_distributed_installation_without_the_action(
     assert done.returncode == 0, done.stderr
     assert "--force: uninstalling without it" in done.stderr
     assert not any(" run " in c for c in calls)
-    assert "py_cli addon-uninstall --name=importer" in calls
+    assert "py_cli addon-uninstall --name=importer --purge-data" in calls
 
 
 def test_a_distributed_installation_without_a_clean_up_action_uninstalls_as_before(
@@ -179,7 +180,7 @@ def test_a_distributed_installation_without_a_clean_up_action_uninstalls_as_befo
     )
 
     assert done.returncode == 0, done.stderr
-    assert "py_cli addon-uninstall --name=importer" in calls
+    assert "py_cli addon-uninstall --name=importer --purge-data" in calls
 
 
 def test_force_uninstalls_past_a_failing_action(tmp_path: Path) -> None:
@@ -190,7 +191,7 @@ def test_force_uninstalls_past_a_failing_action(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert "failed (exit status 4)" in done.stderr
     assert any(" down -v" in c for c in calls)
-    assert "py_cli addon-uninstall --name=importer" in calls
+    assert "py_cli addon-uninstall --name=importer --purge-data" in calls
 
 
 def test_an_addon_without_a_clean_up_action_uninstalls_as_before(tmp_path: Path) -> None:
@@ -223,7 +224,7 @@ def test_force_uninstalls_past_a_malformed_actions_block(tmp_path: Path) -> None
     )
 
     assert done.returncode == 0, done.stderr
-    assert "py_cli addon-uninstall --name=importer" in calls
+    assert "py_cli addon-uninstall --name=importer --purge-data" in calls
 
 
 # ── LibreChat agents and prompts ─────────────────────────────────────────────

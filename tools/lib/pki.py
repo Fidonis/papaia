@@ -1,98 +1,151 @@
-"""The internal certificate authority of the optional `pki` profile (ADR 0019, docs/pki.md).
+"""The platform PKI: one CA per installation for TLS between its services (ADR 0019).
 
-One CA per installation issues the certificates services use among themselves: a server
-certificate with the names a service is reached under, a client certificate whose subject
-CN names the service, and the CA bundle every one of them trusts. Modules ask for them in
-the `pki:` block of their manifest (`papaia-app.yaml`); a core module asks the same way in
-a `pki.yaml` next to its compose file. The files land in
+Contract `papaia.platform-pki/1` (docs/pki.md). Modules ask for certificates in the `pki:`
+block of their manifest (contract generation 11); a core module asks in a `pki.yaml` next
+to its compose file. papaia-ctl issues them with the host's openssl into
 
-    <PAPAIA_PKI_DIR>/ca-bundle.crt, inventory.json
-    <PAPAIA_PKI_DIR>/<module>/<service>/{ca.crt, tls.crt, tls.key, client.crt,
-                                         client.key, generation}
+    <config>/pki/ca/ca.key, ca.crt, retired.json      the CA; only papaia-ctl reads it
+    <config>/pki/ca-bundle.crt, inventory.json
+    <config>/pki/<module>/<service>/{ca.crt, tls.crt, tls.key, client.crt, client.key,
+                                     generation, request.json}
 
-with every directory and key owned by the numeric user of the service that reads it.
+and keeps the one trust bundle of the installation, `<config>/certs/trust/ca-bundle.pem`:
+the platform CA plus the company roots the operator imported (`setup --ca-bundle`). A
+service that needs it mounts it read-only; no core compose file does so yet.
 
-This module does what needs no key: it reads the requests, keeps the profile's settings in
-the root `.env`, writes the request list for the issuer and reads its inventory. Signing
-happens in the one-shot `pki-issuer` container (src/infra/pki/), the only place the CA key
-is ever mounted; `tools/lib/sh/pki.sh` runs it and restarts what it changed.
-
-Nothing here runs while the profile is off: no key in `.env`, no file, no container.
+Every run is idempotent: it issues what is missing, renews a leaf once two thirds of its
+lifetime have passed or its request or CA changed, and removes what is no longer asked
+for. Each of these writes is one `papaia.audit/1` row; a run with nothing to do writes
+nothing.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import hashlib
 import json
+import os
+import platform
 import re
-from dataclasses import dataclass
-from datetime import datetime, timezone
+import secrets
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
 
-from . import common, deployment, topology
+from . import common, deployment, realm_sync, security_profile
 
-PROFILE = "pki"
-KEY_DIR = "PAPAIA_PKI_DIR"
-KEY_MODE = "PAPAIA_PKI_MODE"
-KEY_LEAF_DAYS = "PAPAIA_PKI_LEAF_DAYS"
-MODES = ("issue", "external")
-DEFAULT_MODE = "issue"
-DEFAULT_LEAF_DAYS = 90
-MAX_LEAF_DAYS = 90
-DEFAULT_SUBDIR = "pki"
-
-# The module name of requests made by core modules (src/**/pki.yaml).
+FORMAT = "papaia.platform-pki/1"
+LEAF_DAYS = 90
+# A leaf is renewed when a third of its lifetime is left.
+RENEW_LEFT_DAYS = 30
+CA_DAYS = 3650
+# A CA is replaced a year before it ends, so no leaf outlives its issuer.
+CA_RENEW_LEFT_DAYS = 365
 CORE_MODULE = "core"
 CORE_REQUEST_FILE = "pki.yaml"
+# The edge CA's own directory (lib/edge_pki.py, ADR 0035); the platform PKI leaves it alone.
+EDGE_DIR = "edge"
+# Names an add-on cannot use: they are directories of the layout or the core's.
+RESERVED_MODULES = frozenset({"ca", EDGE_DIR, CORE_MODULE})
+MAX_SERVICES = 64
+MAX_DNS = 32
+# Profiles a core request's client certificate may additionally depend on.
+MAX_PROFILES = 8
+MAX_BUNDLE_BYTES = 1024 * 1024
+MAX_UID = 2**31 - 1
+# How long a run waits for another one (`certs renew` from a timer, `start`, `addon start`).
+LOCK_WAIT_SECONDS = 120.0
 
-COMPOSE_FILE = Path("src") / "infra" / "pki" / "docker-compose.yml"
-REQUESTS_FILE = "requests.tsv"
-INVENTORY_FILE = "inventory.json"
-BUNDLE_FILE = "ca-bundle.crt"
-CA_VOLUME = "pki-ca"
-FORMAT = "papaia.platform-pki/1"
-
-# `papaia-ctl pki status` and `doctor` warn this many days before a certificate ends. A leaf
-# is renewed when a third of its lifetime is left (30 days of 90), so a warning means the
-# renewal did not run.
-EXPIRY_WARN_DAYS = 14
-# The active and the staged CA are reported a whole leaf lifetime ahead: from then on the
-# issuer shortens every new leaf to the CA's end, and a rotation (`pki rotate-ca`) is due.
-CA_EXPIRY_WARN_DAYS = 90
-
-# papaia-manager runs papaia-ctl with the config directory mounted at the same path and
-# nothing else of the host (src/manager/docker-compose.yml).
-MANAGER_PROFILE = "manager"
-# What the issuer and papaia-ctl write at the top of the PKI directory. A directory that
-# holds other files and none of these is not taken over.
-OWN_FILES = ("requests.tsv", "ca-bundle.crt", "inventory.json")
-# Where the files of a switched-off profile are, in deployment.yaml under `core`: off
-# removes PAPAIA_PKI_DIR from `.env`, and `pki purge` still has to find them.
-REMEMBERED_DIR = "pki_dir"
-
-_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-_MODULE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+_LABEL_RE = re.compile(rf"^{_LABEL}$")
 _DNS_RE = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*$")
-_MAX_UID = 2**31 - 1
+_PEM_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----"
+)
+_TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class PkiError(Exception):
-    """A request, a setting or a directory the PKI cannot work with. The message says why."""
+    """A request, a bundle or a step of the PKI that cannot be used. The message says why."""
 
 
 @dataclass(frozen=True)
 class ServiceRequest:
     module: str
     name: str
-    uid: int
+    # The numeric user of the service; None: the user that runs papaia-ctl.
+    uid: int | None
     dns: tuple[str, ...] = ()
     client: bool = False
 
-    def line(self) -> str:
-        dns = ",".join(self.dns) or "-"
-        return f"{self.module}\t{self.name}\t{self.uid}\t{dns}\t{1 if self.client else 0}"
+    @property
+    def label(self) -> str:
+        return f"{self.module}/{self.name}"
+
+
+@dataclass
+class Result:
+    issued: list[str] = field(default_factory=list)
+    renewed: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    # Services whose bundle changed (a CA left or joined it), certificates unchanged.
+    bundle_updated: list[str] = field(default_factory=list)
+    ca: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> list[str]:
+        return [*self.issued, *self.renewed, *self.removed]
+
+
+def pki_dir(config_dir: Path) -> Path:
+    return config_dir / "pki"
+
+
+def trust_bundle_path(config_dir: Path) -> Path:
+    """The one place of the trust anchors (BE-04). Not mounted by a core service yet."""
+    return config_dir / "certs" / "trust" / "ca-bundle.pem"
+
+
+def lock_path(config_dir: Path) -> Path:
+    """The file every writing run holds an exclusive lock on."""
+    return pki_dir(config_dir) / ".lock"
+
+
+@contextlib.contextmanager
+def _locked(config_dir: Path):
+    """One writing run at a time per installation; PkiError after LOCK_WAIT_SECONDS."""
+    path = lock_path(config_dir)
+    common.ensure_dir(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise PkiError(
+                        f"another papaia-ctl run holds {path}; try again once it has ended"
+                    ) from None
+                time.sleep(0.1)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _company_path(config_dir: Path) -> Path:
+    return config_dir / "certs" / "trust" / "company.pem"
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -100,59 +153,96 @@ class ServiceRequest:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def parse_request(block: object, module: str, source: str) -> list[ServiceRequest]:
-    """The service requests of one `pki:` block. `source` names the file in messages."""
+def _unknown(where: str, entry: dict, allowed: set[str]) -> None:
+    unknown = sorted(set(entry) - allowed)
+    if unknown:
+        raise PkiError(f"{where} has unknown keys: {', '.join(map(str, unknown))}")
+
+
+def _client_wanted(value: object, where: str, addon: bool, profiles: set[str] | None) -> bool:
+    """`client` of one service: true or false; in a core request also
+    `{with_profiles: [...]}`, a client certificate only while every named profile is on as
+    well (None: the profiles are not known, as when only server names are read)."""
+    if isinstance(value, bool):
+        return value
+    if addon or not isinstance(value, dict):
+        raise PkiError(f"{where}.client must be true or false")
+    _unknown(f"{where}.client", value, {"with_profiles"})
+    names = value.get("with_profiles")
+    if (
+        not isinstance(names, list)
+        or not 1 <= len(names) <= MAX_PROFILES
+        or not all(isinstance(n, str) and _LABEL_RE.match(n) for n in names)
+    ):
+        raise PkiError(
+            f"{where}.client.with_profiles must list 1 to {MAX_PROFILES} profile names"
+        )
+    return profiles is not None and set(names) <= profiles
+
+
+def parse_request(
+    block: object,
+    module: str,
+    source: str,
+    *,
+    addon: bool = False,
+    profiles: set[str] | None = None,
+) -> list[ServiceRequest]:
+    """The service requests of one `pki:` block; `source` names the file in messages.
+    `profiles` are the active profiles a core request's `client.with_profiles` is held to."""
+    if not _LABEL_RE.match(module) or (addon and module in RESERVED_MODULES):
+        raise PkiError(f"{source}: '{module}' cannot name a module directory of the PKI")
     if block is None:
         return []
-    if not _MODULE_RE.match(module):
-        raise PkiError(f"{source}: '{module}' cannot name a directory of the PKI")
     if not isinstance(block, dict):
         raise PkiError(f"{source}: `pki` must be a mapping with a `services` list")
-    services = block.get("services")
-    if services is None:
-        return []
-    if not isinstance(services, list):
-        raise PkiError(f"{source}: `pki.services` must be a list")
+    _unknown(f"{source}: pki", block, {"services"})
+    services = block.get("services") or []
+    if not isinstance(services, list) or len(services) > MAX_SERVICES:
+        raise PkiError(f"{source}: `pki.services` must be a list of at most {MAX_SERVICES}")
     found: list[ServiceRequest] = []
-    seen: set[str] = set()
     for index, entry in enumerate(services):
         where = f"{source}: pki.services[{index}]"
         if not isinstance(entry, dict):
             raise PkiError(f"{where} must be a mapping")
-        unknown = set(entry) - {"name", "uid", "server", "client"}
-        if unknown:
-            raise PkiError(f"{where} has unknown keys: {', '.join(sorted(unknown))}")
+        _unknown(where, entry, {"name", "uid", "server", "client"})
         name = entry.get("name")
-        if not isinstance(name, str) or not _NAME_RE.match(name):
+        if not isinstance(name, str) or not _LABEL_RE.match(name):
             raise PkiError(f"{where}.name must be a DNS label (a-z, 0-9, -), not {name!r}")
-        if name in seen:
+        if any(r.name == name for r in found):
             raise PkiError(f"{where}.name '{name}' is requested twice")
-        seen.add(name)
         uid = entry.get("uid")
-        if isinstance(uid, bool) or not isinstance(uid, int) or not 0 <= uid <= _MAX_UID:
+        if uid is not None and (
+            isinstance(uid, bool) or not isinstance(uid, int) or not 0 <= uid <= MAX_UID
+        ):
             raise PkiError(f"{where}.uid must be the numeric user of the service, not {uid!r}")
+        client = _client_wanted(entry.get("client", False), where, addon, profiles)
         dns: list[str] = []
         server = entry.get("server")
         if server is not None:
-            if not isinstance(server, dict) or not isinstance(server.get("dns"), list):
+            if not isinstance(server, dict):
                 raise PkiError(f"{where}.server must be a mapping with a `dns` list")
-            for value in server["dns"]:
-                if not isinstance(value, str) or not _DNS_RE.match(value.lower()):
+            _unknown(f"{where}.server", server, {"dns"})
+            names = server.get("dns")
+            if not isinstance(names, list) or not names or len(names) > MAX_DNS:
+                raise PkiError(
+                    f"{where}.server.dns must list at least one, at most {MAX_DNS} names"
+                )
+            for value in names:
+                if not isinstance(value, str) or not _DNS_RE.match(value):
                     raise PkiError(f"{where}.server.dns: {value!r} is not a DNS name")
-                if value.lower() not in dns:
-                    dns.append(value.lower())
-            if not dns:
-                raise PkiError(f"{where}.server.dns must name at least one DNS name")
-        client = entry.get("client", False)
-        if not isinstance(client, bool):
-            raise PkiError(f"{where}.client must be true or false")
+                if value not in dns:
+                    dns.append(value)
+        if not dns and not client:
+            raise PkiError(f"{where} needs a server, a client certificate or both")
         found.append(ServiceRequest(module, name, uid, tuple(dns), client))
     return found
 
 
 def core_requests(repo_root: Path, profiles: set[str]) -> list[ServiceRequest]:
-    """Requests of core modules: a `pki.yaml` (`profile:` plus a `pki:` block) next to a
-    module's compose file, honoured while that profile is on."""
+    """Requests of core modules: `src/**/pki.yaml` with the `pki:` block, an optional
+    `profile` it belongs to (always on without one) and an optional `module` name. A
+    service's client certificate may depend on further profiles (`client.with_profiles`)."""
     found: list[ServiceRequest] = []
     for path in sorted((repo_root / "src").rglob(CORE_REQUEST_FILE)):
         source = path.relative_to(repo_root).as_posix()
@@ -160,252 +250,439 @@ def core_requests(repo_root: Path, profiles: set[str]) -> list[ServiceRequest]:
             doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError as exc:
             raise PkiError(f"{source} is not valid YAML: {exc}") from exc
-        if not isinstance(doc, dict) or not isinstance(doc.get("profile"), str):
-            raise PkiError(f"{source} must name the `profile` its services belong to")
-        if doc["profile"] in profiles:
-            found += parse_request(doc.get("pki"), CORE_MODULE, source)
+        if not isinstance(doc, dict):
+            raise PkiError(f"{source} must be a mapping")
+        _unknown(source, doc, {"profile", "module", "pki"})
+        profile = doc.get("profile")
+        if profile is not None and profile not in profiles:
+            continue
+        found += parse_request(
+            doc.get("pki"), str(doc.get("module") or CORE_MODULE), source, profiles=profiles
+        )
     return found
 
 
-@dataclass
-class Plan:
-    requests: list[ServiceRequest]
-    # Add-ons whose requests are not served here, with the reason.
-    skipped: list[str]
-
-
-def collect(config_dir: Path, repo_root: Path) -> Plan:
-    """Everything requested by the core modules that are on and the active add-ons.
-
-    In a distributed installation the CA stays on the controller, and so do the files it
-    writes: an add-on placed on another node is reported, not served."""
-    root = common.parse_env_file(config_dir / ".env")
-    profiles = common.cluster_profiles(root)
-    requests = core_requests(repo_root, profiles)
-    skipped: list[str] = []
-    manifest = deployment.load(config_dir)
+def addon_refusal(name: str, manifest: dict, root_env: dict) -> str | None:
+    """Why an add-on cannot be installed or started under this installation's security
+    profile, or None. A malformed `pki:` block is refused under every profile."""
     try:
-        topo = topology.load(manifest)
-    except topology.TopologyError:
-        topo = None
-    for entry in deployment.active_addons(manifest):
+        profile = security_profile.load(root_env)
+        parse_request(manifest.get("pki"), name, f"{name}/papaia-app.yaml", addon=True)
+    except (security_profile.ProfileError, PkiError) as exc:
+        return str(exc)
+    if profile.addon_pki_required and not manifest.get("pki"):
+        return (
+            f"add-on '{name}' declares no `pki:` request; the kritis security profile "
+            "requires every add-on to request certificates of the platform PKI (docs/pki.md)"
+        )
+    return None
+
+
+def collect(config_dir: Path, repo_root: Path) -> list[ServiceRequest]:
+    """Everything requested by the core modules that are on and by the active add-ons."""
+    root = common.parse_env_file(config_dir / ".env")
+    requests = core_requests(repo_root, common.cluster_profiles(root))
+    for entry in deployment.active_addons(deployment.load(config_dir)):
         name = str(entry.get("name") or "")
         path = deployment.resolve_addon_path(entry, repo_root)
-        addon_manifest, _reason = deployment.load_addon_manifest(path)
-        if not addon_manifest or addon_manifest.get("pki") is None:
-            continue
-        if name == CORE_MODULE:
-            raise PkiError(f"the add-on name '{CORE_MODULE}' is reserved for the core's requests")
-        node = str(entry.get("node") or "")
-        if topo is not None and topo.distributed and node and node != topo.controller:
-            skipped.append(
-                f"{name}: runs on node '{node}'; the PKI serves add-ons on the controller"
-                f" '{topo.controller}' only"
-            )
-            continue
-        requests += parse_request(addon_manifest.get("pki"), name, f"{name}/papaia-app.yaml")
-    return Plan(requests, skipped)
+        manifest, reason = deployment.load_addon_manifest(path)
+        if manifest is None:
+            raise PkiError(f"add-on '{name}': {reason}")
+        refusal = addon_refusal(name, manifest, root)
+        if refusal:
+            raise PkiError(refusal)
+        requests += parse_request(manifest.get("pki"), name, f"{name}/papaia-app.yaml", addon=True)
+    return requests
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# settings
+# openssl
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _profiles(root: dict[str, str]) -> list[str]:
-    return [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
-
-
-def enabled(config_dir: Path) -> bool:
-    root = common.parse_env_file(config_dir / ".env")
-    return PROFILE in _profiles(root) and bool(root.get(KEY_DIR, "").strip())
-
-
-def default_dir(config_dir: Path) -> Path:
-    return config_dir / DEFAULT_SUBDIR
-
-
-def check_dir(path: Path, config_dir: Path) -> Path:
-    """The PKI directory, refused where clearing it would hurt: it is emptied by
-    `pki purge` and every service directory in it is handed to another user."""
-    if not path.is_absolute():
-        raise PkiError(f"{KEY_DIR} must be an absolute path, not '{path}'")
-    resolved = Path(str(path)).resolve()
-    config = config_dir.resolve()
-    if resolved == resolved.parent:
-        raise PkiError(f"{KEY_DIR} cannot be the root directory")
-    if resolved == config or resolved in config.parents:
-        raise PkiError(f"{KEY_DIR} must be a directory of its own, not {resolved}")
-    return path
-
-
-def check_manager(directory: Path, config_dir: Path, profiles: list[str]) -> None:
-    """Refuses a PKI directory papaia-manager cannot reach. The manager runs papaia-ctl
-    (setup, start, the add-on commands) with only the config directory of the host
-    mounted, so a directory elsewhere does not exist where it writes the requests."""
-    if MANAGER_PROFILE in profiles and not _inside(directory, config_dir):
-        raise PkiError(
-            f"{KEY_DIR}={directory} is outside the config directory, and papaia-manager"
-            " runs papaia-ctl with only the config directory mounted. Leave it inside"
-            f" (the default is {default_dir(config_dir)}) or switch the manager off."
-        )
-
-
-def check_own(directory: Path) -> None:
-    """Refuses a directory that already holds other files: the issuer hands every module
-    directory in it to other users and writes its own files at the top."""
-    if not directory.is_dir():
-        return
+def _openssl(args: list[str], stdin: str | None = None) -> str:
     try:
-        names = {entry.name for entry in directory.iterdir()}
-    except OSError as exc:
-        raise PkiError(f"cannot read {KEY_DIR}={directory}: {exc}") from exc
-    if names and not names & set(OWN_FILES):
-        raise PkiError(
-            f"{KEY_DIR}={directory} already holds other files; give the internal CA a"
-            " directory of its own (a new or an empty one)"
-        )
+        done = subprocess.run(
+            ["openssl", *args], input=stdin, capture_output=True, text=True, timeout=60,
+            check=False,
+        )  # fmt: skip
+    except FileNotFoundError as exc:
+        raise PkiError("openssl not found; it is needed for the platform PKI") from exc
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip().splitlines()
+        raise PkiError(f"openssl {args[0]} failed: {detail[-1] if detail else done.returncode}")
+    return done.stdout
 
 
-def _remembered_dir(config_dir: Path) -> str:
-    core = deployment.load(config_dir).get("core") or {}
-    value = core.get(REMEMBERED_DIR) if isinstance(core, dict) else None
-    return value.strip() if isinstance(value, str) else ""
+def _new_key(path: Path) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    _openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+              "-out", str(tmp)])  # fmt: skip
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
 
 
-def forget_dir(config_dir: Path) -> None:
-    """Drops the remembered directory of a switched-off profile once `pki purge` ran."""
-    manifest = deployment.load(config_dir)
-    core = manifest.get("core")
-    if isinstance(core, dict) and REMEMBERED_DIR in core:
-        del core[REMEMBERED_DIR]
-        deployment.save(config_dir, manifest)
+def _not_after(pem: str) -> datetime:
+    line = _openssl(["x509", "-noout", "-enddate"], stdin=pem).strip()
+    value = " ".join(line.partition("=")[2].split())
+    return datetime.strptime(value, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
 
 
-def settings(config_dir: Path) -> dict[str, str]:
-    """The profile's settings as the issuer gets them, validated. While the profile is
-    off, the directory is the one it used last (for `pki purge` and `uninstall`)."""
-    root = common.parse_env_file(config_dir / ".env")
-    raw_dir = root.get(KEY_DIR, "").strip() or _remembered_dir(config_dir)
-    directory = check_dir(Path(raw_dir), config_dir) if raw_dir else default_dir(config_dir)
-    if enabled(config_dir):
-        check_manager(directory, config_dir, _profiles(root))
-    mode = root.get(KEY_MODE, "").strip() or DEFAULT_MODE
-    if mode not in MODES:
-        raise PkiError(f"{KEY_MODE} must be one of {', '.join(MODES)}, not '{mode}'")
-    raw_days = root.get(KEY_LEAF_DAYS, "").strip() or str(DEFAULT_LEAF_DAYS)
-    if not raw_days.isdigit() or not 1 <= int(raw_days) <= MAX_LEAF_DAYS:
-        raise PkiError(f"{KEY_LEAF_DAYS} must be between 1 and {MAX_LEAF_DAYS}, not '{raw_days}'")
-    project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
+def _fingerprint(pem: str) -> str:
+    out = _openssl(["x509", "-noout", "-fingerprint", "-sha256"], stdin=pem)
+    return out.strip().partition("=")[2].replace(":", "").lower()
+
+
+def _subject(pem: str) -> str:
+    return _openssl(["x509", "-noout", "-subject"], stdin=pem).strip().partition("=")[2].strip()
+
+
+def _serial() -> str:
+    # Random and positive: 159 bits, as RFC 5280 asks for at most 20 octets.
+    return "0x" + format(secrets.randbits(159) | 1 << 158, "x")
+
+
+def _sign(ca: Path, csr: Path, ext: str, out: Path, days: int) -> None:
+    extfile = out.with_name(out.name + ".ext")
+    extfile.write_text(ext, encoding="utf-8")
+    try:
+        _openssl(["x509", "-req", "-in", str(csr), "-CA", str(ca / "ca.crt"),
+                  "-CAkey", str(ca / "ca.key"), "-set_serial", _serial(), "-days", str(days),
+                  "-sha256", "-extfile", str(extfile), "-out", str(out)])  # fmt: skip
+    finally:
+        extfile.unlink(missing_ok=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the CA
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _create_ca(ca: Path) -> None:
+    """A new CA key and certificate. Both are made as temporaries next to the live files
+    and moved into place only once both exist, the key first; a failure leaves the old
+    pair as it was."""
+    common.ensure_dir(ca)
+    os.chmod(ca, 0o700)
+    key, cert = ca / "ca.key.new", ca / "ca.crt.new"
+    try:
+        _new_key(key)
+        _openssl(["req", "-new", "-x509", "-key", str(key), "-out", str(cert),
+                  "-days", str(CA_DAYS), "-sha256", "-subj", "/CN=papaia-platform-ca/O=papAIa",
+                  "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                  "-addext", "keyUsage=critical,keyCertSign,cRLSign"])  # fmt: skip
+        os.replace(key, ca / "ca.key")
+        os.replace(cert, ca / "ca.crt")
+    finally:
+        for leftover in (key, cert, key.with_name(key.name + ".tmp")):
+            leftover.unlink(missing_ok=True)
+
+
+def _ca_pair_matches(ca: Path) -> bool:
+    """Whether ca.key is the key of ca.crt (a rotation cut off between the two moves, or a
+    file replaced by hand, leaves a pair that cannot sign)."""
+    try:
+        key = _openssl(["pkey", "-pubout", "-in", str(ca / "ca.key")])
+        cert = _openssl(["x509", "-noout", "-pubkey", "-in", str(ca / "ca.crt")])
+    except PkiError:
+        return False
+    return key.strip() == cert.strip()
+
+
+def _retire(ca: Path, pem: str, now: datetime) -> None:
+    """Keeps `pem` in the bundles until the last leaf it signed has ended."""
+    drop = (now + timedelta(days=LEAF_DAYS)).strftime(_TIME)
+    retired = [*_retired(ca), {"pem": pem, "drop_after": drop}]
+    common.atomic_write(ca / "retired.json", json.dumps(retired, indent=2) + "\n")
+
+
+def _retired(ca: Path) -> list[dict]:
+    path = ca / "retired.json"
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return [e for e in data if isinstance(e, dict) and "pem" in e and "drop_after" in e]
+
+
+def _bundle_pems(ca: Path, now: datetime) -> list[tuple[str, str]]:
+    """(pem, role) of the CAs the services trust: the active one, then the retired ones
+    whose last leaf may still be in use."""
+    pems = [((ca / "ca.crt").read_text(encoding="utf-8"), "active")]
+    for entry in _retired(ca):
+        if datetime.strptime(entry["drop_after"], _TIME).replace(tzinfo=timezone.utc) > now:
+            pems.append((entry["pem"], "retired"))
+    return pems
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# issuing
+# ─────────────────────────────────────────────────────────────────────────
+
+
+class _Audit:
+    """Opens the audit outbox at the first write, so a run without a change leaves no
+    trace; the outbox is checked (AuditLog's pre-flight) before that write is made."""
+
+    def __init__(self, config_dir: Path):
+        self.config_dir = config_dir
+        self.log: realm_sync.AuditLog | None = None
+
+    def before(self) -> None:
+        if self.log is None:
+            self.log = realm_sync.AuditLog(
+                realm_sync.audit_path(self.config_dir),
+                realm_sync.new_correlation_id(),
+                writer="papaia-ctl/pki",
+            )
+
+    def row(self, kind: str, name: str, action: str, operation: str) -> None:
+        self.before()
+        assert self.log is not None
+        change = realm_sync.Change(kind, name, action, operation)
+        self.log.write(change, "success", host=True)
+
+    def close(self) -> None:
+        if self.log is not None:
+            self.log.close()
+
+
+def _leaf_due(directory: Path, request: ServiceRequest, now: datetime) -> bool:
+    for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
+        cert = directory / f"{kind}.crt"
+        if not wanted:
+            continue
+        if not cert.is_file() or not (directory / f"{kind}.key").is_file():
+            return True
+        try:
+            left = _not_after(cert.read_text(encoding="utf-8")) - now
+        except (PkiError, ValueError):
+            return True
+        if left < timedelta(days=RENEW_LEFT_DAYS):
+            return True
+    return False
+
+
+def _stamp(request: ServiceRequest, issuer: str) -> dict:
     return {
-        "PKI_ENABLED": "true" if enabled(config_dir) else "false",
-        "PKI_DIR": str(directory),
-        "PKI_MODE": mode,
-        "PKI_LEAF_DAYS": raw_days,
-        "PKI_PROJECT": project,
-        "PKI_CA_NAME": "papAIa internal CA",
-        "PKI_INSIDE_CONFIG": "true" if _inside(directory, config_dir) else "false",
+        "format": FORMAT,
+        "module": request.module,
+        "name": request.name,
+        "uid": request.uid,
+        "dns": list(request.dns),
+        "client": request.client,
+        "issuer": issuer,
     }
 
 
-def _inside(path: Path, parent: Path) -> bool:
-    try:
-        path.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
+def _owner(path: Path, uid: int | None) -> None:
+    if uid is not None and hasattr(os, "geteuid") and os.geteuid() == 0:
+        os.chown(path, uid, -1)
 
 
-def configure(
-    config_dir: Path, repo_root: Path, *, enable: bool | None, directory: str | None = None
-) -> bool:
-    """Switches the profile on or off in the root `.env` (config dir and checkout) and in
-    `deployment.yaml`; None keeps the stored choice. Returns whether it is on.
-
-    Off removes `PAPAIA_PKI_DIR`, so an add-on sees the same `.env` as on an installation
-    that never had the profile; the files already issued stay until `pki purge`, which
-    finds them through the directory remembered in `deployment.yaml`."""
-    env_path = config_dir / ".env"
-    root = common.parse_env_file(env_path)
-    profiles = _profiles(root)
-    on = (PROFILE in profiles) if enable is None else enable
-    before = dict(root)
-    remembered = ""
-    if on:
-        if PROFILE not in profiles:
-            profiles.append(PROFILE)
-            root["COMPOSE_PROFILES"] = ",".join(profiles)
-        current = directory or root.get(KEY_DIR, "").strip()
-        chosen = Path(current) if current else default_dir(config_dir)
-        checked = check_dir(chosen, config_dir)
-        check_manager(checked, config_dir, profiles)
-        check_own(checked)
-        root[KEY_DIR] = str(checked)
+def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str) -> None:
+    """One key and certificate (`tls` for the server, `client`) into `directory`."""
+    key, cert = directory / f"{kind}.key", directory / f"{kind}.crt"
+    new_key, csr, new_cert = (directory / f".{kind}.{s}" for s in ("key", "csr", "crt"))
+    common_ext = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+    if kind == "tls":
+        san = ",".join(f"DNS:{name}" for name in request.dns)
+        ext = f"{common_ext}extendedKeyUsage=serverAuth\nsubjectAltName={san}\n"
     else:
-        if PROFILE in profiles:
-            profiles = [p for p in profiles if p != PROFILE]
-            root["COMPOSE_PROFILES"] = ",".join(profiles)
-        remembered = root.pop(KEY_DIR, "").strip()
-    if root != before:
-        template = repo_root / "src" / ".env.example"
-        for target in (env_path, repo_root / "src" / ".env"):
-            if target == env_path or target.is_file():
-                common.write_env_file(
-                    target, root, template_path=template if template.is_file() else None
-                )
-                if KEY_DIR not in root:
-                    _drop_key(target, KEY_DIR)
-        manifest = deployment.load(config_dir)
-        if manifest:
-            core = manifest.setdefault("core", {})
-            core["profiles"] = profiles
-            if on:
-                core.pop(REMEMBERED_DIR, None)
-            elif remembered:
-                core[REMEMBERED_DIR] = remembered
-            deployment.save(config_dir, manifest)
-    return on
+        ext = f"{common_ext}extendedKeyUsage=clientAuth\n"
+    try:
+        _new_key(new_key)
+        _openssl(["req", "-new", "-key", str(new_key), "-out", str(csr),
+                  "-subj", f"/CN={request.name}/O=papAIa"])  # fmt: skip
+        _sign(ca, csr, ext, new_cert, LEAF_DAYS)
+        for path in (new_key, new_cert):
+            _owner(path, request.uid)
+        os.chmod(new_cert, 0o644)
+        # The key first: a reader never pairs a new certificate with the old key.
+        os.replace(new_key, key)
+        os.replace(new_cert, cert)
+    finally:
+        for path in (new_key, csr, new_cert):
+            path.unlink(missing_ok=True)
 
 
-def _drop_key(path: Path, key: str) -> None:
-    """Removes `key` from a `.env` file, and the papaia-ctl banner when nothing is left
-    under it: written from the file itself, `write_env_file` keeps a key it is not given."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    kept = [line for line in lines if line.split("=", 1)[0].strip() != key]
-    while kept and kept[-1].strip() == "":
-        kept.pop()
-    if kept and kept[-1].startswith("# --- Generated by papaia-ctl"):
-        kept.pop()
-        while kept and kept[-1].strip() == "":
-            kept.pop()
-    if kept != lines:
-        common.atomic_write(path, "\n".join(kept) + "\n")
-
-
-def write_requests(config_dir: Path, repo_root: Path) -> Plan:
-    """Writes the request list into the PKI directory for the issuer."""
-    plan = collect(config_dir, repo_root)
-    directory = Path(settings(config_dir)["PKI_DIR"])
-    check_own(directory)
+def _write_service(ca: Path, root: Path, request: ServiceRequest, bundle: str, issuer: str,
+                   *, certificates: bool) -> None:  # fmt: skip
+    directory = root / request.module / request.name
     common.ensure_dir(directory)
-    lines = ["# Written by papaia-ctl from the pki requests; read by the pki-issuer."]
-    lines += [request.line() for request in plan.requests]
-    target = directory / REQUESTS_FILE
-    content = "\n".join(lines) + "\n"
-    if not target.is_file() or target.read_text(encoding="utf-8") != content:
-        common.atomic_write(target, content)
-    return plan
+    os.chmod(directory, 0o700)
+    _owner(directory, request.uid)
+    if certificates:
+        for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
+            if wanted:
+                _issue_leaf(ca, directory, request, kind)
+            else:
+                (directory / f"{kind}.key").unlink(missing_ok=True)
+                (directory / f"{kind}.crt").unlink(missing_ok=True)
+    common.atomic_write(directory / "ca.crt", bundle)
+    common.atomic_write(
+        directory / "request.json", json.dumps(_stamp(request, issuer), indent=2) + "\n"
+    )
+    generation = directory / "generation"
+    current = generation.read_text(encoding="ascii").strip() if generation.is_file() else "0"
+    # Last: a reader that sees a new generation sees the complete set.
+    common.atomic_write(generation, f"{int(current) + 1 if current.isdigit() else 1}\n")
+    for name in ("ca.crt", "request.json", "generation"):
+        _owner(directory / name, request.uid)
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# inventory
-# ─────────────────────────────────────────────────────────────────────────
+def issue(
+    config_dir: Path,
+    requests: list[ServiceRequest],
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+    rotate_ca: bool = False,
+) -> Result:
+    """Brings the files of the PKI in line with `requests`. `force` renews every leaf,
+    `rotate_ca` replaces the CA (the old one stays trusted until its last leaf ended)."""
+    with _locked(config_dir):
+        return _issue(config_dir, requests, now or datetime.now(timezone.utc), force, rotate_ca)
 
 
-def read_inventory(directory: Path) -> dict | None:
-    path = directory / INVENTORY_FILE
-    if not path.is_file():
-        return None
+def _issue(
+    config_dir: Path, requests: list[ServiceRequest], now: datetime, force: bool, rotate_ca: bool
+) -> Result:
+    root, result, audit = pki_dir(config_dir), Result(), _Audit(config_dir)
+    ca = root / "ca"
+    try:
+        common.ensure_dir(root)
+        if not (ca / "ca.key").is_file() or not (ca / "ca.crt").is_file():
+            audit.before()
+            _create_ca(ca)
+            audit.row("ca", "papaia-platform-ca", "created", "ca_create")
+            result.ca = "created"
+        elif not _ca_pair_matches(ca):
+            current = (ca / "ca.crt").read_text(encoding="utf-8")
+            audit.before()
+            _create_ca(ca)
+            _retire(ca, current, now)
+            audit.row("ca", "papaia-platform-ca", "recreated", "ca_repair")
+            result.ca = "recreated"
+            result.warnings.append(
+                "the CA key did not match the CA certificate; a new CA was created and "
+                "every certificate issued again"
+            )
+        else:
+            current = (ca / "ca.crt").read_text(encoding="utf-8")
+            if rotate_ca or _not_after(current) - now < timedelta(days=CA_RENEW_LEFT_DAYS):
+                audit.before()
+                _create_ca(ca)
+                _retire(ca, current, now)
+                audit.row("ca", "papaia-platform-ca", "replaced", "ca_rotate")
+                result.ca = "rotated"
+        pems = _bundle_pems(ca, now)
+        bundle = "".join(pem if pem.endswith("\n") else pem + "\n" for pem, _ in pems)
+        issuer = hashlib.sha256(pems[0][0].encode("utf-8")).hexdigest()
+        if not (root / "ca-bundle.crt").is_file() or (root / "ca-bundle.crt").read_text(
+            encoding="utf-8"
+        ) != bundle:
+            common.atomic_write(root / "ca-bundle.crt", bundle)
+
+        wanted = {(r.module, r.name) for r in requests}
+        for request in requests:
+            directory = root / request.module / request.name
+            stamp_path = directory / "request.json"
+            stamp = (
+                json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.is_file() else None
+            )
+            if stamp is None:
+                action = "issued"
+            elif force or stamp != _stamp(request, issuer) or _leaf_due(directory, request, now):
+                action = "renewed"
+            elif (directory / "ca.crt").read_text(encoding="utf-8") != bundle:
+                _write_service(ca, root, request, bundle, issuer, certificates=False)
+                result.bundle_updated.append(request.label)
+                continue
+            else:
+                continue
+            audit.before()
+            _write_service(ca, root, request, bundle, issuer, certificates=True)
+            operation = "issue" if action == "issued" else "renew"
+            audit.row("certificate", request.label, action, operation)
+            (result.issued if action == "issued" else result.renewed).append(request.label)
+            if (
+                request.uid is not None
+                and platform.system() == "Linux"
+                and hasattr(os, "geteuid")
+                and os.geteuid() not in (0, request.uid)
+            ):
+                result.warnings.append(
+                    f"{request.label}: the files belong to uid {os.geteuid()}, the service "
+                    f"runs as uid {request.uid}; run 'papaia-ctl certs renew' as root"
+                )
+
+        for module_dir in sorted(
+            p for p in root.iterdir() if p.is_dir() and p.name not in ("ca", EDGE_DIR)
+        ):
+            for directory in sorted(p for p in module_dir.iterdir() if p.is_dir()):
+                if (module_dir.name, directory.name) in wanted:
+                    continue
+                if not (directory / "request.json").is_file():
+                    continue  # not written by the PKI: left alone
+                audit.before()
+                shutil.rmtree(directory)
+                label = f"{module_dir.name}/{directory.name}"
+                audit.row("certificate", label, "removed", "remove")
+                result.removed.append(label)
+            if not any(module_dir.iterdir()):
+                module_dir.rmdir()
+
+        _write_inventory(root, requests, pems)
+        _write_trust_bundle(config_dir, bundle)
+    finally:
+        audit.close()
+    return result
+
+
+def _iso(value: datetime) -> str:
+    return value.strftime(_TIME)
+
+
+def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list) -> None:
+    services = []
+    for request in sorted(requests, key=lambda r: r.label):
+        directory = root / request.module / request.name
+        entry: dict = {
+            "module": request.module,
+            "name": request.name,
+            "dns": list(request.dns),
+            "client": request.client,
+            "generation": int((directory / "generation").read_text(encoding="ascii")),
+        }
+        for kind, key in (("tls", "server_not_after"), ("client", "client_not_after")):
+            cert = directory / f"{kind}.crt"
+            if cert.is_file():
+                entry[key] = _iso(_not_after(cert.read_text(encoding="utf-8")))
+        services.append(entry)
+    inventory = {
+        "format": FORMAT,
+        "ca": [
+            {
+                "subject": _subject(pem),
+                "sha256": _fingerprint(pem),
+                "not_after": _iso(_not_after(pem)),
+                "role": role,
+            }
+            for pem, role in pems
+        ],
+        "services": services,
+    }
+    text = json.dumps(inventory, indent=2) + "\n"
+    path = root / "inventory.json"
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        common.atomic_write(path, text)
+
+
+def read_inventory(config_dir: Path) -> dict | None:
+    path = pki_dir(config_dir) / "inventory.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -413,132 +690,112 @@ def read_inventory(directory: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _parse_time(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
-def certificates(inventory: dict) -> list[dict]:
-    """Every certificate of the inventory as {label, kind, not_after}: the CAs first."""
-    rows: list[dict] = []
-    for ca in inventory.get("ca") or []:
-        if isinstance(ca, dict):
-            rows.append(
-                {
-                    "label": f"CA {ca.get('subject', '?')} ({ca.get('role', '?')})",
-                    "kind": "ca",
-                    "role": ca.get("role"),
-                    "not_after": _parse_time(ca.get("not_after")),
-                }
-            )
-    for service in inventory.get("services") or []:
-        if not isinstance(service, dict):
-            continue
-        base = f"{service.get('module', '?')}/{service.get('name', '?')}"
-        for kind, file_name in (("server", "tls.crt"), ("client", "client.crt")):
-            entry = service.get(kind)
-            if isinstance(entry, dict):
-                rows.append(
-                    {
-                        "label": f"{base}/{file_name}",
-                        "kind": kind,
-                        "not_after": _parse_time(entry.get("not_after")),
-                    }
-                )
-    return rows
-
-
-def _iso(value: datetime) -> str:
-    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def warn_days(row: dict) -> int:
-    """How many days before its end a certificate of the inventory is reported."""
-    if row.get("kind") == "ca" and row.get("role") in ("active", "next"):
-        return CA_EXPIRY_WARN_DAYS
-    return EXPIRY_WARN_DAYS
-
-
-def status(config_dir: Path, *, now: datetime | None = None) -> dict:
-    """What `papaia-ctl pki status` shows: the settings, the certificates and their days
-    left, and `attention` when one ends within EXPIRY_WARN_DAYS or is unreadable."""
+def status(config_dir: Path, now: datetime | None = None) -> dict:
+    """Every certificate of the inventory with its end and days left."""
     now = now or datetime.now(timezone.utc)
-    report: dict = {"enabled": enabled(config_dir), "certificates": [], "attention": False}
+    inventory = read_inventory(config_dir) or {"ca": [], "services": []}
+    rows = [(f"ca {ca['subject']} ({ca['role']})", ca["not_after"]) for ca in inventory["ca"]]
+    for service in inventory["services"]:
+        label = f"{service['module']}/{service['name']}"
+        for key, file in (("server_not_after", "tls.crt"), ("client_not_after", "client.crt")):
+            if key in service:
+                rows.append((f"{label}/{file}", service[key]))
+    certificates = []
+    for label, end in rows:
+        days = (datetime.strptime(end, _TIME).replace(tzinfo=timezone.utc) - now).days
+        certificates.append({"certificate": label, "not_after": end, "days_left": days})
+    return {"format": FORMAT, "certificates": certificates}
+
+
+def doctor_files(config_dir: Path) -> list[Path]:
+    """The certificates `doctor certs` checks besides the Keycloak ones: the platform CA,
+    every service certificate and the trust bundle."""
+    root = pki_dir(config_dir)
+    files = sorted((root / "ca").glob("ca.crt"))
+    files += sorted(root.glob("*/*/tls.crt")) + sorted(root.glob("*/*/client.crt"))
+    trust = trust_bundle_path(config_dir)
+    return files + ([trust] if trust.is_file() else [])
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# company CA bundle
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def check_bundle(path: Path) -> list[str]:
+    """The certificates of a company CA bundle as PEM blocks, each checked: readable, a CA
+    certificate, not expired. PkiError with the reason otherwise."""
     try:
-        values = settings(config_dir)
-    except PkiError as exc:
-        report["error"] = str(exc)
-        report["attention"] = True
-        return report
-    report.update(
-        {"dir": values["PKI_DIR"], "mode": values["PKI_MODE"], "leaf_days": values["PKI_LEAF_DAYS"]}
-    )
-    inventory = read_inventory(Path(values["PKI_DIR"]))
-    if inventory is None:
-        report["attention"] = report["enabled"]
-        return report
-    report["generated_at"] = inventory.get("generated_at")
-    for row in certificates(inventory):
-        not_after = row["not_after"]
-        days = None if not_after is None else (not_after - now).days
-        state = "ok"
-        if days is None or days < 0:
-            state = "expired" if days is not None else "unknown"
-        elif days < warn_days(row):
-            state = "expiring"
-        if state != "ok":
-            report["attention"] = True
-        report["certificates"].append(
-            {
-                "certificate": row["label"],
-                "not_after": None if not_after is None else _iso(not_after),
-                "days_left": days,
-                "state": state,
-            }
-        )
-    return report
-
-
-def format_status(report: dict) -> str:
-    lines = [f"PKI: {'on' if report.get('enabled') else 'off'}"]
-    if report.get("error"):
-        lines.append(f"  error: {report['error']}")
-        return "\n".join(lines) + "\n"
-    lines.append(f"  directory: {report.get('dir')}")
-    lines.append(f"  mode:      {report.get('mode')}  (leaves live {report.get('leaf_days')} days)")
-    if not report.get("certificates"):
-        lines.append("  no certificates issued yet")
-        return "\n".join(lines) + "\n"
-    width = max(len(row["certificate"]) for row in report["certificates"])
-    for row in report["certificates"]:
-        days = "?" if row["days_left"] is None else f"{row['days_left']} days"
-        end = row["not_after"] or "?"
-        lines.append(f"  {row['certificate']:<{width}}  {end:<20}  {days:>9}  {row['state']}")
-    return "\n".join(lines) + "\n"
-
-
-def doctor_items(config_dir: Path, now: datetime) -> list[dict]:
-    """The issued certificates for `doctor`'s certs check, as {path, not_after}. Empty
-    while the profile is off, so nothing changes in the report of such an installation."""
-    if not enabled(config_dir):
-        return []
-    try:
-        directory = Path(settings(config_dir)["PKI_DIR"])
-    except PkiError:
-        return []
-    inventory = read_inventory(directory)
-    if inventory is None:
-        return []
-    return [
-        {
-            "path": f"pki:{row['label']}",
-            "not_after": row["not_after"],
-            "kind": row["kind"],
-            "warn_days": warn_days(row),
-        }
-        for row in certificates(inventory)
+        if path.stat().st_size > MAX_BUNDLE_BYTES:
+            raise PkiError(f"{path}: larger than {MAX_BUNDLE_BYTES // 1024} KiB")
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or "not a text file"
+        raise PkiError(f"{path}: cannot be read ({reason})") from None
+    if "PRIVATE KEY" in text:
+        raise PkiError(f"{path}: contains a private key; only certificates belong in it")
+    blocks = [
+        "\n".join(line.strip() for line in m.group(0).splitlines() if line.strip())
+        for m in _PEM_RE.finditer(text)
     ]
+    if not blocks:
+        raise PkiError(f"{path}: no certificate in PEM form (-----BEGIN CERTIFICATE-----)")
+    for number, pem in enumerate(blocks, 1):
+        try:
+            _openssl(["x509", "-noout"], stdin=pem + "\n")
+        except PkiError:
+            raise PkiError(f"{path}: certificate {number} is not readable") from None
+        name = _subject(pem + "\n")
+        if not _is_ca(pem + "\n"):
+            raise PkiError(f"{path}: certificate {number} ({name}) is not a CA certificate")
+        if _not_after(pem + "\n") <= datetime.now(timezone.utc):
+            raise PkiError(f"{path}: certificate {number} ({name}) has expired")
+    return [pem + "\n" for pem in blocks]
+
+
+def _is_ca(pem: str) -> bool:
+    """Whether the Basic Constraints extension itself says CA:TRUE; a subject or another
+    extension that contains the text does not count."""
+    try:
+        out = _openssl(["x509", "-noout", "-ext", "basicConstraints"], stdin=pem)
+    except PkiError as exc:  # the certificate was readable: this openssl lacks `-ext`
+        raise PkiError(
+            f"{exc}; checking a CA bundle needs OpenSSL 1.1.1 or later (`x509 -ext`)"
+        ) from None
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if not lines or not lines[0].startswith("X509v3 Basic Constraints"):
+        return False
+    return any(part.strip() == "CA:TRUE" for line in lines[1:] for part in line.split(","))
+
+
+def _write_trust_bundle(config_dir: Path, platform_bundle: str) -> None:
+    company = _company_path(config_dir)
+    text = platform_bundle + (company.read_text(encoding="utf-8") if company.is_file() else "")
+    path = trust_bundle_path(config_dir)
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        common.atomic_write(path, text)
+        os.chmod(path, 0o644)
+
+
+def import_bundle(config_dir: Path, path: Path) -> int:
+    """Checks the company bundle at `path`, keeps it and rebuilds the trust bundle.
+    Returns the number of certificates."""
+    pems = check_bundle(path)
+    with _locked(config_dir):
+        return _import_bundle(config_dir, pems)
+
+
+def _import_bundle(config_dir: Path, pems: list[str]) -> int:
+    audit = _Audit(config_dir)
+    try:
+        audit.before()
+        common.atomic_write(_company_path(config_dir), "".join(pems))
+        platform_bundle = pki_dir(config_dir) / "ca-bundle.crt"
+        _write_trust_bundle(
+            config_dir,
+            platform_bundle.read_text(encoding="utf-8") if platform_bundle.is_file() else "",
+        )
+        audit.row("trust_bundle", f"{len(pems)} certificate(s)", "imported", "trust_import")
+    finally:
+        audit.close()
+    return len(pems)

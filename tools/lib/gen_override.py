@@ -19,7 +19,23 @@ from pathlib import Path
 
 import yaml
 
-from . import common, compat, deployment, gpu_detect
+from . import (
+    audit,
+    common,
+    compat,
+    deployment,
+    egress,
+    erasure_journal,
+    federation,
+    gpu_detect,
+    hosted_model,
+    images,
+    me_connections,
+    module_tls,
+    paperless_gate,
+    sql_uplink,
+    subnet_pool,
+)
 
 # `${VAR}` / `${VAR:-default}` — the two interpolation forms an add-on's
 # `networks.app_network` may use to scope its bridge name to the deployment
@@ -55,7 +71,9 @@ def resolve_app_network(raw: str, config_dir: Path) -> str:
     return _expand_env_refs(raw, common.parse_env_file(config_dir / ".env"))
 
 
-def generate_override(addon_manifest: dict, config_dir: Path) -> Path | None:
+def generate_override(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None = None
+) -> Path | None:
     """Generate a single addon's network-attachment override.
 
     `addon_manifest` is the parsed papaia-app.yaml-shaped dict for one
@@ -70,9 +88,25 @@ def generate_override(addon_manifest: dict, config_dir: Path) -> Path | None:
     name = addon_manifest.get("name")
     networks = addon_manifest.get("networks") or {}
     app_network = networks.get("app_network")
-    attach = networks.get("attach") or []
+    attach = list(networks.get("attach") or [])
+    if _serves_ingress(addon_manifest, config_dir) and INGRESS_PROXY not in attach:
+        # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
+        # on the add-on's network (lib/ingress.py), without the manifest attaching it.
+        attach.append(INGRESS_PROXY)
+    # Generation 16: the add-on's isolated networks, validated again here so that no
+    # path around the compatibility check puts more than LiteLLM on one of them.
+    isolated = _isolated_networks(addon_manifest, config_dir, addon_path)
+    if name and isolated and not (app_network and attach):
+        return _write_override(name, _with_isolated({"services": {}, "networks": {}}, isolated),
+                               config_dir)
     if not name or not app_network or not attach:
         return None
+
+    sealed = sorted(set(attach) & compat.NEVER_ATTACHABLE)
+    if sealed:
+        # The compatibility check refuses such an add-on; this keeps the override from
+        # ever putting the audit database on an add-on network.
+        raise ValueError(f"add-on '{name}' may not attach {', '.join(sealed)}")
 
     app_network = resolve_app_network(app_network, config_dir)
 
@@ -80,7 +114,39 @@ def generate_override(addon_manifest: dict, config_dir: Path) -> Path | None:
         "services": {service: {"networks": [app_network]} for service in attach},
         "networks": {app_network: {"external": True}},
     }
+    if name in paperless_gate.FRONT_SERVICES:
+        # The add-on takes the person from a request header: only the proxy joins its
+        # network. Every other core service it attaches (the chat service) joins the
+        # front network instead, where only the add-on's MCP server is.
+        # Without an MCP server in the add-on's compose file (`addon_path` given) there is
+        # no front network, and those services are not attached at all.
+        front = front_network_name(name, config_dir)
+        has_front = addon_path is None or bool(_front_services(name, addon_path))
+        services = {}
+        for service in attach:
+            if service in paperless_gate.PROXY_SERVICES:
+                services[service] = {"networks": [app_network]}
+            elif has_front:
+                services[service] = {"networks": [front]}
+            else:
+                print(
+                    f"WARNING: addon '{name}': '{service}' is not attached; the add-on has"
+                    f" none of {', '.join(paperless_gate.FRONT_SERVICES[name])}",
+                    file=sys.stderr,
+                )
+        override["services"] = services
+        if any(body["networks"] == [front] for body in services.values()):
+            override["networks"][front] = {"external": True}
+        if not services and not isolated:
+            (config_dir / "overrides" / f"docker-compose.{name}.override.yml").unlink(
+                missing_ok=True
+            )
+            return None
 
+    return _write_override(name, _with_isolated(override, isolated), config_dir)
+
+
+def _write_override(name: str, override: dict, config_dir: Path) -> Path:
     out_path = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
     common.atomic_write(
         out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
@@ -88,29 +154,198 @@ def generate_override(addon_manifest: dict, config_dir: Path) -> Path | None:
     return out_path
 
 
+def _isolated_networks(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> list[tuple[str, list[str]]]:
+    """The add-on's `networks.isolated` entries (addon_api 16) with each network name
+    resolved against the root .env, or [] when it declares none.
+
+    Raises ValueError for every declaration the compatibility check refuses, and also
+    when the add-on's directory is unknown: without its compose file, `internal: true`
+    cannot be checked, and an isolated network with a route out is no isolation."""
+    entries = compat.isolated_networks(addon_manifest)
+    if not entries:
+        return []
+    name = addon_manifest.get("name")
+    if addon_path is None:
+        raise ValueError(
+            f"add-on '{name}': networks.isolated needs the add-on's directory to check"
+            " internal: true"
+        )
+    compat.check_isolated_internal(entries, addon_path)
+    env = common.parse_env_file(config_dir / ".env")
+    core = egress.core_networks(env)
+    networks = addon_manifest.get("networks") or {}
+    app_network = networks.get("app_network")
+    own = resolve_app_network(app_network, config_dir) if isinstance(app_network, str) else None
+    resolved: list[tuple[str, list[str]]] = []
+    for index, (raw, attach) in enumerate(entries):
+        network = resolve_app_network(raw, config_dir)
+        if network in core:
+            raise ValueError(
+                f"add-on '{name}': networks.isolated[{index}].network {network!r} is"
+                f" {core[network]}"
+            )
+        if network == own:
+            raise ValueError(
+                f"add-on '{name}': networks.isolated[{index}].network {network!r} is the"
+                " add-on's app_network"
+            )
+        resolved.append((network, attach))
+    return resolved
+
+
+def _with_isolated(override: dict, isolated: list[tuple[str, list[str]]]) -> dict:
+    """`override` with each isolated network joined by exactly its listed services, after
+    the networks they already have here. Nothing else joins an isolated network."""
+    for network, attach in isolated:
+        for service in attach:
+            body = override["services"].setdefault(service, {"networks": []})
+            if network not in body["networks"]:
+                body["networks"].append(network)
+        override["networks"][network] = {"external": True}
+    return override
+
+
+# The bundled proxy's service in the core compose (src/infra/nginx/docker-compose.yml).
+INGRESS_PROXY = "nginx-proxy-manager"
+
+
+def _serves_ingress(addon_manifest: dict, config_dir: Path) -> bool:
+    """Whether the bundled proxy serves this add-on's interfaces: ingress entries in
+    the list form of generation 12, and the installation runs the bundled proxy."""
+    nginx = (addon_manifest.get("integration") or {}).get("nginx")
+    if not isinstance(nginx, list) or not nginx:
+        return False
+    provider = common.parse_env_file(config_dir / ".env").get("REVERSE_PROXY_PROVIDER")
+    return (provider or "internal_nginx") == "internal_nginx"
+
+
+def front_network_name(name: str, config_dir: Path) -> str:
+    """The resolved name of the front network of a header-identity add-on."""
+    return resolve_app_network(paperless_gate.front_network(name)[1], config_dir)
+
+
+def has_front_network(name: str, addon_path: Path) -> bool:
+    """Whether the add-on's project creates a front network (lib/paperless_gate.py)."""
+    return bool(_front_services(name, addon_path))
+
+
+def _front_services(name: str, addon_path: Path) -> list[str]:
+    """The services of the add-on that join its front network: those of FRONT_SERVICES
+    its compose file has."""
+    compose = addon_path / "docker-compose.yml"
+    if not compose.is_file():
+        return []
+    doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    present = set((doc.get("services") or {}).keys())
+    return [s for s in paperless_gate.FRONT_SERVICES.get(name, ()) if s in present]
+
+
+def _write_front_override(name: str, active: bool, path: Path, config_dir: Path) -> None:
+    """The add-on side of the front network: its MCP server joins a network the
+    add-on's project creates, next to the networks it already has. Removed when the
+    add-on is not active."""
+    out_path = config_dir / "overrides" / "addons" / f"docker-compose.{name}-front.override.yml"
+    services = _front_services(name, path) if active else []
+    if not services:
+        out_path.unlink(missing_ok=True)
+        return
+    key, _ = paperless_gate.front_network(name)
+    override = {
+        "services": {
+            service: {"networks": [*_service_networks(path, service), key]} for service in services
+        },
+        "networks": {key: {"name": front_network_name(name, config_dir)}},
+    }
+    common.atomic_write(
+        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+    )
+
+
 def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[Path]:
     """Read deployment.yaml's active addons and (re-)generate every
-    Seam-1 override. Always empty on the lean core today.
+    Seam-1 override, plus the attachment of papaia-egress to each add-on's
+    egress network (lib/egress.py) and, while the test stack's hosted model is on, the
+    override that puts LiteLLM behind papaia-egress (lib/hosted_model.py).
 
     `repo_root` is used as the base when resolving relative addon paths
     from deployment.yaml (matching render_core.render's behaviour). When
     omitted, Path.cwd() is used — kept for backwards compatibility but
     callers should always supply repo_root.
     """
+    # LiteLLM behind papaia-egress while the test stack's hosted model is on.
+    hosted = hosted_model.generate_override(config_dir, repo_root)
+    written: list[Path] = [hosted] if hosted is not None else []
+    # The proxy and me-web with their platform certificates under kritis.
+    tls = generate_module_tls_override(config_dir)
+    if tls is not None:
+        written.append(tls)
+    # me-web as a person client of the connection registry while both profiles are on.
+    registry = me_connections.generate_override(config_dir)
+    if registry is not None:
+        written.append(registry)
+    # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
+    siem = audit.generate_siem_override(config_dir)
+    if siem is not None:
+        written.append(siem)
+    # papaia-lifecycle behind papaia-egress while the federation's status sync is on.
+    federated = federation.generate_override(
+        config_dir, repo_root if repo_root is not None else Path.cwd()
+    )
+    if federated is not None:
+        written.append(federated)
     deployed = deployment.load(config_dir)
     if not deployed:
-        return []
+        return written
 
     base = repo_root if repo_root is not None else Path.cwd()
-    written: list[Path] = []
+    # The chat relay on the app network of each add-on allowed in the chat (ADR 0029).
+    from . import chat_optin  # it reaches this module through the render path
+
+    try:
+        written.extend(chat_optin.generate_overrides(config_dir, base))
+    except chat_optin.OptInError as exc:
+        raise ValueError(f"chat relay: {exc}") from None
+    _check_isolated_claims(deployed, base, config_dir)
     for addon in deployment.active_addons(deployed):
-        manifest, _ = deployment.load_addon_manifest(deployment.resolve_addon_path(addon, base))
+        addon_path = deployment.resolve_addon_path(addon, base)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             continue
-        result = generate_override(manifest, config_dir)
+        result = generate_override(manifest, config_dir, addon_path)
         if result is not None:
             written.append(result)
+    written.extend(egress.generate_overrides(config_dir, base))
     return written
+
+
+def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None:
+    """An isolated network (addon_api 16) belongs to one add-on: refuse the render when
+    the isolated network of an active add-on is a network another add-on (active or not)
+    names. The scope prefix alone does not ensure it: `papaia-a-b-net` is scoped to both
+    `a` and `a-b`."""
+    claims: list[tuple[str, str, str]] = []
+    for addon in deployed.get("addons") or []:
+        if not addon.get("path"):
+            continue
+        manifest, _ = deployment.load_addon_manifest(deployment.resolve_addon_path(addon, base))
+        if manifest is not None:
+            claims.extend(
+                (network, owner, kind, bool(addon.get("active")))
+                for network, owner, kind in egress.claims_of(
+                    manifest, str(addon.get("name")), config_dir
+                )
+            )
+    for network, owner, kind, active in claims:
+        if not active or kind != "isolated network":
+            continue
+        for other_network, other, other_kind, _ in claims:
+            if other_network == network and other != owner:
+                raise ValueError(
+                    f"add-on '{owner}': networks.isolated: {network!r} is also the"
+                    f" {other_kind} of add-on '{other}'"
+                )
 
 
 def external_networks(override_path: Path) -> list[str]:
@@ -146,7 +381,7 @@ def _service_networks(addon_path: Path, service: str) -> list[str]:
 def generate_addon_join_overrides(
     config_dir: Path, repo_root: Path, also_active: Collection[str] = ()
 ) -> None:
-    """Write or remove each addon's `networks.join_addons` override.
+    """Write or remove each addon's `networks.join_addons` overrides.
 
     For an active addon that declares
 
@@ -154,14 +389,20 @@ def generate_addon_join_overrides(
           join_addons:
             - addon: <required addon>
               services: [<service>, ...]
+              network: <offered network>     # optional, addon_api 17
 
-    the listed services join the required addon's resolved `app_network`
-    (declared external); every other service of the addon stays off it. The
-    file lives in overrides/addons/ and is applied to the addon's own compose
-    project by `papaia-ctl addon start`, like the ssl-cert overrides.
+    an entry without `network` puts the listed services on the required addon's
+    resolved `app_network` (declared external), in
+    docker-compose.<name>-join.override.yml. An entry with `network` puts them on that
+    network and never on the `app_network`, in
+    docker-compose.<name>-offer-<target>.override.yml, and only while the target is
+    active and still offers the network (compat.check_join_offer); otherwise the entry
+    is skipped with a warning naming the target and the network. Every other service of
+    the addon stays off both. The files live in overrides/addons/ and are applied to the
+    addon's own compose project by `papaia-ctl addon start`, like the ssl-cert overrides.
 
-    `also_active` names registered addons to write the override for although
-    they are inactive: `addon uninstall --clean-up` runs the clean-up action of
+    `also_active` names registered addons to write the overrides for although
+    they are inactive: `addon uninstall --purge-data` runs the clean-up action of
     an addon that `addon remove` deactivated, and that action needs the networks
     of the addons it wrote into.
     """
@@ -175,46 +416,224 @@ def generate_addon_join_overrides(
         manifest, _ = deployment.load_addon_manifest(path)
         if manifest is not None:
             manifests[addon["name"]] = (manifest, path)
+    active = {addon.get("name") for addon in entries if addon.get("active")}
 
     for addon in entries:
         name = addon.get("name")
         if not name:
             continue
-        out_path = config_dir / "overrides" / "addons" / f"docker-compose.{name}-join.override.yml"
         manifest, path = manifests.get(name, ({}, Path()))
+        if name in paperless_gate.FRONT_SERVICES:
+            _write_front_override(name, bool(addon.get("active")), path, config_dir)
+        out_path = config_dir / "overrides" / "addons" / f"docker-compose.{name}-join.override.yml"
         try:
-            active = addon.get("active") or name in also_active
-            joins = compat.joined_addons(manifest) if active else []
+            wanted = addon.get("active") or name in also_active
+            joins = compat.join_entries(manifest) if wanted else []
         except ValueError:
             joins = []  # the compatibility gate reports the malformed manifest
         services: dict[str, list[str]] = {}
         external: dict[str, dict] = {}
-        for target, joining in joins:
-            target_manifest = manifests.get(target, ({}, Path()))[0]
+        for join in joins:
+            if join.network is not None:
+                continue
+            target_manifest = manifests.get(join.addon, ({}, Path()))[0]
             raw = (target_manifest.get("networks") or {}).get("app_network")
             if not raw:
                 print(
-                    f"WARNING: addon '{name}': '{target}' declares no networks.app_network;"
+                    f"WARNING: addon '{name}': '{join.addon}' declares no networks.app_network;"
                     " join_addons entry skipped",
                     file=sys.stderr,
                 )
                 continue
             network = resolve_app_network(raw, config_dir)
             external[network] = {"external": True}
-            for service in joining:
+            for service in join.services:
                 current = services.setdefault(service, _service_networks(path, service))
                 if network not in current:
                     current.append(network)
         if not services:
             out_path.unlink(missing_ok=True)
+        else:
+            override = {
+                "services": {service: {"networks": nets} for service, nets in services.items()},
+                "networks": external,
+            }
+            common.atomic_write(
+                out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+            )
+        _write_offer_overrides(name, path, joins, manifests, active, config_dir, deployed)
+    # The direct route of `mcp-mssql` to the SQL source (lib/sql_uplink.py), also an
+    # override of the add-on's own project.
+    sql_uplink.generate_override(config_dir, repo_root)
+    generate_addon_logging_overrides(config_dir, repo_root)
+    # Each add-on's own erasure journal file and nothing else of the backup target.
+    try:
+        erasure_journal.generate_overrides(config_dir, repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+    # Last: the address range of every network the overrides above and the compose files
+    # declare (PAPAIA_SUBNET_POOL, lib/subnet_pool.py).
+    try:
+        subnet_pool.generate_overrides(config_dir, repo_root)
+    except subnet_pool.SubnetPoolError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+
+
+# Log rotation of every container (BE-27): the core fragments set it per service; an
+# add-on's compose file is not the core's to change, so its project gets this override.
+LOGGING = {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"}}
+
+
+def _addon_services(addon_path: Path) -> list[str]:
+    try:
+        document = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8"))
+    except (OSError, yaml.YAMLError):
+        return []
+    services = (document or {}).get("services") if isinstance(document, dict) else None
+    return [str(name) for name in services] if isinstance(services, dict) else []
+
+
+def generate_addon_logging_overrides(config_dir: Path, repo_root: Path) -> None:
+    """Write `docker-compose.<name>-logging.override.yml` for every active add-on (the
+    rotation of every one of its services) and remove it for every other one; `addon
+    start` applies it to the add-on's project like the other files in overrides/addons/."""
+    deployed = deployment.load(config_dir)
+    for addon in deployed.get("addons") or [] if deployed else []:
+        name = addon.get("name")
+        if not name:
             continue
-        override = {
-            "services": {service: {"networks": nets} for service, nets in services.items()},
-            "networks": external,
-        }
+        out_path = (
+            config_dir / "overrides" / "addons" / f"docker-compose.{name}-logging.override.yml"
+        )
+        services = (
+            _addon_services(deployment.resolve_addon_path(addon, repo_root))
+            if addon.get("active") and addon.get("path") else []
+        )
+        if not services:
+            out_path.unlink(missing_ok=True)
+            continue
+        override = {"services": {service: {"logging": LOGGING} for service in services}}
         common.atomic_write(
             out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
         )
+
+
+_OFFER_TAG = "-offer-"
+
+
+def offer_override_path(config_dir: Path, name: str, target: str) -> Path:
+    """The override that puts services of add-on `name` on the network `target` offers."""
+    return (
+        config_dir / deployment.ADDON_OVERRIDES
+        / f"docker-compose.{name}{_OFFER_TAG}{target}.override.yml"
+    )
+
+
+def offer_target(path: Path, name: str) -> str | None:
+    """The target of an offer override of add-on `name`, or None for any other file."""
+    prefix = f"docker-compose.{name}{_OFFER_TAG}"
+    suffix = ".override.yml"
+    if path.name.startswith(prefix) and path.name.endswith(suffix):
+        return path.name[len(prefix):-len(suffix)] or None
+    return None
+
+
+def _write_offer_overrides(
+    name: str,
+    path: Path,
+    joins: list[compat.AddonJoin],
+    manifests: dict[str, tuple[dict, Path]],
+    active: set,
+    config_dir: Path,
+    deployed: dict,
+) -> None:
+    """One offer override per target for the entries of `name` with `network` (addon_api
+    17); every other offer override of `name` is removed. An entry is skipped, with a
+    warning, while its target is not active, and refused, with a warning, when the
+    target no longer offers the network or the name resolves to a core network or the
+    target's app_network: the services then join nothing, never more."""
+    env = common.parse_env_file(config_dir / ".env")
+    core = egress.core_networks(env)
+    bodies: dict[str, dict] = {}
+    for join in joins:
+        if join.network is None:
+            continue
+        if join.addon not in active or join.addon not in manifests:
+            print(
+                f"WARNING: addon '{name}': '{join.addon}' is not installed and active; the"
+                f" network {resolve_app_network(join.network, config_dir)!r} it offers is not"
+                " joined",
+                file=sys.stderr,
+            )
+            continue
+        target_manifest, target_path = manifests[join.addon]
+        network = resolve_app_network(join.network, config_dir)
+        try:
+            compat.check_join_offer(join, target_manifest, target_path)
+            if network in core:
+                raise ValueError(
+                    f"networks.join_addons[{join.index}].network {network!r} is {core[network]}"
+                )
+            app_raw = (target_manifest.get("networks") or {}).get("app_network")
+            if isinstance(app_raw, str) and resolve_app_network(app_raw, config_dir) == network:
+                raise ValueError(
+                    f"networks.join_addons[{join.index}].network {network!r} is the"
+                    f" app_network of '{join.addon}'"
+                )
+        except ValueError as exc:
+            print(f"WARNING: addon '{name}': {exc}; not joined", file=sys.stderr)
+            continue
+        body = bodies.setdefault(join.addon, {"services": {}, "networks": {}})
+        for service in join.services:
+            current = body["services"].setdefault(
+                service, {"networks": _service_networks(path, service)}
+            )["networks"]
+            if network not in current:
+                current.append(network)
+        body["networks"][network] = {"external": True}
+    for existing in deployment.addon_override_files(config_dir, name, deployed):
+        target = offer_target(existing, name)
+        if target is not None and target not in bodies:
+            existing.unlink(missing_ok=True)
+    for target, body in bodies.items():
+        common.atomic_write(
+            offer_override_path(config_dir, name, target),
+            yaml.safe_dump(body, sort_keys=False, default_flow_style=False),
+        )
+
+
+def network_exists(name: str) -> bool:
+    """Whether Docker knows the network `name` on this host."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    return status.run_command(["docker", "network", "inspect", name], 15).returncode == 0
+
+
+def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
+    """The overrides/addons/ files of add-on `name` for a verb that starts containers:
+    every one of deployment.addon_override_files, except an offer override (addon_api 17)
+    whose network does not exist, for example while its target is stopped. That one is
+    left out with a warning naming the target and the network, so the add-on starts
+    without the join instead of failing; the next start after the target picks it up."""
+    usable: list[Path] = []
+    for path in deployment.addon_override_files(config_dir, name):
+        target = offer_target(path, name)
+        if target is not None:
+            missing = [net for net in external_networks(path) if not network_exists(net)]
+            if missing:
+                print(
+                    f"WARNING: addon '{name}': the network {', '.join(missing)} that '{target}'"
+                    f" offers does not exist; '{name}' starts without it. Start '{target}',"
+                    f" then 'papaia-ctl addon start {name}'.",
+                    file=sys.stderr,
+                )
+                continue
+        usable.append(path)
+    return usable
 
 
 # Services that mount the local Keycloak CA cert via SSL_CERT_FILE.  For
@@ -229,6 +648,9 @@ _SSL_CERT_SERVICES = (
     "qdrant-mcp",
     "qdrant-ingest",
     "knowledge-map-mcp",
+    "me-web",
+    "prefs",
+    "connections",
 )
 
 
@@ -301,9 +723,10 @@ def _localai_base_image(repo_root: Path) -> tuple[str, str] | None:
     """The (name, version) of the LocalAI image pinned in the core compose file.
 
     The version is never persisted to the config dir: reading it back here on
-    every render means a release that bumps the pin carries straight through
-    into the GPU variant, instead of a stale tag surviving `papaia-ctl upgrade`
-    via sticky reuse.
+    every run means a release that bumps the pin carries straight through to the
+    native LocalAI, instead of a stale version surviving `papaia-ctl upgrade`
+    via sticky reuse. The accelerator images have their own pins
+    (_localai_gpu_images).
     """
     try:
         doc = yaml.safe_load((repo_root / _LOCALAI_COMPOSE).read_text(encoding="utf-8")) or {}
@@ -312,6 +735,8 @@ def _localai_base_image(repo_root: Path) -> tuple[str, str] | None:
     image = ((doc.get("services") or {}).get("localai") or {}).get("image")
     if not isinstance(image, str):
         return None
+    # `name:tag@sha256:...`: the version is the tag.
+    image = image.partition("@")[0]
     name, sep, version = image.rpartition(":")
     # No separator, or a colon that belongs to a registry:port rather than a
     # tag -- an unpinned image cannot be rewritten into a variant.
@@ -320,11 +745,33 @@ def _localai_base_image(repo_root: Path) -> tuple[str, str] | None:
     return name, version
 
 
+def _localai_gpu_images(repo_root: Path) -> dict[str, str]:
+    """The accelerator image per LocalAI variant, pinned with its digest in the core
+    compose file next to the CPU image and read back on every render."""
+    try:
+        doc = yaml.safe_load((repo_root / _LOCALAI_COMPOSE).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    pinned = doc.get("x-papaia-localai-gpu-images")
+    if not isinstance(pinned, dict):
+        return {}
+    return {k: v for k, v in pinned.items() if isinstance(v, str)}
+
+
+def localai_variant_image(repo_root: Path, variant: str) -> str | None:
+    """The accelerator image the LocalAI override pins for `variant`, or None when the
+    compose file's own (CPU) image runs: CPU, an unknown variant or one without a pin."""
+    if not gpu_detect.TAG_SUFFIX.get(variant):
+        return None
+    return _localai_gpu_images(repo_root).get(variant)
+
+
 def generate_localai_gpu_override(
     config_dir: Path,
     repo_root: Path,
     variant: str,
     dev_root: Path = Path("/dev"),
+    mirror: str = "",
 ) -> None:
     """Write or remove the LocalAI accelerator override.
 
@@ -334,14 +781,12 @@ def generate_localai_gpu_override(
     """
     out_path = config_dir / "overrides" / "docker-compose.localai-gpu.override.yml"
 
-    suffix = gpu_detect.TAG_SUFFIX.get(variant)
-    base = _localai_base_image(repo_root) if suffix else None
-    if not suffix or base is None:
+    image = localai_variant_image(repo_root, variant)
+    if image is None:
         out_path.unlink(missing_ok=True)
         return
 
-    name, version = base
-    service: dict = {"image": f"{name}:{version}{suffix}"}
+    service: dict = {"image": mirror + image}
     service.update(gpu_detect.compose_fragment(variant, dev_root))
 
     override = {"services": {"localai": service}}
@@ -413,11 +858,22 @@ def _voice_gpu_images(repo_root: Path) -> dict[str, str]:
     return {k: v for k, v in images.items() if isinstance(v, str)}
 
 
+def voice_variant_image(repo_root: Path, variant: str) -> str | None:
+    """The accelerator image the voice override pins for `variant`, or None when the
+    compose file's own (CPU) image runs."""
+    # cpu (and anything unknown) short-circuits before the compose file is
+    # parsed, like the LocalAI counterpart above.
+    if not variant or variant not in _VOICE_VARIANT_FRAGMENT:
+        return None
+    return _voice_gpu_images(repo_root).get(variant)
+
+
 def generate_voice_gpu_override(
     config_dir: Path,
     repo_root: Path,
     variant: str,
     dev_root: Path = Path("/dev"),
+    mirror: str = "",
 ) -> None:
     """Write or remove the voice TTS accelerator override.
 
@@ -426,26 +882,106 @@ def generate_voice_gpu_override(
     a host back from GPU to CPU actually take effect."""
     out_path = config_dir / "overrides" / "docker-compose.voice-gpu.override.yml"
 
-    # cpu (and anything unknown) short-circuits before the compose file is
-    # parsed, like the LocalAI counterpart above.
-    fragment_variant = _VOICE_VARIANT_FRAGMENT.get(variant) if variant else None
-    if fragment_variant is None:
-        out_path.unlink(missing_ok=True)
-        return
-    image = _voice_gpu_images(repo_root).get(variant)
+    image = voice_variant_image(repo_root, variant)
     if image is None:
         out_path.unlink(missing_ok=True)
         return
+    fragment_variant = _VOICE_VARIANT_FRAGMENT[variant]
 
     # The accelerator images are published for linux/amd64, same as the CPU
     # build, so the platform pin of the base service stays correct.
-    service: dict = {"image": image}
+    service: dict = {"image": mirror + image}
     service.update(gpu_detect.compose_fragment(fragment_variant, dev_root))
 
     override = {"services": {"chatterbox": service}}
     common.atomic_write(
         out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
     )
+
+
+IMAGE_MIRROR_OVERRIDE = "docker-compose.image-mirror.override.yml"
+_IMAGE_VARIANT_OVERRIDES = (
+    "docker-compose.localai-gpu.override.yml",
+    "docker-compose.voice-gpu.override.yml",
+)
+
+
+def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: str) -> None:
+    """Write or remove the override that pulls every core image through a mirror.
+
+    Each service gets `<mirror><image>`, its pinned reference behind the mirror's
+    prefix; digests stay the same, so the image check still applies. A service an
+    accelerator override replaces gets that override's image, so the result does not
+    depend on the order in which Compose reads the override files. Run after the
+    accelerator overrides; they put the same prefix in front of their own image."""
+    out_path = config_dir / "overrides" / IMAGE_MIRROR_OVERRIDE
+    if not mirror:
+        out_path.unlink(missing_ok=True)
+        return
+    images.validate_mirror(mirror)
+    # The services of the project `up` reads, never another fragment under src/: a
+    # service the project does not define would be a new one here, without a profile and
+    # always enabled (the link gateway on one host). A node's gateway gets the mirror
+    # through its own override (link.gateway_override).
+    chosen = images.project_services(repo_root)
+    for name in _IMAGE_VARIANT_OVERRIDES:
+        path = config_dir / "overrides" / name
+        if not path.is_file():
+            continue
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for service, body in (doc.get("services") or {}).items():
+            if isinstance(body, dict) and isinstance(body.get("image"), str):
+                chosen[service] = body["image"].removeprefix(mirror)
+    override = {
+        "services": {
+            service: {"image": mirror + image} for service, image in sorted(chosen.items())
+        }
+    }
+    common.atomic_write(
+        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+    )
+
+
+def installation_images(repo_root: Path, env: dict[str, str]) -> list[str]:
+    """The images an installation with the root `.env` values `env` runs from the core
+    tree `repo_root`, as `docker compose config --images` lists them once that tree has
+    rendered its overrides: the services of the Compose project that `COMPOSE_PROFILES`
+    enables, with the accelerator image the LocalAI and voice overrides choose for the
+    installed variants. Without the mirror prefix (images.mirrored adds it).
+
+    For stage 0 of an upgrade, which has to check the target before its env files and
+    overrides exist."""
+    profiles = {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+    chosen = images.project_services(repo_root, profiles)
+    # As cli._apply_image_overrides writes them: LocalAI always, voice only while its
+    # profile is active.
+    localai = localai_variant_image(repo_root, env.get("LOCALAI_IMAGE_VARIANT", "").strip())
+    if localai is not None and "localai" in chosen:
+        chosen["localai"] = localai
+    if "voice" in profiles:
+        voice = voice_variant_image(repo_root, env.get("VOICE_TTS_IMAGE_VARIANT", "").strip())
+        if voice is not None and "chatterbox" in chosen:
+            chosen["chatterbox"] = voice
+    return list(dict.fromkeys(chosen.values()))
+
+
+def generate_module_tls_override(config_dir: Path) -> Path | None:
+    """Write or remove the override that gives the proxy and me-web their directory of
+    the platform PKI under the `kritis` security profile (lib/module_tls.py): the proxy
+    checks the module services against the platform CA, me-web listens with its server
+    certificate. Only for the services whose profile runs on this host; removed under
+    `standard`. ValueError for a security profile that is not one."""
+    out_path = config_dir / "overrides" / module_tls.OVERRIDE
+    root = common.parse_env_file(config_dir / ".env")
+    profiles = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+    override = module_tls.override(profiles) if module_tls.required(root) else None
+    if override is None:
+        out_path.unlink(missing_ok=True)
+        return None
+    common.atomic_write(
+        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+    )
+    return out_path
 
 
 def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:

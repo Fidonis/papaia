@@ -2,22 +2,45 @@
 # papAIa — Nginx Proxy Manager · Reverse Proxy
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   nginx-proxy-manager:
-    image: jc21/nginx-proxy-manager:2.15.1
+    logging: *papaia-logging
+    image: jc21/nginx-proxy-manager:2.15.1@sha256:52b2c59994f3d36acfcf70a1626f29734df0ed8c71bacc0269f78b6f939858bb
     restart: unless-stopped
     volumes:
       - ${PAPAIA_CONFIG_DIR}/infra/nginx/nginx-data:/data
       - ${PAPAIA_CONFIG_DIR}/infra/nginx/nginx-letsencrypt:/etc/letsencrypt
+      # The proxy's own secret for the Paperless gate (X-Papaia-Gate), written by
+      # `papaia-ctl setup` and included only by the Paperless proxy host. A directory,
+      # so a rotated file is seen after a reload; missing, the start fails instead of
+      # Docker creating an empty directory.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/secrets/paperless-gate/proxy
+        target: /run/papaia/paperless-gate
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:81/api/ || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
+    # The edge: the only service that publishes ports (security/published-ports.yaml
+    # lists the one loopback exception, the API below). Bound to HOST_IP; INGRESS_HOST_IP overrides that
+    # for the edge alone. The host ports come from INGRESS_HTTP_EXT_PORT and
+    # INGRESS_HTTPS_EXT_PORT, so a second stack runs next to one holding 80/443.
     ports:
-      - "80:80"
-      - "443:443"
+      - "${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}:${INGRESS_HTTP_EXT_PORT:-80}:80"
+      - "${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}:${INGRESS_HTTPS_EXT_PORT:-443}:443"
       # Port 81 (admin) is bound to localhost only so papaia-ctl can call the NPM
       # REST API for automatic proxy-host provisioning. External access is only
       # possible through the nginx-proxy-manager-auth sidecar below.
@@ -35,12 +58,12 @@ services:
     profiles: [nginx]
 
   # oauth2-proxy sidecar — protects the NPM admin UI with Keycloak authentication.
-  # Exposed on NPM_ADMIN_EXT_PORT; NPM admin (port 81) is only reachable inside Docker.
+  # No host port: the edge serves it under its own host name (NPM_ADMIN_HOST);
+  # NPM admin (port 81) is only reachable inside Docker and on 127.0.0.1 for the API.
   nginx-proxy-manager-auth:
-    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    logging: *papaia-logging
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
     restart: unless-stopped
-    ports:
-      - "${HOST_IP:-0.0.0.0}:${NPM_ADMIN_EXT_PORT:-8100}:4180"
     command:
       - --provider=oidc
       - --oidc-issuer-url=${OIDC_ISSUER}

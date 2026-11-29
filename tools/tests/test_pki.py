@@ -1,676 +1,532 @@
-"""The `pki` profile: requests, settings, the inventory, the doctor check, and (with Docker,
-on request) the issuer itself. See docs/pki.md and ADR 0019."""
+"""The platform PKI (`papaia.platform-pki/1`, ADR 0019, docs/pki.md).
+
+Certificates are issued for real with the host's openssl into a temporary configuration
+directory; no container, no network. Time is passed in, so a renewal or an expired
+certificate needs no waiting.
+"""
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
+import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 import yaml
-from test_doctor import NOW, result, run_doctor
 
-from lib import cli, common, pki
-from lib.doctor import FAIL, PASS, SKIP, WARN
+from lib import cli, pki, realm_sync
 
-REPO = Path(__file__).resolve().parents[2]
-ISSUER_COMPOSE = REPO / "src" / "infra" / "pki" / "docker-compose.yml"
+pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not available")
 
-STUDIO_BLOCK = {
+
+def openssl(*args: str, stdin: str | None = None) -> str:
+    return subprocess.run(
+        ["openssl", *args], input=stdin, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _write_yaml(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+STUDIO_PKI = {
     "services": [
-        {
-            "name": "studio-gateway",
-            "uid": 10001,
-            "server": {"dns": ["studio-gateway"]},
-            "client": True,
-        },
-        {"name": "studio-app-host", "uid": 10001, "client": True},
-        {"name": "studio-postgres", "uid": 70, "server": {"dns": ["studio-postgres", "db.local"]}},
+        {"name": "studio-gateway", "uid": 10001, "server": {"dns": ["studio-gateway"]},
+         "client": True},  # fmt: skip
+        {"name": "studio-db", "uid": 999, "server": {"dns": ["studio-db"]}},
+        {"name": "studio-worker", "uid": 10001, "client": True},
     ]
 }
 
 
-def _addon_manifest(stack, block) -> None:
-    path = stack["addon"] / "papaia-app.yaml"
-    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
-    manifest["pki"] = block
-    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+@pytest.fixture
+def install(tmp_path: Path) -> dict[str, Path]:
+    """A checkout with the lifecycle profile's request, a configuration directory and one
+    active add-on with a `pki:` block."""
+    repo = tmp_path / "repo"
+    _write_yaml(
+        repo / "src" / "infra" / "lifecycle" / "pki.yaml",
+        {
+            "profile": "lifecycle",
+            "pki": {
+                "services": [
+                    {"name": "papaia-lifecycle", "uid": 1000,
+                     "server": {"dns": ["papaia-lifecycle"]}, "client": True},  # fmt: skip
+                ]
+            },
+        },
+    )
+    addon = tmp_path / "addons" / "studio"
+    _write_yaml(addon / "papaia-app.yaml", {"name": "studio", "pki": STUDIO_PKI})
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / ".env").write_text(
+        "COMPOSE_PROFILES=keycloak,lifecycle\nPAPAIA_SECURITY_PROFILE=standard\n",
+        encoding="utf-8",
+    )
+    _write_yaml(
+        config / "deployment.yaml",
+        {"addons": [{"name": "studio", "path": str(addon), "active": True}]},
+    )
+    return {"repo": repo, "config": config, "addon": addon}
 
 
-def _env(stack) -> dict[str, str]:
-    return common.parse_env_file(stack["config"] / ".env")
+def _issue(install, **kwargs) -> pki.Result:
+    requests = pki.collect(install["config"], install["repo"])
+    return pki.issue(install["config"], requests, **kwargs)
+
+
+def _text(cert: Path) -> str:
+    return openssl("x509", "-in", str(cert), "-noout", "-text")
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# requests
+# certificates per service
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def test_a_pki_block_becomes_one_request_per_service():
-    requests = pki.parse_request(STUDIO_BLOCK, "papaia-studio", "x")
+def test_every_requested_service_gets_its_own_certificates(install):
+    result = _issue(install)
+    root = pki.pki_dir(install["config"])
 
-    assert [r.line() for r in requests] == [
-        "papaia-studio\tstudio-gateway\t10001\tstudio-gateway\t1",
-        "papaia-studio\tstudio-app-host\t10001\t-\t1",
-        "papaia-studio\tstudio-postgres\t70\tstudio-postgres,db.local\t0",
+    assert sorted(result.issued) == [
+        "core/papaia-lifecycle",
+        "studio/studio-db",
+        "studio/studio-gateway",
+        "studio/studio-worker",
+    ]
+    gateway = root / "studio" / "studio-gateway"
+    assert {p.name for p in gateway.iterdir()} == {
+        "ca.crt", "tls.crt", "tls.key", "client.crt", "client.key", "generation", "request.json",
+    }  # fmt: skip
+    assert not (root / "studio" / "studio-worker" / "tls.crt").exists(), "client only"
+    assert not (root / "studio" / "studio-db" / "client.crt").exists(), "server only"
+
+    server = _text(gateway / "tls.crt")
+    assert "DNS:studio-gateway" in server and "TLS Web Server Authentication" in server
+    assert "CA:FALSE" in server
+    client = _text(gateway / "client.crt")
+    assert "TLS Web Client Authentication" in client
+    assert "CN=studio-gateway" in openssl("x509", "-in", str(gateway / "client.crt"),
+                                          "-noout", "-subject").replace(" ", "")  # fmt: skip
+    for name in ("tls.crt", "client.crt"):
+        verified = openssl("verify", "-CAfile", str(gateway / "ca.crt"), str(gateway / name))
+        assert verified.strip().endswith("OK")
+
+
+def test_keys_are_private_and_the_ca_key_is_out_of_every_service_directory(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+
+    gateway = root / "studio" / "studio-gateway"
+    assert stat.S_IMODE(gateway.stat().st_mode) == 0o700
+    for key in ("tls.key", "client.key"):
+        assert stat.S_IMODE((gateway / key).stat().st_mode) == 0o600
+    assert stat.S_IMODE((root / "ca").stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / "ca" / "ca.key").stat().st_mode) == 0o600
+    keys = sorted(p.relative_to(root).as_posix() for p in root.rglob("ca.key"))
+    assert keys == ["ca/ca.key"]
+
+
+def test_the_platform_ca_may_only_sign_leaves(install):
+    _issue(install)
+    text = _text(pki.pki_dir(install["config"]) / "ca" / "ca.crt")
+
+    assert "CA:TRUE, pathlen:0" in text
+    assert "Certificate Sign" in text
+
+
+def test_the_inventory_names_the_format_the_ca_and_every_certificate(install):
+    _issue(install)
+    inventory = pki.read_inventory(install["config"])
+
+    assert inventory["format"] == pki.FORMAT == "papaia.platform-pki/1"
+    assert [ca["role"] for ca in inventory["ca"]] == ["active"]
+    services = {f"{s['module']}/{s['name']}": s for s in inventory["services"]}
+    assert set(services) == {
+        "core/papaia-lifecycle", "studio/studio-db", "studio/studio-gateway",
+        "studio/studio-worker",
+    }  # fmt: skip
+    assert services["studio/studio-gateway"]["dns"] == ["studio-gateway"]
+    assert set(services["studio/studio-gateway"]) >= {"server_not_after", "client_not_after"}
+
+
+def test_a_second_run_changes_nothing(install):
+    _issue(install)
+    gateway = pki.pki_dir(install["config"]) / "studio" / "studio-gateway"
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in gateway.iterdir()}
+
+    result = _issue(install)
+
+    assert result.changed == []
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in gateway.iterdir()} == before
+
+
+def test_a_profile_that_is_off_requests_nothing(install):
+    (install["config"] / ".env").write_text("COMPOSE_PROFILES=keycloak\n", encoding="utf-8")
+
+    names = [f"{r.module}/{r.name}" for r in pki.collect(install["config"], install["repo"])]
+
+    assert "core/papaia-lifecycle" not in names
+
+
+def test_a_changed_request_is_issued_again_and_a_dropped_one_removed(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    generation = (root / "studio" / "studio-gateway" / "generation").read_text()
+    changed = json.loads(json.dumps(STUDIO_PKI))
+    changed["services"][0]["server"]["dns"].append("gateway.studio.internal")
+    del changed["services"][2]
+    _write_yaml(install["addon"] / "papaia-app.yaml", {"name": "studio", "pki": changed})
+
+    result = _issue(install)
+
+    assert result.renewed == ["studio/studio-gateway"]
+    assert result.removed == ["studio/studio-worker"]
+    assert not (root / "studio" / "studio-worker").exists()
+    assert "DNS:gateway.studio.internal" in _text(root / "studio" / "studio-gateway" / "tls.crt")
+    new_generation = (root / "studio" / "studio-gateway" / "generation").read_text()
+    assert int(new_generation) == int(generation) + 1
+
+
+def test_leaves_are_renewed_once_two_thirds_of_their_lifetime_have_passed(install):
+    now = datetime.now(timezone.utc)
+    _issue(install, now=now)
+
+    assert _issue(install, now=now + timedelta(days=59)).renewed == []
+    later = _issue(install, now=now + timedelta(days=61))
+
+    assert sorted(later.renewed) == sorted(later.changed) and len(later.renewed) == 4
+
+
+def test_force_renews_every_leaf_with_the_same_ca(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    ca_before = (root / "ca" / "ca.crt").read_bytes()
+    key_before = (root / "studio" / "studio-db" / "tls.key").read_bytes()
+
+    result = _issue(install, force=True)
+
+    assert len(result.renewed) == 4
+    assert (root / "ca" / "ca.crt").read_bytes() == ca_before
+    assert (root / "studio" / "studio-db" / "tls.key").read_bytes() != key_before
+
+
+def test_a_new_ca_keeps_the_old_one_trusted_until_its_last_leaf_has_ended(install):
+    now = datetime.now(timezone.utc)
+    _issue(install, now=now)
+    root = pki.pki_dir(install["config"])
+    old_ca = (root / "ca" / "ca.crt").read_text()
+
+    result = _issue(install, now=now, rotate_ca=True)
+
+    assert len(result.renewed) == 4
+    bundle = (root / "studio" / "studio-db" / "ca.crt").read_text()
+    assert old_ca in bundle and (root / "ca" / "ca.crt").read_text() in bundle
+    assert [ca["role"] for ca in pki.read_inventory(install["config"])["ca"]] == [
+        "active",
+        "retired",
+    ]
+    # After the lifetime of the old leaves (90 days) the old CA leaves the bundle.
+    _issue(install, now=now + timedelta(days=pki.LEAF_DAYS + 1))
+    assert old_ca not in (root / "studio" / "studio-db" / "ca.crt").read_text()
+
+
+def _ca_pair(root: Path) -> tuple[bytes, bytes]:
+    return (root / "ca" / "ca.key").read_bytes(), (root / "ca" / "ca.crt").read_bytes()
+
+
+def _ca_matches(root: Path) -> bool:
+    key = openssl("pkey", "-pubout", "-in", str(root / "ca" / "ca.key"))
+    return key == openssl("x509", "-noout", "-pubkey", "-in", str(root / "ca" / "ca.crt"))
+
+
+def test_a_new_ca_that_fails_halfway_leaves_the_old_ca_whole(install, monkeypatch):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    before = _ca_pair(root)
+    real = pki._openssl
+
+    def failing(args, stdin=None):
+        if args[0] == "req":  # the self-signed certificate of the new CA
+            raise pki.PkiError("openssl req failed: No space left on device")
+        return real(args, stdin)
+
+    monkeypatch.setattr(pki, "_openssl", failing)
+    with pytest.raises(pki.PkiError, match="No space left"):
+        _issue(install, rotate_ca=True)
+    monkeypatch.setattr(pki, "_openssl", real)
+
+    assert _ca_pair(root) == before and _ca_matches(root)
+    assert not (root / "ca" / "retired.json").exists()
+    assert sorted(p.name for p in (root / "ca").iterdir()) == ["ca.crt", "ca.key"]
+    assert _issue(install, rotate_ca=True).ca == "rotated" and _ca_matches(root)
+
+
+def test_a_ca_key_that_does_not_match_its_certificate_is_replaced(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    old_ca = (root / "ca" / "ca.crt").read_text()
+    openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-out", str(root / "ca" / "ca.key"))  # fmt: skip
+
+    result = _issue(install)
+
+    assert result.ca == "recreated" and _ca_matches(root)
+    assert len(result.renewed) == 4
+    assert old_ca in (root / "studio" / "studio-db" / "ca.crt").read_text()
+    operations = [
+        json.loads(line)["operation"]
+        for line in realm_sync.audit_path(install["config"]).read_text().splitlines()
+    ]
+    assert "pki.ca_repair" in operations
+
+
+def test_runs_that_overlap_wait_for_each_other(install, monkeypatch, tmp_path):
+    import fcntl
+
+    _issue(install)
+    monkeypatch.setattr(pki, "LOCK_WAIT_SECONDS", 0.3)
+    with open(pki.lock_path(install["config"]), "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(pki.PkiError, match="another papaia-ctl run"):
+            _issue(install, force=True)
+        with pytest.raises(pki.PkiError, match="another papaia-ctl run"):
+            pki.import_bundle(install["config"], _company_root(tmp_path / "company"))
+    assert len(_issue(install, force=True).renewed) == 4
+
+
+def test_every_write_is_one_audit_row_with_one_correlation_id(install):
+    _issue(install)
+    rows = [
+        json.loads(line)
+        for line in realm_sync.audit_path(install["config"]).read_text().splitlines()
     ]
 
+    operations = sorted(row["operation"] for row in rows)
+    assert operations == ["pki.ca_create"] + ["pki.issue"] * 4
+    assert {row["format"] for row in rows} == {"papaia.audit/1"}
+    assert len({row["correlation_id"] for row in rows}) == 1
+    assert {row["writer"] for row in rows} == {"papaia-ctl/pki"}
+    text = "\n".join(json.dumps(row) for row in rows)
+    assert "PRIVATE KEY" not in text and "BEGIN CERTIFICATE" not in text
 
-def test_no_block_requests_nothing():
-    assert pki.parse_request(None, "a", "x") == []
-    assert pki.parse_request({}, "a", "x") == []
+
+# ─────────────────────────────────────────────────────────────────────────
+# the `pki:` block (contract generation 11)
+# ─────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
-    ("entry", "message"),
+    ("block", "message"),
     [
-        ({"name": "Gateway", "uid": 1}, "DNS label"),
-        ({"name": "../x", "uid": 1}, "DNS label"),
-        ({"name": "gw", "uid": -1}, "numeric user"),
-        ({"name": "gw", "uid": "1000"}, "numeric user"),
-        ({"name": "gw", "uid": True}, "numeric user"),
-        ({"name": "gw", "uid": 1, "server": {"dns": []}}, "at least one"),
-        ({"name": "gw", "uid": 1, "server": {"dns": ["bad name"]}}, "not a DNS name"),
-        ({"name": "gw", "uid": 1, "server": ["gw"]}, "`dns` list"),
-        ({"name": "gw", "uid": 1, "client": "yes"}, "true or false"),
-        ({"name": "gw", "uid": 1, "ca": True}, "unknown keys: ca"),
+        ("yes", "must be a mapping"),
+        ({"services": "all"}, "must be a list"),
+        ({"services": [], "ca": "own"}, "unknown keys: ca"),
+        ({"services": [{"name": "Gateway", "uid": 1, "client": True}]}, "DNS label"),
+        ({"services": [{"name": "a", "uid": -1, "client": True}]}, "uid"),
+        ({"services": [{"name": "a", "uid": True, "client": True}]}, "uid"),
+        ({"services": [{"name": "a", "uid": 1, "client": True, "key": "x"}]}, "unknown keys: key"),
+        ({"services": [{"name": "a", "uid": 1}]}, "server, a client certificate or both"),
+        ({"services": [{"name": "a", "uid": 1, "server": {"dns": []}}]}, "at least one"),
+        ({"services": [{"name": "a", "uid": 1, "server": {"dns": ["*.x"]}}]}, "not a DNS name"),
+        ({"services": [{"name": "a", "uid": 1, "server": {"dns": ["a"], "ip": ["1.2.3.4"]}}]},
+         "unknown keys: ip"),  # fmt: skip
+        ({"services": [{"name": "a", "uid": 1, "client": "yes"}]}, "true or false"),
+        ({"services": [{"name": "a", "uid": 1, "client": True}] * 2}, "twice"),
     ],
 )
-def test_a_request_that_cannot_be_served_is_refused_with_the_reason(entry, message):
+def test_a_malformed_request_is_refused_with_the_reason(block, message):
     with pytest.raises(pki.PkiError, match=message):
-        pki.parse_request({"services": [entry]}, "mod", "mod/papaia-app.yaml")
+        pki.parse_request(block, "studio", "studio/papaia-app.yaml")
 
 
-def test_a_service_cannot_be_requested_twice():
-    block = {"services": [{"name": "gw", "uid": 1}, {"name": "gw", "uid": 2}]}
-    with pytest.raises(pki.PkiError, match="twice"):
-        pki.parse_request(block, "mod", "x")
+def test_module_names_that_would_collide_with_the_layout_are_refused():
+    for module in ("ca", "core", "../x"):
+        with pytest.raises(pki.PkiError):
+            pki.parse_request({"services": []}, module, "x", addon=True)
 
 
-def test_core_modules_ask_in_a_pki_yaml_while_their_profile_is_on(tmp_path):
-    (tmp_path / "src" / "ai" / "rag").mkdir(parents=True)
-    (tmp_path / "src" / "ai" / "rag" / "pki.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "profile": "rag",
-                "pki": {
-                    "services": [{"name": "qdrant", "uid": 1000, "server": {"dns": ["qdrant"]}}]
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    assert pki.core_requests(tmp_path, {"keycloak"}) == []
-    (only,) = pki.core_requests(tmp_path, {"rag"})
-    assert (only.module, only.name, only.dns) == ("core", "qdrant", ("qdrant",))
-
-
-def test_the_release_ships_no_core_request():
-    assert pki.core_requests(REPO, {"rag", "smtp", "localai", "keycloak", "nginx"}) == []
-
-
-def test_requests_of_active_addons_are_collected(stack):
-    _addon_manifest(stack, STUDIO_BLOCK)
-
-    plan = pki.collect(stack["config"], stack["repo"])
-
-    assert {r.module for r in plan.requests} == {"paperless"}
-    assert len(plan.requests) == 3
-    assert plan.skipped == []
-
-
-def test_an_addon_on_another_node_is_reported_not_served(stack):
-    _addon_manifest(stack, STUDIO_BLOCK)
-    path = stack["config"] / "deployment.yaml"
-    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
-    manifest["topology"] = {
-        "mode": "distributed",
-        "controller": "internal",
-        "nodes": {
-            "internal": {"address": "10.0.0.1", "executor": "local"},
-            "dmz": {"address": "10.0.0.2", "executor": "ssh", "ssh": {"user": "root"}},
-        },
-    }
-    manifest["addons"][0]["node"] = "dmz"
-    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-
-    plan = pki.collect(stack["config"], stack["repo"])
-
-    assert plan.requests == []
-    assert len(plan.skipped) == 1 and "controller 'internal' only" in plan.skipped[0]
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# settings
-# ─────────────────────────────────────────────────────────────────────────
-
-
-def test_the_profile_is_off_by_default_and_off_changes_nothing(stack):
-    before = (stack["config"] / ".env").read_bytes()
-
-    assert pki.configure(stack["config"], stack["repo"], enable=None) is False
-    assert pki.configure(stack["config"], stack["repo"], enable=False) is False
-
-    assert (stack["config"] / ".env").read_bytes() == before
-    assert not pki.enabled(stack["config"])
-
-
-def test_switching_on_stores_the_profile_and_the_directory_and_stays_on(stack):
-    assert pki.configure(stack["config"], stack["repo"], enable=True) is True
-
-    env = _env(stack)
-    assert "pki" in env["COMPOSE_PROFILES"].split(",")
-    assert env[pki.KEY_DIR] == str(stack["config"] / "pki")
-    manifest = yaml.safe_load((stack["config"] / "deployment.yaml").read_text(encoding="utf-8"))
-    assert "pki" in manifest["core"]["profiles"]
-    # A later setup without --pki/--no-pki keeps the choice.
-    assert pki.configure(stack["config"], stack["repo"], enable=None) is True
-    assert pki.enabled(stack["config"])
-
-
-def test_switching_off_removes_the_directory_key_again(stack):
-    pki.configure(stack["config"], stack["repo"], enable=True)
-    pki.configure(stack["config"], stack["repo"], enable=False)
-
-    env = _env(stack)
-    assert pki.KEY_DIR not in env
-    assert "pki" not in env["COMPOSE_PROFILES"].split(",")
-
-
-def test_an_own_directory_is_kept(stack, tmp_path):
-    own = tmp_path / "certs-internal"
-    pki.configure(stack["config"], stack["repo"], enable=True, directory=str(own))
-
-    assert pki.settings(stack["config"])["PKI_DIR"] == str(own)
-    assert pki.settings(stack["config"])["PKI_INSIDE_CONFIG"] == "false"
-
-
-@pytest.mark.parametrize("bad", ["relative/pki", "/", "{config}", "{parent}"])
-def test_a_directory_that_purge_would_hurt_is_refused(stack, bad):
-    value = bad.format(config=stack["config"], parent=stack["config"].parent)
-    with pytest.raises(pki.PkiError):
-        pki.configure(stack["config"], stack["repo"], enable=True, directory=value)
-
-
-def _with_manager(stack) -> None:
-    path = stack["config"] / ".env"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(
-        text.replace("COMPOSE_PROFILES=", "COMPOSE_PROFILES=manager,", 1), encoding="utf-8"
+def test_the_kritis_profile_refuses_an_add_on_without_a_request():
+    assert pki.addon_refusal("studio", {"name": "studio"}, {}) is None
+    assert pki.addon_refusal("studio", {"name": "studio"}, {"PAPAIA_SECURITY_PROFILE": "kritis"})
+    assert (
+        pki.addon_refusal(
+            "studio", {"name": "studio", "pki": STUDIO_PKI}, {"PAPAIA_SECURITY_PROFILE": "kritis"}
+        )
+        is None
     )
 
 
-def test_an_outside_directory_is_refused_while_the_manager_is_on(stack, tmp_path):
-    # papaia-manager runs papaia-ctl with only the config directory mounted.
-    _with_manager(stack)
-    with pytest.raises(pki.PkiError, match="papaia-manager"):
-        pki.configure(stack["config"], stack["repo"], enable=True, directory=str(tmp_path / "x"))
+def test_start_under_kritis_stops_at_an_active_add_on_without_a_request(install):
+    _write_yaml(install["addon"] / "papaia-app.yaml", {"name": "studio"})
+    (install["config"] / ".env").write_text(
+        "COMPOSE_PROFILES=lifecycle\nPAPAIA_SECURITY_PROFILE=kritis\n", encoding="utf-8"
+    )
 
-    assert pki.configure(stack["config"], stack["repo"], enable=True) is True
-
-
-def test_an_outside_directory_set_by_hand_is_refused_while_the_manager_is_on(stack, tmp_path):
-    pki.configure(stack["config"], stack["repo"], enable=True, directory=str(tmp_path / "x"))
-    _with_manager(stack)
-
-    with pytest.raises(pki.PkiError, match="papaia-manager"):
-        pki.settings(stack["config"])
+    with pytest.raises(pki.PkiError, match="kritis"):
+        pki.collect(install["config"], install["repo"])
 
 
-def test_a_directory_with_other_files_is_not_taken_over(stack, tmp_path):
-    foreign = tmp_path / "data"
-    foreign.mkdir()
-    (foreign / "keep.txt").write_text("x", encoding="utf-8")
-    with pytest.raises(pki.PkiError, match="already holds other files"):
-        pki.configure(stack["config"], stack["repo"], enable=True, directory=str(foreign))
+def test_addon_install_under_kritis_refuses_before_anything_is_recorded(install, tmp_path, capsys):
+    other = tmp_path / "addons" / "plain"
+    _write_yaml(other / "papaia-app.yaml", {"name": "plain", "papaia_compat": ">=0.0.0"})
+    (install["repo"] / "VERSION").write_text("1.10.0\n", encoding="utf-8")
+    (install["config"] / ".env").write_text("PAPAIA_SECURITY_PROFILE=kritis\n", encoding="utf-8")
+    before = (install["config"] / "deployment.yaml").read_text()
 
-    own = tmp_path / "pki-own"
-    own.mkdir()
-    (own / "inventory.json").write_text("{}", encoding="utf-8")
-    assert pki.configure(stack["config"], stack["repo"], enable=True, directory=str(own))
-
-
-def test_switching_off_remembers_an_own_directory_until_purge(stack, tmp_path):
-    own = tmp_path / "certs-internal"
-    pki.configure(stack["config"], stack["repo"], enable=True, directory=str(own))
-    pki.configure(stack["config"], stack["repo"], enable=False)
-
-    assert pki.KEY_DIR not in _env(stack)
-    assert pki.settings(stack["config"])["PKI_DIR"] == str(own)
-
-    pki.forget_dir(stack["config"])
-    assert pki.settings(stack["config"])["PKI_DIR"] == str(stack["config"] / "pki")
-
-
-def test_plan_names_a_directory_it_cannot_write(stack, monkeypatch, capsys):
-    pki.configure(stack["config"], stack["repo"], enable=True)
-
-    def refuse(_path):
-        raise PermissionError(13, "Permission denied", "/elsewhere")
-
-    monkeypatch.setattr(pki.common, "ensure_dir", refuse)
     code = cli.main(
-        ["--config-dir", str(stack["config"]), "--repo-root", str(stack["repo"]), "pki-plan"]
+        ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"]),
+         "addon-install", "--name", "plain", "--path", str(other)]  # fmt: skip
     )
 
-    assert code == 3
-    assert "cannot write the request list" in capsys.readouterr().err
+    assert code == 2
+    assert "kritis" in capsys.readouterr().err
+    assert (install["config"] / "deployment.yaml").read_text() == before
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# enterprise CA bundle
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _company_root(directory: Path, name: str = "Example Corp Root") -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    key, cert = directory / f"{name}.key", directory / f"{name}.pem"
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", str(key), "-out", str(cert), "-days", "30", "-subj", f"/CN={name}",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")  # fmt: skip
+    return cert
+
+
+def _leaf(directory: Path, subject: str = "/CN=www.example.org") -> Path:
+    cert = directory / "leaf.pem"
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", str(directory / "leaf.key"), "-out", str(cert), "-days", "30",
+            "-subj", subject, "-addext", "basicConstraints=critical,CA:FALSE")  # fmt: skip
+    return cert
+
+
+def test_a_bundle_of_ca_certificates_is_accepted(tmp_path):
+    first, second = _company_root(tmp_path, "Root A"), _company_root(tmp_path, "Root B")
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text(first.read_text() + second.read_text(), encoding="utf-8")
+
+    assert len(pki.check_bundle(bundle)) == 2
 
 
 @pytest.mark.parametrize(
-    ("key", "value", "message"),
-    [(pki.KEY_MODE, "acme", "must be one of"), (pki.KEY_LEAF_DAYS, "365", "between 1 and 90")],
+    ("content", "message"),
+    [
+        ("", "no certificate"),
+        ("not a certificate\n", "no certificate"),
+        ("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", "not readable"),
+    ],
 )
-def test_bad_settings_are_named(stack, key, value, message):
-    pki.configure(stack["config"], stack["repo"], enable=True)
-    with (stack["config"] / ".env").open("a", encoding="utf-8") as handle:
-        handle.write(f"{key}={value}\n")
+def test_an_unusable_bundle_is_refused_with_the_reason(tmp_path, content, message):
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text(content, encoding="utf-8")
 
     with pytest.raises(pki.PkiError, match=message):
-        pki.settings(stack["config"])
-
-
-def test_the_request_list_is_written_for_the_issuer(stack):
-    _addon_manifest(stack, STUDIO_BLOCK)
-    pki.configure(stack["config"], stack["repo"], enable=True)
-
-    pki.write_requests(stack["config"], stack["repo"])
-
-    lines = (stack["config"] / "pki" / "requests.tsv").read_text(encoding="utf-8").splitlines()
-    assert lines[0].startswith("#")
-    assert lines[1:] == [r.line() for r in pki.parse_request(STUDIO_BLOCK, "paperless", "x")]
-
-
-def test_plan_writes_nothing_while_off(stack, capsys):
-    _addon_manifest(stack, STUDIO_BLOCK)
-
-    code = cli.main(
-        ["--config-dir", str(stack["config"]), "--repo-root", str(stack["repo"]), "pki-plan"]
-    )
-
-    assert code == 0
-    out = capsys.readouterr()
-    assert out.out.strip() == "PKI_ENABLED=false"
-    assert "paperless can use internal TLS certificates" in out.err
-    assert not (stack["config"] / "pki").exists()
-
-
-def test_plan_while_off_ignores_a_broken_request(stack):
-    _addon_manifest(stack, {"services": "nope"})
-
-    code = cli.main(
-        ["--config-dir", str(stack["config"]), "--repo-root", str(stack["repo"]), "pki-plan"]
-    )
-
-    assert code == 0
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# inventory, status, doctor
-# ─────────────────────────────────────────────────────────────────────────
-
-
-def _iso(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _inventory(stack, leaf_days_left: int, ca_days_left: int = 3650, role: str = "active") -> None:
-    pki.configure(stack["config"], stack["repo"], enable=True)
-    directory = stack["config"] / "pki"
-    directory.mkdir(exist_ok=True)
-    leaf_end = NOW + timedelta(days=leaf_days_left, hours=1)
-    (directory / "inventory.json").write_text(
-        json.dumps(
-            {
-                "format": pki.FORMAT,
-                "generated_at": _iso(NOW),
-                "mode": "issue",
-                "ca": [
-                    {
-                        "subject": "CN=papaia internal CA x,O=papAIa",
-                        "not_after": _iso(NOW + timedelta(days=ca_days_left, hours=1)),
-                        "role": role,
-                        "source": "pki",
-                    }
-                ],
-                "services": [
-                    {
-                        "module": "paperless",
-                        "name": "gw",
-                        "uid": 1000,
-                        "generation": 3,
-                        "server": {"dns": ["gw"], "not_after": _iso(leaf_end)},
-                        "client": {"cn": "gw", "not_after": _iso(leaf_end)},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def test_status_lists_every_certificate_with_its_days_left(stack):
-    _inventory(stack, 60)
-
-    report = pki.status(stack["config"], now=NOW.replace(tzinfo=timezone.utc))
-
-    assert report["enabled"] is True and report["attention"] is False
-    assert [row["certificate"] for row in report["certificates"]] == [
-        "CA CN=papaia internal CA x,O=papAIa (active)",
-        "paperless/gw/tls.crt",
-        "paperless/gw/client.crt",
-    ]
-    assert report["certificates"][1]["days_left"] == 60
-    assert "paperless/gw/tls.crt" in pki.format_status(report)
-
-
-def test_status_asks_for_attention_14_days_before_the_end(stack):
-    _inventory(stack, 13)
-
-    report = pki.status(stack["config"], now=NOW.replace(tzinfo=timezone.utc))
-
-    assert report["attention"] is True
-    assert report["certificates"][1]["state"] == "expiring"
-
-
-@pytest.mark.parametrize(
-    ("days", "expected"), [(60, PASS), (14, PASS), (13, WARN), (6, FAIL), (-1, FAIL)]
-)
-def test_doctor_checks_the_internal_certificates(stack, days, expected):
-    _inventory(stack, days)
-
-    check = result(run_doctor(stack), "certs")
-
-    assert check.status == expected
-    paths = [c["path"] for c in check.details["certificates"]]
-    assert "pki:paperless/gw/tls.crt" in paths
-
-
-@pytest.mark.parametrize(("role", "state"), [("active", "expiring"), ("retired", "ok")])
-def test_the_active_ca_is_reported_a_leaf_lifetime_ahead(stack, role, state):
-    _inventory(stack, 60, ca_days_left=60, role=role)
-
-    report = pki.status(stack["config"], now=NOW.replace(tzinfo=timezone.utc))
-
-    assert report["certificates"][0]["state"] == state
-    expected = WARN if role == "active" else PASS
-    assert result(run_doctor(stack), "certs").status == expected
-
-
-def test_doctor_does_not_look_at_the_inventory_while_off(stack):
-    _inventory(stack, 1)
-    pki.configure(stack["config"], stack["repo"], enable=False)
-
-    assert result(run_doctor(stack), "certs").status == SKIP
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# the issuer container (opt-in: PAPAIA_PKI_DOCKER_TESTS=1, needs Docker)
-# ─────────────────────────────────────────────────────────────────────────
-
-needs_docker = pytest.mark.skipif(
-    os.environ.get("PAPAIA_PKI_DOCKER_TESTS") != "1" or shutil.which("docker") is None,
-    reason="set PAPAIA_PKI_DOCKER_TESTS=1 to run the issuer in Docker",
-)
-
-
-def _issuer(
-    project: str, directory: Path, command: str, *env: str, volumes: tuple[str, ...] = ()
-) -> subprocess.CompletedProcess:
-    argv = ["docker", "compose", "-p", project, "-f", str(ISSUER_COMPOSE), "run", "--rm", "-T"]
-    argv += ["-v", f"{directory}:/pki"]
-    for volume in volumes:
-        argv += ["-v", volume]
-    for item in env:
-        argv += ["-e", item]
-    argv += ["pki-issuer", command]
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-        env={**os.environ, "COMPOSE_IGNORE_ORPHANS": "1"},
-    )
-
-
-@needs_docker
-def test_the_issuer_issues_renews_and_rotates(tmp_path):
-    project = f"pkitest{os.getpid()}"
-    directory = tmp_path / "pki"
-    directory.mkdir()
-    requests = pki.parse_request(STUDIO_BLOCK, "papaia-studio", "x")
-    (directory / "requests.tsv").write_text("\n".join(r.line() for r in requests) + "\n")
-    try:
-        first = _issuer(project, directory, "sync")
-        assert first.returncode == 0, first.stderr
-        assert "changed papaia-studio" in first.stdout
-        inventory = json.loads((directory / "inventory.json").read_text())
-        assert inventory["format"] == pki.FORMAT
-        assert len(inventory["services"]) == 3
-
-        inventory_before = (directory / "inventory.json").read_bytes()
-        again = _issuer(project, directory, "sync")
-        assert again.returncode == 0 and "changed" not in again.stdout
-        # Nothing to do writes nothing, not even the inventory's timestamp.
-        assert (directory / "inventory.json").read_bytes() == inventory_before
-
-        later = int(datetime.now(timezone.utc).timestamp()) + 61 * 86400
-        renewed = _issuer(project, directory, "sync", f"PKI_NOW={later}")
-        assert "service papaia-studio studio-gateway" in renewed.stdout
-
-        assert _issuer(project, directory, "stage-ca").returncode == 0
-        promoted = _issuer(project, directory, "promote-ca")
-        assert promoted.returncode == 0, promoted.stderr
-        roles = [ca["role"] for ca in json.loads((directory / "inventory.json").read_text())["ca"]]
-        assert roles == ["active", "retired"]
-    finally:
-        _issuer(project, directory, "purge")
-        subprocess.run(
-            ["docker", "volume", "rm", f"{project}_pki-ca"], capture_output=True, check=False
-        )
-
-
-IMAGE = "alpine/openssl:3.5.8"
-
-
-def _openssl(workdir: Path, script: str) -> str:
-    """Runs a shell script with OpenSSL of the issuer's image in `workdir` (as the caller,
-    so the files stay deletable) and returns its output."""
-    done = subprocess.run(
-        ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}"]
-        + ["-v", f"{workdir}:/w", "-w", "/w", "--entrypoint", "/bin/sh", IMAGE, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    return done.stdout
-
-
-def _cleanup(project: str, directory: Path) -> None:
-    _issuer(project, directory, "purge")
-    subprocess.run(
-        ["docker", "volume", "rm", f"{project}_pki-ca"], capture_output=True, check=False
-    )
-
-
-@needs_docker
-def test_a_retired_company_ca_keeps_its_root_in_the_bundle(tmp_path):
-    project = f"pkient{os.getpid()}"
-    directory = tmp_path / "pki"
-    directory.mkdir()
-    company = tmp_path / "company"
-    company.mkdir()
-    requests = pki.parse_request(STUDIO_BLOCK, "papaia-studio", "x")
-    (directory / "requests.tsv").write_text("\n".join(r.line() for r in requests) + "\n")
-    _openssl(
-        company,
-        "set -e\n"
-        "openssl ecparam -name secp384r1 -genkey -noout -out root.key\n"
-        "openssl req -new -x509 -key root.key -out chain.crt -days 3650"
-        " -subj '/O=Example Corp/CN=Example Root'"
-        " -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign'\n"
-        "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
-        "openssl req -new -key ca.key -out ca.csr -subj '/O=Example Corp/CN=Example Issuing CA'\n"
-        "printf 'basicConstraints=critical,CA:TRUE,pathlen:0\\nkeyUsage=critical,keyCertSign\\n'"
-        " > ca.ext\n"
-        "openssl x509 -req -in ca.csr -CA chain.crt -CAkey root.key -set_serial 7 -days 1000"
-        " -extfile ca.ext -out ca.crt 2>/dev/null\n",
-    )
-    try:
-        assert _issuer(project, directory, "sync").returncode == 0
-        staged = _issuer(project, directory, "stage-ca", volumes=(f"{company}:/import:ro",))
-        assert staged.returncode == 0, staged.stderr
-        assert _issuer(project, directory, "promote-ca").returncode == 0
-        # Away from the company CA again, to a generated one.
-        assert _issuer(project, directory, "stage-ca").returncode == 0
-        assert _issuer(project, directory, "promote-ca").returncode == 0
-
-        cas = json.loads((directory / "inventory.json").read_text())["ca"]
-        retired = [ca for ca in cas if ca["role"] == "retired"]
-        assert {ca["source"] for ca in retired} == {"pki", "enterprise"}
-        shutil.copy(directory / "ca-bundle.crt", tmp_path / "bundle.crt")
-        subjects = _openssl(
-            tmp_path,
-            "openssl crl2pkcs7 -nocrl -certfile bundle.crt | openssl pkcs7 -print_certs -noout",
-        )
-        assert "CN=Example Root" in subjects and "CN=Example Issuing CA" in subjects
-    finally:
-        _cleanup(project, directory)
-
-
-@needs_docker
-def test_purge_deletes_only_what_the_issuer_wrote(tmp_path):
-    project = f"pkipurge{os.getpid()}"
-    directory = tmp_path / "pki"
-    directory.mkdir()
-    (directory / "notes.txt").write_text("not a certificate\n")
-    requests = pki.parse_request(STUDIO_BLOCK, "papaia-studio", "x")
-    (directory / "requests.tsv").write_text("\n".join(r.line() for r in requests) + "\n")
-    try:
-        assert _issuer(project, directory, "sync").returncode == 0
-        assert (directory / "papaia-studio").is_dir()
-
-        purged = _issuer(project, directory, "purge")
-
-        assert purged.returncode == 0, purged.stderr
-        assert sorted(p.name for p in directory.iterdir()) == ["notes.txt"]
-        assert "notes.txt" in purged.stderr
-    finally:
-        _cleanup(project, directory)
-
-
-@needs_docker
-def test_a_leaf_never_outlives_its_ca(tmp_path):
-    project = f"pkicaend{os.getpid()}"
-    directory = tmp_path / "pki"
-    directory.mkdir()
-    requests = pki.parse_request(STUDIO_BLOCK, "papaia-studio", "x")
-    (directory / "requests.tsv").write_text("\n".join(r.line() for r in requests) + "\n")
-    try:
-        done = _issuer(project, directory, "sync", "PKI_CA_DAYS=30")
-        assert done.returncode == 0, done.stderr
-        inventory = json.loads((directory / "inventory.json").read_text())
-        ca_end = inventory["ca"][0]["not_after"]
-        ends = [
-            service[kind]["not_after"]
-            for service in inventory["services"]
-            for kind in ("server", "client")
-            if kind in service
-        ]
-        assert ends and all(end <= ca_end for end in ends)
-        assert "ends with it" in done.stderr
-    finally:
-        _cleanup(project, directory)
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# the wizard question
-# ─────────────────────────────────────────────────────────────────────────
-
-BASH = shutil.which("bash")
-SH = Path(__file__).resolve().parents[1] / "lib" / "sh"
-
-
-@pytest.mark.skipif(BASH is None, reason="bash is not available")
-@pytest.mark.parametrize(
-    ("stored", "answer", "expected"),
-    [("false", "", "false"), ("false", "1", "true"), ("true", "", "true"), ("true", "2", "false")],
-)
-def test_the_wizard_defaults_to_off_and_keeps_an_earlier_opt_in(stored, answer, expected):
-    script = (
-        "set -euo pipefail\n"
-        f'REPO_ROOT="{REPO.as_posix()}"\n'
-        f'source "{(SH / "prompt.sh").as_posix()}"\n'
-        "CYAN='' NC=''\n"
-        'warn() { echo "$*" >&2; }\n'
-        f'source "{(SH / "pki.sh").as_posix()}"\n'
-        f"_pki_load_state() {{ PKI_ENABLED={stored}; }}\n"
-        'printf "VALUE=%s" "$(_prompt_pki)"\n'
-    )
-    done = subprocess.run(
-        [BASH, "-c", script], input=(answer + "\n").encode(), capture_output=True, check=False
-    )
-
-    assert done.stdout.decode().strip() == f"VALUE={expected}", done.stderr.decode()
-
-
-def _bash(script: str, *, stdin: bytes = b"") -> subprocess.CompletedProcess:
-    head = (
-        "set -euo pipefail\n"
-        f'REPO_ROOT="{REPO.as_posix()}"\n'
-        'COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"\n'
-        "CYAN='' NC=''\n"
-        'info() { echo "INFO $*" >&2; }\n'
-        'warn() { echo "WARN $*" >&2; }\n'
-        'error() { echo "ERROR $*" >&2; }\n'
-        'success() { echo "OK $*"; }\n'
-        f'source "{(SH / "prompt.sh").as_posix()}"\n'
-        f'source "{(SH / "pki.sh").as_posix()}"\n'
-    )
-    return subprocess.run(
-        [BASH, "-c", head + script], input=stdin, capture_output=True, check=False
-    )
-
-
-@pytest.mark.skipif(BASH is None, reason="bash is not available")
-def test_a_distributed_installation_names_what_needs_a_restart():
-    done = _bash(
-        "_topology_mode() { printf distributed; }\n"
-        'py_cli() { [ "$1" = active-addons ] && echo studio; }\n'
-        'docker() { echo "DOCKER $*"; }\n'
-        '_addon_compose() { echo "COMPOSE $*"; }\n'
-        'out="$(mktemp)"\n'
-        "printf 'changed studio\\nservice studio gw\\nchanged core\\nservice core qdrant\\n'"
-        ' > "$out"\n'
-        '_pki_restart_changed "$out"\n'
-    )
-
-    assert done.returncode == 0, done.stderr.decode()
-    err = done.stderr.decode()
-    assert "New certificates for: qdrant add-on studio." in err
-    assert "DOCKER" not in done.stdout.decode() and "COMPOSE" not in done.stdout.decode()
-
-
-@pytest.mark.skipif(BASH is None, reason="bash is not available")
-@pytest.mark.parametrize(("yes", "code"), [(0, 2), (1, 0)])
-def test_purge_without_a_terminal_needs_yes(yes, code):
-    done = _bash(
-        "_pki_load_state() { PKI_ENABLED=false PKI_DIR=/nonexistent PKI_PROJECT=x; }\n"
-        "_pki_issuer() { echo ISSUER; }\n"
-        "py_cli() { :; }\n"
-        f"_pki_purge 0 {yes}\n"
-    )
-
-    assert done.returncode == code, done.stderr.decode()
-    if code == 2:
-        assert "Re-run with -y" in done.stderr.decode()
+        pki.check_bundle(bundle)
+
+
+def test_a_bundle_with_a_server_certificate_or_a_private_key_is_refused(tmp_path):
+    leaf = _leaf(tmp_path)
+    with pytest.raises(pki.PkiError, match="not a CA certificate"):
+        pki.check_bundle(leaf)
+
+    root = _company_root(tmp_path)
+    mixed = tmp_path / "mixed.pem"
+    mixed.write_text(root.read_text() + (tmp_path / "leaf.key").read_text(), encoding="utf-8")
+    with pytest.raises(pki.PkiError, match="private key"):
+        pki.check_bundle(mixed)
+
+    with pytest.raises(pki.PkiError, match="cannot be read"):
+        pki.check_bundle(tmp_path / "missing.pem")
+
+
+def _self_signed_without_basic_constraints(directory: Path) -> Path:
+    """`req -x509` adds CA:TRUE by default; signing a request with an extension file of
+    our own does not."""
+    key, csr, cert = directory / "plain.key", directory / "plain.csr", directory / "plain.pem"
+    ext = directory / "plain.ext"
+    ext.write_text("keyUsage=critical,digitalSignature\nnsComment=CA:TRUE\n", encoding="utf-8")
+    openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", str(key), "-out", str(csr), "-subj", "/CN=CA:TRUE/O=CA:TRUE")  # fmt: skip
+    openssl("x509", "-req", "-in", str(csr), "-signkey", str(key), "-days", "30",
+            "-extfile", str(ext), "-out", str(cert))  # fmt: skip
+    return cert
+
+
+@pytest.mark.parametrize("kind", ["ca-false", "no-basic-constraints"])
+def test_ca_true_outside_the_basic_constraints_does_not_make_a_ca(tmp_path, kind):
+    if kind == "ca-false":
+        leaf = _leaf(tmp_path, "/CN=CA:TRUE/O=CA:TRUE")
     else:
-        assert "pki purge complete" in done.stdout.decode()
+        leaf = _self_signed_without_basic_constraints(tmp_path)
+        assert "Basic Constraints" not in openssl("x509", "-noout", "-text", "-in", str(leaf))
+    assert "CA:TRUE" in openssl("x509", "-noout", "-text", "-in", str(leaf))
+
+    with pytest.raises(pki.PkiError, match="not a CA certificate"):
+        pki.check_bundle(leaf)
+
+
+def test_the_trust_bundle_is_the_one_place_with_platform_and_company_roots(install, tmp_path):
+    _issue(install)
+    root = _company_root(tmp_path / "company")
+
+    pki.import_bundle(install["config"], root)
+
+    trust = install["config"] / "certs" / "trust" / "ca-bundle.pem"
+    assert trust == pki.trust_bundle_path(install["config"])
+    text = trust.read_text()
+    assert root.read_text() in text
+    assert (pki.pki_dir(install["config"]) / "ca" / "ca.crt").read_text() in text
+    rows = realm_sync.audit_path(install["config"]).read_text().splitlines()
+    assert json.loads(rows[-1])["operation"] == "pki.trust_import"
+    # A run of the issuer keeps the company roots in the bundle.
+    _issue(install, rotate_ca=True)
+    assert root.read_text() in trust.read_text()
+
+
+def test_the_cli_checks_a_bundle_without_writing_anything(install, tmp_path, capsys):
+    leaf = _leaf(tmp_path)
+    args = ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"])]
+
+    assert cli.main([*args, "pki-check-bundle", "--file", str(leaf)]) == 3
+    assert "not a CA certificate" in capsys.readouterr().err
+    assert cli.main([*args, "pki-check-bundle", "--file", str(_company_root(tmp_path))]) == 0
+    assert not (install["config"] / "certs").exists()
+
+
+def test_the_cli_issues_and_reports_what_changed(install, capsys):
+    args = ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"])]
+
+    assert cli.main([*args, "pki-issue"]) == 0
+    assert "issued studio/studio-gateway" in capsys.readouterr().out
+    assert cli.main([*args, "pki-issue"]) == 0
+    assert "issued" not in capsys.readouterr().out
+    assert cli.main([*args, "pki-status", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["format"] == pki.FORMAT and len(report["certificates"]) == 7
+
+
+def test_the_shipped_core_requests_are_valid_and_follow_their_profiles():
+    repo = Path(__file__).resolve().parents[2]
+
+    on = pki.core_requests(repo, {"lifecycle", "audit", "me", "nginx"})
+    off = pki.core_requests(repo, set())
+
+    assert {r.label: (r.dns, r.client) for r in on} == {
+        "core/papaia-lifecycle": (("papaia-lifecycle",), True),
+        "core/me-web": (("me-web",), False),
+        "core/nginx-proxy-manager": ((), True),
+        "core/papaia-replay": (("papaia-replay",), False),
+    }
+    assert off == []

@@ -19,6 +19,8 @@ from test_topology import FULL
 from lib import cli, common, defaults, envtree, resolve, secrets, smtp, topology
 
 APP_HOST = "https://papaia.example.test"
+# Every derived address is the app host or a name below its domain (`litellm.` + domain).
+APP_DOMAIN = "papaia.example.test"
 TWO_NODES = [
     "--topology=distributed",
     "--node=internal=10.0.2.10",
@@ -102,7 +104,8 @@ def _assert_like_reference(config: Path, reference: Path, repo: Path) -> None:
         stored = common.parse_env_file(config / rel_dir / ".env")
         expected = common.parse_env_file(reference / rel_dir / ".env")
         for key in keys:
-            assert APP_HOST in stored[key], (rel_dir, key, stored[key])
+            assert APP_DOMAIN in stored[key], (rel_dir, key, stored[key])
+            assert "host.docker.internal" not in stored[key], (rel_dir, key, stored[key])
             assert stored[key] == expected[key], (rel_dir, key)
     # Nothing else kept a template host either.
     assert _template_hosts(config, repo) == _template_hosts(reference, repo)
@@ -381,7 +384,7 @@ def test_a_failure_after_the_configuration_is_written_keeps_it(repo, tmp_path, m
     assert _setup(repo, config, f"--app-host={APP_HOST}") == 3
     root = common.parse_env_file(config / ".env")
     assert root["PAPAIA_VERSION"]
-    assert APP_HOST in root["LITELLM_PUBLIC_URL"]
+    assert APP_DOMAIN in root["LITELLM_PUBLIC_URL"]
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -447,9 +450,11 @@ def test_the_advice_of_the_native_refusal_leads_to_derived_urls(tmp_path, capsys
     root = common.parse_env_file(config / ".env")
     assert root["PAPAIA_WORKSPACE_DIR"] == str(tmp_path)
     for key in ("LITELLM_PUBLIC_URL", "MANAGER_PUBLIC_URL", "NPM_ADMIN_HOST"):
-        assert root[key].startswith(APP_HOST), key
+        assert APP_DOMAIN in root[key], key
+        assert "host.docker.internal" not in root[key], key
     librechat = common.parse_env_file(config / "ai" / "librechat" / ".env")
-    assert librechat["DOMAIN_CLIENT"] == librechat["DOMAIN_SERVER"] == f"{APP_HOST}:8000"
+    assert librechat["DOMAIN_CLIENT"] == librechat["DOMAIN_SERVER"]
+    assert APP_DOMAIN in librechat["DOMAIN_SERVER"]
 
 
 def test_a_prepared_port_goes_into_the_derived_url(repo, tmp_path):
@@ -457,7 +462,9 @@ def test_a_prepared_port_goes_into_the_derived_url(repo, tmp_path):
     config.mkdir()
     (config / ".env").write_text("LITELLM_EXT_PORT=9200\n")
 
-    assert _setup(repo, config, f"--app-host={APP_HOST}") == 0
+    # Only with direct port access does a service URL carry its own port; behind the
+    # bundled proxy every service has a host name of its own.
+    assert _setup(repo, config, f"--app-host={APP_HOST}", "--allow-direct-port-access") == 0
 
     root = common.parse_env_file(config / ".env")
     assert root["LITELLM_EXT_PORT"] == "9200"
@@ -543,8 +550,11 @@ def test_a_switch_to_external_oidc_next_to_a_choice_blanks_no_address(repo, tmp_
 
     stored, expected = (common.parse_env_file(d / ".env") for d in (config, empty))
     assert stored["AUTH_HOST"] == expected["AUTH_HOST"] != ""
-    chat = common.parse_env_file(config / "ai" / "librechat" / ".env")
-    assert chat["DOMAIN_SERVER"] == f"{APP_HOST}:8000"
+    chat, chat_expected = (
+        common.parse_env_file(d / "ai" / "librechat" / ".env") for d in (config, empty)
+    )
+    assert chat["DOMAIN_SERVER"] == chat_expected["DOMAIN_SERVER"]
+    assert APP_DOMAIN in chat["DOMAIN_SERVER"]
 
 
 def test_a_completed_local_installation_keeps_the_template_addresses(repo, tmp_path):
@@ -574,7 +584,7 @@ def test_the_reproduction_through_papaia_ctl(repo, tmp_path, state):
         tools,
         repo / "tools",
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("tests", "__pycache__", ".venv"),
+        ignore=shutil.ignore_patterns("tests", "__pycache__", ".venv", ".runtime"),
     )
     config = tmp_path / "cfg"
     if state:
@@ -603,6 +613,7 @@ def test_the_reproduction_through_papaia_ctl(repo, tmp_path, state):
     assert done.returncode == 0, done.stderr
     root = common.parse_env_file(config / ".env")
     for key in DERIVED[""]:
-        assert root[key].startswith(APP_HOST), (key, root[key])
+        assert APP_DOMAIN in root[key], (key, root[key])
+        assert "host.docker.internal" not in root[key], (key, root[key])
     librechat = common.parse_env_file(config / "ai" / "librechat" / ".env")
-    assert librechat["DOMAIN_CLIENT"].startswith(APP_HOST)
+    assert APP_DOMAIN in librechat["DOMAIN_CLIENT"]

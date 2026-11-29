@@ -1,0 +1,20 @@
+# papaia-kit release for consumers that vendor the kit.
+# Copy the files you use into vendor/papaia-kit/<version>/, keep this file next
+# to the pyproject.toml that binds the wheel as a path source; uv.lock carries
+# the same sha256. The .tgz is the npm package (pk-conform, pk-audit), the
+# refimg archive the reference images for --kit-dir. Rebuild and compare with:
+# make release-verify TAG=v<version>
+
+version = "0.1.0"
+commit = "849e344064472d94a5c934170f58162ef296c94c"
+source_date_epoch = 1795592298
+
+[[files]]
+name = "papaia_kit-0.1.0-py3-none-any.whl"
+path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl"
+sha256 = "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e"
+
+[[files]]
+name = "papaia_kit-0.1.0.tar.gz"
+path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0.tar.gz"
+sha256 = "ddd261e914170208cf901e0332f2da384698c2b13232d8c176d8f8215c0f8844"

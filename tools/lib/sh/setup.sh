@@ -10,6 +10,12 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The connection registry switch of the setup run in progress, same lifetime.
+SETUP_CONNECTIONS_ARGS=()
+# The record of the question round (lib/setup_answers.py), same lifetime.
+SETUP_ANSWERS_ARGS=()
+# The address range of the Docker networks (lib/subnet_pool.py), same lifetime.
+SETUP_NETWORK_ARGS=()
 
 # Reads a py_cli subcommand's KEY=VALUE output into the current shell's
 # variables.
@@ -49,16 +55,33 @@ load_localai_variants() {
 
 cmd_setup() {
     local orig_argc=$#
+    # The switches of this call, by name: each one counts as an input (BE-03). The
+    # answer file is the question round itself, not one more input.
+    # The switches that set what the round decides (host names, proxy, LocalAI, backup
+    # target, mail) cannot stand beside it: the record and the configuration would part.
+    local round_flags="" round_decided="" arg
+    for arg in "$@"; do
+        case "$arg" in
+            --answers=*) ;;
+            --app-host=*|--auth-host=*|--npm-admin-host=*|--librechat-host=*|--manager-host=*\
+            |--litellm-host=*|--localai-host=*|--qdrant-host=*|--reverse-proxy-provider=*\
+            |--local-ai|--no-local-ai|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
+                round_flags="${round_flags:+$round_flags,}${arg%%=*}"
+                round_decided="${round_decided:+$round_decided, }${arg%%=*}" ;;
+            -*) round_flags="${round_flags:+$round_flags,}${arg%%=*}" ;;
+        esac
+    done
+    local answers_file="" round=0
     local config_dir="$DEFAULT_CONFIG_DIR" env_name="papaia"
     local host_ip="" app_host="" auth_host="" librechat_host="" litellm_host="" localai_host="" manager_host="" npm_admin_host=""
     local qdrant_host=""
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map=""
+    local knowledge_map="" connections="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
-    local force=0 non_interactive=0 env_only=0
+    local force=0 non_interactive=0 env_only=0 approve_pairings=""
     # Extra `setup` arguments for the mail relay and the password for the Python side
     # (consumed by _run_setup_py). Reset on every run so a re-render never repeats them.
     SETUP_SMTP_ARGS=()
@@ -67,6 +90,9 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_CONNECTIONS_ARGS=()
+    SETUP_ANSWERS_ARGS=()
+    SETUP_NETWORK_ARGS=()
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -145,7 +171,10 @@ cmd_setup() {
             --voice) voice="true" ;;
             --no-voice) voice="false" ;;
             --knowledge-map) knowledge_map="true" ;;
+            --ca-bundle=*) ca_bundle="${1#*=}" ;;
             --no-knowledge-map) knowledge_map="false" ;;
+            --connections) connections="true" ;;
+            --no-connections) connections="false" ;;
             --smtp) smtp="true" ;;
             --no-smtp) smtp="false" ;;
             --smtp-host=*) smtp_host="${1#*=}" ;;
@@ -166,12 +195,28 @@ cmd_setup() {
             --smtp-from-name=*) smtp_from_name="${1#*=}" ;;
             --reranker-model=*) reranker_model="${1#*=}" ;;
             --backup-dir=*) backup_dir="${1#*=}" ;;
-            --pki) SETUP_PKI="true" ;;
-            --no-pki) SETUP_PKI="false" ;;
+            # Checked by the Python side before anything is written (lib/subnet_pool.py).
+            --subnet-pool=*|--subnet-block=*|--no-subnet-pool) SETUP_NETWORK_ARGS+=("$1") ;;
             --allow-direct-port-access) allow_direct_port_access=1 ;;
             --force) force=1 ;;
             -y|--non-interactive) non_interactive=1 ;;
+            --approve-pairings=*)
+                # The one way to confirm the pairings without the question: the sha256 of
+                # the list setup shows. -y never confirms them (security 1.4).
+                approve_pairings="${1#*=}"
+                if ! [[ "$approve_pairings" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+                    error "Invalid --approve-pairings value: expected the sha256 of the pairing list (sha256:<64 hex digits>)"
+                    exit 2
+                fi
+                ;;
             --env-only) env_only=1 ;;
+            --answers=*)
+                answers_file="${1#*=}"
+                if [ -z "$answers_file" ] || [ ! -f "$answers_file" ]; then
+                    error "--answers=FILE: no answer file at '$answers_file'"
+                    exit 2
+                fi
+                ;;
             --topology=*)
                 case "${1#*=}" in
                     single|distributed) SETUP_TOPOLOGY_ARGS+=("$1") ;;
@@ -186,6 +231,10 @@ cmd_setup() {
         shift
     done
     CONFIG_DIR="$config_dir"
+    # A company CA bundle is checked before anything is written (docs/pki.md).
+    if [ -n "$ca_bundle" ]; then
+        _check_ca_bundle_flag "$ca_bundle" || exit 3
+    fi
 
     # A distributed installation that is being upgraded, or whose nodes run another release
     # than this checkout, is re-rendered by `upgrade` only.
@@ -255,6 +304,48 @@ cmd_setup() {
         return 0
     fi
 
+    # The question round of a fresh installation (README, "Question round"): from the
+    # answer file, or asked on the terminal. A distributed installation is described by
+    # its switches instead.
+    if [ -n "$answers_file" ]; then
+        if _installation_exists; then
+            error "--answers is for a fresh installation; $CONFIG_DIR holds one already."
+            error "  Change it with the switches of 'papaia-ctl setup' instead."
+            exit 2
+        fi
+        if [ -n "$round_decided" ]; then
+            error "--answers decides what $round_decided would set (README, \"Question round\")."
+            error "  Leave the switch out and answer in the file. Nothing was changed."
+            exit 2
+        fi
+        round=1
+    elif [ "$non_interactive" -eq 0 ] && is_tty && ! _installation_exists \
+        && [ "${#SETUP_TOPOLOGY_ARGS[@]}" -eq 0 ]; then
+        if [ -n "$round_decided" ]; then
+            info "The switches $round_decided describe this installation; no question round."
+        else
+            round=1
+        fi
+    fi
+    if [ "$round" -eq 1 ]; then
+        local round_interactive=0
+        [ "$non_interactive" -eq 0 ] && is_tty && round_interactive=1
+        local round_rc=0
+        _setup_round "$answers_file" "$round_interactive" "$round_flags" || round_rc=$?
+        [ "$round_rc" -eq 0 ] || return "$round_rc"
+        app_host="${app_host:-$ROUND_APP_HOST}"
+        reverse_proxy_provider="${reverse_proxy_provider:-internal_nginx}"
+        local_ai="${local_ai:-$ROUND_LOCAL_AI}"
+        backup_dir="${backup_dir:-$ROUND_BACKUP_DIR}"
+        approve_pairings="${approve_pairings:-$ROUND_APPROVE_PAIRINGS}"
+        if [ "$ROUND_TLS" != "internal" ]; then
+            info "Certificate bundle $ROUND_TLS checked; it is recorded in setup-answers.yaml."
+            info "  The bundled proxy serves it once it is added as its custom certificate."
+        fi
+        # Answered: nothing below asks again.
+        non_interactive=1
+    fi
+
     # Bare re-run: zero args, interactive TTY, already seeded -> offer to
     # reuse everything as-is (just refresh the render) instead of
     # re-prompting for values that were already resolved on a prior run.
@@ -277,7 +368,6 @@ cmd_setup() {
                 info "  NPM admin URL     = $NPM_ADMIN_HOST_STICKY"
         fi
         [ -n "${LIBRECHAT_HOST_STICKY:-}" ] && info "  LibreChat URL     = $LIBRECHAT_HOST_STICKY"
-        if declare -F _pki_summary >/dev/null; then _pki_summary; fi
         if [ -n "${WEB_SEARCH_STICKY:-}" ]; then
             local _ws_label="disabled"
             [ "$WEB_SEARCH_STICKY" = "true" ] && _ws_label="enabled"
@@ -327,6 +417,11 @@ cmd_setup() {
             local _km_label="disabled"
             [ "$KNOWLEDGE_MAP_STICKY" = "true" ] && _km_label="enabled"
             info "  Knowledge map     = $_km_label"
+        fi
+        if [ -n "${CONNECTIONS_STICKY:-}" ]; then
+            local _connections_label="disabled"
+            [ "$CONNECTIONS_STICKY" = "true" ] && _connections_label="enabled"
+            info "  Connections       = $_connections_label"
         fi
         if [ -n "${SMTP_STICKY:-}" ]; then
             local _smtp_label="disabled"
@@ -420,6 +515,7 @@ cmd_setup() {
         fi
         if [ "$reverse_proxy_provider" = "internal_nginx" ] && [ -z "$npm_admin_host" ]; then
             local npm_admin_default="${NPM_ADMIN_HOST_STICKY:-}"
+            [ -z "$npm_admin_default" ] && npm_admin_default="$(_derive_edge_default npm "$app_host")"
             [ -z "$npm_admin_default" ] && npm_admin_default="${NPM_ADMIN_HOST_DERIVED:-}"
             npm_admin_host="$(prompt_field "Public URL of NPM admin UI" \
                 "Where browsers reach the Nginx Proxy Manager admin interface." \
@@ -591,6 +687,25 @@ cmd_setup() {
                     ;;
             esac
         fi
+        if [ -z "$connections" ]; then
+            # Off for a fresh install (ADR 0021): the registry serves modules that use
+            # saved credentials. A previous opt-in stays the default on a re-run.
+            local connections_default="2"
+            [ "${CONNECTIONS_STICKY:-}" = "true" ] && connections_default="1"
+            printf '\n%sInstall the connection registry%s\n' "$CYAN" "$NC" >&2
+            printf '  1) Yes  — one store for the saved credentials of mail, calendar and database accounts\n' >&2
+            printf '  2) No   — skip the connection registry (default)\n' >&2
+            local connections_choice
+            connections_choice="$(prompt_with_default "  Choose" "$connections_default")"
+            case "$connections_choice" in
+                1|[Yy]|[Yy]es|YES) connections="true" ;;
+                2|[Nn]|[Nn]o|NO)   connections="false" ;;
+                *)
+                    warn "Unrecognized choice '$connections_choice'; defaulting to disabled."
+                    connections="false"
+                    ;;
+            esac
+        fi
         if [ -z "$smtp" ]; then
             # Off for a fresh install: the relay needs a mail server only the operator
             # knows. A previous opt-in stays the default so a re-run does not flip it.
@@ -613,8 +728,9 @@ cmd_setup() {
         if [ "$smtp" = "true" ]; then
             _prompt_smtp
         fi
-        if [ -z "${SETUP_PKI:-}" ] && declare -F _prompt_pki >/dev/null; then
-            SETUP_PKI="$(_prompt_pki)"
+        # Asked once per installation; `--ca-bundle` replaces an imported bundle later.
+        if [ -z "$ca_bundle" ] && [ ! -f "$CONFIG_DIR/certs/trust/company.pem" ]; then
+            ca_bundle="$(_prompt_ca_bundle)" || exit 3
         fi
     else
         if [ -z "$app_host" ] && [ -z "$APP_HOST_STICKY" ]; then
@@ -674,6 +790,7 @@ cmd_setup() {
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
+    [ -n "$connections" ] && SETUP_CONNECTIONS_ARGS+=(--enable-connections="$connections")
     # A variant is a property of the enabled profile: when voice ends up off
     # (an explicit --no-voice, a No at the prompt, or an untouched sticky
     # opt-out), no probed or flagged variant may be stored as a choice.
@@ -683,8 +800,13 @@ cmd_setup() {
         voice_variant=""
     fi
     local setup_rc=0
+    [ "$round" -eq 1 ] && SETUP_ANSWERS_ARGS=(--answers-record="$SETUP_ROUND_RECORD")
     _run_setup_py "$env_name" "$app_host" "$auth_host" "$external_reverse_proxy" "$allow_direct_port_access" "$host_ip" "$force" "$auth_provider" "$oidc_issuer" "$librechat_host" "$web_search" "$localai_host" "$local_ai" "$reranker_model" "$reverse_proxy_provider" "$npm_admin_host" "$manager_host" "$manager" "$litellm_host" "$backup_dir" "$localai_variant" "$rag" "$qdrant_host" "$voice" "$voice_variant" || setup_rc=$?
     SETUP_SMTP_PASSWORD=""
+    if [ "$round" -eq 1 ]; then
+        # Python stored the record in the configuration directory.
+        rm -f "$SETUP_ROUND_RECORD"
+    fi
     if [ "$setup_rc" -eq 4 ]; then
         # SETUP_REFUSED: a request that does not fit this installation (a topology for an
         # existing one, a placement that cannot work). The reason is on stderr, nothing
@@ -698,15 +820,139 @@ cmd_setup() {
         _ensure_keycloak_certs
         _macos_local_tls_steps "$non_interactive"
     fi
-
-    if declare -F _pki_setup >/dev/null; then _pki_setup || return 3; fi
+    _ensure_platform_pki "$ca_bundle" "$non_interactive" || return 3
+    local pairing_rc=0
+    # The pairings are confirmed on the terminal even after a question round (row 14):
+    # its answers do not stand for -y.
+    local pairing_interactive="$non_interactive"
+    [ "$round" -eq 1 ] && [ "${round_interactive:-0}" -eq 1 ] && pairing_interactive=0
+    _setup_pairings "$pairing_interactive" "$approve_pairings" || pairing_rc=$?
+    if [ "$pairing_rc" -ne 0 ]; then
+        return "$pairing_rc"
+    fi
+    if [ "$round" -eq 1 ]; then
+        _setup_round_backup || return 3
+        info "Inputs of this installation: $ROUND_INPUTS of at most 15 (README, \"Question round\")."
+        # Row 9: the mail answer file holds the password the relay now keeps; ask to delete it.
+        py_cli setup-mail-file-notice || true
+    fi
+    _setup_module_offer || return 3
     local mode
     mode="$(_topology_mode)" || return 3
     if [ "$mode" = "distributed" ]; then
         _setup_distributed "$non_interactive"
         return
     fi
+    # With an external proxy: the forwards to set up there (also 'papaia-ctl proxy list').
+    py_cli proxy-list --if-external || warn "The list of forwards could not be built (see above)."
     success "setup complete. Run 'papaia-ctl start' to bring up the stack."
+}
+
+# The question round (lib/setup_answers.py): answers from the file or the terminal, each
+# checked at once (only a failed question is asked again), then the host measured against
+# the chosen size profile -- all before anything is written. Sets ROUND_* and
+# SETUP_ROUND_RECORD (a private temporary file Python moves into the configuration).
+# $1 answer file or empty, $2 1 with a terminal to ask on, $3 the switches, by name.
+_setup_round() {
+    local answers="$1" interactive="$2" flags="$3" record
+    record="$(mktemp "${TMPDIR:-/tmp}/papaia-answers.XXXXXX")" || return 3
+    local -a extra=(--record-out="$record" --flags="$flags")
+    [ -n "$answers" ] && extra+=(--answers="$answers")
+    [ "$interactive" -eq 1 ] && extra+=(--interactive)
+    if ! py_cli setup-round ${extra[@]+"${extra[@]}"}; then
+        rm -f "$record"
+        return 2
+    fi
+    ROUND_SIZE_PROFILE=""
+    _load_kv setup-round-values --record="$record"
+    if [ -z "$ROUND_SIZE_PROFILE" ]; then
+        rm -f "$record"
+        error "The answers of the question round cannot be read back; nothing was changed."
+        return 3
+    fi
+    if ! py_cli size-check --profile="$ROUND_SIZE_PROFILE"; then
+        rm -f "$record"
+        return 3
+    fi
+    SETUP_ROUND_RECORD="$record"
+}
+
+# Rows 11, 12 and 15 of the question round: the backup target is marked as this
+# installation's, then the keys are generated (shown once, the last eight characters typed
+# back) or the named public keys are added.
+_setup_round_backup() {
+    if ! py_cli backup-target init --backup-dir="$ROUND_BACKUP_DIR"; then
+        error "The backup target $ROUND_BACKUP_DIR cannot be set up (see above)."
+        return 1
+    fi
+    if [ "$ROUND_BACKUP_KEY" = "generate" ]; then
+        py_cli backup-keygen || return 1
+        return 0
+    fi
+    local entry name
+    local -a entries=()
+    IFS=',' read -r -a entries <<< "$ROUND_BACKUP_KEY"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        name="${entry%%:*}"
+        py_cli backup-recipients add --name="$name" --key="${entry#*:}" || return 1
+    done
+}
+
+# The company CA bundle question (docs/pki.md). The answer is checked at once; a file that
+# cannot be used is asked for once more, a second one stops setup (returns 1). Prints the
+# accepted path on stdout, empty for no company CA; questions and reasons go to stderr.
+_prompt_ca_bundle() {
+    local attempt answer
+    for attempt in 1 2; do
+        answer="$(prompt_field "Company CA certificates" \
+            "PEM file with the root certificate(s) of your company PKI, trusted by every container (mail server, database, registry mirror, identity provider). Empty: none." \
+            "File" "")"
+        [ -z "$answer" ] && return 0
+        if py_cli pki-check-bundle --file="$answer" >/dev/null; then
+            printf '%s' "$answer"
+            return 0
+        fi
+        [ "$attempt" -eq 1 ] && warn "This file cannot be used; name it once more."
+    done
+    error "No usable company CA bundle; setup stops. Check the file and run setup again."
+    return 1
+}
+
+# --ca-bundle=FILE, checked before setup writes anything.
+_check_ca_bundle_flag() {
+    py_cli pki-check-bundle --file="$1" >/dev/null && return 0
+    error "--ca-bundle=$1 cannot be used; nothing was changed."
+    return 1
+}
+
+# The certificates of the platform PKI and, when given, the company CA bundle in the
+# trust bundle (docs/pki.md). `start` issues again; this makes them exist after setup.
+# The modules this release offers: Paperless only with its gate in the signed bill of
+# materials (lib/module_offer.py). A bill of materials that does not verify stops setup.
+_setup_module_offer() {
+    # With `setup --test-trust-anchor=FILE` the offer reads the bill of materials of scope
+    # `test` against that key, as the pairing step does (lib/sh/trust.sh, ADR 0030).
+    local -a anchored=()
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        anchored+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+        [ -n "${IMAGES_CORRELATION_ID:-}" ] && anchored+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    fi
+    if ! py_cli module-offer ${anchored[@]+"${anchored[@]}"}; then
+        error "The modules of the bill of materials cannot be shown (see above)."
+        return 3
+    fi
+}
+
+# The platform PKI and, behind the bundled proxy with `tls: internal`, the edge CA and its
+# leaves (ADR 0035); on a Mac the offer to trust the edge CA follows.
+_ensure_platform_pki() {
+    local bundle="$1" non_interactive="${2:-1}"
+    info "Issuing the certificates of the platform PKI and the edge..."
+    py_cli pki-issue || return 1
+    if [ -n "$bundle" ]; then
+        py_cli pki-import-bundle --file="$bundle" || return 1
+    fi
+    _macos_edge_tls_steps "$non_interactive"
 }
 
 # Whether this config dir holds an installation that completed a setup: PAPAIA_VERSION is
@@ -806,21 +1052,47 @@ _setup_distributed() {
     success "setup complete. Run 'papaia-ctl start' to bring up the installation."
 }
 
+# The pre-fill of a core interface on the local edge (`<label>.<env>.papaia.localhost`
+# with the edge port, E-35), empty where that scheme does not apply. One derivation for
+# both paths: resolve.edge_url_default, which setup -y applies. Reads the caller's
+# env_name, reverse_proxy_provider and allow_direct_port_access (cmd_setup).
+_derive_edge_default() {
+    py_cli derive-edge-url "$1" "$2" "${env_name:-papaia}" \
+        "${reverse_proxy_provider:-${REVERSE_PROXY_PROVIDER_STICKY:-}}" \
+        "${allow_direct_port_access:-0}"
+}
+
 _derive_auth_default() {
     # The prompt's pre-fill for an app host the defaults did not know yet. One
     # derivation for both paths: resolve.derive_auth_host_default, which setup -y
     # applies, with the installation's KEYCLOAK_EXT_PORT from defaults.
+    local edge
+    edge="$(_derive_edge_default auth "$1")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     py_cli derive-auth-host "$1" "${KEYCLOAK_EXT_PORT:-8110}"
 }
 
 _derive_litellm_default() {
-    local host="$1" port="${LITELLM_EXT_PORT:-8200}" base
+    local host="$1" port="${LITELLM_EXT_PORT:-8200}" base edge
+    edge="$(_derive_edge_default litellm "$host")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
     printf '%s:%s' "$base" "$port"
 }
 
 _derive_localai_default() {
-    local host="$1" port="${LOCALAI_EXT_PORT:-8080}" base
+    local host="$1" port="${LOCALAI_EXT_PORT:-8080}" base edge
+    edge="$(_derive_edge_default localai "$host")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
     printf '%s:%s' "$base" "$port"
 }
@@ -1099,7 +1371,12 @@ _prompt_voice_variant() {
 _derive_manager_default() {
     # Best-effort bash-side prefill for the papaia-manager URL prompt; the
     # authoritative derivation lives in resolve.derive_manager_url_default.
-    local host="$1" port="${MANAGER_EXT_PORT:-8120}" base
+    local host="$1" port="${MANAGER_EXT_PORT:-8120}" base edge
+    edge="$(_derive_edge_default manager "$host")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
     printf '%s:%s' "$base" "$port"
 }
@@ -1107,7 +1384,12 @@ _derive_manager_default() {
 _derive_qdrant_default() {
     # Best-effort bash-side prefill for the Qdrant URL prompt; the authoritative
     # derivation lives in resolve.derive_qdrant_url_default.
-    local host="$1" port="${QDRANT_EXT_PORT:-6333}" base
+    local host="$1" port="${QDRANT_EXT_PORT:-6333}" base edge
+    edge="$(_derive_edge_default qdrant "$host")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
     printf '%s:%s' "$base" "$port"
 }
@@ -1117,7 +1399,12 @@ _derive_librechat_default() {
     # authoritative derivation lives in resolve.derive_librechat_url_default.
     # host.docker.internal over plain HTTP -> localhost (Secure-cookie reason);
     # otherwise keep the app host, appending the LibreChat port.
-    local host="$1" port="${LIBRECHAT_EXT_PORT:-8000}" base
+    local host="$1" port="${LIBRECHAT_EXT_PORT:-8000}" base edge
+    edge="$(_derive_edge_default chat "$host")"
+    if [ -n "$edge" ]; then
+        printf '%s' "$edge"
+        return 0
+    fi
     case "$host" in
         http://host.docker.internal*) printf 'http://localhost:%s' "$port" ;;
         *)
@@ -1169,6 +1456,15 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_CONNECTIONS_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_CONNECTIONS_ARGS[@]+"${SETUP_CONNECTIONS_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_ANSWERS_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_ANSWERS_ARGS[@]+"${SETUP_ANSWERS_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_NETWORK_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_NETWORK_ARGS[@]+"${SETUP_NETWORK_ARGS[@]}"})
     fi
     # The password travels in the environment of this one call, never in an argument
     # (the process list shows arguments). Python takes it out of the environment.
@@ -1242,9 +1538,6 @@ _prompt_smtp() {
             "Mails are sent from this address, e.g. noreply@example.org. Your provider may only accept addresses it knows." \
             "SMTP_RELAY_FROM_ADDRESS" "${SMTP_FROM_STICKY:-}")"
     fi
-    if [ -z "$smtp_from_name" ]; then
-        smtp_from_name="$(prompt_field "Sender name" \
-            "Shown next to the address in the recipient's mailbox." \
-            "SMTP_RELAY_FROM_NAME" "${SMTP_FROM_NAME_STICKY:-papAIa}")"
-    fi
+    # No question for the sender name: every mail goes out under the name of the
+    # installation (overlay/platform/branding.yaml), whichever module sends it.
 }

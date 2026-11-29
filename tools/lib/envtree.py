@@ -94,8 +94,9 @@ def load_setup_tree(
     address with the template's value was never chosen, so setup derives it:
 
     - With one of _SETUP_CHOICES set to something else, it is a configuration to keep,
-      less those template addresses. Only those setup derives again: none with a stored
-      external_oidc, and not AUTH_HOST when this run switches to it (`auth_provider`).
+      less those template addresses, and the keys it lacks come from the template. Only
+      those addresses setup derives again: none with a stored external_oidc, and not
+      AUTH_HOST when this run switches to it (`auth_provider`).
     - Without, it is still a first setup: a root .env prepared with, say, only
       PAPAIA_WORKSPACE_DIR (what the native LocalAI refusal advises), or the template an
       older release left behind when it refused a first setup. Its values are kept and the
@@ -112,8 +113,11 @@ def load_setup_tree(
         value = tree.get(rel_dir, {}).get(key, "")
         return bool(value) and value != seed.get(rel_dir, {}).get(key, "")
 
+    # The keys it lacks come from the template in both cases, as the write would add them
+    # anyway: what setup derives from them (the proxy provider and with it the host names)
+    # must not differ from a first setup's only because a key is missing.
+    tree[""] = {**seed.get("", {}), **root}
     if not any(chosen(*choice) for choice in _SETUP_CHOICES):
-        tree[""] = {**seed.get("", {}), **root}
         return tree, False
     if root.get("AUTH_PROVIDER") != "external_oidc":
         for rel_dir, key in _DERIVED_ADDRESSES:
@@ -201,8 +205,11 @@ def stamp_config_dir(tree: EnvTree, config_dir: Path) -> EnvTree:
     """Populate the root .env's PAPAIA_CONFIG_DIR with the actually-resolved
     config directory, so docker compose's ${PAPAIA_CONFIG_DIR} bind mounts
     resolve to the same place render_core just wrote to, instead of the
-    placeholder shipped in src/.env.example."""
-    tree.setdefault("", {})["PAPAIA_CONFIG_DIR"] = str(config_dir)
+    placeholder shipped in src/.env.example. PAPAIA_PKI_DIR, the directory of the platform
+    PKI (tools/lib/pki.py), hangs off it and is named for the modules that mount from it."""
+    root = tree.setdefault("", {})
+    root["PAPAIA_CONFIG_DIR"] = str(config_dir)
+    root["PAPAIA_PKI_DIR"] = str(config_dir / "pki")
     return tree
 
 

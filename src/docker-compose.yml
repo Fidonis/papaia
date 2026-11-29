@@ -13,6 +13,15 @@ include:
   - path: ./infra/oauth2-proxy/docker-compose.yml
   - path: ./infra/nginx/docker-compose.yml
   - path: ./infra/smtp-relay/docker-compose.yml
+  - path: ./infra/egress/docker-compose.yml
+  - path: ./infra/lifecycle/docker-compose.yml
+  - path: ./infra/replay/docker-compose.yml
+  - path: ./infra/audit/docker-compose.yml
+  - path: ./infra/people/docker-compose.yml
+  - path: ./infra/chat-relay/docker-compose.yml
+  - path: ./infra/docker-gate/docker-compose.yml
+  - path: ./infra/me/docker-compose.yml
+  - path: ./infra/connections/docker-compose.yml
 
   # Application Services
   - path: ./manager/docker-compose.yml

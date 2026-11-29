@@ -1,4 +1,4 @@
-"""`lib.cli` subcommands of the `pki` profile, called by tools/lib/sh/pki.sh."""
+"""Subcommands of the platform PKI (tools/lib/pki.py, docs/pki.md)."""
 
 from __future__ import annotations
 
@@ -7,111 +7,134 @@ import json
 import sys
 from pathlib import Path
 
-from . import pki
+from . import edge_pki, envtree, ingress, pki
 
 
-def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
-    return Path(args.config_dir), Path(args.repo_root)
+def _issue_edge(config_dir: Path, repo_root: Path, force: bool) -> int:
+    """The edge CA and the leaves of every proxy host papaia-ctl creates (ADR 0035), when
+    the installation serves its host names with `tls: internal` behind the bundled proxy."""
+    from . import npm_provision
 
-
-def _print_kv(values: dict[str, str]) -> None:
-    for key, value in values.items():
-        print(f"{key}={value}")
-
-
-def _fail(exc: Exception | str) -> int:
-    print(f"ERROR: {exc}", file=sys.stderr)
-    return 3
-
-
-def cmd_pki_state(args: argparse.Namespace) -> int:
-    """KEY=VALUE lines for the shell: whether the profile is on, and its settings."""
-    config_dir, _repo = _paths(args)
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    root = tree.get("", {})
     try:
-        values = pki.settings(config_dir)
-    except pki.PkiError as exc:
-        return _fail(exc)
-    _print_kv(values)
-    return 0
-
-
-def cmd_pki_configure(args: argparse.Namespace) -> int:
-    config_dir, repo_root = _paths(args)
-    enable = None if args.enable in (None, "") else args.enable == "true"
-    try:
-        on = pki.configure(config_dir, repo_root, enable=enable, directory=args.dir or None)
-    except pki.PkiError as exc:
-        return _fail(exc)
-    print(f"PKI_ENABLED={'true' if on else 'false'}")
-    return 0
-
-
-def cmd_pki_plan(args: argparse.Namespace) -> int:
-    """Writes the request list for the issuer and prints the settings. With the profile
-    off it writes nothing, and names the add-ons that would like certificates."""
-    config_dir, repo_root = _paths(args)
-    if not pki.enabled(config_dir):
-        # Off: a request that cannot be served is no reason to stop anything.
-        try:
-            modules = sorted({r.module for r in pki.collect(config_dir, repo_root).requests})
-        except (pki.PkiError, OSError):
-            modules = []
-        if modules:
-            print(
-                f"Note: {', '.join(modules)} can use internal TLS certificates;"
-                " 'papaia-ctl setup --pki' switches the PKI on.",
-                file=sys.stderr,
-            )
-        print("PKI_ENABLED=false")
+        if not edge_pki.enabled(config_dir, root):
+            return 0
+        hosts = npm_provision.edge_hosts(tree, config_dir, repo_root)
+        result = edge_pki.issue(
+            config_dir, [edge_pki.Host(h) for h in hosts], edge_pki.domains(root), force=force
+        )
+    except ingress.IngressError as exc:
+        # The interfaces cannot be read; no leaf is issued or removed until they can.
+        print(f"WARNING: edge certificates not checked: {exc}", file=sys.stderr)
         return 0
-    try:
-        plan = pki.write_requests(config_dir, repo_root)
-        values = pki.settings(config_dir)
-    except pki.PkiError as exc:
-        return _fail(exc)
-    except OSError as exc:
-        # A directory that cannot be created or written here, e.g. one that is not
-        # mounted where papaia-ctl runs: a message, not a traceback.
-        return _fail(f"cannot write the request list of the internal CA: {exc}")
-    for line in plan.skipped:
-        print(f"WARNING: no certificates for {line}", file=sys.stderr)
-    _print_kv(values)
+    except (edge_pki.EdgePkiError, OSError) as exc:
+        print(f"ERROR: edge CA: {exc}", file=sys.stderr)
+        return 3
+    if result.ca:
+        print(f"  edge CA {result.ca}: {edge_pki.ca_paths(config_dir)[0]}", flush=True)
+        print(
+            "  Distribute this root certificate to the browsers and hosts that reach the"
+            " installation's host names.",
+            flush=True,
+        )
+    for verb, labels in (
+        ("issued", result.issued),
+        ("renewed", result.renewed),
+        ("removed", result.removed),
+    ):
+        for label in labels:
+            print(f"  {verb} edge certificate {label}", flush=True)
+    for names in result.refused:
+        print(
+            f"WARNING: no edge certificate for {names}: outside the domains of the edge CA"
+            f" ({', '.join(edge_pki.domains(root))})",
+            file=sys.stderr,
+        )
+    if result.issued or result.renewed:
+        print("  The proxy serves them after 'papaia-ctl npm-provision' (part of start).",
+              flush=True)  # fmt: skip
     return 0
+
+
+def cmd_pki_issue(args: argparse.Namespace) -> int:
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        requests = pki.collect(config_dir, repo_root)
+        result = pki.issue(config_dir, requests, force=args.force, rotate_ca=args.rotate_ca)
+    except (pki.PkiError, OSError) as exc:
+        print(f"ERROR: platform PKI: {exc}", file=sys.stderr)
+        return 3
+    if result.ca:
+        print(f"  platform CA {result.ca}", flush=True)
+    for verb, labels in (
+        ("issued", result.issued),
+        ("renewed", result.renewed),
+        ("removed", result.removed),
+        ("new CA bundle for", result.bundle_updated),
+    ):
+        for label in labels:
+            print(f"  {verb} {label}", flush=True)
+    for warning in result.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    if result.renewed or result.bundle_updated:
+        print(
+            "  Running services read the new files when their `generation` changes or at"
+            " their next start.",
+            flush=True,
+        )
+    return _issue_edge(config_dir, repo_root, args.force)
 
 
 def cmd_pki_status(args: argparse.Namespace) -> int:
-    config_dir, _repo = _paths(args)
-    report = pki.status(config_dir)
+    report = pki.status(Path(args.config_dir))
+    report["certificates"] += edge_pki.status(Path(args.config_dir))
     if args.json:
         print(json.dumps(report, indent=2))
-    else:
-        sys.stdout.write(pki.format_status(report))
-    # Non-zero when something needs a look, so a timer or a monitor can act on it.
-    return 1 if report.get("attention") else 0
+        return 0
+    if not report["certificates"]:
+        print("No certificates issued yet; 'papaia-ctl start' issues them.")
+        return 0
+    width = max(len(row["certificate"]) for row in report["certificates"])
+    for row in report["certificates"]:
+        print(f"{row['certificate']:<{width}}  {row['not_after']}  {row['days_left']:>5} days")
+    return 0
 
 
-def cmd_pki_forget(args: argparse.Namespace) -> int:
-    """After `pki purge`: drop the directory remembered for a switched-off profile."""
-    config_dir, _repo = _paths(args)
-    pki.forget_dir(config_dir)
+def cmd_pki_check_bundle(args: argparse.Namespace) -> int:
+    try:
+        count = len(pki.check_bundle(Path(args.file)))
+    except pki.PkiError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    print(f"{count} CA certificate(s) can be used.")
+    return 0
+
+
+def cmd_pki_import_bundle(args: argparse.Namespace) -> int:
+    try:
+        count = pki.import_bundle(Path(args.config_dir), Path(args.file))
+    except (pki.PkiError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    print(f"  {count} company CA certificate(s) in {pki.trust_bundle_path(Path(args.config_dir))}")
     return 0
 
 
 def add_parsers(sub) -> None:
-    p = sub.add_parser("pki-state")
-    p.set_defaults(func=cmd_pki_state)
-
-    p = sub.add_parser("pki-configure")
-    p.add_argument("--enable", default=None, choices=["true", "false", ""])
-    p.add_argument("--dir", default=None)
-    p.set_defaults(func=cmd_pki_configure)
-
-    p = sub.add_parser("pki-plan")
-    p.set_defaults(func=cmd_pki_plan)
+    p = sub.add_parser("pki-issue")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--rotate-ca", action="store_true")
+    p.set_defaults(func=cmd_pki_issue)
 
     p = sub.add_parser("pki-status")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_pki_status)
 
-    p = sub.add_parser("pki-forget")
-    p.set_defaults(func=cmd_pki_forget)
+    p = sub.add_parser("pki-check-bundle")
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=cmd_pki_check_bundle)
+
+    p = sub.add_parser("pki-import-bundle")
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=cmd_pki_import_bundle)

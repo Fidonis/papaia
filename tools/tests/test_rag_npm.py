@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from lib import npm_provision
+from lib import npm_provision, paperless_gate
 
 
 def _tree(profiles: str) -> dict[str, dict[str, str]]:
@@ -29,6 +29,8 @@ def _provision(monkeypatch, tree, existing=()):
     monkeypatch.setattr(npm_provision, "_wait_for_npm", lambda base_url, timeout=60: None)
     monkeypatch.setattr(npm_provision, "_get_token", lambda base_url, email, password: "token")
     monkeypatch.setattr(npm_provision, "_existing_domains", lambda base_url, token: set(existing))
+    hosts = [{"id": i, "domain_names": [d]} for i, d in enumerate(existing, 1)]
+    monkeypatch.setattr(npm_provision, "_list_proxy_hosts", lambda base_url, token: hosts)
 
     def record(base_url, token, domain, host, port, scheme, ssl_verify, ws):
         created.append({"domain": domain, "forward": f"{scheme}://{host}:{port}"})
@@ -91,5 +93,7 @@ def test_the_advanced_config_turns_off_upstream_verification_only_when_asked(mon
     create(base, "t", "a.example.com", "svc", 80, "http", True, False)
     create(base, "t", "b.example.com", "svc", 443, "https", False, False)
 
-    assert sent[0]["advanced_config"] == ""
-    assert sent[1]["advanced_config"] == "proxy_ssl_verify off;\n"
+    # Every host clears the identity and gate headers of the Paperless gate first.
+    strip = paperless_gate.strip_config()
+    assert sent[0]["advanced_config"] == strip
+    assert sent[1]["advanced_config"] == strip + "proxy_ssl_verify off;\n"

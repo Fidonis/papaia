@@ -20,40 +20,83 @@ setup/render commands.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
+import yaml
+
 from . import (
+    access_report,
+    audit,
     backup,
+    backup_crypt,
+    breakglass,
+    catalog,
+    chat_optin,
     cli_addon,
     cli_node,
     cli_pki,
+    cli_setup_round,
     cluster,
     cluster_data,
     common,
+    compat,
+    ctl_runtime,
     defaults,
+    delegation_lifetime,
     deployment,
+    direct_ports,
     doctor,
     envtree,
+    erasure_mirror,
+    federation,
     gen_override,
     gpu_detect,
+    halt,
+    host_restore,
+    images,
+    ingress,
+    keycloak_admin_path,
     keycloak_role_sync,
     librechat_history,
     localai_native,
     migrations,
+    module_actions,
+    module_offer,
     modules,
     nodes,
     npm_provision,
+    pairing_approval,
+    paperless_gate,
+    person,
+    person_request,
+    post_restore,
+    prerelease_anchor,
+    privacy_pack,
+    realm_sync,
+    recover_snapshot,
     render_core,
     reporting,
     resolve,
+    rollback_key,
     secrets,
+    service_accounts,
+    settings,
+    setup_answers,
     stack_network,
     status,
+    subnet_pool,
+    suite,
+    support,
     topology,
     upgrade,
+    upgrade_stages,
 )
 
 
@@ -75,8 +118,29 @@ def _apply_voice_gpu_override(config_dir: Path, repo_root: Path, tree: dict) -> 
     # helper deletes the override.
     active = "voice" in {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",")}
     gen_override.generate_voice_gpu_override(
-        config_dir, repo_root, root.get("VOICE_TTS_IMAGE_VARIANT", "") if active else ""
+        config_dir, repo_root, root.get("VOICE_TTS_IMAGE_VARIANT", "") if active else "",
+        mirror=_image_mirror(tree),
     )
+
+
+def _image_mirror(tree: dict) -> str:
+    """PAPAIA_IMAGE_MIRROR of the tree, validated (images.ImageError otherwise)."""
+    return images.validate_mirror(tree.get("", {}).get(images.MIRROR_VAR, "").strip())
+
+
+def _apply_image_overrides(config_dir: Path, repo_root: Path, tree: dict) -> str | None:
+    """The accelerator overrides and then the mirror override; the error text of an
+    invalid mirror setting, else None."""
+    try:
+        mirror = _image_mirror(tree)
+    except images.ImageError as exc:
+        return str(exc)
+    gen_override.generate_localai_gpu_override(
+        config_dir, repo_root, tree.get("", {}).get("LOCALAI_IMAGE_VARIANT", ""), mirror=mirror
+    )
+    _apply_voice_gpu_override(config_dir, repo_root, tree)
+    gen_override.generate_image_mirror_override(config_dir, repo_root, mirror)
+    return None
 
 
 def cmd_defaults(args: argparse.Namespace) -> int:
@@ -91,6 +155,32 @@ def cmd_defaults(args: argparse.Namespace) -> int:
 def cmd_derive_auth_host(args: argparse.Namespace) -> int:
     """Print the Keycloak URL setup derives for an app host, for the interactive prompt."""
     print(resolve.derive_auth_host_default(args.app_host, args.keycloak_ext_port))
+    return 0
+
+
+def cmd_derive_edge_url(args: argparse.Namespace) -> int:
+    """Print the URL a fresh setup derives for a core interface on the local edge, or
+    nothing when the edge scheme does not apply; for the interactive prompt."""
+    tree = envtree.load_config_dir_tree(Path(args.config_dir), Path(args.repo_root))
+    project = "papaia" if args.env_name == "papaia" else f"papaia-{args.env_name}"
+    try:
+        url = resolve.edge_url_default(
+            args.label,
+            args.app_host,
+            project,
+            tree.get("", {}),
+            provider=args.provider or None,
+            allow_direct=args.allow_direct == "1",
+        )
+    except resolve.NoEdgeDomain as exc:
+        # The prompt keeps its port pre-fill; `setup` refuses the address afterwards
+        # with the same message, unless INGRESS_DOMAIN is set by then.
+        print(f"WARNING: {exc}", file=sys.stderr)
+        url = None
+    except resolve.SetupError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(url or "")
     return 0
 
 
@@ -188,13 +278,122 @@ def _requested_topology(
     return requested
 
 
+_POOL_DISTRIBUTED = (
+    "--subnet-pool is for an installation on one host; a distributed installation keeps"
+    " the address pools of each node's Docker daemon. Nothing was changed."
+)
+
+
+def _subnet_pool_request(
+    args: argparse.Namespace,
+    config_dir: Path,
+    repo_root: Path,
+    requested_topology: topology.Topology | None,
+) -> dict[str, str] | int | None:
+    """The PAPAIA_SUBNET_POOL / PAPAIA_SUBNET_BLOCK values a `setup` stores, None when it
+    changes neither, or SETUP_REFUSED. Checked before anything is written: the values,
+    the size of the pool for the networks the installation has now, and the networks of
+    the host that do not belong to the installation (when Docker answers; `start` checks
+    again)."""
+    pool_arg, block_arg = args.subnet_pool, args.subnet_block
+    if args.no_subnet_pool:
+        if pool_arg is not None or block_arg is not None:
+            print("ERROR: --no-subnet-pool cannot stand beside --subnet-pool or"
+                  " --subnet-block. Nothing was changed.", file=sys.stderr)
+            return SETUP_REFUSED
+        return {subnet_pool.POOL_KEY: "", subnet_pool.BLOCK_KEY: ""}
+    if pool_arg is None and block_arg is None:
+        return None
+    stored = common.parse_env_file(config_dir / ".env")
+    if requested_topology is not None or topology.is_distributed(config_dir):
+        print(f"ERROR: {_POOL_DISTRIBUTED}", file=sys.stderr)
+        return SETUP_REFUSED
+    try:
+        if block_arg is not None:
+            block = subnet_pool.parse_block(block_arg)
+        elif stored.get(subnet_pool.BLOCK_KEY, "").strip():
+            block = subnet_pool.parse_block(stored[subnet_pool.BLOCK_KEY])
+        else:
+            block = subnet_pool.DEFAULT_BLOCK
+        raw = pool_arg if pool_arg is not None else stored.get(subnet_pool.POOL_KEY, "").strip()
+        if not raw:
+            raise subnet_pool.SubnetPoolError("--subnet-block needs --subnet-pool=CIDR")
+        pool = subnet_pool.parse_pool(raw, block)
+        subnet_pool.plan(config_dir, repo_root, pool, block, stored)
+    except subnet_pool.SubnetPoolError as exc:
+        print(f"ERROR: {exc}. Nothing was changed.", file=sys.stderr)
+        return SETUP_REFUSED
+    networks = subnet_pool.host_networks()
+    if networks is None:
+        print(f"WARNING: Docker did not list its networks; {subnet_pool.POOL_KEY} {pool} is"
+              " checked against them at 'papaia-ctl start'.", file=sys.stderr)
+    else:
+        env = dict(stored)
+        if not env.get("COMPOSE_PROJECT_NAME"):
+            env["COMPOSE_PROJECT_NAME"] = "papaia" if args.env == "papaia" else (
+                f"papaia-{args.env}"
+            )
+        projects = subnet_pool.installation_projects(config_dir, repo_root, env)
+        _, foreign = subnet_pool.review(
+            pool, networks, projects, subnet_pool.exempt(config_dir, repo_root, env)
+        )
+        if foreign:
+            for net in foreign:
+                print(f"ERROR: {subnet_pool.foreign_message(pool, net)}", file=sys.stderr)
+            print("Nothing was changed.", file=sys.stderr)
+            return SETUP_REFUSED
+    values = {subnet_pool.POOL_KEY: str(pool)}
+    if block_arg is not None:
+        values[subnet_pool.BLOCK_KEY] = str(block)
+    return values
+
+
+def _report_networks_to_move(config_dir: Path, repo_root: Path) -> None:
+    """After a change of the pool or the block size: the networks of the installation that
+    exist with their old ranges, and the steps that move them."""
+    env = common.parse_env_file(config_dir / ".env")
+    networks = subnet_pool.host_networks()
+    if not networks:
+        return
+    projects = subnet_pool.installation_projects(config_dir, repo_root, env)
+    kept = subnet_pool.exempt(config_dir, repo_root, env)
+    ours = [n["name"] for n in networks if n["project"] in projects and n["name"] not in kept]
+    if not ours:
+        return
+    print(
+        f"WARNING: the address range changed; these networks of the installation keep their"
+        f" old ranges until they are created again: {', '.join(sorted(ours))}. Run"
+        " 'papaia-ctl stop --clean-up --addons' (containers and networks go, volumes stay),"
+        " then 'papaia-ctl start'.",
+        file=sys.stderr,
+    )
+
+
+def cmd_subnet_pool_check(args: argparse.Namespace) -> int:
+    """`start`, before the first container: the networks of the host against
+    PAPAIA_SUBNET_POOL (lib/subnet_pool.py). Exit 2 with the reasons, 0 otherwise."""
+    problems = subnet_pool.start_problems(Path(args.config_dir), Path(args.repo_root))
+    for problem in problems:
+        print(f"ERROR: {problem}", file=sys.stderr)
+    return 2 if problems else 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     config_dir = Path(args.config_dir)
 
+    if (args.subnet_pool is not None or args.subnet_block is not None) and (
+        args.topology == topology.DISTRIBUTED
+    ):
+        print(f"ERROR: {_POOL_DISTRIBUTED}", file=sys.stderr)
+        return SETUP_REFUSED
     requested_topology = _requested_topology(args, config_dir)
     if isinstance(requested_topology, int):
         return requested_topology
+    pool_request = _subnet_pool_request(args, config_dir, repo_root, requested_topology)
+    if isinstance(pool_request, int):
+        return pool_request
+    stored_before = common.parse_env_file(config_dir / ".env")
 
     # The native LocalAI lives below the workspace. Checked first: it needs only the
     # requested or stored runtime, the stored PAPAIA_WORKSPACE_DIR and the checkout name.
@@ -207,6 +406,23 @@ def cmd_setup(args: argparse.Namespace) -> int:
         except localai_native.InstallError as exc:
             print(f"ERROR: LOCALAI_RUNTIME=native: {exc}. Nothing was changed.", file=sys.stderr)
             return 3
+    # The record of the question round of a fresh installation (lib/setup_answers.py),
+    # checked again before anything is written.
+    round_record = None
+    if args.answers_record:
+        try:
+            round_record = setup_answers.load_record(Path(args.answers_record))
+            round_values = cli_setup_round.setup_overrides(round_record, args)
+        except setup_answers.AnswerError as exc:
+            print(f"ERROR: {exc}. Nothing was changed.", file=sys.stderr)
+            return 3
+    # The mail relay sends every mail under this name (PLT-78); read before anything
+    # is written, so a broken brand overlay leaves the configuration as it was.
+    try:
+        installation_name = catalog.installation_name(config_dir)
+    except catalog.CatalogError as exc:
+        print(f"ERROR: platform catalog: {exc}. Nothing was changed.", file=sys.stderr)
+        return 3
 
     # Nothing is written before the whole configuration is resolved and checked, so a
     # refused setup has nothing to take back.
@@ -222,6 +438,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     # value means "keep the stored password" (--smtp-no-auth drops it).
     smtp_password = os.environ.pop("PAPAIA_SMTP_PASSWORD", "") or None
     setup_args = resolve.SetupArgs(
+        installation_name=installation_name,
         config_dir=config_dir,
         env_name=args.env,
         host_ip=args.host_ip,
@@ -245,6 +462,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_rag=_tristate(args.enable_rag),
         enable_voice=_tristate(args.enable_voice),
         enable_knowledge_map=_tristate(args.enable_knowledge_map),
+        enable_connections=_tristate(args.enable_connections),
         voice_variant=args.voice_variant or None,
         enable_smtp=_tristate(args.enable_smtp),
         smtp_host=args.smtp_host,
@@ -261,6 +479,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         force=args.force,
         fresh_init=fresh_init,
     )
+    if round_record is not None:
+        for name, value in round_values.items():
+            setattr(setup_args, name, value)
 
     effective_auth_provider = args.auth_provider or tree.get("", {}).get(
         "AUTH_PROVIDER", "internal_keycloak"
@@ -283,14 +504,23 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_local_ai(tree, setup_args)
         tree = resolve.resolve_localai_variant(tree, setup_args)
         tree = resolve.resolve_localai_runtime(tree, setup_args)
+        tree = resolve.resolve_default_model(tree, setup_args)
         tree = resolve.resolve_manager(tree, setup_args)
         tree = resolve.resolve_rag_hosts(tree, setup_args)
         tree = resolve.resolve_rag(tree, setup_args)
         tree = resolve.resolve_voice(tree, setup_args)
         tree = resolve.resolve_voice_variant(tree, setup_args)
         tree = resolve.resolve_knowledge_map(tree, setup_args)
+        tree = resolve.resolve_connections(tree, setup_args)
         tree = resolve.resolve_smtp(tree, setup_args)
         tree = resolve.resolve_reranker_model(tree, setup_args)
+        tree = resolve.resolve_core_profiles(tree)
+        if pool_request is not None:
+            tree.setdefault("", {}).update(pool_request)
+        if round_record is not None:
+            tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
+        # Last: it follows the profiles, the relay and the address resolved above.
+        tree = resolve.resolve_me_mail(tree, setup_args)
     except resolve.SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
@@ -324,11 +554,22 @@ def cmd_setup(args: argparse.Namespace) -> int:
             if not findings.ok:
                 return SETUP_REFUSED
 
+    # Before anything is written: direct port access is refused while a service with
+    # header identity, me-web or a module with delegation is installed (RE-21).
+    refused = direct_ports.refusals(tree.get("", {}), config_dir, repo_root)
+    if refused:
+        for message in refused:
+            print(f"ERROR: {message}", file=sys.stderr)
+        return SETUP_REFUSED
+
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
     # After stamp_workspace_dir: the derived default is <workspace>/backup.
-    tree = envtree.stamp_backup_dir(tree, override=args.backup_dir)
+    backup_override = args.backup_dir
+    if round_record is not None and not backup_override:
+        backup_override = round_record["answers"]["backup_target"]
+    tree = envtree.stamp_backup_dir(tree, override=backup_override)
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
     # The first writes. The root .env goes last: until it is there, the next setup is still
@@ -350,17 +591,24 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     render_core.render(config_dir, repo_root)
     gen_override.generate_overrides(config_dir, repo_root)
+    # Ports of the core services only with direct port access; removed otherwise.
+    direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
     gen_override.generate_ssl_cert_override(config_dir, effective_auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, effective_auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
-    gen_override.generate_localai_gpu_override(
-        config_dir, repo_root, tree.get("", {}).get("LOCALAI_IMAGE_VARIANT", "")
-    )
+    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
+    if image_problem:
+        print(f"ERROR: {image_problem}", file=sys.stderr)
+        return 3
     runtime_problem = _localai_runtime_override(config_dir)
     if runtime_problem:
         print(f"ERROR: {runtime_problem}", file=sys.stderr)
         return 3
     _warn_protected_localai_home(config_dir)
+    if pool_request is not None and any(
+        (stored_before.get(key) or "") != value for key, value in pool_request.items()
+    ):
+        _report_networks_to_move(config_dir, repo_root)
     stored_root = common.parse_env_file(config_dir / ".env")
     if not _native_wanted(stored_root):
         # After a switch back to the container a job left from the native runtime would
@@ -374,8 +622,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"Seeded the LocalAI model list for the native runtime: {seeded}")
             # The render above ran before the list existed.
             render_core.render(config_dir, repo_root)
-    _apply_voice_gpu_override(config_dir, repo_root, tree)
 
+    try:
+        # Before the bundles: the proxy's node gets the secret directory with them.
+        paperless_gate.prepare(config_dir)
+    except paperless_gate.GateError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+
+    if round_record is not None:
+        try:
+            cli_setup_round.finish_setup(config_dir, repo_root, round_record)
+        except (setup_answers.AnswerError, federation.FederationError,
+                settings.SettingsError, catalog.CatalogError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 3
     envtree.write_run_summary(config_dir, tree, fresh_init=fresh_init, force=args.force)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
@@ -383,6 +644,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "Setup complete. Run 'papaia-ctl start' to bring up the stack."
         f" PAPAIA_CONFIG_DIR={config_dir}"
     )
+    reporting.print_model_location(config_dir, repo_root)
     # Only for the switch-on: confirming an already enabled RAG system needs no reminder.
     if setup_args.enable_rag and not rag_was_enabled:
         reporting.print_rag_next_steps(config_dir, tree)
@@ -726,17 +988,289 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
     # before bringing the stack up, so a stale override would otherwise survive
-    # both an upgrade and a variant change.
-    gen_override.generate_localai_gpu_override(
-        config_dir, repo_root, tree.get("", {}).get("LOCALAI_IMAGE_VARIANT", "")
-    )
+    # an upgrade, a variant change and a change of the image mirror.
+    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
+    if image_problem:
+        print(f"ERROR: {image_problem}", file=sys.stderr)
+        return 3
     runtime_problem = _localai_runtime_override(config_dir)
     if runtime_problem:
         print(f"WARNING: {runtime_problem}", file=sys.stderr)
-    _apply_voice_gpu_override(config_dir, repo_root, tree)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
     print("Rendered.")
+    return 0
+
+
+def cmd_catalog_render(args: argparse.Namespace) -> int:
+    """`papaia-ctl catalog render`: write platform/services.json from the declarations
+    of the installed add-ons and the active core profiles (groups.json is written by
+    `realm sync`, which reads the groups from the identity provider)."""
+    config_dir = Path(args.config_dir)
+    try:
+        written = catalog.render(config_dir, Path(args.repo_root))
+    except catalog.CatalogError as exc:
+        print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
+        return 3
+    path = config_dir / catalog.CATALOG_DIR / catalog.SERVICES_FILE
+    reason = catalog.skip_reason(config_dir, Path(args.repo_root))
+    if reason is not None:
+        print(f"ERROR: no platform catalog: {reason}.", file=sys.stderr)
+        return 3
+    print(f"Platform catalog {'written' if written else 'unchanged'}: {path}")
+    return 0
+
+
+def cmd_settings_show(args: argparse.Namespace) -> int:
+    """`papaia-ctl settings show`: contact point, brand and four-eyes rule in effect."""
+    try:
+        shown = settings.show(Path(args.config_dir))
+    except settings.SettingsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(shown, indent=2, ensure_ascii=False) if args.json
+          else settings.format_table(shown))
+    return 0
+
+
+def _settings_change(args: argparse.Namespace, change) -> int:
+    """Exit 0 done or unchanged, 1 refused (audited), 2 invalid, 3 stored but the catalog
+    could not be rendered."""
+    try:
+        outcome = change()
+    except settings.RefusedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except settings.SettingsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except catalog.CatalogError as exc:
+        print(f"ERROR: setting stored, but the platform catalog was not rendered: {exc}",
+              file=sys.stderr)
+        return 3
+    if not outcome.changed:
+        print(f"{args.key} unchanged.")
+    elif outcome.catalog_written is None:
+        print(f"{args.key} stored; no platform catalog yet "
+              f"({catalog.skip_reason(Path(args.config_dir), Path(args.repo_root))}).")
+    return 0
+
+
+def cmd_settings_set(args: argparse.Namespace) -> int:
+    def change():
+        outcome = settings.set_value(
+            Path(args.config_dir), Path(args.repo_root), args.key, args.value
+        )
+        if outcome.changed and outcome.catalog_written is not None:
+            shown = "the new logo" if args.key == settings.LOGO_KEY else args.value
+            print(f"{args.key} set to {shown}; platform catalog rendered.")
+        return outcome
+
+    return _settings_change(args, change)
+
+
+def cmd_settings_unset(args: argparse.Namespace) -> int:
+    def change():
+        outcome = settings.unset(Path(args.config_dir), Path(args.repo_root), args.key)
+        if outcome.changed and outcome.catalog_written is not None:
+            print(f"{args.key} removed; platform catalog rendered.")
+        return outcome
+
+    return _settings_change(args, change)
+
+
+def _person_sweep(config_dir: Path) -> None:
+    """Archives older than 14 days go at the start of every `person` command."""
+    for request_id in person_request.sweep(config_dir):
+        print(f"archive of request {request_id} deleted (older than "
+              f"{person_request.ARCHIVE_DAYS} days)", file=sys.stderr)
+
+
+def cmd_person_request(args: argparse.Namespace) -> int:
+    """`papaia-ctl person export|erase --requested-by --confirmed-by`: file the request in
+    papaia-audit and print its id; nothing runs. 2 when refused."""
+    config_dir = Path(args.config_dir)
+    try:
+        _person_sweep(config_dir)
+        sub = person.check_sub(args.sub)
+        requested_by = person.check_sub(args.requested_by, "--requested-by")
+        confirmed_by = person.check_sub(args.confirmed_by, "--confirmed-by")
+        transfer_to = None
+        if args.transfer_to is not None:
+            transfer_to = person.check_sub(args.transfer_to, "--transfer-to")
+        view = person_request.create(
+            person_request.service_gate(config_dir), operation=args.operation, sub=sub,
+            requested_by=requested_by, confirmed_by=confirmed_by, transfer_to=transfer_to,
+        )
+    except (person.PersonError, person_request.RequestError) as exc:
+        print(f"ERROR: person {args.operation}: {exc}", file=sys.stderr)
+        return 2
+    print(person_request.render_request(view), end="")
+    print(
+        f"Nothing ran. {confirmed_by} confirms the request in the manager after signing "
+        f"in again; then run: papaia-ctl person run {view['id']}"
+    )
+    return 0
+
+
+def cmd_person_status(args: argparse.Namespace) -> int:
+    """`papaia-ctl person status <request>`: the state of a request. 2 when refused."""
+    config_dir = Path(args.config_dir)
+    try:
+        _person_sweep(config_dir)
+        view = person_request.get(person_request.service_gate(config_dir), args.request)
+        archive = None
+        if view["operation"] == "export":
+            path = person_request.archive_path(config_dir, view["id"])
+            archive = path if path.exists() else None
+    except person_request.RequestError as exc:
+        print(f"ERROR: person status: {exc}", file=sys.stderr)
+        return 2
+    print(person_request.render_request(view), end="")
+    if archive is not None:
+        print(f"  archive       {archive} (hand it over, then: papaia-ctl person handover "
+              f"{view['id']})")
+    return 0
+
+
+def cmd_person_find(args: argparse.Namespace) -> int:
+    """`papaia-ctl person find --name=…|--email=…`: also deactivated and deleted accounts;
+    sub, state and last sign-in, never content. 2 when refused."""
+    config_dir = Path(args.config_dir)
+    try:
+        _person_sweep(config_dir)
+        persons = person_request.find(config_dir, Path(args.repo_root), name=args.name,
+                                      email=args.email)
+    except person_request.RequestError as exc:
+        print(f"ERROR: person find: {exc}", file=sys.stderr)
+        return 2
+    print(person_request.render_find(persons), end="")
+    return 0
+
+
+def cmd_person_handover(args: argparse.Namespace) -> int:
+    """`papaia-ctl person handover <request>`: the archive was handed over and goes now."""
+    try:
+        gone = person_request.handover(Path(args.config_dir), args.request)
+    except person_request.RequestError as exc:
+        print(f"ERROR: person handover: {exc}", file=sys.stderr)
+        return 2
+    print(f"archive of request {args.request} deleted" if gone
+          else f"no archive of request {args.request} (already deleted)")
+    return 0
+
+
+def cmd_person_sweep(args: argparse.Namespace) -> int:
+    """`papaia-ctl person sweep`: delete every archive older than 14 days."""
+    try:
+        gone = person_request.sweep(Path(args.config_dir))
+    except person_request.RequestError as exc:
+        print(f"ERROR: person sweep: {exc}", file=sys.stderr)
+        return 2
+    print(f"{len(gone)} archive(s) older than {person_request.ARCHIVE_DAYS} days deleted")
+    return 0
+
+
+def cmd_person_begin(args: argparse.Namespace) -> int:
+    """`papaia-ctl person run <request>`, first call: check the confirmed request, plan
+    the module steps in the run folder --work and mark the request running. 2 when
+    refused; nothing has run then."""
+    config_dir = Path(args.config_dir)
+    try:
+        _person_sweep(config_dir)
+        person.begin(
+            config_dir, Path(args.repo_root), args.work, request=args.request,
+            gate=person_request.service_gate(config_dir),
+        )
+    except (person.PersonError, person_request.RequestError) as exc:
+        print(f"ERROR: person run: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_person_next(args: argparse.Namespace) -> int:
+    """Take in the step that ran (--exit-code, its output in the run folder) and print the
+    next one as a tab-separated line, or nothing when every step ran."""
+    try:
+        step = person.advance(Path(args.config_dir), Path(args.repo_root), args.work,
+                              args.exit_code)
+    except person.PersonError as exc:
+        print(f"ERROR: person: {exc}", file=sys.stderr)
+        return 2
+    if step is not None:
+        print(person.step_line(step))
+    return 0
+
+
+def cmd_person_finish(args: argparse.Namespace) -> int:
+    """The result of the run: the archive written (export) or the proof (erase). 0 every
+    module done, 1 a module missing or failed (named in the output), 2 refused."""
+    config_dir = Path(args.config_dir)
+    try:
+        report = person.finish(config_dir, Path(args.repo_root), args.work,
+                               gate=person_request.service_gate(config_dir))
+    except person.PersonError as exc:
+        print(f"ERROR: person: {exc}", file=sys.stderr)
+        return 2
+    print(person.render(report), end="")
+    if report.archive is not None:
+        print(f"Archive written to {report.archive} (age, to the passphrase the confirming "
+              "person saw). Hand it over, then: papaia-ctl person handover "
+              f"{report.archive.name.removesuffix(person_request.ARCHIVE_SUFFIX)}")
+    return 0 if report.ok else 1
+
+
+def cmd_privacy_pack(args: argparse.Namespace) -> int:
+    """`papaia-ctl privacy-pack`: the data protection package from the declarations.
+    Exit 0 done or up to date, 1 `--check` found problems, 2 bad options, 3 the
+    declarations or the installation cannot be read."""
+    repo_root = Path(args.repo_root)
+    if args.installation:
+        if args.check:
+            print("ERROR: --check checks the package of the repository, not --installation.",
+                  file=sys.stderr)
+            return 2
+        if not args.out or args.backup_retention is None:
+            print("ERROR: --installation needs --out=FILE and --backup-retention=DAYS.",
+                  file=sys.stderr)
+            return 2
+        settings = privacy_pack.Installation(
+            args.backup_retention, args.offsite, args.offsite_retention
+        )
+        try:
+            settings.validate()
+            privacy_pack.write_installation(
+                repo_root, Path(args.config_dir), settings, Path(args.out), args.format or "html"
+            )
+        except privacy_pack.PrivacyPackError as exc:
+            print(f"ERROR: privacy-pack: {exc}", file=sys.stderr)
+            return 3
+        print(f"Data protection package of this installation written: {args.out}")
+        return 0
+    if args.format or args.backup_retention is not None or args.offsite or args.offsite_retention:
+        print("ERROR: --format, --backup-retention and --offsite* need --installation.",
+              file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else repo_root / privacy_pack.REPO_OUT
+    try:
+        pack = privacy_pack.collect(repo_root)
+        for warning in pack.warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
+        if args.check:
+            problems = privacy_pack.check(pack, out)
+            for problem in problems:
+                print(f"fail: {problem}", file=sys.stderr)
+            if problems:
+                return 1
+            print(f"Data protection package up to date: {out}")
+            return 0
+        written = privacy_pack.write(pack, out)
+    except privacy_pack.PrivacyPackError as exc:
+        print(f"ERROR: privacy-pack: {exc}", file=sys.stderr)
+        return 3
+    for name in written:
+        print(f"  written: {name}")
+    print(f"Data protection package {'written' if written else 'unchanged'}: {out}")
     return 0
 
 
@@ -847,6 +1381,441 @@ def cmd_topology_project(args: argparse.Namespace) -> int:
     return _project_bundles(Path(args.config_dir), Path(args.repo_root))
 
 
+def cmd_suite_verify(args: argparse.Namespace) -> int:
+    """Verify a suite bill of materials: signature against a trusted release key,
+    then structure, counts, scope and suite. Read-only; exit 0 when it can be
+    trusted, else 2.
+
+    Without --key or --fingerprint the release key pinned in this checkout
+    (compat/release-key.pub) is the anchor; the key inside the file is never
+    trusted on its own. Without --suite an older file signed with the same key
+    also passes; the command warns and reports `suite_bound: false`.
+
+    With --test-trust-anchor=FILE (pre-release cores only, lib/prerelease_anchor.py) the
+    key in FILE is the anchor for a bill of materials of scope `test`, bound to the suite
+    of the core unless --suite names another; the use is audited."""
+    # Callers that build the arguments themselves may leave out the anchor's two.
+    if getattr(args, "test_trust_anchor", None) is not None:
+        return _suite_verify_test_anchor(args)
+    if args.scope is None:
+        args.scope = "delivery"
+    if not args.bom:
+        print("ERROR: --bom=FILE is required.", file=sys.stderr)
+        return 2
+    signature = Path(args.signature or f"{args.bom}.sig")
+    key_path = Path(args.key) if args.key else None
+    if key_path is None and args.fingerprint is None:
+        pinned = Path(args.repo_root) / suite.RELEASE_KEY_PATH
+        if not pinned.is_file():
+            print(
+                f"ERROR: no trust anchor: {suite.RELEASE_KEY_PATH} is not in this checkout; "
+                "pass --key=FILE or --fingerprint=sha256:HEX.",
+                file=sys.stderr,
+            )
+            return 2
+        key_path = pinned
+    try:
+        doc = suite.verify_bom(
+            Path(args.bom),
+            signature,
+            key_path=key_path,
+            fingerprint=args.fingerprint,
+            require_scope=args.scope,
+            expected_suite=args.suite,
+        )
+    except suite.SuiteError as exc:
+        print(f"ERROR: {args.bom}: {exc}", file=sys.stderr)
+        return 2
+    summary = {
+        "verified": True,
+        "suite": doc["suite"],
+        "suite_bound": args.suite is not None,
+        "scope": doc["scope"],
+        "fingerprint": doc["signing_key"]["fingerprint"],
+        "contract_generation": doc["contract_generation"],
+        "repos": [
+            {"name": r["name"], "role": r["role"], "version": r["version"], "commit": r["commit"]}
+            for r in doc["repos"]
+        ],
+        "totals": doc["totals"],
+    }
+    return _print_suite(args, doc, summary)
+
+
+def _suite_verify_test_anchor(args: argparse.Namespace) -> int:
+    try:
+        anchor = prerelease_anchor.open_anchor(Path(args.repo_root), args.test_trust_anchor)
+    except prerelease_anchor.AnchorError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.key is not None or args.fingerprint is not None:
+        print("ERROR: --test-trust-anchor is the anchor; it takes no --key or --fingerprint",
+              file=sys.stderr)
+        return 2
+    if args.scope not in (None, prerelease_anchor.SCOPE):
+        print("ERROR: --test-trust-anchor checks scope 'test' only", file=sys.stderr)
+        return 2
+    if not args.bom:
+        print("ERROR: --bom=FILE is required.", file=sys.stderr)
+        return 2
+    try:
+        doc = prerelease_anchor.verified_bom(
+            Path(args.repo_root), Path(args.config_dir), anchor, "suite-verify",
+            args.correlation_id, bom_path=Path(args.bom),
+            signature_path=Path(args.signature) if args.signature else None,
+            expected_suite=args.suite,
+        )
+    except (prerelease_anchor.AnchorError, suite.SuiteError) as exc:
+        print(f"ERROR: {args.bom}: {exc}", file=sys.stderr)
+        return 2
+    args.suite = doc["suite"]
+    summary = {
+        "verified": True,
+        "suite": doc["suite"],
+        "suite_bound": True,
+        "scope": doc["scope"],
+        "fingerprint": doc["signing_key"]["fingerprint"],
+        "contract_generation": doc["contract_generation"],
+        "repos": [
+            {"name": r["name"], "role": r["role"], "version": r["version"], "commit": r["commit"]}
+            for r in doc["repos"]
+        ],
+        "totals": doc["totals"],
+    }
+    return _print_suite(args, doc, summary)
+
+
+def _print_suite(args: argparse.Namespace, doc: dict, summary: dict) -> int:
+    if args.suite is None:
+        print(
+            f"WARNING: suite not bound: an older bill of materials signed with the same key "
+            f"also passes; pass --suite={doc['suite']} to refuse any other suite.",
+            file=sys.stderr,
+        )
+    if args.json:
+        print(json.dumps(summary))
+        return 0
+    print(f"Suite {doc['suite']} ({doc['scope']}): signature OK, key {summary['fingerprint']}")
+    for repo in summary["repos"]:
+        print(f"  {repo['name']:<24} {repo['role']:<9} {repo['version']:<12} {repo['commit']}")
+    print(f"  containers: {doc['totals']['containers']}, images: {doc['totals']['images']}")
+    return 0
+
+
+_INSECURE_BANNER = """\
+==========================================================================
+ INSECURE: --insecure-images is set for this '{command}' only.
+ {count} image(s) are started although they are not verified against the
+ signed bill of materials: neither digest nor signature is checked. This is
+ recorded in the audit journal. The next command checks again.
+=========================================================================="""
+
+
+_IMAGE_COMMANDS = ("start", "upgrade", "addon-install", "addon-start", "addon-upgrade",
+                   "addon-rollback", "restore")
+
+
+def _read_image_lines(path: str) -> list[str]:
+    raw = suite._read_limited(Path(path), 64 * 1024, "image list")
+    return [line.strip() for line in raw.decode("utf-8", "replace").splitlines()
+            if line.strip()]
+
+
+def _image_groups(
+    args: argparse.Namespace, repo_root: Path, config_dir: Path
+) -> list[tuple[str | None, list[str]]]:
+    """Every image to check, by owner: (None, the core's: the pins of the tree with
+    --from-checkout, the images the installation runs from the tree with --as-installed,
+    the lines of --images-file, and on the host admin path the runner of the Keycloak
+    admin steps) and (name, the add-on's) for each --addon-images=NAME=FILE. Without
+    duplicates inside a group. Raises ValueError or images.ImageError on a bad source.
+
+    The runner is checked with every command: `start`, `upgrade` and `restore` run the
+    admin steps in it, the add-on commands their clients step (docs/adr/0033)."""
+    env = common.parse_env_file(config_dir / ".env")
+    core: list[str] = []
+    if args.from_checkout:
+        # Every pin of the tree: all profiles and accelerator variants.
+        core += [ref for _, ref in images.compose_image_refs(repo_root)]
+    if args.as_installed:
+        # What this installation runs from the tree: its profiles and variants.
+        core += gen_override.installation_images(repo_root, env)
+    if args.images_file is not None:
+        core += _read_image_lines(args.images_file)
+    try:
+        core += keycloak_admin_path.installed_images(repo_root, env)
+    except keycloak_admin_path.AdminPathError as exc:
+        raise images.ImageError(f"runner of the Keycloak admin steps: {exc}") from exc
+    groups: list[tuple[str | None, list[str]]] = []
+    if core:
+        groups.append((None, list(dict.fromkeys(core))))
+    seen: set[str] = set()
+    for spec in args.addon_images or []:
+        name, sep, path = spec.partition("=")
+        if not sep or not path or not images.ADDON_NAME_RE.match(name) or name in seen:
+            raise images.ImageError("--addon-images: NAME=FILE with a valid add-on name, "
+                                    "once per add-on, expected")
+        seen.add(name)
+        groups.append((name, list(dict.fromkeys(_read_image_lines(path)))))
+    return groups
+
+
+def _print_refusal(problems: list[images.Problem], total: int) -> None:
+    print(f"ERROR: {len(problems)} of {total} image(s) may not be started:", file=sys.stderr)
+    for problem in problems:
+        print(f"  {problem.ref}: {problem.reason}", file=sys.stderr)
+    if any(problem.transient for problem in problems):
+        print("The registry could not be asked (no connection, a rate limit or a server "
+              "error). Try again later; on Docker Hub, 'docker login' raises the limit.",
+              file=sys.stderr)
+
+
+def _write_pending(path: Path, refs: list[str]) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, ("\n".join(refs) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
+                    mirror: str) -> int:
+    """addon install with images from repositories the bill of materials does not list:
+    shown with what the add-on would bring and refused, or, with
+    --accept-unlisted-images, handed to --pending-file. Nothing is accepted here:
+    addon.sh records the acceptance with `image-accept` once the add-on is
+    registered, so a failed install leaves nothing accepted. Exit code."""
+    addon_path = Path(args.addon_path or ".")
+    manifest, error = deployment.load_addon_manifest(addon_path)
+    if manifest is None or not isinstance(manifest, dict):
+        print(f"ERROR: {error or 'add-on manifest is not a mapping'}", file=sys.stderr)
+        return 2
+    # Recorded under the name the bill of materials would list, not the mirror's.
+    refs = [problem.ref.removeprefix(mirror) if mirror else problem.ref
+            for problem in problems]
+    if not args.accept_unlisted_images:
+        print(f"ERROR: add-on {args.addon} uses image(s) outside the signed bill of "
+              "materials:", file=sys.stderr)
+        for line in images.addon_disclosure(args.addon, addon_path, manifest, refs):
+            print(line, file=sys.stderr)
+        print("Nothing was installed. If you trust this add-on, re-run 'papaia-ctl addon "
+              "install' with --accept-unlisted-images; exactly these digests are then "
+              "accepted for this add-on and the decision is audited.", file=sys.stderr)
+        return 2
+    for line in images.addon_disclosure(args.addon, addon_path, manifest, refs):
+        print(line)
+    _write_pending(Path(args.pending_file), refs)
+    print(f"{len(refs)} image(s) of add-on {args.addon} outside the bill of materials are "
+          "accepted once the add-on is registered.")
+    return 0
+
+
+def cmd_image_verify(args: argparse.Namespace) -> int:
+    """Check the images compose is about to start: listed with the same digest in the
+    signed bill of materials of this core, and signed with its key. Exit 0 when all
+    may start, 2 otherwise. `--insecure-images` skips the check for this one call,
+    with a banner and one audit row; nothing of it is stored.
+
+    The core's images come from --from-checkout (every pin of the tree: a distributed
+    installation), --as-installed (the images the installation of --config-dir runs from
+    the tree: stage 0 of an upgrade on one host) and --images-file (what Compose lists),
+    each add-on's from its own --addon-images=NAME=FILE: an image accepted outside the bill
+    of materials passes only for the add-on it was accepted for (images.load_accepted).
+
+    `--anchor-fingerprint` is the release key of the installed core when this tree is
+    the target of an upgrade (images.load_trusted_bom). At `addon install`, images from
+    repositories the bill of materials does not list at all are shown with what the
+    add-on brings and refused, unless `--accept-unlisted-images` hands exactly those
+    digests to `--pending-file` for `image-accept`.
+
+    `--test-trust-anchor=FILE` (pre-release cores only, lib/prerelease_anchor.py) checks
+    against a bill of materials of scope `test` signed with the key in FILE instead; it is
+    refused on a release core before anything else is read, takes neither
+    `--insecure-images` nor `--anchor-fingerprint`, and every use is audited."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    test_anchor = None
+    if args.test_trust_anchor is not None:
+        try:
+            test_anchor = prerelease_anchor.open_anchor(repo_root, args.test_trust_anchor)
+        except prerelease_anchor.AnchorError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if args.insecure_images or args.anchor_fingerprint is not None:
+            print("ERROR: --test-trust-anchor takes neither --insecure-images nor "
+                  "--anchor-fingerprint", file=sys.stderr)
+            return 2
+    if (args.images_file is None and not args.from_checkout and not args.as_installed
+            and not args.addon_images):
+        print("ERROR: pass --images-file, --from-checkout, --as-installed or --addon-images",
+              file=sys.stderr)
+        return 2
+    if args.from_checkout and args.as_installed:
+        print("ERROR: --from-checkout checks every pin of the tree, --as-installed what the "
+              "installation runs; pass one of them", file=sys.stderr)
+        return 2
+    if (args.command == "addon-install") != bool(args.addon and args.addon_path):
+        print("ERROR: --addon and --addon-path go with --command=addon-install, and only "
+              "there", file=sys.stderr)
+        return 2
+    if args.accept_unlisted_images and args.command != "addon-install":
+        print("ERROR: --accept-unlisted-images is for addon install", file=sys.stderr)
+        return 2
+    if args.accept_unlisted_images != bool(args.pending_file):
+        print("ERROR: --accept-unlisted-images and --pending-file go together",
+              file=sys.stderr)
+        return 2
+    if args.addon and not images.ADDON_NAME_RE.match(args.addon):
+        print("ERROR: invalid add-on name", file=sys.stderr)
+        return 2
+    try:
+        correlation = images.correlation_id(args.correlation_id)
+        groups = _image_groups(args, repo_root, config_dir)
+    except images.ImageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except (suite.SuiteError, OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: image list not readable: {exc}", file=sys.stderr)
+        return 2
+    total = sum(len(refs) for _, refs in groups)
+    if total > images.MAX_IMAGES:
+        print(f"ERROR: more than {images.MAX_IMAGES} images to check", file=sys.stderr)
+        return 2
+
+    if args.insecure_images:
+        print(_INSECURE_BANNER.format(command=args.command, count=total), file=sys.stderr)
+        row = images.append_audit(config_dir, images.audit_row(args.command, total, correlation))
+        print(f"Audit: {row} (correlation id {correlation})", file=sys.stderr)
+        return 0
+
+    problems: list[images.Problem] = []
+    owners: list[str | None] = []
+    try:
+        mirror, signatures = images.settings(common.parse_env_file(config_dir / ".env"),
+                                             repo_root)
+        if test_anchor is not None:
+            bom = prerelease_anchor.verified_bom(
+                repo_root, config_dir, test_anchor, args.command, correlation)
+        else:
+            bom = images.load_trusted_bom(repo_root, anchor=args.anchor_fingerprint)
+        cache = images.SignatureCache(config_dir / images.CACHE_PATH)
+        registry = images.Registry()
+        for owner, refs in groups:
+            # The core may use no acceptance; an add-on only its own.
+            accepted = images.load_accepted(config_dir, owner) if owner else frozenset()
+            found = images.verify_images(
+                images.mirrored(refs, mirror), bom, registry=registry, mirror=mirror,
+                signatures=signatures, cache=cache, accepted=accepted,
+            )
+            problems += found
+            owners += [owner] * len(found)
+        cache.save()
+    except (images.ImageError, prerelease_anchor.AnchorError) as exc:
+        print(f"ERROR: image check: {exc}", file=sys.stderr)
+        if test_anchor is None:
+            print(f"Nothing was started. To start anyway for this one command, re-run "
+                  f"'{_retry_hint(args.command)}' with --insecure-images.", file=sys.stderr)
+        else:
+            print("Nothing was started.", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"ERROR: image check: {exc}", file=sys.stderr)
+        return 2
+    if (args.command == "addon-install" and problems
+            and all(p.unlisted for p in problems)
+            and all(owner == args.addon for owner in owners)):
+        return _addon_unlisted(args, problems, mirror)
+    if problems:
+        _print_refusal(problems, total)
+        print(f"Nothing was started. To start anyway for this one command, re-run "
+              f"'{_retry_hint(args.command)}' with --insecure-images.", file=sys.stderr)
+        return 2
+    candidate = " (candidate)" if images.is_candidate(images.core_version(repo_root)) else ""
+    print(f"{total} image(s) verified against the bill of materials of suite "
+          f"{bom['suite']}{candidate} (digest and signature).")
+    return 0
+
+
+def _retry_hint(command: str) -> str:
+    """The papaia-ctl command an operator re-runs for an image check of `command`."""
+    return "papaia-ctl " + {
+        "addon-install": "addon install", "addon-start": "addon start",
+        "addon-upgrade": "addon upgrade", "addon-rollback": "addon rollback",
+    }.get(command, command)
+
+
+def cmd_installation_images(args: argparse.Namespace) -> int:
+    """The images the installation of --config-dir runs from this core tree, one per line,
+    as a bill of materials lists them (without the mirror): the services of the Compose
+    project its profiles enable, the accelerator images of its variants and, on the host
+    admin path, the runner of the Keycloak admin steps (docs/adr/0033). Exit 2 when the
+    tree cannot be read."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    env = common.parse_env_file(config_dir / ".env")
+    try:
+        found = gen_override.installation_images(repo_root, env)
+        found += keycloak_admin_path.installed_images(repo_root, env)
+    except (keycloak_admin_path.AdminPathError, OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: installation images: {exc}", file=sys.stderr)
+        return 2
+    for ref in dict.fromkeys(found):
+        print(ref)
+    return 0
+
+
+def cmd_image_accept(args: argparse.Namespace) -> int:
+    """Record the add-on images `addon install` showed and the operator accepted, once
+    the add-on is registered (`--pending-file`), with one audit row; or, with
+    `--forget`, drop what was accepted for an add-on that is uninstalled. The pending
+    images are checked again against the bill of materials: only pinned images from
+    repositories it does not list are recorded."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if not images.ADDON_NAME_RE.match(args.addon):
+        print("ERROR: invalid add-on name", file=sys.stderr)
+        return 2
+    if args.forget == bool(args.pending_file):
+        print("ERROR: pass --pending-file or --forget", file=sys.stderr)
+        return 2
+    try:
+        correlation = images.correlation_id(args.correlation_id)
+        if args.forget:
+            dropped = images.forget_accepted(config_dir, args.addon)
+            if dropped:
+                row = images.append_audit(
+                    config_dir, images.forget_row(args.addon, dropped, correlation))
+                print(f"Dropped {len(dropped)} accepted image(s) of add-on {args.addon}. "
+                      f"Audit: {row}")
+            return 0
+        refs = _read_image_lines(args.pending_file)
+        for ref in refs:
+            images.parse_ref(ref)
+        bom = images.load_trusted_bom(repo_root)
+        images.accept_images(config_dir, args.addon, refs, bom)
+    except (images.ImageError, suite.SuiteError, OSError) as exc:
+        print(f"ERROR: image accept: {exc}", file=sys.stderr)
+        return 2
+    row = images.append_audit(config_dir, images.acceptance_row(args.addon, refs, correlation))
+    print(f"Accepted {len(refs)} image(s) of add-on {args.addon} outside the bill of "
+          f"materials. Audit: {row}")
+    return 0
+
+
+def cmd_image_trust_anchor(args: argparse.Namespace) -> int:
+    """Print the fingerprint of the release key pinned in this checkout; exit 2
+    without one. `upgrade` carries it into the check of the target."""
+    try:
+        print(images.anchor_fingerprint(Path(args.repo_root)))
+    except images.ImageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_new_correlation_id(args: argparse.Namespace) -> int:
+    """Print a new correlation id for the audit rows of one operator action."""
+    print(images.correlation_id(None))
+    return 0
+
+
 def cmd_render_preview(args: argparse.Namespace) -> int:
     """Print the effective result of a draft overlay for one render target, as JSON.
 
@@ -941,8 +1910,128 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
-    if not npm_provision.provision_npm_hosts(tree):
+    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root):
         return 1
+    return 0
+
+
+def cmd_proxy_list(args: argparse.Namespace) -> int:
+    """Host name -> internal target for every interface (lib/ingress.py): what an
+    external proxy forwards, what the bundled proxy serves."""
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    provider = tree.get("", {}).get("REVERSE_PROXY_PROVIDER") or "internal_nginx"
+    if args.if_external and provider != "external_proxy":
+        return 0
+    try:
+        found = ingress.routes(tree, config_dir, Path(args.repo_root))
+    except ingress.IngressError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    from . import sign_in
+
+    main, note = sign_in.entry_and_note(tree, found)
+    if note:
+        print(f"NOTE: {note}", file=sys.stderr)
+    entry = (main.hostname, main.target) if main is not None else None
+    if args.json:
+        print(ingress.to_json(provider, found, entry))
+    else:
+        if args.if_external:
+            print("Forwards to set up at the external proxy (papaia-ctl proxy list):")
+        print(ingress.format_table(provider, found, entry), end="")
+    return 0
+
+
+def cmd_secrets_rotate(args: argparse.Namespace) -> int:
+    """Replace one stored secret: the proxy's gate secret (lib/paperless_gate.py) or the
+    key sealing the connection registry's credentials (lib/connections_profile.py)."""
+    from . import connections_profile
+
+    config_dir = Path(args.config_dir)
+    targets = (*paperless_gate.ROTATE_TARGETS, *connections_profile.ROTATE_TARGETS)
+    if args.target not in targets:
+        print(
+            f"ERROR: unknown secret '{args.target}'; this command rotates: {', '.join(targets)}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.target in connections_profile.ROTATE_TARGETS:
+        try:
+            summary = connections_profile.rotate_credentials(
+                config_dir, correlation=args.correlation_id
+            )
+        except (connections_profile.ConnectionsError, images.ImageError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"Rotated the secret {args.target}: {summary}")
+        return 0
+    try:
+        paperless_gate.rotate(config_dir, args.target, correlation=args.correlation_id)
+    except paperless_gate.GateError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except images.ImageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(f"Rotated the secret {args.target}.")
+    root = common.parse_env_file(config_dir / ".env")
+    project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
+    if paperless_gate.reload_proxy(project):
+        print("The proxy uses the new secret.")
+    else:
+        print("The proxy does not run here; it uses the new secret when it starts.")
+    print(
+        "The Paperless gate reads it when the add-on starts again:"
+        " papaia-ctl addon start paperless"
+    )
+    return 0
+
+
+def cmd_model_keys_sync(args: argparse.Namespace) -> int:
+    """After `up`: delete the module keys revoked while LiteLLM was down and give every
+    active module the key its model needs call for (docs/model-gateway.md). Prints one
+    `MODEL_KEY_CHANGED=<add-on>` line per add-on whose key changed, for `start` to start
+    them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
+    checked (the other add-ons are still served); nothing to do without the litellm
+    profile."""
+    from . import model_gateway
+
+    config_dir = Path(args.config_dir)
+    env = common.parse_env_file(config_dir / ".env")
+    if "litellm" not in common.cluster_profiles(env):
+        return 0
+    try:
+        admin = model_gateway.connect(config_dir)
+        model_gateway.wait_ready(admin, timeout=args.timeout)
+        changed, failed = model_gateway.sync(
+            config_dir, Path(args.repo_root), admin, correlation=model_gateway.new_correlation()
+        )
+    except model_gateway.ModelGatewayError as exc:
+        print(f"ERROR: module keys: {exc}", file=sys.stderr)
+        return 1
+    for name in changed:
+        print(f"MODEL_KEY_CHANGED={name}")
+    for name in failed:
+        print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
+              "(see the log above)", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def cmd_replay_chat_sync(args: argparse.Namespace) -> int:
+    """After `up`: the fixed role papaia-replay-chat and its login in the running chat
+    database (docs/replay.md). Exit 1 when the database refused it; nothing to do while
+    the profile lifecycle or librechat is off or the database runs on another host."""
+    from . import replay_access
+
+    try:
+        state = replay_access.sync_chat_role(Path(args.config_dir))
+    except replay_access.ReplayAccessError as exc:
+        print(f"ERROR: papaia-replay: {exc}", file=sys.stderr)
+        return 1
+    if state == "absent":
+        print("WARN: papaia-replay: the chat database does not run on this host; its role "
+              "was not checked", file=sys.stderr)
     return 0
 
 
@@ -965,7 +2054,121 @@ def cmd_keycloak_role_sync(args: argparse.Namespace) -> int:
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     if not keycloak_role_sync.sync_roles(tree, config_dir, repo_root):
         return 1
-    return 0
+    # The realm sync of declared clients, roles and exchange scopes follows on every start.
+    return 0 if realm_sync.sync(tree, config_dir, repo_root) == 0 else 1
+
+
+def cmd_realm_sync(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return realm_sync.sync(tree, config_dir, repo_root, check=args.check)
+
+
+def cmd_realm_keys_apply(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return realm_sync.apply_keys(tree, config_dir, repo_root, args.module)
+
+
+def cmd_post_restore(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return post_restore.main(tree, config_dir, args.since)
+
+
+def cmd_halt(args: argparse.Namespace) -> int:
+    """The platform halt (lib/halt.py); reads no configuration but the folder itself, so it
+    works while every service, Keycloak included, is down."""
+    return halt.main(Path(args.config_dir), args.action, args.reason, as_json=args.json)
+
+
+def cmd_delegation_lifetime(args: argparse.Namespace) -> int:
+    """The delegation lifetime of the installation (lib/delegation_lifetime.py): shown
+    without values, set with them. Reads the root .env and the settings file only, so it
+    works while Keycloak is down; realm sync and catalog render apply a change."""
+    return delegation_lifetime.main(
+        Path(args.config_dir),
+        args.idle_days,
+        args.max_days,
+        show=args.show,
+        as_json=args.json,
+    )
+
+
+def cmd_service_account_list(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return service_accounts.list_accounts(tree, config_dir, as_json=args.json)
+
+
+def cmd_report_permissions(args: argparse.Namespace) -> int:
+    """`papaia-ctl report permissions`: papaia-audit builds the report (as its read-only
+    report account) and this prints it unchanged; no master admin, no realm read here.
+    0 printed, 3 refused by papaia-audit, 1 papaia-audit unavailable or the report not
+    buildable, 2 invalid input."""
+    try:
+        token = access_report.read_token(args.token_file)
+        return access_report.run(
+            args.by,
+            args.format,
+            token,
+            access_report.service_gate(Path(args.config_dir)),
+            sys.stdout,
+        )
+    except access_report.AuditUnavailable as exc:
+        print(f"papaia-audit unavailable: {exc}", file=sys.stderr, flush=True)
+        return 1
+    except access_report.ReportError as exc:
+        print(f"Report refused: {exc}", file=sys.stderr, flush=True)
+        return 2
+
+
+def cmd_report_confirm(args: argparse.Namespace) -> int:
+    """`papaia-ctl report confirm`: one recertification through papaia-audit. 0 confirmed,
+    3 refused by papaia-audit, 1 papaia-audit unavailable, 2 invalid input."""
+    try:
+        token = access_report.read_token(args.token_file)
+        gate = access_report.service_gate(Path(args.config_dir))
+        return access_report.confirm(args.key, args.digest, token, gate, sys.stdout)
+    except access_report.AuditUnavailable as exc:
+        print(f"papaia-audit unavailable: {exc}", file=sys.stderr, flush=True)
+        return 1
+    except access_report.ReportError as exc:
+        print(f"Confirmation refused: {exc}", file=sys.stderr, flush=True)
+        return 2
+
+
+def cmd_breakglass(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return breakglass.main(args.action, tree, config_dir, address=args.address)
+
+
+def cmd_startgate_open(args: argparse.Namespace) -> int:
+    from . import startgate
+
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return startgate.main(
+        tree, config_dir, reason=args.reason, requested_by=args.requested_by,
+        confirmed_by=args.confirmed_by,
+    )  # fmt: skip
+
+
+def cmd_startgate_acknowledge(args: argparse.Namespace) -> int:
+    from . import startgate
+
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return startgate.main(tree, config_dir, reason=args.reason, by=args.by, action="acknowledge")
+
+
+def cmd_service_account_rotate(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return service_accounts.rotate(tree, config_dir, args.id, grace=args.grace)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -995,6 +2198,50 @@ def _resolve_backup_dir(config_dir: Path, override: str | None) -> Path:
     return Path(value).expanduser()
 
 
+_RELEASE_VERSION = re.compile(r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.-]{1,64})?$")
+
+
+def cmd_ctl_runtime_prune(args: argparse.Namespace) -> int:
+    """`upgrade --finalize`: remove the runtime environments of papaia-ctl that neither
+    `current` nor a restore point needs. A restore point needs the environment of the
+    runtime.lock of its release (tag v<papaia_version>), which `rollback` goes back to."""
+    repo_root = Path(args.repo_root)
+    keep: set[str] = set()
+    try:
+        backup_dir = _resolve_backup_dir(Path(args.config_dir), None)
+        versions = {str(entry.get("papaia_version") or "")
+                    for entry in backup.load_index(backup_dir)["backups"]}
+    except backup.BackupError as exc:
+        print(f"WARNING: {exc}; only the current runtime environment is kept.",
+              file=sys.stderr)
+        versions = set()
+    for version in sorted(v for v in versions if _RELEASE_VERSION.match(v)):
+        lock = git_show(repo_root, f"v{version}:tools/{ctl_runtime.LOCK_NAME}")
+        if lock is not None:
+            keep.add(hashlib.sha256(lock).hexdigest())
+        elif git_show(repo_root, f"v{version}:") is None:
+            # The tag is not in this checkout (a shallow clone, tags not fetched): which
+            # environment that restore point needs is unknown, so none is removed.
+            print(f"WARNING: the release tag v{version} of a restore point is not in "
+                  f"{repo_root} (git fetch --tags); no runtime environment of papaia-ctl "
+                  "was removed.", file=sys.stderr)
+            return 0
+    removed = ctl_runtime.prune(str(repo_root / "tools" / ctl_runtime.RUNTIME_NAME), keep)
+    for name in removed:
+        print(f"Runtime environment {name[:12]} removed; no restore point needs it.")
+    return 0
+
+
+def git_show(repo_root: Path, spec: str) -> bytes | None:
+    """`git show <rev>:<path>` of the checkout, or None when the release has no such file.
+    `<rev>:` (the root tree) tells a missing tag from a release without the file."""
+    done = subprocess.run(
+        ["git", "-C", str(repo_root), "show", spec], capture_output=True, check=False,
+        timeout=60,
+    )
+    return done.stdout if done.returncode == 0 else None
+
+
 def cmd_backup_dir(args: argparse.Namespace) -> int:
     try:
         print(_resolve_backup_dir(Path(args.config_dir), args.backup_dir))
@@ -1015,9 +2262,26 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         )
         if args.only:
             plan = backup.scope_plan(plan, args.only)
+        # Before anything is written: no recipient, no confirmed target or no room means
+        # no snapshot directory at all (BE-14, RE-33).
+        plan.recipients = backup_crypt.require_recipients(config_dir)
+        if args.rollback_key:
+            # R0 of an upgrade: also encrypted to the run's rollback key (BE-11, RE-11).
+            if args.only:
+                raise backup.BackupError("--rollback-key is for a whole restore point only")
+            extra = rollback_key.recipient(config_dir, args.rollback_key)
+            if any(r.name == extra.name or r.key == extra.key for r in plan.recipients):
+                raise backup.BackupError(
+                    f"The rollback key collides with recipient {extra.name!r}"
+                )
+            plan.recipients = [*plan.recipients, extra]
+        backup_crypt.check_target(config_dir, backup_dir)
+        backup_crypt.check_free_space(backup_dir)
         common.ensure_dir(plan.snapshot / "volumes")
         common.ensure_dir(plan.snapshot / "binds")
         backup.write_plan(plan)
+    except rollback_key.RollbackKeyError as exc:
+        return _fail(exc)
     except backup.SelectionError as exc:
         # Before anything is written: a selection that cannot be met leaves no
         # snapshot directory behind, let alone an archive.
@@ -1027,11 +2291,68 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         return _fail(exc)
     for name in plan.skipped:
         print(f"WARNING: declared volume does not exist, skipping: {name}", file=sys.stderr)
+    _sweep_rollback_keys(config_dir, keep=args.rollback_key)
+    if len(plan.recipients) == 1:
+        print(
+            "WARNING: only one backup recipient; a lost key makes every point unreadable."
+            " Add a second one (emergency key).",
+            file=sys.stderr,
+        )
     print(f"SNAPSHOT\t{plan.snapshot}")
     if plan.scope:
         print(f"SCOPE\t{','.join(plan.scope)}")
     for artifact in plan.artifacts:
         print(f"{artifact.kind}\t{artifact.archive}\t{artifact.source}\t{artifact.owner}")
+    return 0
+
+
+def _sweep_rollback_keys(config_dir: Path, keep: str | None = None) -> None:
+    """Remove rollback keys whose time is over (lib/rollback_key.py). A problem here is
+    reported and never stops the command that asked for it; `doctor rollback_window`
+    fails for a key that stays past its window."""
+    try:
+        state = upgrade_stages.load_state(config_dir)
+        for upgrade_id in rollback_key.sweep(config_dir, state, keep=keep):
+            print(f"Rollback key of upgrade {upgrade_id} deleted: its time is over.",
+                  file=sys.stderr)
+    except (rollback_key.RollbackKeyError, upgrade_stages.StageError, OSError) as exc:
+        print(f"WARNING: rollback keys not checked: {exc}", file=sys.stderr)
+
+
+def cmd_rollback_key(args: argparse.Namespace) -> int:
+    """The rollback key of an upgrade run (lib/rollback_key.py).
+
+    create    a new key pair; prints the upgrade id it belongs to
+    identity  the private key of a run, to standard output only when that is no terminal
+    discard   remove a key made for a run that never began
+    sweep     remove keys whose time is over
+    purge     remove every key (recover-snapshot: they came back with a snapshot)"""
+    config_dir = Path(args.config_dir)
+    try:
+        if args.action == "create":
+            rollback_key.window_hours(config_dir)
+            upgrade_id, _public = rollback_key.create(config_dir)
+            print(upgrade_id)
+        elif args.action == "identity":
+            if sys.stdout.isatty():
+                raise rollback_key.RollbackKeyError(
+                    "The rollback key is never written to a terminal"
+                )
+            print(rollback_key.identity(config_dir, args.upgrade_id or ""))
+        elif args.action == "discard":
+            rollback_key.discard_unbegun(
+                config_dir, rollback_key.check_id(args.upgrade_id),
+                upgrade_stages.load_state(config_dir),
+            )
+        elif args.action == "sweep":
+            _sweep_rollback_keys(config_dir)
+        elif args.action == "purge":
+            if args.reason != "recover-snapshot":
+                raise rollback_key.RollbackKeyError("purge is for recover-snapshot only")
+            print(rollback_key.purge(config_dir, args.reason))
+    except (rollback_key.RollbackKeyError, upgrade_stages.StageError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1046,7 +2367,19 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
             backup.read_results(snapshot),
             papaia_version=envtree.resolve_platform_version(Path(args.repo_root)),
         )
+        # Unencrypted, next to the archives: the release to check out on a new host (RE-88).
+        host_restore.write_release(
+            snapshot, plan.backup_id, Path(args.repo_root), Path(args.config_dir)
+        )
         entry = backup.record_backup(backup_dir, plan, manifest, args.result)
+        _update_latest(backup_dir)
+        backup_crypt.audit(
+            Path(args.config_dir), "backup", "backup_written",
+            {"id": entry["id"], "result": args.result, "artifacts": entry["artifacts"],
+             "recipients": [r.name for r in plan.recipients],
+             "excluded": len(plan.excluded), "scope": plan.scope},
+            result="allowed" if args.result != "failed" else "error",
+        )
     except backup.BackupError as exc:
         return _fail(exc)
     # Intermediate state; the manifest supersedes it. results.tsv stays as the
@@ -1058,14 +2391,171 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _update_latest(backup_dir: Path) -> None:
+    """Move `<target>/latest` after the catalogue changed. A failure is reported: the
+    restore points themselves are fine, and `restore --restore-point=latest` reads the
+    catalogue, not the directory."""
+    try:
+        host_restore.update_latest(backup_dir)
+    except (backup.BackupError, OSError) as exc:
+        print(f"WARNING: {backup_dir}/{host_restore.LATEST_DIR} not updated: {exc}",
+              file=sys.stderr)
+
+
 def cmd_backup_prune(args: argparse.Namespace) -> int:
+    if (args.retention_period_days is None) == (args.keep is None):
+        print("ERROR: backup-prune needs --retention-period-days or --keep", file=sys.stderr)
+        return 2
     try:
         backup_dir = _resolve_backup_dir(Path(args.config_dir), args.backup_dir)
-        removed = backup.prune(backup_dir, args.retention_period_days)
+        if args.keep is not None:
+            removed = backup.prune_keep(backup_dir, args.keep)
+        else:
+            removed = backup.prune(backup_dir, args.retention_period_days)
+        for backup_id in removed:
+            backup_crypt.audit(
+                Path(args.config_dir), "backup-prune", "backup_deleted",
+                {"id": backup_id, "reason": "retention"}, effect="delete",
+            )
+        if removed:
+            _update_latest(backup_dir)
     except backup.BackupError as exc:
         return _fail(exc)
     for backup_id in removed:
         print(backup_id)
+    return 0
+
+
+def cmd_backup_seal(args: argparse.Namespace) -> int:
+    """Encrypt the tar.gz stream on standard input to <snapshot>/<archive>."""
+    snapshot = Path(args.snapshot)
+    try:
+        plan = backup.read_plan(snapshot)
+        if args.archive not in {a.archive for a in plan.artifacts}:
+            raise backup.BackupError(f"{args.archive!r} is not an archive of this plan")
+        if not plan.recipients:
+            raise backup.BackupError("The plan names no recipient; nothing is written")
+        digest = backup_crypt.seal(
+            sys.stdin.buffer, snapshot / args.archive, [r.key for r in plan.recipients]
+        )
+        backup_crypt.record_checksum(snapshot, args.archive, digest)
+    except backup.BackupError as exc:
+        return _fail(exc)
+    return 0
+
+
+def cmd_backup_recipients(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    try:
+        if args.action == "add":
+            backup_crypt.add_recipient(config_dir, args.name or "", args.key or "")
+            print(f"Recipient {args.name} added; it applies from the next backup on.")
+        elif args.action == "remove":
+            removed = backup_crypt.remove_recipient(config_dir, args.name or "")
+            print(f"Recipient {removed.name} removed; the next backup is no longer readable "
+                  "with its key.")
+            try:
+                backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+                points = backup_crypt.points_for_key(backup_dir, removed.key)
+            except backup.BackupError:
+                points = []
+            if points:
+                newest, taken = points[-1]
+                print(f"Restore points taken up to {taken or 'an unknown date'} stay readable "
+                      f"with it until retention or backup-delete removes them (the newest is "
+                      f"{newest}, taken {taken or 'at an unknown date'}): "
+                      f"{', '.join(point for point, _ in points)}")
+        recipients = backup_crypt.load_recipients(config_dir)
+    except backup.BackupError as exc:
+        return _fail(exc)
+    if args.action == "list":
+        if not recipients:
+            print("No backup recipient is configured.")
+        for recipient in recipients:
+            print(f"{recipient.name}\t{recipient.key}")
+    return 0
+
+
+def cmd_backup_keygen(args: argparse.Namespace) -> int:
+    """Two key pairs (default names betrieb and notfall, for operations and emergencies):
+    shown once on the terminal, never stored.
+
+    Only the public keys are kept, and only after the operator typed back the last eight
+    characters of the first private key, which proves it was written down."""
+    config_dir = Path(args.config_dir)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("ERROR: keys are shown only on a terminal, never into a log or a pipe."
+              " Run the command interactively.", file=sys.stderr)
+        return 2
+    try:
+        names = [n.strip() for n in args.names.split(",") if n.strip()]
+        if len(names) != 2 or len(set(names)) != 2:
+            raise backup.BackupError("--names needs two different names")
+        current = backup_crypt.load_recipients(config_dir)
+        pairs = [(name, *backup_crypt.generate_pair()) for name in names]
+        backup_crypt.parse_recipients(
+            backup_crypt.format_recipients(
+                [*current, *(backup.Recipient(n, r) for n, _i, r in pairs)]
+            )
+        )
+    except backup.BackupError as exc:
+        return _fail(exc)
+    print("Two backup keys. Write each private key down or print it and keep the two")
+    print("apart (operations at hand, emergency in a safe). They are shown only now and")
+    print("are not stored anywhere by papaia-ctl.\n")
+    for name, identity, recipient in pairs:
+        print(f"  {name}")
+        print(f"    private key: {identity}")
+        print(f"    public key:  {recipient}\n")
+    first_name, first_identity, _ = pairs[0]
+    for _attempt in range(3):
+        answer = input(f"Last eight characters of the private key '{first_name}': ").strip()
+        if answer.upper() == first_identity[-8:]:
+            break
+        print("That does not match; check the copy.")
+    else:
+        print("ERROR: not confirmed; no recipient was stored.", file=sys.stderr)
+        return 3
+    print("\033[2J\033[H", end="")  # clear the screen the keys were shown on
+    try:
+        for name, _identity, recipient in pairs:
+            backup_crypt.add_recipient(config_dir, name, recipient)
+    except backup.BackupError as exc:
+        return _fail(exc)
+    print(f"Recipients {', '.join(names)} stored. Check the emergency key now:")
+    print("  papaia-ctl backup key-check --identity=-   (paste the key, then Ctrl-D)")
+    return 0
+
+
+def cmd_backup_target(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    try:
+        backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+        if args.action == "init":
+            installation = backup_crypt.init_target(config_dir, backup_dir)
+            print(f"{backup_dir} is the backup target of installation {installation}.")
+        else:
+            installation = backup_crypt.check_target(config_dir, backup_dir)
+            print(f"{backup_dir} is this installation's backup target ({installation}).")
+    except backup.BackupError as exc:
+        return _fail(exc)
+    return 0
+
+
+def cmd_backup_key_check(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    try:
+        backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+        identities = backup_crypt.read_identities(args.identity)
+        point, names = backup_crypt.key_check(
+            config_dir, backup_dir, identities, args.restore_point
+        )
+        # A write: the check updates the record of checked keys (KEY_CHECK_FILE).
+        backup_crypt.audit(config_dir, "backup-key-check", "backup_key_checked",
+                           {"id": point, "recipients": names})
+    except backup.BackupError as exc:
+        return _fail(exc)
+    print(f"Key opens restore point {point} as recipient {', '.join(names) or '(unnamed)'}.")
     return 0
 
 
@@ -1102,11 +2592,30 @@ def cmd_backup_delete(args: argparse.Namespace) -> int:
     try:
         backup_dir = _resolve_backup_dir(Path(args.config_dir), args.backup_dir)
         removed = backup.delete_backups(backup_dir, ids)
+        _update_latest(backup_dir)
     except backup.BackupError as exc:
         return _fail(exc)
     for backup_id in removed:
         print(backup_id)
     return 0
+
+
+def _check_release(entry: dict, release: dict | None, args: argparse.Namespace) -> list[str]:
+    """Compare the point's release with the checkout. A whole restore replaces the
+    configuration the checkout renders from and stops on another release
+    (CheckoutMismatchError); a scoped one only warns. Returns the warnings."""
+    point = entry.get("id")
+    if release is None:
+        return [f"Restore point {point} has no {host_restore.RELEASE_NAME} file (taken before"
+                " it existed); the checkout is not compared with its release."]
+    if not args.only:
+        host_restore.check_checkout(release, Path(args.repo_root))
+        return []
+    current = host_restore.core_tag(Path(args.repo_root))
+    if release["tag"] != current:
+        return [f"Restore point {point} was taken with papaia {release['tag']}; this"
+                f" checkout is {current}."]
+    return []
 
 
 def cmd_restore_resolve(args: argparse.Namespace) -> int:
@@ -1125,8 +2634,27 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         manifest = backup.read_manifest(snapshot)
         if not args.only:
             backup.require_whole_stack(manifest)
+        # The release and the installation of the point, before the key is asked for and
+        # before anything is touched (BE-18a, RE-88).
+        # `restore` asks for the comparison; the key check of `rollback` runs before the
+        # rollback moves the checkout back and does not.
+        release = host_restore.point_release(snapshot)
+        host_restore.check_point_target(backup_dir, release, required=args.host_loss)
+        if args.check_release or args.host_loss:
+            warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
-    except backup.ScopedRestorePointError as exc:
+        identities = backup_crypt.read_identities(args.identity) if args.identity else None
+        encrypted = backup_crypt.require_key(manifest, identities)
+        if encrypted:
+            chosen = selection.artifacts if selection is not None else (
+                backup.manifest_artifacts(manifest)
+            )
+            # Before the stack is touched: the key opens every archive and none changed.
+            backup_crypt.verify_archives(
+                snapshot, manifest, [a.archive for a in chosen], identities or []
+            )
+    except (backup.ScopedRestorePointError, backup.EncryptedRestorePointError,
+            host_restore.CheckoutMismatchError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except backup.BackupError as exc:
@@ -1135,6 +2663,8 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         print(f"WARNING: {warning}", file=sys.stderr)
     print(f"SNAPSHOT\t{snapshot}")
     print(f"ID\t{entry.get('id')}")
+    if encrypted:
+        print("ENCRYPTED\t1")
     if selection is not None:
         # The teardown scope travels as its own line kinds rather than as extra
         # columns: bash reads artifact rows with `read -r kind archive target
@@ -1157,6 +2687,240 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
             # a host that keeps its bundle somewhere else.
             target = str(config_dir)
         print(f"{artifact.kind}\t{artifact.archive}\t{target}\t{artifact.owner}")
+    return 0
+
+
+def cmd_erasure_probe(args: argparse.Namespace) -> int:
+    """After a restore has started the modules again: every object journaled for deletion
+    since the point must be gone (lib/host_restore.py). One `PROBE` line per module, then
+    `RESULT`; exit 0 when it passes, 1 when it fails, 3 when it cannot run."""
+    config_dir = Path(args.config_dir)
+    try:
+        backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+        entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
+        manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
+        correlation_id = module_actions.env_correlation()
+        result = host_restore.erasure_probe(
+            config_dir, Path(args.repo_root), backup_dir,
+            restore_point=str(entry.get("id")),
+            created_at=str(manifest.get("created_at") or entry.get("created_at") or ""),
+            correlation_id=correlation_id,
+            addons=_addon_list(args.addons),
+        )
+        host_restore.record_probe(config_dir, str(entry.get("id")), result, correlation_id)
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    for m in result.modules:
+        print(f"PROBE\t{m.module}\t{m.result}\t{m.journaled}\t{m.reason}")
+    print(f"RESULT\t{'pass' if result.passed else 'fail'}")
+    return 0 if result.passed else 1
+
+
+def _refuse_terminal(what: str) -> bool:
+    if sys.stdout.isatty():
+        print(f"ERROR: {what} is written into a pipe only, never onto a terminal.",
+              file=sys.stderr)
+        return True
+    return False
+
+
+def cmd_backup_identities(args: argparse.Namespace) -> int:
+    """The age identities of --identity=FILE|-, one per line, for the restore in bash to
+    hand to each archive it opens; read once, so a passphrase is asked for once. The key
+    stays in memory: it is never written to a file or onto a terminal."""
+    if _refuse_terminal("A backup key"):
+        return 2
+    try:
+        identities = backup_crypt.read_identities(args.identity)
+    except backup.BackupError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write("".join(f"{i}\n" for i in identities))
+    return 0
+
+
+def cmd_restore_open(args: argparse.Namespace) -> int:
+    """Decrypt one archive of a restore point to standard output, for `restore` to unpack.
+    Exit 1 when the key does not open it or the file differs from the manifest."""
+    if _refuse_terminal("An archive"):
+        return 2
+    snapshot = Path(args.snapshot)
+    try:
+        identities = backup_crypt.read_identities(args.identity)
+        manifest = backup.read_manifest(snapshot)
+        backup_crypt.open_archive(snapshot, manifest, args.archive, identities,
+                                  sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+    except backup.BackupError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        print(f"ERROR: {args.archive}: the unpacking side stopped reading", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _addon_list(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [part for part in raw.split(",") if part]
+
+
+def cmd_module_actions_mark(args: argparse.Namespace) -> int:
+    """After a restore wrote something: record the reserved actions due before each add-on
+    of the restore starts (lib/module_actions.py). Prints `<add-on>\t<actions>` per add-on."""
+    try:
+        marked = module_actions.mark(
+            Path(args.config_dir), Path(args.repo_root),
+            addons=_addon_list(args.addons), trigger=args.trigger,
+            restore_point=args.restore_point,
+            correlation_id=module_actions.env_correlation(),
+        )
+    except (module_actions.ModuleActionError, images.ImageError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    for name, actions in marked.items():
+        print(f"{name}\t{','.join(actions)}")
+    return 0
+
+
+def cmd_module_actions_pending(args: argparse.Namespace) -> int:
+    """What is due before add-on --name starts: `TRIGGER\t<trigger>\t<cid>`, then one
+    `ACTION\t<action>\t<service>\t<arg>...` line per action; nothing when nothing is due.
+    Exit 3 when the pending file or the manifest cannot be read: the add-on stays down."""
+    try:
+        trigger, cid, steps = module_actions.pending(
+            Path(args.config_dir), Path(args.repo_root), args.name
+        )
+    except module_actions.ModuleActionError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    if steps:
+        print(f"TRIGGER\t{trigger}\t{cid}")
+        for action, service, arguments in steps:
+            print("\t".join(["ACTION", action, service, *arguments]))
+    return 0
+
+
+def cmd_module_actions_done(args: argparse.Namespace) -> int:
+    """Record one run; after a successful `erasure-replay` print `COUNT\t<summary>`."""
+    try:
+        counts = module_actions.done(Path(args.config_dir), args.name, args.action,
+                                     args.exit_code, args.output)
+    except (module_actions.ModuleActionError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    if args.action == "erasure-replay" and args.exit_code == 0:
+        print(f"COUNT\t{module_actions.summary(counts)}")
+    return 0
+
+
+def _journal_target(config_dir: Path, override: str | None) -> Path:
+    return _resolve_backup_dir(config_dir, override) / erasure_mirror.JOURNAL_FOLDER
+
+
+def cmd_erasure_mirror(args: argparse.Namespace) -> int:
+    """The erasure journal mirror (lib/erasure_mirror.py).
+
+    show       `MIRROR\t<path|none>` and `OFFSITE_RETENTION_DAYS\t<n>`
+    configure  set --erasure-mirror (none removes it) and/or --offsite-retention
+    union      before a replay: `NONE` without a mirror, else `ADDED\t<module>\t<n>`
+    sync       after a backup: copy to the mirror, then its retention run;
+               `NONE`, or `COPIED`/`REMOVED\t<module>\t<n>` lines
+    Exit 3 when a place cannot be read or written (the message names it)."""
+    config_dir = Path(args.config_dir)
+    try:
+        if args.action == "configure":
+            if args.erasure_mirror is None and args.offsite_retention is None:
+                raise erasure_mirror.MirrorError(
+                    "give --erasure-mirror=PATH|none and/or --offsite-retention=DAYS"
+                )
+            erasure_mirror.configure(config_dir, mirror=args.erasure_mirror,
+                                     offsite=args.offsite_retention)
+        settings = erasure_mirror.load_settings(config_dir)
+        if args.action in ("show", "configure"):
+            print(f"MIRROR\t{settings.mirror or 'none'}")
+            print(f"OFFSITE_RETENTION_DAYS\t{settings.offsite_days}")
+            return 0
+        if settings.mirror is None:
+            print(f"NONE\t{erasure_mirror.HANDBOOK_SENTENCE}")
+            return 0
+        target = _journal_target(config_dir, args.backup_dir)
+        if args.action == "union":
+            for module, added in erasure_mirror.union_into_target(
+                config_dir, target, settings.mirror
+            ).items():
+                print(f"ADDED\t{module}\t{added}")
+            return 0
+        for module, added in erasure_mirror.sync_to_mirror(
+            config_dir, target, settings.mirror
+        ).items():
+            print(f"COPIED\t{module}\t{added}")
+        points = [
+            backup._parse_ts(str(entry.get("created_at") or ""))
+            for entry in backup.load_index(target.parent).get("backups") or []
+        ]
+        known = [p for p in points if p is not None]
+        for module, removed in erasure_mirror.retain_mirror(
+            config_dir, settings.mirror, oldest_point=min(known) if known else None,
+            offsite_days=settings.offsite_days,
+        ).items():
+            print(f"REMOVED\t{module}\t{removed}")
+    except (erasure_mirror.MirrorError, backup.BackupError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
+def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
+    """Record the generation of `epoch` at the target (lib/erasure_mirror.py); prints it,
+    or nothing when the target has no epoch yet."""
+    config_dir = Path(args.config_dir)
+    try:
+        generation = erasure_mirror.confirm_generation(
+            config_dir, _journal_target(config_dir, args.backup_dir), by=args.by
+        )
+    except (erasure_mirror.MirrorError, backup.BackupError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    if generation is not None:
+        print(generation)
+    return 0
+
+
+def cmd_recover_snapshot_record(args: argparse.Namespace) -> int:
+    """The audit row of one recover-snapshot; prints one line per add-on."""
+    try:
+        lines = recover_snapshot.record(
+            Path(args.config_dir), result=args.result, rollback_keys=args.rollback_keys,
+            mirror_added=args.mirror_added, duration_s=args.duration,
+            correlation_id=module_actions.env_correlation(),
+        )
+    except (recover_snapshot.RecoverError, images.ImageError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_module_actions_state(args: argparse.Namespace) -> int:
+    print(module_actions.state(Path(args.config_dir), args.marked))
+    return 0
+
+
+def cmd_restore_record(args: argparse.Namespace) -> int:
+    try:
+        module_actions.record_restore(
+            Path(args.config_dir), restore_point=args.restore_point,
+            operation=args.operation, result=args.result, duration_s=args.duration,
+            post_restore=args.post_restore, module_actions_state=args.module_actions,
+            artifacts=args.artifacts, encrypted=args.encrypted,
+            correlation_id=module_actions.env_correlation(),
+        )
+    except (module_actions.ModuleActionError, images.ImageError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
     return 0
 
 
@@ -1254,6 +3018,170 @@ def cmd_upgrade_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stage_requires(deployed: dict, repo_root: Path) -> dict[str, list[str]]:
+    """`requires.addons` names of every active add-on; a malformed manifest is a refusal."""
+    requires: dict[str, list[str]] = {}
+    for addon in deployment.active_addons(deployed):
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(addon, repo_root)
+        )
+        try:
+            names = [n for n, _ in compat.required_addons(manifest or {})]
+        except ValueError as exc:
+            raise upgrade_stages.StageError(f"{addon.get('name')}: {exc}") from None
+        requires[str(addon.get("name"))] = names
+    return requires
+
+
+def cmd_upgrade_stage(args: argparse.Namespace) -> int:
+    """The staged upgrade's state, plan, write lock and key check (lib/upgrade_stages.py).
+
+    Exit 2 is a refusal before any change; the message is on stderr."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    us = upgrade_stages
+    try:
+        if args.action == "plan":
+            deployed = deployment.load(config_dir)
+            versions = cli_addon.active_addon_versions(deployed, repo_root)
+            requires = _stage_requires(deployed, repo_root)
+            stages = us.select_stages(args.stage, None, requires)
+            raw = Path(args.check_file).read_text(encoding="utf-8")
+            # An add-on check that crashed leaves nothing behind; that is no "all kept".
+            results = json.loads(raw) if raw.strip() else None
+            if not isinstance(results, list):
+                raise us.StageError("the add-on check gave no result list")
+            matrix = suite.load_matrix(Path(args.target_core))
+            paths = us.parse_addon_paths(args.addon_path or [], set(versions))
+            steps, warnings = us.plan_modules(
+                results, versions, matrix, upgrade.normalize_version(args.target), paths,
+                args.force,
+            )
+            for warning in warnings:
+                print(f"WARN: {warning}", file=sys.stderr)
+            for line in us.describe(steps, stages):
+                print(line)
+            if args.out:
+                common.atomic_write(Path(args.out), json.dumps(steps))
+        elif args.action == "identity-check":
+            if not args.identity:
+                raise us.StageError(
+                    f"{us.NO_KEY_MESSAGE} Pass the backup key of a recipient with "
+                    "--identity=FILE, or --identity=- to read it from standard input."
+                )
+            names = us.check_identity(
+                config_dir, backup_crypt.read_identities(args.identity)
+            )
+            print(f"Backup key of {', '.join(names) or 'a recipient'} confirmed.")
+        elif args.action == "restore-point":
+            point = us.restore_point_for(config_dir, upgrade.normalize_version(args.target))
+            if point:
+                print(point)
+        elif args.action == "kept-key":
+            kept = us.kept_run_has_key(config_dir, upgrade.normalize_version(args.target))
+            print(f"ROLLBACK_KEY\t{int(kept)}")
+        elif args.action == "begin":
+            steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+            us.begin(config_dir, source=args.from_version, target=args.to_version,
+                     restore_point=args.restore_point, steps=steps,
+                     upgrade_id=args.upgrade_id)
+        elif args.action == "block":
+            for name in us.block_addons(config_dir):
+                print(name)
+        elif args.action == "record":
+            us.record(config_dir, args.stage, args.result, args.seconds)
+        elif args.action == "resume-check":
+            state = us.load_state(config_dir)
+            if state is None or state["finished"] is not None or state["abandoned"] is not None:
+                raise us.StageError("No upgrade is in progress; nothing to resume.")
+            if state["stages"]["core"]["status"] != "ok":
+                raise us.StageError(
+                    f"The core stage of the upgrade to {state['to']} has not completed; run "
+                    f"'papaia-ctl upgrade --version={state['to']}' again."
+                )
+            checkout = envtree.resolve_platform_version(repo_root)
+            if checkout != state["to"]:
+                raise us.StageError(
+                    f"The checkout is at {checkout}, the upgrade in progress goes to "
+                    f"{state['to']}."
+                )
+            print(f"FROM\t{state['from']}")
+            print(f"TO\t{state['to']}")
+            print(f"RESTORE_POINT\t{state['restore_point']}")
+            print(f"ROLLBACK_KEY\t{int(rollback_key.exists(config_dir, state['id']))}")
+        elif args.action == "steps":
+            deployed = deployment.load(config_dir)
+            state, stages = us.steps_to_run(
+                config_dir, args.stage, _stage_requires(deployed, repo_root)
+            )
+            if "core" in stages:
+                raise us.StageError(
+                    f"The core stage is still due; run 'papaia-ctl upgrade "
+                    f"--version={state['to']}'."
+                )
+            by_stage = {s["stage"]: s for s in state["steps"] if s["stage"] != "finish"}
+            for stage in stages:
+                step = by_stage.get(stage) or {"addon": "-", "action": "-", "path": "-"}
+                print(f"STAGE\t{stage}\t{step['addon']}\t{step['action']}\t"
+                      f"{step['path'] or '-'}")
+        elif args.action == "finish":
+            state = us.finish(config_dir)
+            for line in us.report(state):
+                print(line)
+            if rollback_key.exists(config_dir, state["id"]):
+                # The upgrade has finished; a window broken during the run only changes
+                # what is said about the key, never the result of the stage.
+                try:
+                    end = rollback_key.deadline(state, rollback_key.window_hours(config_dir))
+                except rollback_key.RollbackKeyError as exc:
+                    print(f"WARNING: {exc}. The rollback key of this upgrade stays until "
+                          "the window is fixed or 'papaia-ctl upgrade --finalize -y' deletes "
+                          "it; 'papaia-ctl doctor rollback_window' reports it.",
+                          file=sys.stderr)
+                else:
+                    print(
+                        "The rollback key of this upgrade stays until "
+                        f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(end))}: until "
+                        "then 'papaia-ctl rollback' goes back to the restore point without "
+                        "the operator key. 'papaia-ctl upgrade --finalize -y' deletes it "
+                        "earlier."
+                    )
+        elif args.action == "finalize":
+            removed = us.finalize(config_dir)
+            if removed:
+                print(f"Rollback key(s) deleted: {', '.join(removed)}. Going back now needs "
+                      "the operator key (--identity).")
+            else:
+                print("There is no rollback key left on this host.")
+        elif args.action == "rollback-plan":
+            plan = us.rollback_plan(config_dir, args.restore_point)
+            print(f"ID\t{plan['id']}")
+            print(f"FROM\t{plan['from']}")
+            print(f"TO\t{plan['to']}")
+            print(f"RESTORE_POINT\t{plan['restore_point']}")
+            print(f"FINISHED\t{plan['finished'] if plan['finished'] is not None else '-'}")
+            print(f"ROLLBACK_KEY\t{int(plan['key'])}")
+        elif args.action == "rollback-done":
+            bundle = upgrade.resolve_current_version(config_dir, repo_root)
+            checkout = envtree.resolve_platform_version(repo_root)
+            state = us.rollback_done(config_dir, upgrade_id=args.upgrade_id or "",
+                                     bundle_version=bundle, checkout_version=checkout)
+            print(f"Upgrade to {state['to']} rolled back; the installation is at "
+                  f"{state['from']} again (restore point {state['restore_point']}).")
+        elif args.action == "release-lock":
+            bundle = upgrade.resolve_current_version(config_dir, repo_root)
+            checkout = envtree.resolve_platform_version(repo_root)
+            state = us.release_lock(config_dir, bundle_version=bundle, checkout_version=checkout)
+            print(f"Write lock of the upgrade to {state['to']} released.")
+        else:
+            raise us.StageError(f"unknown action {args.action!r}")
+    except (us.StageError, backup_crypt.BackupError, suite.SuiteError, upgrade.UpgradeError,
+            rollback_key.RollbackKeyError, ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # status and doctor
 #
@@ -1327,15 +3255,162 @@ def cmd_librechat_clear_history(args: argparse.Namespace) -> int:
     return 1 if result.get("files_failed") else 0
 
 
+def cmd_audit_prepare(args: argparse.Namespace) -> int:
+    """Create the missing keys, certificates and passwords of papaia-audit."""
+    try:
+        audit.prepare(Path(args.config_dir))
+        audit.ensure_heads_folder(Path(args.config_dir))
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: audit store: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_audit_source_certs(args: argparse.Namespace) -> int:
+    """Issue the missing or unusable client certificates of the audit sources of the
+    enabled core profiles (`--profiles`, else the installation's). Silent with nothing to
+    do; exit 2 with the source and the cause when one cannot be issued.
+
+    A profile given with `--profiles` that no core compose file declares is refused. One
+    of the installation's `.env` (misspelt, or dropped by a later release; Compose ignores
+    it) is named with the way out and left out, so it does not stop `start`."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        known = audit.declared_profiles(audit.core_compose_files(repo_root))
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
+        return 2
+    if args.profiles is not None:
+        profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]
+        unknown = [p for p in profiles if p not in known]
+        if unknown:
+            print(f"ERROR: audit source certificates: '{unknown[0]}' in --profiles is not a "
+                  "profile of the core.", file=sys.stderr)  # fmt: skip
+            return 2
+    else:
+        env_file = config_dir / ".env"
+        profiles = []
+        for profile in sorted(common.cluster_profiles(common.parse_env_file(env_file))):
+            if profile in known:
+                profiles.append(profile)
+            else:
+                print(f"WARNING: '{profile}' in the profiles of {env_file} is not a profile of "
+                      "the core and is left out here; remove it or run setup again.",
+                      file=sys.stderr)  # fmt: skip
+    try:
+        result = audit.ensure_source_certificates(config_dir, profiles, known_profiles=known)
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
+        return 2
+    for entry in result.issued:
+        if entry.reason == "wrong_owner":
+            uid = audit.SOURCE_READERS[entry.source]
+            print(f"  handed the audit certificate of {entry.source} to uid {uid} "
+                  f"({entry.reason})", flush=True)  # fmt: skip
+        else:
+            print(f"  issued the audit certificate of {entry.source} ({entry.reason})",
+                  flush=True)  # fmt: skip
+    for warning in result.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
+    return 0
+
+
+def cmd_audit_cert(args: argparse.Namespace) -> int:
+    """Issue a client certificate for one audit source. Exit 2 for an unknown source."""
+    if args.source not in audit.SOURCES:
+        print(
+            f"ERROR: '{args.source}' is not an audit source. Known: {', '.join(audit.SOURCES)}.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        out_dir = audit.issue_source_certificate(Path(args.config_dir), args.source)
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"Client certificate for {args.source} written to {out_dir}.")
+    print("It replaces the previous certificate of this source, which no longer works.")
+    return 0
+
+
+def cmd_audit_token_keys(args: argparse.Namespace) -> int:
+    """Fetch the realm's signing keys for the read API of papaia-audit."""
+    config_dir = Path(args.config_dir)
+    root = envtree.load_config_dir_tree(config_dir, Path(args.repo_root)).get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
+              file=sys.stderr)
+        return 2
+    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
+    try:
+        discovery, jwks = audit.fetch_token_keys(base_url, ctx)
+        path = audit.write_token_keys(config_dir, discovery, jwks)
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"Signing keys of the realm written to {path}; papaia-audit reads them at once.")
+    return 0
+
+
+def cmd_audit_run(args: argparse.Namespace) -> int:
+    """`verify`, `heads` or `retention` inside the running papaia-audit; its exit status
+    passes through."""
+    against = Path(args.against) if getattr(args, "against", None) else None
+    try:
+        argv, stdin = audit.service_command(
+            args.audit_command,
+            source=getattr(args, "source", None),
+            against=against,
+            as_json=getattr(args, "json", False),
+        )
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
+    """`audit siem skip`: release undelivered events of one source, with a reason."""
+    try:
+        argv, stdin = audit.siem_skip_command(args.source, args.until, args.reason, args.target)
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_audit_idmap(args: argparse.Namespace) -> int:
+    """`audit idmap`: one person, one direction, with a confirmed person filter. The token
+    of the auditor comes from PAPAIA_AUDIT_TOKEN, never from the command line."""
+    try:
+        argv, stdin = audit.idmap_command(
+            args.ticket, os.environ.get("PAPAIA_AUDIT_TOKEN", "").strip(),
+            pseud=args.pseud, tid=args.tid, oid=args.oid,
+        )
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Preflight and diagnostics. Exit 2 if any check failed, else 0; `warn`
     and `skip` never fail the run. Works before `setup`."""
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    skip = _csv(args.skip)
+    only = list(dict.fromkeys(args.checks or []))
     try:
+        if only:
+            # `doctor lifecycle`: the named checks only; the others do not run.
+            doctor.parse_skip(only)
+            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES)
+                    if n not in only or n in (skip or [])]
         if topology.is_distributed(config_dir):
-            report = cluster.run_doctor(cluster.load(config_dir, repo_root), skip=_csv(args.skip))
+            report = cluster.run_doctor(cluster.load(config_dir, repo_root), skip=skip)
         else:
-            report = doctor.run_checks(config_dir, repo_root, skip=_csv(args.skip))
+            report = doctor.run_checks(config_dir, repo_root, skip=skip)
+        if only:
+            report.checks = [c for c in report.checks if c.name in only]
     except cluster.ClusterError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -1344,6 +3419,66 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         return 2
     print(doctor.to_json(report) if args.json else doctor.format_table(report))
     return report.exit_code
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    """`papaia-ctl logs <module|service>`: every container of it, merged in time order,
+    with the correlation id per line. 0 shown, 2 refused input or nothing found."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        target = support.check_target(args.target)
+        since = support.check_since(args.since)
+        lines = support.check_lines(args.lines)
+        report = status.collect(config_dir, repo_root, include_addons=True)
+        found = support.resolve(report, target)
+    except (support.SupportError, status.StatusError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.follow:
+        return support.follow(found, since=since)
+    for line in support.format_entries(
+        support.collect(status.run_command, found, since=since, lines=lines)
+    ):
+        print(line)
+    return 0
+
+
+def cmd_support_bundle(args: argparse.Namespace) -> int:
+    """`papaia-ctl support-bundle`: one archive for a support case, masked and scanned.
+    0 written, 1 a secret survived the masking (nothing written), 2 refused input."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        lines = support.check_lines(args.lines)
+        path, correlation_id = support.bundle(config_dir, repo_root, out=args.out, lines=lines)
+    except support.LeakError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except support.SupportError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(f"Support bundle written: {path} (correlation id {correlation_id})")
+    return 0
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    """`papaia-ctl metrics [--out=FILE.prom]`: the platform's measurements in the
+    Prometheus text format, on stdout or atomically into a textfile collector's file."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    now = support.now_utc()
+    try:
+        report = doctor.run_checks(config_dir, repo_root, now=now)
+        text = support.metrics(report, config_dir, now)
+        if args.out:
+            support.write_metrics(args.out, text)
+        else:
+            sys.stdout.write(text)
+    except (support.SupportError, doctor.DoctorError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1435,7 +3570,8 @@ def cmd_cluster_backup(args: argparse.Namespace) -> int:
     try:
         backup_dir = _resolve_backup_dir(found.config_dir, args.backup_dir)
         backup_id, outcome = cluster_data.run_backup(
-            found, backup_dir, only=args.only, retention_days=args.retention_period_days
+            found, backup_dir, only=args.only, retention_days=args.retention_period_days,
+            keep=args.keep,
         )
     except backup.SelectionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1470,7 +3606,9 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             only=args.only,
             no_restart=args.no_restart,
         )
-    except (backup.ScopedRestorePointError, backup.SelectionError) as exc:
+    except (
+        backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError
+    ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except (backup.BackupError, cluster.ClusterError, nodes.NodeError) as exc:
@@ -1525,6 +3663,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_derive_auth.add_argument("keycloak_ext_port")
     p_derive_auth.set_defaults(func=cmd_derive_auth_host)
 
+    p_derive_edge = sub.add_parser("derive-edge-url")
+    p_derive_edge.add_argument("label", choices=sorted(resolve.EDGE_LABELS))
+    p_derive_edge.add_argument("app_host")
+    p_derive_edge.add_argument("env_name")
+    p_derive_edge.add_argument("provider", nargs="?", default="")
+    p_derive_edge.add_argument("allow_direct", nargs="?", default="0")
+    p_derive_edge.set_defaults(func=cmd_derive_edge_url)
+
     p_localai_variants = sub.add_parser("localai-variants")
     p_localai_variants.set_defaults(func=cmd_localai_variants)
 
@@ -1578,6 +3724,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-connections", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-smtp", choices=["true", "false"], default=None)
     p_setup.add_argument("--smtp-host", default=None)
     p_setup.add_argument("--smtp-port", default=None)
@@ -1597,10 +3744,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--controller", default=None)
     p_setup.add_argument("--link-port", type=int, default=None)
     p_setup.add_argument("--topology-file", default=None)
+    p_setup.add_argument("--answers-record", default=None)
+    p_setup.add_argument("--subnet-pool", default=None)
+    p_setup.add_argument("--subnet-block", default=None)
+    p_setup.add_argument("--no-subnet-pool", action="store_true")
     p_setup.set_defaults(func=cmd_setup)
 
     p_render = sub.add_parser("render")
     p_render.set_defaults(func=cmd_render)
+
+    p_pool_check = sub.add_parser("subnet-pool-check")
+    p_pool_check.set_defaults(func=cmd_subnet_pool_check)
 
     p_topology_mode = sub.add_parser("topology-mode")
     p_topology_mode.set_defaults(func=cmd_topology_mode)
@@ -1616,7 +3770,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_topology_project.set_defaults(func=cmd_topology_project)
 
     cli_node.add_parsers(sub)
+    pairing_approval.add_parsers(sub)
+    chat_optin.add_parsers(sub)
+    prerelease_anchor.add_parsers(sub)
+    module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)
+    cli_setup_round.add_parsers(sub)
 
     p_cluster_start = sub.add_parser("cluster-start")
     p_cluster_start.add_argument("--node", default=None)
@@ -1640,6 +3799,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cluster_backup.add_argument("--backup-dir", default=None)
     p_cluster_backup.add_argument("--only", default=None)
     p_cluster_backup.add_argument("--retention-period-days", type=int, default=None)
+    p_cluster_backup.add_argument("--keep", type=int, default=None)
     p_cluster_backup.set_defaults(func=cmd_cluster_backup)
 
     p_cluster_restore = sub.add_parser("cluster-restore")
@@ -1713,6 +3873,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_check.add_argument("--force", action="store_true")
     p_addon_check.set_defaults(func=cli_addon.cmd_addon_check)
 
+    p_suite_verify = sub.add_parser("suite-verify")
+    p_suite_verify.add_argument("--bom", default=None)
+    p_suite_verify.add_argument("--signature", default=None)
+    p_suite_verify.add_argument("--key", default=None)
+    p_suite_verify.add_argument("--fingerprint", default=None)
+    p_suite_verify.add_argument("--suite", default=None)
+    p_suite_verify.add_argument("--scope", choices=suite.SCOPES, default=None)
+    p_suite_verify.add_argument("--json", action="store_true")
+    p_suite_verify.add_argument("--test-trust-anchor", default=None)
+    p_suite_verify.add_argument("--correlation-id", default=None)
+    p_suite_verify.set_defaults(func=cmd_suite_verify)
+
+    p_image_verify = sub.add_parser("image-verify")
+    p_image_verify.add_argument("--images-file", default=None)
+    p_image_verify.add_argument("--from-checkout", action="store_true")
+    p_image_verify.add_argument("--as-installed", action="store_true")
+    p_image_verify.add_argument("--command", choices=_IMAGE_COMMANDS, required=True)
+    p_image_verify.add_argument("--insecure-images", action="store_true")
+    p_image_verify.add_argument("--anchor-fingerprint", default=None)
+    p_image_verify.add_argument("--correlation-id", default=None)
+    p_image_verify.add_argument("--addon", default=None)
+    p_image_verify.add_argument("--addon-path", default=None)
+    p_image_verify.add_argument("--accept-unlisted-images", action="store_true")
+    p_image_verify.add_argument("--pending-file", default=None)
+    p_image_verify.add_argument("--addon-images", action="append", default=None)
+    p_image_verify.add_argument("--test-trust-anchor", default=None)
+    p_image_verify.set_defaults(func=cmd_image_verify)
+
+    p_installation_images = sub.add_parser("installation-images")
+    p_installation_images.set_defaults(func=cmd_installation_images)
+
+    p_image_accept = sub.add_parser("image-accept")
+    p_image_accept.add_argument("--addon", required=True)
+    p_image_accept.add_argument("--pending-file", default=None)
+    p_image_accept.add_argument("--forget", action="store_true")
+    p_image_accept.add_argument("--correlation-id", default=None)
+    p_image_accept.set_defaults(func=cmd_image_accept)
+
+    p_image_anchor = sub.add_parser("image-trust-anchor")
+    p_image_anchor.set_defaults(func=cmd_image_trust_anchor)
+
+    p_correlation = sub.add_parser("new-correlation-id")
+    p_correlation.set_defaults(func=cmd_new_correlation_id)
+
     p_addon_components = sub.add_parser("addon-components")
     p_addon_components.add_argument("--name", default=None)
     p_addon_components.add_argument("--json", action="store_true")
@@ -1768,28 +3972,187 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_dependents.add_argument("--force", action="store_true")
     p_addon_dependents.set_defaults(func=cli_addon.cmd_addon_dependents)
 
+    p_addon_state = sub.add_parser("addon-state")
+    p_addon_state.add_argument("--name", default=None)
+    p_addon_state.add_argument("--all", action="store_true")
+    p_addon_state.add_argument("--state", required=True)
+    p_addon_state.set_defaults(func=cli_addon.cmd_addon_state)
+
+    p_catalog_render = sub.add_parser("catalog-render")
+    p_catalog_render.set_defaults(func=cmd_catalog_render)
+
+    p_settings_show = sub.add_parser("settings-show")
+    p_settings_show.add_argument("--json", action="store_true")
+    p_settings_show.set_defaults(func=cmd_settings_show)
+
+    p_settings_set = sub.add_parser("settings-set")
+    p_settings_set.add_argument("--key", required=True)
+    p_settings_set.add_argument("--value", required=True)
+    p_settings_set.set_defaults(func=cmd_settings_set)
+
+    p_settings_unset = sub.add_parser("settings-unset")
+    p_settings_unset.add_argument("--key", required=True)
+    p_settings_unset.set_defaults(func=cmd_settings_unset)
+
+    p_privacy = sub.add_parser("privacy-pack")
+    p_privacy.add_argument("--lang", choices=["de"], default="de")
+    p_privacy.add_argument("--out", default=None)
+    p_privacy.add_argument("--check", action="store_true")
+    p_privacy.add_argument("--installation", action="store_true")
+    p_privacy.add_argument("--format", choices=list(privacy_pack.FORMATS), default=None)
+    p_privacy.add_argument("--backup-retention", type=int, default=None)
+    p_privacy.add_argument("--offsite", default=None)
+    p_privacy.add_argument("--offsite-retention", type=int, default=None)
+    p_privacy.set_defaults(func=cmd_privacy_pack)
+
+    p_person_request = sub.add_parser("person-request")
+    p_person_request.add_argument("--operation", required=True, choices=("export", "erase"))
+    p_person_request.add_argument("--sub", required=True)
+    p_person_request.add_argument("--requested-by", required=True)
+    p_person_request.add_argument("--confirmed-by", required=True)
+    p_person_request.add_argument("--transfer-to", default=None)
+    p_person_request.set_defaults(func=cmd_person_request)
+
+    p_person_status = sub.add_parser("person-status")
+    p_person_status.add_argument("--request", required=True)
+    p_person_status.set_defaults(func=cmd_person_status)
+
+    p_person_find = sub.add_parser("person-find")
+    p_person_find.add_argument("--name", default=None)
+    p_person_find.add_argument("--email", default=None)
+    p_person_find.set_defaults(func=cmd_person_find)
+
+    p_person_handover = sub.add_parser("person-handover")
+    p_person_handover.add_argument("--request", required=True)
+    p_person_handover.set_defaults(func=cmd_person_handover)
+
+    p_person_sweep = sub.add_parser("person-sweep")
+    p_person_sweep.set_defaults(func=cmd_person_sweep)
+
+    p_person_begin = sub.add_parser("person-begin")
+    p_person_begin.add_argument("--work", required=True)
+    p_person_begin.add_argument("--request", required=True)
+    p_person_begin.set_defaults(func=cmd_person_begin)
+
+    p_person_next = sub.add_parser("person-next")
+    p_person_next.add_argument("--work", required=True)
+    p_person_next.add_argument("--exit-code", type=int, default=None)
+    p_person_next.set_defaults(func=cmd_person_next)
+
+    p_person_finish = sub.add_parser("person-finish")
+    p_person_finish.add_argument("--work", required=True)
+    p_person_finish.set_defaults(func=cmd_person_finish)
+
     p_addon_remove = sub.add_parser("addon-remove")
     p_addon_remove.add_argument("--name", required=True)
     p_addon_remove.set_defaults(func=cli_addon.cmd_addon_remove)
 
     p_addon_uninstall = sub.add_parser("addon-uninstall")
     p_addon_uninstall.add_argument("--name", required=True)
+    p_addon_uninstall.add_argument("--purge-data", action="store_true")
     p_addon_uninstall.set_defaults(func=cli_addon.cmd_addon_uninstall)
 
     p_addon_networks = sub.add_parser("addon-networks")
     p_addon_networks.set_defaults(func=cli_addon.cmd_addon_networks)
 
+    p_model_keys = sub.add_parser("model-keys-sync")
+    p_model_keys.add_argument("--timeout", type=int, default=120)
+    p_model_keys.set_defaults(func=cmd_model_keys_sync)
+
+    p_replay_chat = sub.add_parser("replay-chat-sync")
+    p_replay_chat.set_defaults(func=cmd_replay_chat_sync)
+
     p_active_addons = sub.add_parser("active-addons")
     p_active_addons.set_defaults(func=cli_addon.cmd_active_addons)
 
+    p_proxy_list = sub.add_parser("proxy-list")
+    p_proxy_list.add_argument("--json", action="store_true")
+    # The end of `setup`: print the list only for an external proxy.
+    p_proxy_list.add_argument("--if-external", action="store_true")
+    p_proxy_list.set_defaults(func=cmd_proxy_list)
+
     p_npm = sub.add_parser("npm-provision")
     p_npm.set_defaults(func=cmd_npm_provision)
+
+    p_secrets_rotate = sub.add_parser("secrets-rotate")
+    p_secrets_rotate.add_argument("--target", required=True)
+    p_secrets_rotate.add_argument("--correlation-id", default=None)
+    p_secrets_rotate.set_defaults(func=cmd_secrets_rotate)
 
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)
 
     p_kc_role_sync = sub.add_parser("keycloak-role-sync")
     p_kc_role_sync.set_defaults(func=cmd_keycloak_role_sync)
+
+    p_realm_sync = sub.add_parser("realm-sync")
+    p_realm_sync.add_argument("--check", action="store_true")
+    p_realm_sync.set_defaults(func=cmd_realm_sync)
+
+    p_realm_keys = sub.add_parser("realm-keys-apply")
+    p_realm_keys.add_argument("--module", required=True)
+    p_realm_keys.set_defaults(func=cmd_realm_keys_apply)
+
+    p_addon_clients = sub.add_parser("addon-clients-sync")
+    p_addon_clients.add_argument("--names", required=True)
+    p_addon_clients.add_argument(
+        "--wait", type=int, default=keycloak_role_sync.ADDON_CLIENTS_WAIT_SECONDS
+    )
+    p_addon_clients.set_defaults(func=cmd_addon_clients_sync)
+
+    p_post_restore = sub.add_parser("post-restore")
+    p_post_restore.add_argument("--since", default=None)
+    p_post_restore.set_defaults(func=cmd_post_restore)
+
+    p_halt = sub.add_parser("halt")
+    p_halt.add_argument("--action", required=True, choices=("set", "clear", "status"))
+    p_halt.add_argument("--reason", default=None)
+    p_halt.add_argument("--json", action="store_true")
+    p_halt.set_defaults(func=cmd_halt)
+
+    p_lifetime = sub.add_parser("delegation-lifetime")
+    p_lifetime.add_argument("--idle-days", default=None)
+    p_lifetime.add_argument("--max-days", default=None)
+    p_lifetime.add_argument("--show", action="store_true")
+    p_lifetime.add_argument("--json", action="store_true")
+    p_lifetime.set_defaults(func=cmd_delegation_lifetime)
+
+    p_sa_list = sub.add_parser("service-account-list")
+    p_sa_list.add_argument("--json", action="store_true")
+    p_sa_list.set_defaults(func=cmd_service_account_list)
+
+    p_report = sub.add_parser("report-permissions")
+    p_report.add_argument("--by", choices=access_report.KINDS, required=True)
+    p_report.add_argument("--format", choices=access_report.FORMATS, default="json")
+    p_report.add_argument("--token-file", required=True)
+    p_report.set_defaults(func=cmd_report_permissions)
+
+    p_report_confirm = sub.add_parser("report-confirm")
+    p_report_confirm.add_argument("--key", required=True)
+    p_report_confirm.add_argument("--digest", required=True)
+    p_report_confirm.add_argument("--token-file", required=True)
+    p_report_confirm.set_defaults(func=cmd_report_confirm)
+
+    p_breakglass = sub.add_parser("breakglass")
+    p_breakglass.add_argument("--action", choices=("create", "rotate", "status"), required=True)
+    p_breakglass.add_argument("--address", default=None)
+    p_breakglass.set_defaults(func=cmd_breakglass)
+
+    p_startgate = sub.add_parser("startgate-open")
+    p_startgate.add_argument("--reason", required=True)
+    p_startgate.add_argument("--requested-by", required=True)
+    p_startgate.add_argument("--confirmed-by", required=True)
+    p_startgate.set_defaults(func=cmd_startgate_open)
+
+    p_startgate_ack = sub.add_parser("startgate-acknowledge")
+    p_startgate_ack.add_argument("--reason", required=True)
+    p_startgate_ack.add_argument("--by", required=True)
+    p_startgate_ack.set_defaults(func=cmd_startgate_acknowledge)
+
+    p_sa_rotate = sub.add_parser("service-account-rotate")
+    p_sa_rotate.add_argument("--id", required=True)
+    p_sa_rotate.add_argument("--grace", type=int, default=30)
+    p_sa_rotate.set_defaults(func=cmd_service_account_rotate)
 
     p_override_nets = sub.add_parser("override-external-nets")
     p_override_nets.add_argument("--file", required=True)
@@ -1801,7 +4164,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
+    # For a verb that starts containers: leave out the join of a network an add-on offers
+    # while that network does not exist (addon_api 17), with a warning.
+    p_addon_override_files.add_argument("--usable", action="store_true")
     p_addon_override_files.set_defaults(func=cli_addon.cmd_addon_override_files)
+
+    p_ctl_runtime_prune = sub.add_parser("ctl-runtime-prune")
+    p_ctl_runtime_prune.set_defaults(func=cmd_ctl_runtime_prune)
 
     p_backup_dir = sub.add_parser("backup-dir")
     p_backup_dir.add_argument("--backup-dir", default=None)
@@ -1811,7 +4180,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_plan.add_argument("--backup-dir", default=None)
     p_backup_plan.add_argument("--existing-volumes", default=None)
     p_backup_plan.add_argument("--only", default=None)
+    p_backup_plan.add_argument("--rollback-key", default=None)
     p_backup_plan.set_defaults(func=cmd_backup_plan)
+
+    p_rollback_key = sub.add_parser("rollback-key")
+    p_rollback_key.add_argument(
+        "action", choices=["create", "identity", "discard", "sweep", "purge"]
+    )
+    p_rollback_key.add_argument("--upgrade-id", default=None)
+    p_rollback_key.add_argument("--reason", default=None)
+    p_rollback_key.set_defaults(func=cmd_rollback_key)
 
     p_backup_finish = sub.add_parser("backup-finish")
     p_backup_finish.add_argument("--backup-dir", default=None)
@@ -1821,8 +4199,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_backup_prune = sub.add_parser("backup-prune")
     p_backup_prune.add_argument("--backup-dir", default=None)
-    p_backup_prune.add_argument("--retention-period-days", type=int, required=True)
+    p_backup_prune.add_argument("--retention-period-days", type=int, default=None)
+    p_backup_prune.add_argument("--keep", type=int, default=None)
     p_backup_prune.set_defaults(func=cmd_backup_prune)
+
+    p_backup_seal = sub.add_parser("backup-seal")
+    p_backup_seal.add_argument("--snapshot", required=True)
+    p_backup_seal.add_argument("--archive", required=True)
+    p_backup_seal.set_defaults(func=cmd_backup_seal)
+
+    p_backup_recipients = sub.add_parser("backup-recipients")
+    p_backup_recipients.add_argument("action", choices=["list", "add", "remove"])
+    p_backup_recipients.add_argument("--name", default=None)
+    p_backup_recipients.add_argument("--key", default=None)
+    p_backup_recipients.add_argument("--backup-dir", default=None)
+    p_backup_recipients.set_defaults(func=cmd_backup_recipients)
+
+    p_backup_keygen = sub.add_parser("backup-keygen")
+    p_backup_keygen.add_argument("--names", default="betrieb,notfall")
+    p_backup_keygen.set_defaults(func=cmd_backup_keygen)
+
+    p_backup_target = sub.add_parser("backup-target")
+    p_backup_target.add_argument("action", choices=["init", "check"])
+    p_backup_target.add_argument("--backup-dir", default=None)
+    p_backup_target.set_defaults(func=cmd_backup_target)
+
+    p_backup_key_check = sub.add_parser("backup-key-check")
+    p_backup_key_check.add_argument("--backup-dir", default=None)
+    p_backup_key_check.add_argument("--identity", required=True)
+    p_backup_key_check.add_argument("--restore-point", default=None)
+    p_backup_key_check.set_defaults(func=cmd_backup_key_check)
 
     p_backup_list = sub.add_parser("backup-list")
     p_backup_list.add_argument("--backup-dir", default=None)
@@ -1849,11 +4255,105 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_record.add_argument("--duration", type=int, default=0)
     p_upgrade_record.set_defaults(func=cmd_upgrade_record)
 
+    p_upgrade_stage = sub.add_parser("upgrade-stage")
+    p_upgrade_stage.add_argument(
+        "action",
+        choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
+                 "resume-check", "steps", "finish", "release-lock", "finalize",
+                 "rollback-plan", "rollback-done"],
+    )
+    p_upgrade_stage.add_argument("--check-file", default=None)
+    p_upgrade_stage.add_argument("--target", default=None)
+    p_upgrade_stage.add_argument("--target-core", default=None)
+    p_upgrade_stage.add_argument("--addon-path", action="append", default=None)
+    p_upgrade_stage.add_argument("--force", action="store_true")
+    p_upgrade_stage.add_argument("--stage", default=None)
+    p_upgrade_stage.add_argument("--out", default=None)
+    p_upgrade_stage.add_argument("--identity", default=None)
+    p_upgrade_stage.add_argument("--from", dest="from_version", default=None)
+    p_upgrade_stage.add_argument("--to", dest="to_version", default=None)
+    p_upgrade_stage.add_argument("--restore-point", default=None)
+    p_upgrade_stage.add_argument("--steps-file", default=None)
+    p_upgrade_stage.add_argument("--result", default=None)
+    p_upgrade_stage.add_argument("--seconds", type=int, default=None)
+    p_upgrade_stage.add_argument("--upgrade-id", default=None)
+    p_upgrade_stage.set_defaults(func=cmd_upgrade_stage)
+
     p_restore_resolve = sub.add_parser("restore-resolve")
     p_restore_resolve.add_argument("--backup-dir", default=None)
     p_restore_resolve.add_argument("--restore-point", default=None)
     p_restore_resolve.add_argument("--only", default=None)
+    p_restore_resolve.add_argument("--identity", default=None)
+    p_restore_resolve.add_argument("--host-loss", action="store_true")
+    p_restore_resolve.add_argument("--check-release", action="store_true")
     p_restore_resolve.set_defaults(func=cmd_restore_resolve)
+
+    p_erasure_probe = sub.add_parser("erasure-probe")
+    p_erasure_probe.add_argument("--backup-dir", default=None)
+    p_erasure_probe.add_argument("--restore-point", required=True)
+    p_erasure_probe.add_argument("--addons", default=None)
+    p_erasure_probe.set_defaults(func=cmd_erasure_probe)
+
+    p_backup_identities = sub.add_parser("backup-identities")
+    p_backup_identities.add_argument("--identity", required=True)
+    p_backup_identities.set_defaults(func=cmd_backup_identities)
+
+    p_restore_open = sub.add_parser("restore-open")
+    p_restore_open.add_argument("--snapshot", required=True)
+    p_restore_open.add_argument("--archive", required=True)
+    p_restore_open.add_argument("--identity", required=True)
+    p_restore_open.set_defaults(func=cmd_restore_open)
+
+    p_restore_record = sub.add_parser("restore-record")
+    p_restore_record.add_argument("--restore-point", required=True)
+    p_restore_record.add_argument("--operation", required=True)
+    p_restore_record.add_argument("--result", required=True)
+    p_restore_record.add_argument("--duration", type=int, required=True)
+    p_restore_record.add_argument("--post-restore", required=True)
+    p_restore_record.add_argument("--module-actions", required=True)
+    p_restore_record.add_argument("--artifacts", required=True)
+    p_restore_record.add_argument("--encrypted", action="store_true")
+    p_restore_record.set_defaults(func=cmd_restore_record)
+
+    p_ma_mark = sub.add_parser("module-actions-mark")
+    p_ma_mark.add_argument("--trigger", required=True)
+    p_ma_mark.add_argument("--restore-point", required=True)
+    p_ma_mark.add_argument("--addons", default=None)
+    p_ma_mark.set_defaults(func=cmd_module_actions_mark)
+
+    p_ma_pending = sub.add_parser("module-actions-pending")
+    p_ma_pending.add_argument("--name", required=True)
+    p_ma_pending.set_defaults(func=cmd_module_actions_pending)
+
+    p_ma_done = sub.add_parser("module-actions-done")
+    p_ma_done.add_argument("--name", required=True)
+    p_ma_done.add_argument("--action", required=True)
+    p_ma_done.add_argument("--exit-code", type=int, required=True)
+    p_ma_done.add_argument("--output", default=None)
+    p_ma_done.set_defaults(func=cmd_module_actions_done)
+
+    p_mirror = sub.add_parser("erasure-mirror")
+    p_mirror.add_argument("action", choices=["show", "configure", "union", "sync"])
+    p_mirror.add_argument("--backup-dir", default=None)
+    p_mirror.add_argument("--erasure-mirror", default=None)
+    p_mirror.add_argument("--offsite-retention", default=None)
+    p_mirror.set_defaults(func=cmd_erasure_mirror)
+
+    p_epoch_confirm = sub.add_parser("state-epoch-confirm")
+    p_epoch_confirm.add_argument("--backup-dir", default=None)
+    p_epoch_confirm.add_argument("--by", choices=["recover-snapshot", "restore"], required=True)
+    p_epoch_confirm.set_defaults(func=cmd_state_epoch_confirm)
+
+    p_recover_record = sub.add_parser("recover-snapshot-record")
+    p_recover_record.add_argument("--result", choices=["ok", "failed"], required=True)
+    p_recover_record.add_argument("--rollback-keys", type=int, required=True)
+    p_recover_record.add_argument("--mirror-added", type=int, required=True)
+    p_recover_record.add_argument("--duration", type=int, required=True)
+    p_recover_record.set_defaults(func=cmd_recover_snapshot_record)
+
+    p_ma_state = sub.add_parser("module-actions-state")
+    p_ma_state.add_argument("--marked", action="store_true")
+    p_ma_state.set_defaults(func=cmd_module_actions_state)
 
     p_restore_selectors = sub.add_parser("restore-selectors")
     p_restore_selectors.add_argument("--backup-dir", default=None)
@@ -1867,9 +4367,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.set_defaults(func=cmd_status)
 
     p_doctor = sub.add_parser("doctor")
+    p_doctor.add_argument("checks", nargs="*", metavar="CHECK")
     p_doctor.add_argument("--skip", action="append", default=None)
     p_doctor.add_argument("--json", action="store_true")
     p_doctor.set_defaults(func=cmd_doctor)
+
+    p_logs = sub.add_parser("logs")
+    p_logs.add_argument("target")
+    p_logs.add_argument("--since", default=None)
+    p_logs.add_argument("--lines", default=str(support.LOG_LINES))
+    p_logs.add_argument("--follow", action="store_true")
+    p_logs.set_defaults(func=cmd_logs)
+
+    p_bundle = sub.add_parser("support-bundle")
+    p_bundle.add_argument("--out", default=None)
+    p_bundle.add_argument("--lines", default=str(support.LOG_LINES))
+    p_bundle.set_defaults(func=cmd_support_bundle)
+
+    p_metrics = sub.add_parser("metrics")
+    p_metrics.add_argument("--out", default=None)
+    p_metrics.set_defaults(func=cmd_metrics)
 
     p_clear = sub.add_parser("librechat-clear-history")
     p_clear.add_argument("--email", required=True)
@@ -1877,13 +4394,89 @@ def build_parser() -> argparse.ArgumentParser:
     p_clear.add_argument("--dry-run", action="store_true")
     p_clear.set_defaults(func=cmd_librechat_clear_history)
 
+    p_audit_prepare = sub.add_parser("audit-prepare")
+    p_audit_prepare.set_defaults(func=cmd_audit_prepare)
+
+    p_audit_source_certs = sub.add_parser("audit-source-certs")
+    p_audit_source_certs.add_argument("--profiles", default=None)
+    p_audit_source_certs.set_defaults(func=cmd_audit_source_certs)
+
+    p_audit_cert = sub.add_parser("audit-cert")
+    p_audit_cert.add_argument("--source", required=True)
+    p_audit_cert.set_defaults(func=cmd_audit_cert)
+
+    p_audit_verify = sub.add_parser("audit-verify")
+    p_audit_verify.add_argument("--source", default=None)
+    p_audit_verify.add_argument("--against", default=None)
+    p_audit_verify.add_argument("--json", action="store_true")
+    p_audit_verify.set_defaults(func=cmd_audit_run, audit_command="verify")
+
+    p_audit_token_keys = sub.add_parser("audit-token-keys")
+    p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
+
+    p_audit_heads = sub.add_parser("audit-heads")
+    p_audit_heads.set_defaults(func=cmd_audit_run, audit_command="heads")
+    p_audit_retention = sub.add_parser("audit-retention")
+    p_audit_retention.set_defaults(func=cmd_audit_run, audit_command="retention")
+    p_audit_siem_status = sub.add_parser("audit-siem-status")
+    p_audit_siem_status.set_defaults(func=cmd_audit_run, audit_command="siem-status")
+    p_audit_siem_skip = sub.add_parser("audit-siem-skip")
+    p_audit_siem_skip.add_argument("--source", required=True)
+    p_audit_siem_skip.add_argument("--until", required=True)
+    p_audit_siem_skip.add_argument("--reason", default="")
+    p_audit_siem_skip.add_argument("--target", default=None)
+    p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_idmap = sub.add_parser("audit-idmap")
+    p_audit_idmap.add_argument("--ticket", required=True)
+    p_audit_idmap.add_argument("--pseud", default=None)
+    p_audit_idmap.add_argument("--tid", default=None)
+    p_audit_idmap.add_argument("--oid", default=None)
+    p_audit_idmap.set_defaults(func=cmd_audit_idmap)
+
     return parser
+
+
+_ADDON_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+def _admin_step_elsewhere(args: argparse.Namespace, argv: list[str]) -> int | None:
+    """Run a Keycloak admin step in the one-shot container on the stack network when this
+    process cannot reach the admin API: on the host, where Keycloak publishes no port.
+    None when the step runs here."""
+    if args.command not in keycloak_admin_path.ADMIN_COMMANDS:
+        return None
+    config_dir = Path(args.config_dir)
+    root = common.parse_env_file(config_dir / ".env")
+    if not keycloak_admin_path.needs_oneshot(root):
+        return None
+    command = argv[len(argv) - 1 - argv[::-1].index(args.command):]
+    return keycloak_admin_path.run(root, config_dir, Path(args.repo_root), command)
+
+
+def cmd_addon_clients_sync(args: argparse.Namespace) -> int:
+    """The managed Keycloak clients of the named add-ons (`addon start` and `addon upgrade`
+    on the host run this in the one-shot container)."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    names = {n for n in args.names.split(",") if n}
+    if not names or not all(_ADDON_NAME.match(n) for n in names) or not 0 <= args.wait <= 300:
+        print("ERROR: --names takes add-on names, --wait 0 to 300 seconds", file=sys.stderr)
+        return 2
+    ok = keycloak_role_sync.sync_addon_clients(
+        tree, config_dir, repo_root, names, wait=args.wait
+    )
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw)
     try:
+        elsewhere = _admin_step_elsewhere(args, raw)
+        if elsewhere is not None:
+            return elsewhere
         return args.func(args)
     except render_core.RenderError as exc:
         # A layer that does not parse (a typo in a hand-edited overlay), or a realm
