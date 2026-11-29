@@ -5,9 +5,9 @@
 # - a server certificate for https://me-web:8000, issued while the profile `me` is on.
 #   me-web listens with it, and checks the modules it calls against the platform CA, only
 #   under the security profile kritis (tools/lib/module_tls.py);
-# - a client certificate, issued only while the profile `connections` is on as well: the
+# - a client certificate, issued only while the profile `connect` is on as well: the
 #   connection registry asks every caller for one of the platform CA (mutual TLS).
-#   tools/lib/me_connections.py mounts the directory read-only into me-web and hands the
+#   tools/lib/me_connect.py mounts the directory read-only into me-web and hands the
 #   paths over while both profiles run on the host.
 profile: me
 pki:
@@ -17,4 +17,4 @@ pki:
       server:
         dns: [me-web]
       client:
-        with_profiles: [connections]
+        with_profiles: [connect]

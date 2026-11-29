@@ -74,8 +74,8 @@ CORE_NETWORKS = (
     "papaia-chat-relay-net",
     "papaia-docker-gate-net",
     "papaia-prefs-db-net",
-    "papaia-connections-net",
-    "papaia-connections-db-net",
+    "papaia-connect-net",
+    "papaia-connect-db-net",
 )
 
 _INSPECT_FORMAT = (

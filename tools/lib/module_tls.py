@@ -25,7 +25,7 @@ from . import security_profile
 
 # The module services this applies to: add-ons by name, core profiles by profile.
 ADDONS = frozenset({"papaia-flow", "papaia-assist"})
-CORE_PROFILES = frozenset({"me", "connections"})
+CORE_PROFILES = frozenset({"me", "connect"})
 # Core interfaces of the proxy (label of ingress.CORE_PROXY_HOSTS -> service) that are
 # module services.
 CORE_ROUTES = {"me": "me-web"}

@@ -287,7 +287,7 @@ def test_pair_policies_of_an_existing_realm_are_widened_to_sign_in(tmp_path):
 
 @pytest.mark.parametrize(
     "audience",
-    ["mcp-paperless", "mcp-qdrant", "flow", "assist-api", "papaia-connections", "papaia-prefs"],
+    ["mcp-paperless", "mcp-qdrant", "flow", "assist-api", "papaia-connect", "papaia-prefs"],
 )
 def test_flow_console_exchanges_only_for_the_task_sources(audience):
     with pytest.raises(rs.RealmSyncError, match="only for papaia-data, papaia-studio"):

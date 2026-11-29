@@ -6,7 +6,7 @@ well, prefs gets the mail settings `start` derives (render_core.ensure_me_mail) 
 the test message of the page "Benachrichtigungen" to the real relay `smtp-relay:587`, which
 queues it (its upstream is not configured, so nothing leaves the host).
 
-One Compose project with the profiles `audit`, `me`, `connections` and `smtp` (the compose files of
+One Compose project with the profiles `audit`, `me`, `connect` and `smtp` (the compose files of
 src/infra), the own image of papaia-audit built from the checkout as in
 test_audit_docker.py, and a small signing-key service `idp` (https, certificate of a
 throwaway CA that the services trust through SSL_CERT_FILE) in place of the realm. The
@@ -54,15 +54,15 @@ from lib import (
 
 REPO = Path(__file__).resolve().parents[2]
 COMPOSE_FILES = (
-    # First: Compose resolves the relative paths of every file (connections' ./initdb)
+    # First: Compose resolves the relative paths of every file (connect' ./initdb)
     # against the directory of the first one.
-    REPO / "src" / "infra" / "connections" / "docker-compose.yml",
+    REPO / "src" / "infra" / "connect" / "docker-compose.yml",
     REPO / "src" / "infra" / "audit" / "docker-compose.yml",
     REPO / "src" / "infra" / "me" / "docker-compose.yml",
     REPO / "src" / "infra" / "smtp-relay" / "docker-compose.yml",
 )
 ME_LIST = REPO / "src" / "infra" / "me" / "service-env.json"
-CONNECTIONS_LIST = REPO / "src" / "infra" / "connections" / "service-env.json"
+CONNECT_LIST = REPO / "src" / "infra" / "connect" / "service-env.json"
 PROJECT = live_names.project("me-candidates", "PAPAIA_ME_CANDIDATES_TEST_PROJECT")
 SUBNET = live_names.subnet("PAPAIA_ME_CANDIDATES_TEST_SUBNET")
 AUDIT_IMAGE = f"{PROJECT}-audit:test"
@@ -81,15 +81,15 @@ SENDER = f"noreply@{MAIL_DOMAIN}"
 # The relay's fail-closed upstream while none is configured (src/infra/smtp-relay).
 NO_UPSTREAM = "[smtp-not-configured.invalid]:587"
 INSTALLATION = "papAIa Kandidaten"
-PROFILES = ("audit", "me", "connections", "smtp")
+PROFILES = ("audit", "me", "connect", "smtp")
 NETWORKS = (
     "papaia-net",
     "papaia-audit-net",
     "papaia-audit-ingest-net",
     "papaia-audit-idp-net",
     "papaia-prefs-db-net",
-    "papaia-connections-net",
-    "papaia-connections-db-net",
+    "papaia-connect-net",
+    "papaia-connect-db-net",
 )
 
 
@@ -202,13 +202,13 @@ def _openssl(*args: str, cwd: Path) -> None:
 
 
 def _throwaway_pki(directory: Path) -> None:
-    """A CA, the server certificates of `idp` and `connections`, and the realm's key."""
+    """A CA, the server certificates of `idp` and `connect`, and the realm's key."""
     directory.mkdir(parents=True)
     _openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
              "-nodes", "-keyout", "ca.key", "-out", "ca.crt", "-days", "2",
              "-subj", "/CN=papaia test CA", "-addext", "basicConstraints=critical,CA:TRUE",
              "-addext", "keyUsage=critical,keyCertSign", cwd=directory)
-    for name in ("idp", "connections"):
+    for name in ("idp", "connect"):
         _openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                  "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}",
                  cwd=directory)
@@ -248,7 +248,7 @@ def _pull(ref: str, mirror: str) -> str:
 def stack(tmp_path_factory) -> Iterator[Stack]:
     mirror = os.environ.get(images.MIRROR_VAR, "")
     me_ref = _pull(_pinned(ME_LIST), mirror)
-    connections_ref = _pull(_pinned(CONNECTIONS_LIST), mirror)
+    connect_ref = _pull(_pinned(CONNECT_LIST), mirror)
 
     root = tmp_path_factory.mktemp("candidates")
     st = Stack(root)
@@ -256,7 +256,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     audit.prepare(st.config)
     st.backup.mkdir()
     (st.config / ".env").write_text(
-        f"PAPAIA_BACKUP_DIR={st.backup}\nCOMPOSE_PROFILES=audit,me,connections,smtp\n"
+        f"PAPAIA_BACKUP_DIR={st.backup}\nCOMPOSE_PROFILES=audit,me,connect,smtp\n"
         "ME_PUBLIC_URL=https://me.candidates.invalid\n",
         encoding="utf-8",
     )
@@ -279,7 +279,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     render_core.ensure_me_mail(st.config, root, installation_name=INSTALLATION)
     me_env = common.parse_env_file(st.config / "infra" / "me" / ".env")
     audit.ensure_heads_folder(st.config)
-    for source in ("papaia-me", "papaia-connections"):
+    for source in ("papaia-me", "papaia-connect"):
         audit.issue_source_certificate(st.config, source)
     # The realm's signing keys as `papaia-ctl audit token-keys` writes them after setup.
     jwks_doc = json.loads((st.idp / "jwks.json").read_text(encoding="utf-8"))
@@ -299,12 +299,15 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     (azp / "azp-allowlist.json").write_text(json.dumps(
         {"version": 1, "audiences": {"papaia-prefs": {"papaia-me": ["read", "write"]}}}),
         encoding="utf-8")
-    tls = st.config / "pki" / "core" / "connections"
+    tls = st.config / "pki" / "core" / "connect"
     tls.mkdir(parents=True)
-    for name, target in (("connections.crt", "tls.crt"), ("connections.key", "tls.key"),
+    for name, target in (("connect.crt", "tls.crt"), ("connect.key", "tls.key"),
                          ("ca.crt", "ca.crt")):
         shutil.copyfile(st.idp / name, tls / target)
+    # Run as root, papaia-ctl hands the files to the services' user and leaves the folder
+    # root's with mode 0711; as another user it keeps both private, so open them here.
     for folder in (st.config / "infra" / "audit" / "clients").iterdir():
+        folder.chmod(0o711)
         for path in folder.iterdir():
             path.chmod(0o644)
 
@@ -318,8 +321,8 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     services: dict[str, Any] = {name: {"image": AUDIT_IMAGE} for name in own.services}
     for name in ("me-web", "prefs"):
         services[name] = {"image": me_ref}
-    for name in ("connections", "connections-migrate"):
-        services[name] = {"image": connections_ref}
+    for name in ("connect", "connect-migrate"):
+        services[name] = {"image": connect_ref}
     services["idp"] = {
         "image": AUDIT_IMAGE,
         "entrypoint": ["python3", "-I", "-c", _IDP, "/idp/idp.crt", "/idp/idp.key",
@@ -327,7 +330,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         "user": "10001:10001",
         "read_only": True,
         "volumes": [f"{st.idp}:/idp:ro"],
-        "networks": ["papaia-net", "papaia-connections-net"],
+        "networks": ["papaia-net", "papaia-connect-net"],
         "profiles": ["me"],
     }
     st.override.write_text(yaml.safe_dump({
@@ -349,8 +352,8 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         "ME_PUBLIC_URL": "https://me.candidates.invalid",
         "ME_OIDC_CLIENT_SECRET": secrets.token_urlsafe(32),
         "ME_SESSION_SECRET": secrets.token_urlsafe(48),
-        "CONNECTIONS_OWNER_DB_PASSWORD": secrets.token_urlsafe(24),
-        "CONNECTIONS_SERVICE_DB_PASSWORD": secrets.token_urlsafe(24),
+        "CONNECT_OWNER_DB_PASSWORD": secrets.token_urlsafe(24),
+        "CONNECT_SERVICE_DB_PASSWORD": secrets.token_urlsafe(24),
         **{name: me_env[name] for name in me_profile.MAIL_DERIVED},
         **{k: v for k, v in relay_env.items() if k != smtp.KEY_FROM},
     }
@@ -359,7 +362,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         if up.returncode != 0:
             logs = st.compose("logs", "--no-color", "--tail", "40", check=False).stdout
             pytest.fail(f"the stack did not start: {up.stderr[-2000:]}\n{logs[-6000:]}")
-        st.me_ref, st.connections_ref = me_ref, connections_ref  # type: ignore[attr-defined]
+        st.me_ref, st.connect_ref = me_ref, connect_ref  # type: ignore[attr-defined]
         yield st
     finally:
         st.compose("down", "-v", "--remove-orphans", check=False)
@@ -373,11 +376,11 @@ def _revision(ref: str) -> str:
 
 def test_each_image_carries_the_source_commit_its_list_records(stack: Stack):
     me = json.loads(ME_LIST.read_text(encoding="utf-8"))
-    connections = json.loads(CONNECTIONS_LIST.read_text(encoding="utf-8"))
+    connect = json.loads(CONNECT_LIST.read_text(encoding="utf-8"))
     assert _revision(stack.me_ref) == me["source"]["commit"]  # type: ignore[attr-defined]
     assert (
-        _revision(stack.connections_ref)  # type: ignore[attr-defined]
-        == connections["source"]["commit"]
+        _revision(stack.connect_ref)  # type: ignore[attr-defined]
+        == connect["source"]["commit"]
     )
 
 
@@ -386,11 +389,11 @@ def test_both_profiles_run_and_the_migration_ended(stack: Stack):
     for line in stack.compose("ps", "-a", "--format", "json").stdout.splitlines():
         row = json.loads(line)
         states[row["Service"]] = (row["State"], row.get("Health", ""), row.get("ExitCode"))
-    for name in ("me-web", "prefs", "connections", "smtp-relay"):
+    for name in ("me-web", "prefs", "connect", "smtp-relay"):
         assert states[name][:2] == ("running", "healthy"), (name, states[name])
-    assert states["prefs-db"][0] == states["connections-db"][0] == "running"
-    assert states["connections-migrate"][0] == "exited"
-    assert states["connections-migrate"][2] == 0
+    assert states["prefs-db"][0] == states["connect-db"][0] == "running"
+    assert states["connect-migrate"][0] == "exited"
+    assert states["connect-migrate"][2] == 0
 
 
 def test_me_web_gets_exactly_the_listed_variables(stack: Stack):

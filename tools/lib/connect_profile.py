@@ -1,7 +1,7 @@
-"""The core profile `connections`: the connection registry (ADR 0021).
+"""The core profile `connect`: the connection registry (ADR 0021).
 
-`papaia-ctl secrets rotate connections/credentials` replaces the key that seals the
-stored credentials: in the running registry it runs `rotate-keys` of papaia-connections,
+`papaia-ctl secrets rotate connect/credentials` replaces the key that seals the
+stored credentials: in the running registry it runs `rotate-keys` of papaia-connect,
 which makes a new master key active, seals every stored credential again with a new data
 key and removes the key files nothing needs any more. The registry journals the change;
 papaia-ctl writes one `papaia.audit/1` row with the outcome. No credential, key or key id
@@ -19,12 +19,12 @@ from pathlib import Path
 
 from . import common, images
 
-PROFILE = "connections"
-SERVICE = "connections"
-ROTATE_TARGET = "connections/credentials"
+PROFILE = "connect"
+SERVICE = "connect"
+ROTATE_TARGET = "connect/credentials"
 ROTATE_TARGETS = (ROTATE_TARGET,)
-# The registry's command line inside its image (papaia-connections, `rotate-keys`).
-ROTATE_COMMAND = ("/app/.venv/bin/python", "-m", "papaia_connections.main", "rotate-keys")
+# The registry's command line inside its image (papaia-connect, `rotate-keys`).
+ROTATE_COMMAND = ("/app/.venv/bin/python", "-m", "papaia_connect.main", "rotate-keys")
 DOCKER_TIMEOUT_SECONDS = 60
 ROTATE_TIMEOUT_SECONDS = 600
 _MAX_SUMMARY = 500
@@ -32,7 +32,7 @@ _MAX_SUMMARY = 500
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
-class ConnectionsError(Exception):
+class ConnectError(Exception):
     """The registry cannot do what was asked; the message says what to do."""
 
 
@@ -48,10 +48,10 @@ def _container(project: str, run: Runner) -> str:
             capture_output=True, text=True, timeout=DOCKER_TIMEOUT_SECONDS, check=False,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ConnectionsError(f"docker did not answer: {exc}") from None
+        raise ConnectError(f"docker did not answer: {exc}") from None
     ids = found.stdout.split() if found.returncode == 0 else []
     if len(ids) != 1:
-        raise ConnectionsError(
+        raise ConnectError(
             "the registry is not running; start it with 'papaia-ctl start' and run the "
             "command again"
         )
@@ -60,7 +60,7 @@ def _container(project: str, run: Runner) -> str:
 
 def _audit(config_dir: Path, correlation: str, *, failed: bool) -> None:
     """One `papaia.audit/1` row per rotation; no key, id or value is part of it."""
-    event = "connections_credentials_rotated"
+    event = "connect_credentials_rotated"
     row = images._row("secrets-rotate", event, {"target": ROTATE_TARGET}, correlation)
     row["effect"] = "write"
     if failed:
@@ -76,9 +76,9 @@ def rotate_credentials(
     correlation = images.correlation_id(correlation)  # checked before anything happens
     root = common.parse_env_file(config_dir / ".env")
     if PROFILE not in common.cluster_profiles(root):
-        raise ConnectionsError(
-            "the profile connections is not on; switch it on with "
-            "'papaia-ctl setup --connections' first"
+        raise ConnectError(
+            "the profile connect is not on; switch it on with "
+            "'papaia-ctl setup --connect' first"
         )
     container = _container(root.get("COMPOSE_PROJECT_NAME") or "papaia", run)
     try:
@@ -88,13 +88,13 @@ def rotate_credentials(
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired) as exc:
         _audit(config_dir, correlation, failed=True)
-        raise ConnectionsError(f"rotate-keys failed: {type(exc).__name__}") from None
+        raise ConnectError(f"rotate-keys failed: {type(exc).__name__}") from None
     if done.returncode != 0:
         _audit(config_dir, correlation, failed=True)
         # The registry prints its error code, never a value; only the last line is shown.
         lines = (done.stderr or done.stdout or "").strip().splitlines()
         reason = lines[-1][:_MAX_SUMMARY] if lines else f"exit {done.returncode}"
-        raise ConnectionsError(f"rotate-keys failed: {reason}")
+        raise ConnectError(f"rotate-keys failed: {reason}")
     _audit(config_dir, correlation, failed=False)
     lines = (done.stdout or "").strip().splitlines()
     return lines[-1][:_MAX_SUMMARY] if lines else "rotate-keys finished"

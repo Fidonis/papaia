@@ -1,6 +1,6 @@
 """Module images published only on the release day (compat/release-day-images.yaml).
 
-A module (papaia-me, papaia-connections, the manager) publishes its image on its own
+A module (papaia-me, papaia-connect, the manager) publishes its image on its own
 release tag, on the release day; no module image is pushed to a remote registry before.
 Until then the core pins the candidate built from the module milestone. This list names
 each such image with the candidate digest the pins carry and where it was built from:

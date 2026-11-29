@@ -498,7 +498,7 @@ generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.m
 | 6 | `knowledge:` | 0014 |
 | 7 | `exposes:` (also `exposes.yaml` of core profiles), rendering of `services.json` and `groups.json`, declared roles, exchange scopes `aud-<addon>`, service accounts, `models.needs`; `keycloak`, `litellm`, `papaia-audit`, `papaia-egress` attachable | 0017, 0018 |
 | 8 | `personal_settings:`; `me-web` and `prefs` attachable | 0020 |
-| 9 | `connections` (core profile `connections`) attachable, registry client | 0021 |
+| 9 | `connect` (core profile `connect`) attachable, registry client | 0021 |
 | 10 | Install-time approval hook: approval at install up to the highest declared class | 0017 (addendum) |
 | 11 | `pki:`, internal TLS under the `kritis` security profile | 0019, 0022 |
 | 12 | Add-on ingress `integration.nginx` | 0023 |
@@ -804,14 +804,14 @@ module serving the audience limits such a pairing to these two routes (any other
 is answered with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
-Mein Bereich at the connection registry (profiles `me` and `connections`) is a pairing of the
-bill of materials as well: `papaia-me` -> `papaia-connections` with the effects `r` (list the
+Mein Bereich at the connection registry (profiles `me` and `connect`) is a pairing of the
+bill of materials as well: `papaia-me` -> `papaia-connect` with the effects `r` (list the
 person's accounts, mandates and uses) and `d` (end a mandate). It deletes, so it waits after
 the confirmation until a second host account approves it. A `pairings.yaml` that gives this
 pair any other effect (`w`, `x`) is refused (`realm_sync.PAIRING_EFFECTS`). The rest of the
-wiring (client certificate of `me-web`, `papaia-connections-net`, `papaia-me` in
-`CONNECTIONS_PERSON_CLIENTS`) exists only while both profiles are on
-(`tools/lib/me_connections.py`).
+wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
+`CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
+(`tools/lib/me_connect.py`).
 
 What the sync manages:
 

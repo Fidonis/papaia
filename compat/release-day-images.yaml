@@ -7,22 +7,10 @@
 # such image is listed here with that digest and the commit it was built from. Candidate
 # mode reports a listed image as a release-day notice; release mode fails while this
 # list has an entry. On the release day: publish, re-pin (tools/check-image-pins repin;
-# papaia-me and papaia-connections also with python -m lib.me_profile generate and
-# python -m lib.connections_env generate), and remove the entry.
+# papaia-me and papaia-connect also with python -m lib.me_profile generate and
+# python -m lib.connect_env generate), and remove the entry.
 schema: papaia.release-day-images/1
 images:
-  - image: ghcr.io/fidonis/papaia-me
-    tag: 0.1.0
-    digest: sha256:fffdd8bbf7b23b9530eea645522e39378e5f8a259833b722460702d27fc381bf
-    module: papaia-me
-    source: 2ac8fa868843172b052aa88c9524c76aac1b23cf
-    built: 2026-11-27
-  - image: ghcr.io/fidonis/papaia-connections
-    tag: 0.1.0
-    digest: sha256:0ede1075f2c818f043b240bf3e61cc9735a291a98db3f07f7dacf29b4a1ec963
-    module: papaia-connections
-    source: 120b4e7c9cd7b279ea1468840140b5b6efe1c414
-    built: 2026-11-25
   # The manager's runtime base is not pinned by digest: its published digest will
   # differ from this candidate, so it is re-pinned on the release day.
   - image: ghcr.io/fidonis/papaia-manager

@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The own images of compat/own-images.yaml are built, scanned and gated on the
       # built digest by images.yml; this workflow lists every other pinned image, the
-      # module images the core pins (papaia-me, papaia-connections, ...) included.
+      # module images the core pins (papaia-me, papaia-connect, ...) included.
       - name: Read the pinned images from the compose files
         id: list
         run: |

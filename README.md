@@ -59,15 +59,15 @@ Internal support containers (no published ports): `keycloak-postgres`,
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy — see [Mein Bereich](#mein-bereich-me). |
-| Connection registry | `connections` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connections). |
+| Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 
-`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connections` are toggled by `papaia-ctl setup`
-(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connections`). When LocalAI is enabled, setup also asks
+`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
+(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
 The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich has no `setup`
 option: `me` is switched on by adding it to `COMPOSE_PROFILES` as well. How to enable, address and
 disable both, and what an upgrade and a backup do with them: [Mein Bereich](#mein-bereich-me) and
-[Connection registry](#connection-registry-connections).
+[Connection registry](#connection-registry-connect).
 
 > Everything else — document management, workflow automation — ships as an
 > [add-on](#add-ons), not as a profile in this repository.
@@ -567,7 +567,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--voice` / `--no-voice` | _(prompted, default off)_ | Toggle the `voice` profile (the local [speech engines](#voice-local-speech)) |
 | `--voice-variant=cpu\|nvidia\|hipblas\|auto` | _(prompted while voice is on)_ | Which image the TTS engine runs on; `auto` probes the host like the LocalAI image choice |
 | `--knowledge-map` / `--no-knowledge-map` | _(prompted, default off)_ | Toggle the `knowledge-map` profile (the [knowledge map](docs/knowledge-map.md)); switching it on also generates its secrets on an installation set up before the module existed |
-| `--connections` / `--no-connections` | _(prompted, default off)_ | Toggle the `connections` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
+| `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
 | `--smtp-security=MODE` | `starttls` | `starttls`, `tls` (implicit TLS) or `none` (no encryption and no login) |
@@ -735,7 +735,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connections`); the always-on services and
+the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services and
 the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
@@ -967,7 +967,7 @@ active add-on containers first.
 
 `--clean-up` also removes the Docker volumes and networks of the core, those of **every
 profile, also one switched off before** (the database and keys of the connection registry
-after `connections` was switched off, for one). The core is taken down with every profile the
+after `connect` was switched off, for one). The core is taken down with every profile the
 Compose files declare (the list `docker compose config --profiles` prints) and with the core
 overrides, as `docker compose down -v --remove-orphans`. Then every volume and network that
 still carries the label `com.docker.compose.project=<project>` of this installation is removed
@@ -1622,7 +1622,7 @@ arguments (also an address or a date that is not one), 3 when the confirmation i
 
 ```bash
 tools/papaia-ctl secrets rotate paperless-gate/proxy [--config-dir=PATH]
-tools/papaia-ctl secrets rotate connections/credentials [--config-dir=PATH]
+tools/papaia-ctl secrets rotate connect/credentials [--config-dir=PATH]
 ```
 
 `paperless-gate/proxy` replaces the proxy's own secret for the Paperless gate and reloads the running proxy, which
@@ -1632,8 +1632,8 @@ refused. The secret is never printed. Each rotation writes one `papaia.audit/1` 
 and event, not the value) to `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. See
 [Paperless behind the proxy](#paperless-behind-the-proxy).
 
-`connections/credentials` replaces the master key of the connection registry (profile
-`connections`): it runs `rotate-keys` in the running registry, which makes a new key active,
+`connect/credentials` replaces the master key of the connection registry (profile
+`connect`): it runs `rotate-keys` in the running registry, which makes a new key active,
 seals every stored credential again and removes the keys nothing needs any more. Only the
 registry's summary (a count) is printed; no key, key id or credential leaves the container.
 It needs the profile on and the registry running (exit status 2 otherwise) and writes one
@@ -3051,7 +3051,7 @@ exchange right of Mein Bereich at the audit service (`papaia-me` -> `papaia-audi
 for a person's own read tickets) is set by the realm sync itself while the `audit` profile is
 on, like the manager's.
 
-**Connection registry.** With the profile [`connections`](#connection-registry-connections)
+**Connection registry.** With the profile [`connect`](#connection-registry-connect)
 on as well, Mein Bereich lists a person's accounts, mandates and uses at the registry and lets
 her end a mandate, always for the person of the token. The core wires the two profiles only
 while both are on:
@@ -3059,26 +3059,26 @@ while both are on:
 - the platform PKI issues `me-web` a client certificate next to its server certificate
   (`pki/core/me-web/client.crt` in the config directory, readable by uid 10001 only); the
   registry asks every caller for one;
-- `start` writes the override `overrides/docker-compose.me-connections.override.yml`: `me-web`,
-  and no other service of the profile, joins `papaia-connections-net` and gets the certificate's
-  directory read-only with the paths `ME_CONNECTIONS_CA_FILE`, `ME_CONNECTIONS_CERT_FILE` and
-  `ME_CONNECTIONS_KEY_FILE`; the registry gets `papaia-me` added to the
-  `CONNECTIONS_PERSON_CLIENTS` you set (your value is kept, and `papaia-me` is taken out again
+- `start` writes the override `overrides/docker-compose.me-connect.override.yml`: `me-web`,
+  and no other service of the profile, joins `papaia-connect-net` and gets the certificate's
+  directory read-only with the paths `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE` and
+  `ME_CONNECT_KEY_FILE`; the registry gets `papaia-me` added to the
+  `CONNECT_PERSON_CLIENTS` you set (your value is kept, and `papaia-me` is taken out again
   when `me` is off);
-- Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connections`
+- Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connect`
   with the effects `r` (list accounts, mandates and uses) and `d` (end a mandate). It is part of
   the bill of materials and, because it ends mandates, needs a second host account:
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-connections waits
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-connect waits
 # as another host account than the one that confirmed:
-tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-connections --effects=rd
-tools/papaia-ctl start                                          # the realm sync assigns aud-papaia-connections
+tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
+tools/papaia-ctl start                                          # the realm sync assigns aud-papaia-connect
 ```
 
 The pairing holds exactly `r` and `d`: the realm sync refuses a `pairings.yaml` that gives
-`papaia-me` more or fewer effects on `papaia-connections`, so a second host account always
+`papaia-me` more or fewer effects on `papaia-connect`, so a second host account always
 approves it. Until the approval, Me shows no registry data. Me calls only the routes that list
 accounts, mandates and uses and the one that ends a mandate. The registry itself does not yet
 limit a person client to these operations: it accepts a `papaia-me` token like the person's
@@ -3091,30 +3091,30 @@ entry, and `me-web` checks every entry again against the contract. For a module 
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
 issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
 
-### Connection registry (`connections`)
+### Connection registry (`connect`)
 
 The connection registry is the one store for the saved credentials of mail, calendar and
 database accounts: a person adds an account once, a module that may use it receives it sealed
 for one call and never keeps a copy, and every use is audited. The profile has three services:
-`connections` (the registry), `connections-migrate` (a one-shot container that applies the
-database migrations as the owner of the schema) and `connections-db`. None publishes a host
+`connect` (the registry), `connect-migrate` (a one-shot container that applies the
+database migrations as the owner of the schema) and `connect-db`. None publishes a host
 port. See [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md).
 
 **Enable.** The profile is off on a fresh install. Switch it on with `setup` and start:
 
 ```bash
-tools/papaia-ctl setup --connections
+tools/papaia-ctl setup --connect
 tools/papaia-ctl start
 ```
 
 An interactive `setup` asks for it (default off); the answer is kept on later runs and during an
-upgrade. When the profile is on, `setup` adds `connections` to `COMPOSE_PROFILES` and generates
-the two database passwords once (`CONNECTIONS_OWNER_DB_PASSWORD`,
-`CONNECTIONS_SERVICE_DB_PASSWORD` in `infra/connections/.env` of the config directory; do not
+upgrade. When the profile is on, `setup` adds `connect` to `COMPOSE_PROFILES` and generates
+the two database passwords once (`CONNECT_OWNER_DB_PASSWORD`,
+`CONNECT_SERVICE_DB_PASSWORD` in `infra/connect/.env` of the config directory; do not
 edit them by hand). It also requests the registry's server certificate from the platform PKI and
-plans the realm role `connections-admin` (part of `papaia-admin`) and the bearer client
-`papaia-connections`. The clients whose tokens the registry accepts (`CONNECTIONS_PERSON_CLIENTS`,
-`CONNECTIONS_SERVICE_CLIENTS`, `CONNECTIONS_DELEGATE_CLIENTS`) are empty in the core; a module
+plans the realm role `connect-admin` (part of `papaia-admin`) and the bearer client
+`papaia-connect`. The clients whose tokens the registry accepts (`CONNECT_PERSON_CLIENTS`,
+`CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`) are empty in the core; a module
 that uses the registry names its entries, and `papaia-me` is added to the person clients while
 the profile `me` is on. Every setting is listed under
 [Connection registry variables](docs/configuration.md#connection-registry-variables). The
@@ -3122,52 +3122,52 @@ registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In
 [distributed installation](#distributed-installations) the profile runs on the controller.
 
 **Address.** The registry has no browser address and no administration page of its own. It
-answers at `https://connections:8080` with TLS 1.3 and, by default, mutual TLS: every caller
-needs a client certificate of the platform CA (`CONNECTIONS_TLS_CLIENT_CA`). Only its declared
-consumers reach it: `me-web` on `papaia-connections-net`, and add-ons that list `connections`
-under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connections-net`
+answers at `https://connect:8080` with TLS 1.3 and, by default, mutual TLS: every caller
+needs a client certificate of the platform CA (`CONNECT_TLS_CLIENT_CA`). Only its declared
+consumers reach it: `me-web` on `papaia-connect-net`, and add-ons that list `connect`
+under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connect-net`
 only while the profile `me` runs on the same host, and calls with its own client certificate of
 the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection registry"). Clearing
-`CONNECTIONS_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
+`CONNECT_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
 
 **Disable.** Switch the profile off and remove its containers:
 
 ```bash
-tools/papaia-ctl setup --no-connections
-tools/papaia-ctl stop --clean-up --profiles=connections
+tools/papaia-ctl setup --no-connect
+tools/papaia-ctl stop --clean-up --profiles=connect
 ```
 
-What stays on disk: the volumes `connections-db` (the accounts and the journal of uses) and
-`connections-keys` (the master key), and `infra/connections/.env` with both database passwords.
+What stays on disk: the volumes `connect-db` (the accounts and the journal of uses) and
+`connect-keys` (the master key), and `infra/connect/.env` with both database passwords.
 Keep the `.env` as long as you keep the volumes: the database logins were created with these
 passwords, and a new value locks the registry out of its own database. The realm keeps the role
-`connections-admin` and the client `papaia-connections` until you remove them. To delete every
+`connect-admin` and the client `papaia-connect` until you remove them. To delete every
 stored credential as well, add `--volumes`:
 
 ```bash
-tools/papaia-ctl stop --clean-up --profiles=connections --volumes
+tools/papaia-ctl stop --clean-up --profiles=connect --volumes
 ```
 
 This removes both volumes and cannot be undone except from a backup.
 
-**Upgrade.** The registry's image is pinned in `src/infra/connections/docker-compose.yml`, so
+**Upgrade.** The registry's image is pinned in `src/infra/connect/docker-compose.yml`, so
 [`upgrade`](#upgrade) changes it together with the core in stage 2 (`core`); there is no stage
-of its own. At every start `connections-migrate` applies the pending migrations before the
+of its own. At every start `connect-migrate` applies the pending migrations before the
 registry starts. The restore point R0 of the upgrade holds both volumes, so
 [`rollback`](#rollback) brings the database and its keys back together.
 
-**Backup and restore.** [`backup`](#backup) archives `connections-db` and `connections-keys`,
-each encrypted like every core volume, under the module `connections`. A database without its
+**Backup and restore.** [`backup`](#backup) archives `connect-db` and `connect-keys`,
+each encrypted like every core volume, under the module `connect`. A database without its
 keys cannot be read, so they are restored together:
 
 ```bash
-tools/papaia-ctl restore --restore-point=ID --only=module:connections
+tools/papaia-ctl restore --restore-point=ID --only=module:connect
 ```
 
-A backup made with `backup --only=module:connections` is restored with
-`restore-scoped --only=module:connections`. `tools/papaia-ctl secrets rotate connections/credentials`
+A backup made with `backup --only=module:connect` is restored with
+`restore-scoped --only=module:connect`. `tools/papaia-ctl secrets rotate connect/credentials`
 makes a new master key active and seals every stored credential again (see
-[`secrets rotate`](#secrets-rotate)); take a new backup after it. With `CONNECTIONS_KEY_PROVIDER`
+[`secrets rotate`](#secrets-rotate)); take a new backup after it. With `CONNECT_KEY_PROVIDER`
 set to `openbao` or `pkcs11` (required under `kritis`) the master key lives outside the volume,
 and that key store needs its own backup.
 
@@ -3874,7 +3874,7 @@ Common failure modes — OIDC redirect mismatches, cookie loops behind oauth2-pr
 │   │   ├── .env.example        # all stack-wide variables (source of truth)
 │   │   ├── infra/              # keycloak · nginx · oauth2-proxy · smtp-relay (optional, profile: smtp)
 │   │   │                       # link-gateway (distributed installations only, not in the include list)
-│   │   │                       # me (optional, profile: me) · connections (optional, profile: connections)
+│   │   │                       # me (optional, profile: me) · connect (optional, profile: connect)
 │   │   ├── ai/                 # librechat · litellm · localai · mcp-firecrawl · jinaai · rag
 │   │   ├── manager/            # papaia-manager (optional, profile: manager)
 │   │   └── services/           # searxng · firecrawl

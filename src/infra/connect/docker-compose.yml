@@ -1,0 +1,223 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — Connection registry · connect, connect-migrate, connect-db
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Core profile `connect` (ADR 0021):
+#   COMPOSE_PROFILES=...,connect   OR   papaia-ctl setup --connect
+#
+# The one store for saved credentials of approved targets (mail servers, calendars,
+# databases). A person enters an account once; a module that may use it asks the
+# registry for it, sealed to a key valid for one call, and never keeps a copy.
+#
+#   connect           the registry, https://connect:8080 (TLS 1.3, mutual TLS
+#                     with certificates of the platform PKI by default)
+#   connect-migrate   one-shot: applies the migrations as the owner of the schema
+#                     and grants the service login data rights, then ends
+#   connect-db        PostgreSQL, owner `connect_owner`
+#
+# Safety:
+#   - Two logins. Only connect-migrate holds the owner login; the registry
+#     connects as `connect_service`, which can read and append the journal but
+#     cannot create, alter or drop a table. It refuses to start with the owner's
+#     login or with CONNECT_MIGRATE_DB_URL in its environment.
+#   - Reachable only by its declared consumers: me-web on papaia-connect-net while
+#     the profile `me` runs on the host as well (generated override, with a client
+#     certificate of the platform PKI), and add-ons that list `connect` under
+#     `networks.attach` (flow-control, assist-gate), which puts the registry on their
+#     own network. It is not on
+#     papaia-net. The database is on papaia-connect-db-net (internal) with the
+#     registry and the init container only; no add-on may attach either of them.
+#   - Credentials are sealed with one data key per account, wrapped by the master
+#     key in the volume `connect-keys` (or by OpenBao or a token, see
+#     .env.example). Only the registry mounts that volume. `papaia-ctl backup`
+#     archives it encrypted with the database (module `connect`), and
+#     `restore --only=module:connect` brings both back together; a database
+#     without its keys cannot be read.
+#   - No host port, read-only root file systems, no capabilities, no new privileges.
+#
+# Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env merged
+# with src/infra/connect/.env. Values come through environment:, never env_file:.
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  connect:
+    logging: *papaia-logging
+    # The published papaia-connect 0.1.0 (linux/amd64, linux/arm64), built from
+    # papaia-connect f9e0d2c (tag v0.1.0), the source commit recorded in
+    # service-env.json next to every variable the image reads
+    # (`python -m lib.connect_env check`). Settings the core leaves at the image's
+    # default, and why: DEFAULTS in tools/lib/connect_env.py.
+    image: ghcr.io/fidonis/papaia-connect:0.1.0@sha256:d8415ee6b888a38df37ea883fda2a807e97161152d9bc9af2b9f0e94e1e8d501
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      connect-migrate:
+        condition: service_completed_successfully
+    environment:
+      # The service login; the owner login stays in connect-migrate.
+      CONNECT_DB_URL: postgresql://connect_service:${CONNECT_SERVICE_DB_PASSWORD}@connect-db:5432/connect
+      # Tokens are checked against the public issuer; its keys come from there too.
+      CONNECT_OIDC_ISSUER: ${OIDC_ISSUER}
+      CONNECT_AUDIENCE: papaia-connect
+      # Which clients may call, as person, as service, or as a gate with the person's
+      # own token. Empty in the core: the modules that use the registry name theirs. The
+      # override docker-compose.me-connect.override.yml sets the person clients to
+      # this value with papaia-me added while the profile `me` is on, and taken out
+      # while it is off (tools/lib/me_connect.py).
+      CONNECT_PERSON_CLIENTS: ${CONNECT_PERSON_CLIENTS:-}
+      CONNECT_SERVICE_CLIENTS: ${CONNECT_SERVICE_CLIENTS:-}
+      CONNECT_DELEGATE_CLIENTS: ${CONNECT_DELEGATE_CLIENTS:-}
+      CONNECT_MANDATE_DAYS: ${CONNECT_MANDATE_DAYS:-}
+      CONNECT_PERSON_TOKEN_SERVICES: ${CONNECT_PERSON_TOKEN_SERVICES:-}
+      CONNECT_USE_PERSONS_PER_HOUR: ${CONNECT_USE_PERSONS_PER_HOUR:-500}
+      # The four-eyes rule of the platform catalog (approvals.four_eyes).
+      CONNECT_PLATFORM_CATALOG: /etc/papaia/platform/services.json
+      # The platform-wide profile; CONNECT_PROFILE may only be stricter.
+      PAPAIA_SECURITY_PROFILE: ${PAPAIA_SECURITY_PROFILE:-standard}
+      CONNECT_PROFILE: ${CONNECT_PROFILE:-}
+      CONNECT_KEY_PROVIDER: ${CONNECT_KEY_PROVIDER:-file}
+      CONNECT_KEY_DIR: /var/lib/connect/keys
+      CONNECT_OPENBAO_URL: ${CONNECT_OPENBAO_URL:-}
+      CONNECT_OPENBAO_TOKEN_FILE: ${CONNECT_OPENBAO_TOKEN_FILE:-}
+      CONNECT_PKCS11_MODULE: ${CONNECT_PKCS11_MODULE:-}
+      CONNECT_PKCS11_TOKEN_LABEL: ${CONNECT_PKCS11_TOKEN_LABEL:-}
+      CONNECT_PKCS11_PIN_FILE: ${CONNECT_PKCS11_PIN_FILE:-}
+      CONNECT_PKCS11_KEY_LABEL: ${CONNECT_PKCS11_KEY_LABEL:-}
+      CONNECT_PKCS11_JOURNAL_KEY_LABEL: ${CONNECT_PKCS11_JOURNAL_KEY_LABEL:-}
+      # Server certificate of the platform PKI (src/infra/connect/pki.yaml). With
+      # the platform CA as client CA every caller needs a client certificate of it;
+      # an empty CONNECT_TLS_CLIENT_CA allows one-sided TLS (refused under kritis).
+      CONNECT_TLS_CERT: /run/papaia/tls/tls.crt
+      CONNECT_TLS_KEY: /run/papaia/tls/tls.key
+      CONNECT_TLS_CLIENT_CA: ${CONNECT_TLS_CLIENT_CA-/run/papaia/tls/ca.crt}
+      # papaia.audit/1 rows over mutual TLS; `papaia-ctl audit issue papaia-connect`
+      # writes the client certificate. Without it the rows wait in the outbox.
+      CONNECT_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      CONNECT_AUDIT_CERT: /run/papaia/audit/client.crt
+      CONNECT_AUDIT_KEY: /run/papaia/audit/client.key
+      CONNECT_AUDIT_CA: /run/papaia/audit/ca.crt
+      # The local CA of the bundled Keycloak, for the issuer's keys. Cleared to ""
+      # via docker-compose.ssl-cert.override.yml when AUTH_PROVIDER=external_oidc.
+      SSL_CERT_FILE: /certs/local-ca.crt
+    volumes:
+      # Master keys. Mounted here only; backed up and restored with connect-db.
+      - connect-keys:/var/lib/connect/keys
+      - ${PAPAIA_CONFIG_DIR}/pki/core/connect:/run/papaia/tls:ro
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-connect:/run/papaia/audit:ro
+      - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia/platform:ro
+      - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      # The port asks every caller for a client certificate, so the check only opens
+      # it. The registry listens only after its login, the migrations and the keys
+      # were checked; any of them wrong and it ends instead.
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=3).close()"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - papaia-connect-net
+      - papaia-connect-db-net
+      - papaia-audit-ingest-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-connect
+      de.fidonis.role:   credential-registry
+    profiles: [connect]
+
+  connect-migrate:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-connect:0.1.0@sha256:d8415ee6b888a38df37ea883fda2a807e97161152d9bc9af2b9f0e94e1e8d501
+    command: ["migrate"]
+    restart: "no"
+    user: "10001:10001"
+    depends_on:
+      connect-db:
+        condition: service_healthy
+    environment:
+      CONNECT_MIGRATE_DB_URL: postgresql://connect_owner:${CONNECT_OWNER_DB_PASSWORD}@connect-db:5432/connect
+      # Only the login name is read: the service login gets connect_app.
+      CONNECT_DB_URL: postgresql://connect_service@connect-db:5432/connect
+      PAPAIA_SECURITY_PROFILE: ${PAPAIA_SECURITY_PROFILE:-standard}
+      CONNECT_PROFILE: ${CONNECT_PROFILE:-}
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+    networks:
+      - papaia-connect-db-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-connect
+      de.fidonis.role:   migration
+    profiles: [connect]
+
+  connect-db:
+    logging: *papaia-logging
+    image: postgres:18.3@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: connect
+      POSTGRES_USER: connect_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/connect-owner-db-password
+    secrets:
+      - connect-owner-db-password
+      - connect-service-db-password
+    volumes:
+      - connect-db:/var/lib/postgresql
+      # Creates the service login once, on an empty database.
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "connect_owner", "-d", "connect"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - papaia-connect-db-net
+    security_opt: [no-new-privileges:true]
+    # The entrypoint switches to the postgres user and owns its data directory.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    labels:
+      de.fidonis.module: papaia-connect
+      de.fidonis.role:   database
+    profiles: [connect]
+
+secrets:
+  # Generated by setup into src/infra/connect/.env; handed over as files.
+  connect-owner-db-password:
+    environment: CONNECT_OWNER_DB_PASSWORD
+  connect-service-db-password:
+    environment: CONNECT_SERVICE_DB_PASSWORD
+
+networks:
+  # The registry and its consumers. Not internal: the registry reads the signing keys
+  # of the public issuer (OIDC_ISSUER) through the host.
+  papaia-connect-net:
+    driver: bridge
+  # The registry, the init container and the database; no route out.
+  papaia-connect-db-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  connect-db:
+  connect-keys:

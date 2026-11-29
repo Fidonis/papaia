@@ -11,7 +11,7 @@ SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
-SETUP_CONNECTIONS_ARGS=()
+SETUP_CONNECT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
 SETUP_ANSWERS_ARGS=()
 # The address range of the Docker networks (lib/subnet_pool.py), same lifetime.
@@ -78,7 +78,7 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" connections="" ca_bundle=""
+    local knowledge_map="" connect="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -90,7 +90,7 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
-    SETUP_CONNECTIONS_ARGS=()
+    SETUP_CONNECT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
 
@@ -173,8 +173,8 @@ cmd_setup() {
             --knowledge-map) knowledge_map="true" ;;
             --ca-bundle=*) ca_bundle="${1#*=}" ;;
             --no-knowledge-map) knowledge_map="false" ;;
-            --connections) connections="true" ;;
-            --no-connections) connections="false" ;;
+            --connect) connect="true" ;;
+            --no-connect) connect="false" ;;
             --smtp) smtp="true" ;;
             --no-smtp) smtp="false" ;;
             --smtp-host=*) smtp_host="${1#*=}" ;;
@@ -418,10 +418,10 @@ cmd_setup() {
             [ "$KNOWLEDGE_MAP_STICKY" = "true" ] && _km_label="enabled"
             info "  Knowledge map     = $_km_label"
         fi
-        if [ -n "${CONNECTIONS_STICKY:-}" ]; then
-            local _connections_label="disabled"
-            [ "$CONNECTIONS_STICKY" = "true" ] && _connections_label="enabled"
-            info "  Connections       = $_connections_label"
+        if [ -n "${CONNECT_STICKY:-}" ]; then
+            local _connect_label="disabled"
+            [ "$CONNECT_STICKY" = "true" ] && _connect_label="enabled"
+            info "  Connect           = $_connect_label"
         fi
         if [ -n "${SMTP_STICKY:-}" ]; then
             local _smtp_label="disabled"
@@ -687,22 +687,22 @@ cmd_setup() {
                     ;;
             esac
         fi
-        if [ -z "$connections" ]; then
+        if [ -z "$connect" ]; then
             # Off for a fresh install (ADR 0021): the registry serves modules that use
             # saved credentials. A previous opt-in stays the default on a re-run.
-            local connections_default="2"
-            [ "${CONNECTIONS_STICKY:-}" = "true" ] && connections_default="1"
+            local connect_default="2"
+            [ "${CONNECT_STICKY:-}" = "true" ] && connect_default="1"
             printf '\n%sInstall the connection registry%s\n' "$CYAN" "$NC" >&2
             printf '  1) Yes  — one store for the saved credentials of mail, calendar and database accounts\n' >&2
             printf '  2) No   — skip the connection registry (default)\n' >&2
-            local connections_choice
-            connections_choice="$(prompt_with_default "  Choose" "$connections_default")"
-            case "$connections_choice" in
-                1|[Yy]|[Yy]es|YES) connections="true" ;;
-                2|[Nn]|[Nn]o|NO)   connections="false" ;;
+            local connect_choice
+            connect_choice="$(prompt_with_default "  Choose" "$connect_default")"
+            case "$connect_choice" in
+                1|[Yy]|[Yy]es|YES) connect="true" ;;
+                2|[Nn]|[Nn]o|NO)   connect="false" ;;
                 *)
-                    warn "Unrecognized choice '$connections_choice'; defaulting to disabled."
-                    connections="false"
+                    warn "Unrecognized choice '$connect_choice'; defaulting to disabled."
+                    connect="false"
                     ;;
             esac
         fi
@@ -790,7 +790,7 @@ cmd_setup() {
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
-    [ -n "$connections" ] && SETUP_CONNECTIONS_ARGS+=(--enable-connections="$connections")
+    [ -n "$connect" ] && SETUP_CONNECT_ARGS+=(--enable-connect="$connect")
     # A variant is a property of the enabled profile: when voice ends up off
     # (an explicit --no-voice, a No at the prompt, or an untouched sticky
     # opt-out), no probed or flagged variant may be stored as a choice.
@@ -1457,8 +1457,8 @@ _run_setup_py() {
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
     fi
-    if [ "${#SETUP_CONNECTIONS_ARGS[@]}" -gt 0 ]; then
-        extra+=(${SETUP_CONNECTIONS_ARGS[@]+"${SETUP_CONNECTIONS_ARGS[@]}"})
+    if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
     fi
     if [ "${#SETUP_ANSWERS_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_ANSWERS_ARGS[@]+"${SETUP_ANSWERS_ARGS[@]}"})

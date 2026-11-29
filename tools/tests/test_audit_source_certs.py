@@ -1,7 +1,7 @@
 """The client certificates of the audit sources that `start` issues (docs/audit.md,
 "Certificates of the sources").
 
-Mein Bereich (`me-web`, `prefs`) and the connection registry (`connections`) mount
+Mein Bereich (`me-web`, `prefs`) and the connection registry (`connect`) mount
 `infra/audit/clients/<source>` and refuse to run without a certificate of the ingest CA.
 `start` issues it for each source of an enabled core profile when it is missing or
 unusable, and never replaces a usable one; `papaia-ctl audit cert` stays the rotation.
@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
 LIFECYCLE = TOOLS / "lib" / "sh" / "lifecycle.sh"
 BASH = shutil.which("bash")
-KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connections", "rag"}
+KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connect", "rag"}
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is needed")
 
@@ -91,19 +91,19 @@ def _fingerprint(config: Path, source: str) -> str:
 
 def test_enabled_profiles_get_their_source_certificates(tmp_path):
     config = _prepared(tmp_path)
-    for source in ("papaia-me", "papaia-connections"):
+    for source in ("papaia-me", "papaia-connect"):
         # The empty folders as an earlier `setup` or Docker left them.
         (_clients(config) / source).mkdir(parents=True)
 
-    issued = _ensure(config, ["keycloak", "audit", "me", "connections"])
+    issued = _ensure(config, ["keycloak", "audit", "me", "connect"])
 
     assert [(entry.source, entry.reason) for entry in issued] == [
         ("papaia-me", "missing"),
-        ("papaia-connections", "missing"),
+        ("papaia-connect", "missing"),
     ]
     listed = audit.load_sources(config)
     ingest_ca = config / "infra" / "audit" / "pki" / "ca.crt"
-    for source in ("papaia-me", "papaia-connections"):
+    for source in ("papaia-me", "papaia-connect"):
         folder = _clients(config) / source
         assert _mode(folder) == 0o700
         assert _mode(folder / "client.key") == 0o600
@@ -118,7 +118,7 @@ def test_enabled_profiles_get_their_source_certificates(tmp_path):
 def test_each_issue_writes_one_audit_row_without_key_material(tmp_path):
     config = _prepared(tmp_path)
 
-    issued = _ensure(config, ["me", "connections"])
+    issued = _ensure(config, ["me", "connect"])
 
     rows = _rows(config)
     assert len(rows) == len(issued) == 2
@@ -138,7 +138,7 @@ def test_each_issue_writes_one_audit_row_without_key_material(tmp_path):
     assert len({row["correlation_id"] for row in rows}) == 1
     text = _outbox(config).read_text(encoding="utf-8")
     assert "PRIVATE KEY" not in text and "BEGIN" not in text
-    for source in ("papaia-me", "papaia-connections"):
+    for source in ("papaia-me", "papaia-connect"):
         key = (_clients(config) / source / "client.key").read_text(encoding="ascii")
         body = "".join(line for line in key.splitlines() if not line.startswith("-----"))
         assert body[:40] not in text
@@ -153,9 +153,9 @@ def test_the_audit_rows_are_valid_papaia_audit_1_submissions(tmp_path, monkeypat
     )
     config = _prepared(tmp_path)
     _ensure(config, ["me"])
-    # As root: the hand-over of papaia-me and an issue for papaia-connections.
+    # As root: the hand-over of papaia-me and an issue for papaia-connect.
     _Owners(monkeypatch, euid=0)
-    _ensure(config, ["me", "connections"])
+    _ensure(config, ["me", "connect"])
 
     rows = _rows(config)
     assert [row["operation"] for row in rows] == [
@@ -173,10 +173,10 @@ def test_the_audit_rows_are_valid_papaia_audit_1_submissions(tmp_path, monkeypat
 
 def test_a_second_run_changes_nothing_and_writes_no_row(tmp_path, capsys):
     config = _prepared(tmp_path)
-    _ensure(config, ["me", "connections"])
+    _ensure(config, ["me", "connect"])
     before = _snapshot(config)
 
-    assert _ensure(config, ["me", "connections"]) == []
+    assert _ensure(config, ["me", "connect"]) == []
 
     assert _snapshot(config) == before
     assert len(_rows(config)) == 2
@@ -214,14 +214,14 @@ def test_the_command_issues_for_the_profiles_of_the_installation(tmp_path, capsy
     assert cli.main(args) == 0
 
     out = capsys.readouterr().out
-    assert "papaia-me" in out and "missing" in out and "papaia-connections" not in out
+    assert "papaia-me" in out and "missing" in out and "papaia-connect" not in out
     assert "PRIVATE KEY" not in out
     assert (_clients(config) / "papaia-me" / "client.crt").is_file()
-    assert not (_clients(config) / "papaia-connections").exists()
+    assert not (_clients(config) / "papaia-connect").exists()
 
     # --profiles narrows the run to the profiles `start` was given.
-    assert cli.main([*args, "--profiles=keycloak,connections"]) == 0
-    assert (_clients(config) / "papaia-connections" / "client.crt").is_file()
+    assert cli.main([*args, "--profiles=keycloak,connect"]) == 0
+    assert (_clients(config) / "papaia-connect" / "client.crt").is_file()
     assert cli.main(args) == 0
     assert capsys.readouterr().out.count("issued") == 1
 
@@ -387,12 +387,12 @@ def _break(case: str, config: Path, tmp_path: Path) -> None:
 )  # fmt: skip
 def test_an_unusable_certificate_is_repaired_exactly_once(case, reason, tmp_path):
     config = _prepared(tmp_path)
-    _ensure(config, ["me", "connections"])
-    connections_before = (_clients(config) / "papaia-connections" / "client.crt").read_bytes()
+    _ensure(config, ["me", "connect"])
+    connect_before = (_clients(config) / "papaia-connect" / "client.crt").read_bytes()
     _break(case, config, tmp_path)
     rows_before = len(_rows(config))
 
-    issued = _ensure(config, ["me", "connections"])
+    issued = _ensure(config, ["me", "connect"])
 
     assert [(entry.source, entry.reason) for entry in issued] == [("papaia-me", reason)]
     folder = _clients(config) / "papaia-me"
@@ -404,28 +404,28 @@ def test_an_unusable_certificate_is_repaired_exactly_once(case, reason, tmp_path
     listed = audit.load_sources(config)
     assert listed["papaia-me"] == [_fingerprint(config, "papaia-me")]
     # The other source keeps its certificate.
-    assert (_clients(config) / "papaia-connections" / "client.crt").read_bytes() == (
-        connections_before
+    assert (_clients(config) / "papaia-connect" / "client.crt").read_bytes() == (
+        connect_before
     )
-    assert listed["papaia-connections"] == [_fingerprint(config, "papaia-connections")]
+    assert listed["papaia-connect"] == [_fingerprint(config, "papaia-connect")]
     rows = _rows(config)
     assert len(rows) == rows_before + 1
     assert rows[-1]["operation"] == f"audit_cert.issue_{reason}"
 
     before = _snapshot(config)
-    assert _ensure(config, ["me", "connections"]) == []
+    assert _ensure(config, ["me", "connect"]) == []
     assert _snapshot(config) == before
 
 
 def test_a_profile_that_is_off_gets_nothing(tmp_path):
     config = _prepared(tmp_path)
-    (_clients(config) / "papaia-connections").mkdir(parents=True)
+    (_clients(config) / "papaia-connect").mkdir(parents=True)
 
     issued = _ensure(config, ["keycloak", "audit", "me"])
 
     assert [entry.source for entry in issued] == ["papaia-me"]
-    assert list((_clients(config) / "papaia-connections").iterdir()) == []
-    assert "papaia-connections" not in audit.load_sources(config)
+    assert list((_clients(config) / "papaia-connect").iterdir()) == []
+    assert "papaia-connect" not in audit.load_sources(config)
 
 
 def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
@@ -434,10 +434,10 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
     _ensure(config, sorted(KNOWN))
 
     assert sorted(p.name for p in _clients(config).iterdir()) == [
-        "papaia-connections",
+        "papaia-connect",
         "papaia-me",
     ]
-    assert sorted(audit.load_sources(config)) == ["papaia-connections", "papaia-me"]
+    assert sorted(audit.load_sources(config)) == ["papaia-connect", "papaia-me"]
 
 
 @pytest.mark.parametrize("profiles", [["me", "nonesuch"], ["me", "../me"], ["ME"], [""]])
@@ -564,11 +564,11 @@ def test_as_root_the_issued_folder_is_handed_to_the_user_of_the_services(tmp_pat
     config = _prepared(tmp_path)
     owners = _Owners(monkeypatch, euid=0)
 
-    result = _run(config, ["me", "connections"])
+    result = _run(config, ["me", "connect"])
 
     assert [entry.reason for entry in result.issued] == ["missing", "missing"]
     assert result.warnings == []
-    for source in ("papaia-me", "papaia-connections"):
+    for source in ("papaia-me", "papaia-connect"):
         folder = _clients(config) / source
         _assert_handed(owners, folder, audit.SOURCE_READERS[source])
         # Handed over, never opened up.
@@ -617,9 +617,9 @@ def test_audit_cert_as_root_hands_the_rotated_files_over_too(tmp_path, monkeypat
     config = _prepared(tmp_path)
     owners = _Owners(monkeypatch, euid=0)
 
-    audit.issue_source_certificate(config, "papaia-connections")
+    audit.issue_source_certificate(config, "papaia-connect")
 
-    folder = _clients(config) / "papaia-connections"
+    folder = _clients(config) / "papaia-connect"
     _assert_handed(owners, folder, 10001)
     # A source no core service reads from a client folder is handed to nobody: run as root,
     # its folder is root's (0700) and its files stay root's.
@@ -861,7 +861,7 @@ def test_every_client_folder_the_core_mounts_is_issued_for_its_profile():
     assert {(m.service, m.source) for m in mounts} >= {
         ("me-web", "papaia-me"),
         ("prefs", "papaia-me"),
-        ("connections", "papaia-connections"),
+        ("connect", "papaia-connect"),
     }
     # Every table entry belongs to a profile the core declares and to a known source.
     declared = audit.declared_profiles(files)

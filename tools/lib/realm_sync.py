@@ -103,8 +103,8 @@ What it manages:
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
   the profile is off. `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
-  `papaia-connections` is a pairing of the bill of materials with exactly the effects r
-  and d, so a second person always approves it (`PAIRING_EFFECTS`, lib/me_connections.py).
+  `papaia-connect` is a pairing of the bill of materials with exactly the effects r
+  and d, so a second person always approves it (`PAIRING_EFFECTS`, lib/me_connect.py).
 
 Every input is checked before the first write: a rejected declaration changes nothing. A
 second run reports 0 changes; `--check` compares without writing and reports every
@@ -288,11 +288,11 @@ AUDIENCE_LIMITS = {
     "papaia-audit": (("papaia-manager",), ("r",)),
 }
 # Pairings with fixed effects (security 1.4): Mein Bereich lists a person's accounts,
-# mandates and uses at the connection registry and ends a mandate (lib/me_connections.py).
+# mandates and uses at the connection registry and ends a mandate (lib/me_connect.py).
 # The pair holds exactly these effects: the registry does not limit the operations of a
 # person client, so the exchanged token is the same whatever the letters say, and a pairing
 # that ends mandates always needs a second person.
-PAIRING_EFFECTS = {("papaia-me", "papaia-connections"): ("r", "d")}
+PAIRING_EFFECTS = {("papaia-me", "papaia-connect"): ("r", "d")}
 # Audiences the realm sync pairs itself (lib/audit_report_account.py for the manager,
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
 # asked for and confirmed by `platform`.
@@ -452,19 +452,18 @@ class Register:
         return name
 
 
-# Names a core profile declares that the kit's register does not list yet (papaia-kit
-# 0.1.4). The kit's naming rule admits them (`<module>-<role>`, module `connections`);
-# they are merged into the snapshot when it is loaded. An entry goes once the kit
-# lists the name (tests/test_connections_profile.py checks that).
-PROFILE_ENTRIES: tuple[dict, ...] = (
-    {"name": "connections-admin", "kind": "role", "owner": "papaia-connections"},
-)
+# Names a core profile declares that the kit's register does not list yet. The kit's
+# naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
+# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
+# checks that). None at present: the register lists the role `connect-admin` of the
+# profile `connect` itself.
+PROFILE_ENTRIES: tuple[dict, ...] = ()
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
 # The module owns the roles and clients the register gives it, as an add-on would.
 CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
-    "connections": ("papaia-connections", "src/infra/connections"),
+    "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
 }

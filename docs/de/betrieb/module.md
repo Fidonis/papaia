@@ -23,7 +23,7 @@ Funktion zusätzlich; „unabhängig“ heißt, keines der beiden sieht das ande
 
 - Jedes Modul braucht den Kern in der Version seiner Suite (`requires.addon_api`);
   `papaia-ctl addon check` prüft das vor jeder Installation.
-- Mein Bereich und das Verbindungsregister sind Profile des Kerns (`me`, `connections`), keine
+- Mein Bereich und das Verbindungsregister sind Profile des Kerns (`me`, `connect`), keine
   Module. Mein Bereich startet vor jedem Modul.
 - Es gibt keinen Kreis aus „nötig“: Jedes Modul lässt sich allein mit dem Kern betreiben.
 
@@ -66,13 +66,13 @@ https-Verweis auf die Seite „Benachrichtigungen“.
   dann `smtp-relay:587` auf der Verbindung des Controllers zu diesem Knoten (Port 7443);
   von Hand ist nichts einzustellen.
 
-Sind beide Profile an (`me` und `connections`), zeigt Mein Bereich einer Person ihre Konten,
+Sind beide Profile an (`me` und `connect`), zeigt Mein Bereich einer Person ihre Konten,
 Vollmachten und Nutzungen im Verbindungsregister, und sie kann dort eine Vollmacht beenden.
 Dafür erhält `me-web` ein Client-Zertifikat der Plattform-PKI, tritt dem Netz des Registers
 bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst gesetzter Wert von
-`CONNECTIONS_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
+`CONNECT_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
 
-Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connections` der Stückliste,
+Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Weil sie löscht, braucht sie nach der
 Bestätigung die Freigabe durch ein zweites Konto des Hosts:
 
@@ -80,7 +80,7 @@ Bestätigung die Freigabe durch ein zweites Konto des Hosts:
 papaia-ctl pairing list
 papaia-ctl pairing confirm --approve-pairings=<sha256>
 # als zweites Konto des Hosts, nicht dasselbe wie oben, mit sudo:
-sudo papaia-ctl pairing approve --client=papaia-me --audience=papaia-connections --effects=rd
+sudo papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
 # wieder als Eigentümer des Konfigurationsverzeichnisses:
 papaia-ctl start
 ```
@@ -228,7 +228,7 @@ papaia-ctl uninstall --clean-up -y     # Kern-Container, alle Volumes und Netze 
 
 `--clean-up` entfernt die Volumes und Netze aller Profile des Kerns, auch eines Profils, das
 vorher abgeschaltet wurde (etwa die Datenbank und die Schlüssel des Verbindungsregisters nach
-dem Abschalten von `connections`). Der Befehl fährt den Kern mit allen Profilen und den
+dem Abschalten von `connect`). Der Befehl fährt den Kern mit allen Profilen und den
 Override-Dateien herunter und löscht danach jedes Volume und jedes Netz, das noch das Label
 `com.docker.compose.project=<projekt>` dieser Installation trägt. Er nennt, was er gelöscht
 hat. Volumes und Netze anderer Projekte bleiben unberührt; es wird nichts per `prune` gelöscht.

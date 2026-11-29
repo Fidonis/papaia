@@ -49,7 +49,7 @@ so a certificate of the platform PKI is not an audit source.
 ## TLS to the module services
 
 Under `kritis` the core points at Flow (`papaia-flow`), the assistant (`papaia-assist`),
-Me (`me-web`) and the connection registry (`connections`) only over TLS of the platform
+Me (`me-web`) and the connection registry (`connect`) only over TLS of the platform
 CA (`tools/lib/module_tls.py`):
 
 - **Proxy.** The proxy host of each of their interfaces (`integration.nginx`, and
@@ -127,7 +127,7 @@ The release ships one: `src/infra/lifecycle/pki.yaml`.
 In a core request, `client` may also depend on further profiles: a client certificate is
 issued only while every profile named in `with_profiles` is on as well, and removed when one
 of them goes. `src/infra/me/pki.yaml` uses it for `me-web`, which calls the connection
-registry with mutual TLS only while the profile `connections` is on too:
+registry with mutual TLS only while the profile `connect` is on too:
 
 ```yaml
 profile: me
@@ -137,7 +137,7 @@ pki:
       uid: 10001
       server: {dns: [me-web]}
       client:
-        with_profiles: [connections]
+        with_profiles: [connect]
 ```
 
 An add-on's `client` is `true` or `false` only.

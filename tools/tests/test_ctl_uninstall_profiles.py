@@ -2,8 +2,8 @@
 
 A plain `docker compose down -v` only knows the services of the profiles enabled in the
 env file. A profile that was switched off before (stop, then the profile disabled) is not in
-the Compose model, so its named volumes stayed: on a test run `<project>_connections-db` and
-`<project>_connections-keys` (the registry's keys) were left after the connection registry had
+the Compose model, so its named volumes stayed: on a test run `<project>_connect-db` and
+`<project>_connect-keys` (the registry's keys) were left after the connection registry had
 been switched off. The command now takes the core down with every declared profile and the
 core overrides, then removes whatever still carries the project label of this installation,
 and nothing without it.
@@ -34,17 +34,17 @@ pytestmark = [
 ]
 
 PROJECT = "papaia-itest"
-DECLARED_PROFILES = ["connections", "keycloak", "me", "nginx"]
+DECLARED_PROFILES = ["connect", "keycloak", "me", "nginx"]
 
 VOLUMES = [
-    (PROJECT, f"{PROJECT}_connections-db"),
-    (PROJECT, f"{PROJECT}_connections-keys"),
-    ("papaia-other", "papaia-other_connections-keys"),
+    (PROJECT, f"{PROJECT}_connect-db"),
+    (PROJECT, f"{PROJECT}_connect-keys"),
+    ("papaia-other", "papaia-other_connect-keys"),
     (f"{PROJECT}-2", f"{PROJECT}-2_keycloak-db"),
     ("", f"{PROJECT}_handmade"),
 ]
 NETWORKS = [
-    (PROJECT, f"{PROJECT}_connections-net"),
+    (PROJECT, f"{PROJECT}_connect-net"),
     ("papaia-other", "papaia-other_default"),
     ("", "papaia-addon-net"),
 ]
@@ -186,9 +186,9 @@ def test_clean_up_removes_every_volume_and_network_of_the_project_after_down(tmp
     assert result.returncode == 0, result.stderr
     assert sorted(_removals(calls)) == sorted(
         [
-            f"volume rm {PROJECT}_connections-db",
-            f"volume rm {PROJECT}_connections-keys",
-            f"network rm {PROJECT}_connections-net",
+            f"volume rm {PROJECT}_connect-db",
+            f"volume rm {PROJECT}_connect-keys",
+            f"network rm {PROJECT}_connect-net",
         ]
     )
     docker = _docker_calls(calls)
@@ -196,9 +196,9 @@ def test_clean_up_removes_every_volume_and_network_of_the_project_after_down(tmp
     first_rm = next(i for i, c in enumerate(docker) if " rm " in c)
     assert down_at < first_rm
     for name in (
-        f"{PROJECT}_connections-db",
-        f"{PROJECT}_connections-keys",
-        f"{PROJECT}_connections-net",
+        f"{PROJECT}_connect-db",
+        f"{PROJECT}_connect-keys",
+        f"{PROJECT}_connect-net",
     ):
         assert name in result.stdout
     assert "OK: uninstall complete." in result.stdout
@@ -249,7 +249,7 @@ def test_resources_of_other_projects_and_unlabelled_ones_are_untouched(tmp_path)
     assert result.returncode == 0, result.stderr
     removed = " ".join(_removals(calls))
     for name in (
-        "papaia-other_connections-keys",
+        "papaia-other_connect-keys",
         f"{PROJECT}-2_keycloak-db",
         f"{PROJECT}_handmade",
         "papaia-other_default",
@@ -265,16 +265,16 @@ def test_a_resource_that_cannot_be_removed_fails_with_its_name_and_command(tmp_p
     result, calls = _run(
         tmp_path,
         f"cmd_uninstall --config-dir='{config}' --clean-up -y",
-        fail_rm=f"{PROJECT}_connections-keys",
+        fail_rm=f"{PROJECT}_connect-keys",
     )
 
     assert result.returncode == 1
     assert "uninstall complete" not in result.stdout
-    assert f"{PROJECT}_connections-keys" in result.stderr
-    assert f"docker volume rm {PROJECT}_connections-keys" in result.stderr
+    assert f"{PROJECT}_connect-keys" in result.stderr
+    assert f"docker volume rm {PROJECT}_connect-keys" in result.stderr
     # The others are still removed, and the configuration stays for a second run.
-    assert f"volume rm {PROJECT}_connections-db" in _removals(calls)
-    assert f"network rm {PROJECT}_connections-net" in _removals(calls)
+    assert f"volume rm {PROJECT}_connect-db" in _removals(calls)
+    assert f"network rm {PROJECT}_connect-net" in _removals(calls)
     assert config.exists()
 
 

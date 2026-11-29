@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "module-tls"
 GOLDEN = Path(__file__).parent / "golden" / "module-tls"
 UPDATE = os.environ.get("PAPAIA_UPDATE_GOLDEN") == "1"
-PROFILES = "keycloak,nginx,me,connections"
+PROFILES = "keycloak,nginx,me,connect"
 EDGE = 57143
 
 
@@ -274,7 +274,7 @@ def test_me_calls_the_assistant_over_tls_under_kritis(tmp_path):
     config, _ = _install(tmp_path, "kritis", "papaia-assist")
     addresses = _addresses(config)
     assert addresses["assist.me"] == "https://assist-api:8080/api/v2/me"
-    assert addresses["connections"] == "https://connections:8080/"
+    assert addresses["connect"] == "https://connect:8080/"
 
 
 def test_the_flow_relay_is_named_by_the_alias_its_certificate_covers(tmp_path):

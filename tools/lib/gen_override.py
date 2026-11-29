@@ -30,7 +30,7 @@ from . import (
     gpu_detect,
     hosted_model,
     images,
-    me_connections,
+    me_connect,
     module_tls,
     paperless_gate,
     sql_uplink,
@@ -282,7 +282,7 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     if tls is not None:
         written.append(tls)
     # me-web as a person client of the connection registry while both profiles are on.
-    registry = me_connections.generate_override(config_dir)
+    registry = me_connect.generate_override(config_dir)
     if registry is not None:
         written.append(registry)
     # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
@@ -650,7 +650,7 @@ _SSL_CERT_SERVICES = (
     "knowledge-map-mcp",
     "me-web",
     "prefs",
-    "connections",
+    "connect",
 )
 
 

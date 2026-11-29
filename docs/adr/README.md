@@ -41,7 +41,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0016](./0016-knowledge-map-governance-metadata.md) | Keep governance metadata in a separate operator file and report model policy findings | Proposed | 2026-11-14 |
 | [0019](./0019-issue-internal-tls-from-one-platform-ca.md) | Issue the certificates for internal TLS from one platform CA | Proposed | 2026-11-21 |
 | [0020](./0020-mein-bereich-and-the-preference-store-as-core-profile.md) | Ship Mein Bereich and the preference store as the core profile me from one pinned image | Proposed | 2026-11-22 |
-| [0021](./0021-connection-registry-as-a-core-profile.md) | Ship the connection registry as the optional core profile connections | Proposed | 2026-11-23 |
+| [0021](./0021-connection-registry-as-a-core-profile.md) | Ship the connection registry as the optional core profile connect | Proposed | 2026-11-23 |
 | [0022](./0022-one-security-profile-for-the-whole-installation.md) | Define one security profile for the whole installation in one place | Proposed | 2026-11-21 |
 | [0025](./0025-build-the-permission-report-in-papaia-audit.md) | Build the permission report in papaia-audit with an account that holds view-users only | Proposed | 2026-11-23 |
 | [0026](./0026-isolated-add-on-networks-that-reach-only-the-model-gateway.md) | Let an add-on declare isolated networks that the core joins with the model gateway only | Proposed | 2026-11-23 |

@@ -67,7 +67,7 @@ files = [
   "test_golden_single_node.py",
   "test_published_ports_rendered.py",
   "test_own_images.py",
-  "test_me_connections.py",
+  "test_me_connect.py",
   "test_me_profile.py",
   "test_ci_checks.py",
   "test_access_report.py",
@@ -85,7 +85,7 @@ files = [
   "test_replay.py",
 ]
 
-# 212 s. Needs public DNS: the mail test of test_me_connections_candidates_docker.py has the
+# 212 s. Needs public DNS: the mail test of test_me_connect_candidates_docker.py has the
 # relay look up the MX of the recipient's domain (skipped with that reason without DNS).
 [shards.live-network]
 files = [
@@ -93,7 +93,7 @@ files = [
   "test_edge_guard_docker.py",
   "test_isolated_network_docker.py",
   "test_audit_docker.py",
-  "test_me_connections_candidates_docker.py",
+  "test_me_connect_candidates_docker.py",
   "test_egress_docker.py",
   "test_knowledge_map_setup.py",
   "test_subnet_pool_docker.py",

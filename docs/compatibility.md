@@ -17,7 +17,7 @@ tested with the suite; `–` means the component is not part of the suite.
 [ADR 0002](adr/0002-addon-core-compatibility-gating.md)) the suite's core serves.
 A `candidate` row describes a suite whose release is still being prepared.
 
-| Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connections |
+| Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
 | 1.10.0 | candidate | `>=1.10.0,<1.11.0` | 1..18 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
@@ -25,9 +25,9 @@ A `candidate` row describes a suite whose release is still being prepared.
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
 `paperless`. The manager is part of the core and pinned in
-`src/manager/docker-compose.yml`; so is the connection registry `papaia-connections`
-(profile `connections`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
-pinned in `src/infra/connections/docker-compose.yml`.
+`src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
+(profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
+pinned in `src/infra/connect/docker-compose.yml`.
 
 ### How `papaia-ctl addon check` uses it
 
@@ -128,7 +128,7 @@ kit cut outside the kit's matrix (currently `qdrant-mcp-rbac`) names that build 
 with a kit) until it binds the release.
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.1.0, the release build of kit commit `849e344`; the files it copies
+itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
@@ -287,8 +287,8 @@ release (and a hotfix) is not cut until all of the following hold:
    [`compat/release-day-images.yaml`](../compat/release-day-images.yaml) is
    published from its module's release tag, re-pinned with
    `tools/check-image-pins repin` (papaia-me also with
-   `python -m lib.me_profile generate`, papaia-connections with
-   `python -m lib.connections_env generate`), and removed from the list; then
+   `python -m lib.me_profile generate`, papaia-connect with
+   `python -m lib.connect_env generate`), and removed from the list; then
    `tools/check-image-pins check --mode=release` passes with the list empty.
    Release mode fails while the list has an entry.
 
@@ -338,7 +338,7 @@ tools/check-image-pins check --mode=candidate --registry=127.0.0.1:5000/unpublis
   on the checked-out commit).
 
 **Module images published on the release day.** A module (papaia-me,
-papaia-connections, papaia-manager) publishes its image from its own release tag on
+papaia-connect, papaia-manager) publishes its image from its own release tag on
 the release day; no module image is pushed to a remote registry before. Until then
 the core pins the candidate built from the module milestone and lists it in
 [`compat/release-day-images.yaml`](../compat/release-day-images.yaml):
@@ -382,7 +382,7 @@ on every other pin problem (an unpublished image that is not listed, a moved
 third-party tag, a digest no registry has). The release-mode runs need the published
 module images and the empty list, so they pass only on the release day.
 
-**Re-pin after a module release.** A module (papaia-me, papaia-connections, the
+**Re-pin after a module release.** A module (papaia-me, papaia-connect, the
 manager, ...) publishes its image on its version tag; the release record of that
 tag (the release notes and the output of its release workflow) names
 `<name>:<version>@sha256:<digest>`. Each such image is an item of the release
@@ -395,21 +395,21 @@ refused with the pinned tags named. Then:
 ```sh
 # 1. Move every pin of the image in compose and service-env.json at once.
 tools/check-image-pins repin --ref=ghcr.io/fidonis/papaia-me:0.1.0@sha256:<digest>
-# 2. papaia-me and papaia-connections: their variable lists name the source commit;
+# 2. papaia-me and papaia-connect: their variable lists name the source commit;
 #    regenerate them from a checkout of the module at the released tag.
 cd tools && python -m lib.me_profile generate --source <papaia-me at the tag> \
     --image ghcr.io/fidonis/papaia-me:0.1.0@sha256:<digest>
-python -m lib.connections_env generate --source <papaia-connections at the tag> \
-    --image ghcr.io/fidonis/papaia-connections:0.1.0@sha256:<digest>
-python -m lib.me_profile check && python -m lib.connections_env check
+python -m lib.connect_env generate --source <papaia-connect at the tag> \
+    --image ghcr.io/fidonis/papaia-connect:0.1.0@sha256:<digest>
+python -m lib.me_profile check && python -m lib.connect_env check
 # 3. Remove the image from compat/release-day-images.yaml and check again.
 tools/check-image-pins check --mode=release
 ```
 
-`python -m lib.connections_env check` fails when the registry reads a variable that the
+`python -m lib.connect_env check` fails when the registry reads a variable that the
 compose file neither sets nor keeps at the image's default with a recorded reason
-(`DEFAULTS` in `tools/lib/connections_env.py`), and when the development setting
-`CONNECTIONS_DEV_OWNER_LOGIN` is set or documented anywhere.
+(`DEFAULTS` in `tools/lib/connect_env.py`), and when the development setting
+`CONNECT_DEV_OWNER_LOGIN` is set or documented anywhere.
 
 `repin` refuses an unpinned or floating reference, a loopback registry and an image
 pinned nowhere, and leaves the own images of the core to `tools/build-images pin`.
