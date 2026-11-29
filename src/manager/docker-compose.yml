@@ -27,7 +27,7 @@ x-papaia-logging: &papaia-logging
 services:
   papaia-manager:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-manager:1.8.0@sha256:952463319cc9e41d758d052a6164ada843e85203fd9a0bd726b5576fce7300b6
+    image: ghcr.io/fidonis/papaia-manager:1.8.0@sha256:bda6f37fd28f3cde928acd658fa0f1a257599f695e91c41987c7b1822b1f5e39
     restart: unless-stopped
     env_file:
       - ./.env

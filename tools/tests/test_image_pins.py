@@ -1177,9 +1177,9 @@ def test_candidate_digests_refuse(tmp_path, fixture_registry, entries, match):
 # ── the shipped tree ─────────────────────────────────────────────────────────
 
 
-# papaia-me and papaia-connect 0.1.0 are published and pinned by their published digest;
-# the manager is the one module image still on the list.
-RELEASE_DAY_MODULES = {"ghcr.io/fidonis/papaia-manager"}
+# papaia-me, papaia-connect 0.1.0 and papaia-manager 1.8.0 are published and pinned by
+# their published digest; no module image is left on the list.
+RELEASE_DAY_MODULES: set[str] = set()
 
 
 def test_every_module_pin_of_the_shipped_tree_matches_its_release_day_entry():
