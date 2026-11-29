@@ -304,7 +304,10 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     for name, target in (("connect.crt", "tls.crt"), ("connect.key", "tls.key"),
                          ("ca.crt", "ca.crt")):
         shutil.copyfile(st.idp / name, tls / target)
+    # Run as root, papaia-ctl hands the files to the services' user and leaves the folder
+    # root's with mode 0711; as another user it keeps both private, so open them here.
     for folder in (st.config / "infra" / "audit" / "clients").iterdir():
+        folder.chmod(0o711)
         for path in folder.iterdir():
             path.chmod(0o644)
 

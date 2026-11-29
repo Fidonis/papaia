@@ -1,10 +1,11 @@
 # Catalog declaration of the core profile `connect` (contract generation 9, schema
 # exposes.v1, ADR 0021). Taken from papaia-connect deploy/catalog/exposes.yaml at
-# 120b4e7, the commit of the pinned image, with two changes: `scheme: https`, since the
-# profile serves the registry over TLS, and an `id_field` on the resource of the two
-# operations that create an object (`propose_target`: host, `add_account`: label): the
-# platform catalog (platform-services.v1) needs one with every resource. `papaia-ctl catalog render` reads this file while the profile is on, and the
-# realm sync takes the role and the audience from it.
+# v0.1.0 (f9e0d2c), the commit of the pinned image, with two changes: `scheme: https`,
+# since the profile serves the registry over TLS, and an `id_field` on the resource of
+# the two operations that create an object (`propose_target`: host, `add_account`:
+# label): the platform catalog (platform-services.v1) needs one with every resource.
+# `papaia-ctl catalog render` reads this file while the profile is on, and the realm
+# sync takes the role and the audience from it.
 #
 # Catalog entry of the connection registry (core profile `connect`,
 # contract generation 9). The core keeps this list as the `exposes.yaml` of

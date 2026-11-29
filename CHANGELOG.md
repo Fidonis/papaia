@@ -19,6 +19,11 @@ based on merged pull requests; this file mirrors the published releases.
   `--enable-connect=true|false`, variables `CONNECT_*` in `infra/connect/.env` and
   `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE`, `ME_CONNECT_KEY_FILE`, role `connect-admin`,
   audience `papaia-connect`, `secrets rotate connect/credentials`
+- chore(images): `me-web` and `prefs` run the published papaia-me 0.1.0, `connect` and
+  `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
+  index digest (linux/amd64, linux/arm64), with the lists of the variables each image
+  reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`;
+  the manager is the one module image still listed there.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release

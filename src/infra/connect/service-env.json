@@ -3,7 +3,7 @@
   "image": "ghcr.io/fidonis/papaia-connect:0.1.0@sha256:d8415ee6b888a38df37ea883fda2a807e97161152d9bc9af2b9f0e94e1e8d501",
   "source": {
     "repository": "papaia-connect",
-    "commit": "120b4e7c9cd7b279ea1468840140b5b6efe1c414"
+    "commit": "f9e0d2c60db3c9fbaa0609331804a36729cb7458"
   },
   "reads": [
     "CONNECT_AUDIENCE",

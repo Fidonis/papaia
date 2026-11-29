@@ -11,18 +11,6 @@
 # python -m lib.connect_env generate), and remove the entry.
 schema: papaia.release-day-images/1
 images:
-  - image: ghcr.io/fidonis/papaia-me
-    tag: 0.1.0
-    digest: sha256:fffdd8bbf7b23b9530eea645522e39378e5f8a259833b722460702d27fc381bf
-    module: papaia-me
-    source: 2ac8fa868843172b052aa88c9524c76aac1b23cf
-    built: 2026-11-27
-  - image: ghcr.io/fidonis/papaia-connect
-    tag: 0.1.0
-    digest: sha256:d8415ee6b888a38df37ea883fda2a807e97161152d9bc9af2b9f0e94e1e8d501
-    module: papaia-connect
-    source: 120b4e7c9cd7b279ea1468840140b5b6efe1c414
-    built: 2026-11-25
   # The manager's runtime base is not pinned by digest: its published digest will
   # differ from this candidate, so it is re-pinned on the release day.
   - image: ghcr.io/fidonis/papaia-manager

@@ -1173,8 +1173,9 @@ def test_candidate_digests_refuse(tmp_path, fixture_registry, entries, match):
 # ── the shipped tree ─────────────────────────────────────────────────────────
 
 
-RELEASE_DAY_MODULES = {"ghcr.io/fidonis/papaia-me", "ghcr.io/fidonis/papaia-connect",
-                       "ghcr.io/fidonis/papaia-manager"}
+# papaia-me and papaia-connect 0.1.0 are published and pinned by their published digest;
+# the manager is the one module image still on the list.
+RELEASE_DAY_MODULES = {"ghcr.io/fidonis/papaia-manager"}
 
 
 def test_every_module_pin_of_the_shipped_tree_matches_its_release_day_entry():
@@ -1188,8 +1189,6 @@ def test_every_module_pin_of_the_shipped_tree_matches_its_release_day_entry():
             seen.add(name)
             assert pin.ref == entries[name].ref, pin.location
     assert seen == RELEASE_DAY_MODULES
-    me = json.loads((REPO / "src/infra/me/service-env.json").read_text(encoding="utf-8"))
-    assert me["source"]["commit"] == entries["ghcr.io/fidonis/papaia-me"].source
 
 
 def test_ci_runs_release_mode_strictly_and_names_the_release_day_list():
