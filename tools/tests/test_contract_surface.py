@@ -122,7 +122,12 @@ _SURFACE_CHANGED = (
 # in the names register, as exact paths on one of the add-on's own interfaces
 # (`integration.nginx`), and removes those the manifest no longer declares. A client
 # without the key keeps what it has. ADR 0028.
-ADDON_API_WINDOW = (1, 18)
+#
+# Gen 19 (additive): `actions.<name>.on_uninstall` -- the one action `addon uninstall
+# --purge-data` runs before the add-on's containers and volumes are removed, for what the
+# add-on wrote outside its own volumes. A core below 19 would skip it, so a manifest that
+# sets it must name no generation below 19.
+ADDON_API_WINDOW = (1, 19)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -175,6 +180,10 @@ ADDON_API_GENERATIONS = {
         "`client_addresses`: the realm sync sets the sign-in addresses of a client the add-on"
         " owns as exact paths on its own interface (ADR 0028)"
     ),
+    19: (
+        "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
+        " before the add-on's containers and volumes are removed"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -194,6 +203,7 @@ GENERATION_FEATURES = {
     "networks.isolated": 16,
     "networks.join_addons.network": 17,
     "client_addresses": 18,
+    "actions.on_uninstall": 19,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -346,6 +356,8 @@ MANIFEST_KEYS = [
     "networks.join_addons[].network",
     # Since addon_api 18: sign-in addresses of the add-on's own clients (ADR 0028).
     "client_addresses",
+    # Since addon_api 19: the action `addon uninstall --purge-data` runs.
+    "actions.<name>.on_uninstall",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -454,4 +466,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 28, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 29, _SURFACE_CHANGED

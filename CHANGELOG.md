@@ -36,8 +36,9 @@ based on merged pull requests; this file mirrors the published releases.
 - fix(librechat): generate conversation titles in the user's language (#418)
 - fix(addon): run the add-on's clean-up action and drop its chat content on uninstall
   (#416). The action marked `on_uninstall: true` runs on `addon uninstall --purge-data`
-  (formerly `--clean-up`). The key is not tied to an add-on contract generation yet;
-  `ADDON_API` stays at 18.
+  (formerly `--clean-up`). The key is add-on contract generation 19: `ADDON_API`
+  `current=19` (`min` stays 1); a core below 19 reports an add-on that sets it
+  `INCOMPATIBLE` (`actions.<name>.on_uninstall`).
 - fix(localai): name the reason and warn from a container when a native job is retired
   (#414)
 - fix(setup): leave no template configuration behind when a first setup is refused (#413).

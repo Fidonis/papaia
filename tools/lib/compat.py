@@ -101,6 +101,10 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         "`client_addresses`: the realm sync sets the sign-in addresses of a client the add-on"
         " owns as exact paths on its own interface (ADR 0028)"
     ),
+    19: (
+        "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
+        " before the add-on's containers and volumes are removed"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -133,6 +137,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 18 would install the add-on and set none of its clients' sign-in
     # addresses, so nobody could sign in there without an entry by hand.
     "client_addresses": 18,
+    # A core below 19 would uninstall the add-on without running its clean-up action, so
+    # what the add-on wrote outside its own volumes (its chat content) would stay.
+    "actions.on_uninstall": 19,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -773,6 +780,14 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
             ))
     if manifest.get(client_addresses.KEY) is not None:
         used.append((client_addresses.KEY, GENERATION_FEATURES[client_addresses.KEY]))
+    if isinstance(actions, dict):
+        for name, spec in actions.items():
+            # Named per action, so the generation gate names the action it refuses.
+            if isinstance(spec, dict) and spec.get("on_uninstall") is True:
+                used.append((
+                    f"actions.{name}.on_uninstall",
+                    GENERATION_FEATURES["actions.on_uninstall"],
+                ))
     return used
 
 
@@ -1010,8 +1025,8 @@ def addon_actions(manifest: dict) -> dict[str, dict]:
 
     Each action names a service of the addon's own compose file and optional fixed
     string arguments; `destructive: true` asks callers such as papaia-manager to
-    confirm before running it. `on_uninstall: true` (additive, not yet assigned an
-    ADDON_API generation) marks the one action `addon uninstall --clean-up` runs
+    confirm before running it. `on_uninstall: true` (addon_api 19) marks the one
+    action `addon uninstall --purge-data` runs
     before the add-on's containers and volumes go, so it can remove what the add-on
     wrote outside its own volumes.
     Raises ValueError for a malformed block."""
