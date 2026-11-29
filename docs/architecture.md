@@ -1129,7 +1129,8 @@ read-only; the core is their only writer.
 
 - **Declarations.** An add-on declares its surfaces in `exposes:` of its
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
-  `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`). Every section is
+  `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
+  `src/infra/connect/exposes.yaml`). Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
   install`, `addon start` and `addon upgrade` refuse an invalid section, name the field

@@ -1,6 +1,6 @@
 ---
 adr: 0036
-title: Render a platform services catalogue from exposes declarations
+title: Render the platform catalog from exposes declarations
 status: Proposed
 date: 2026-11-22
 deciders:
@@ -13,59 +13,149 @@ supersedes: null
 superseded_by: null
 ---
 
-# 0036. Render a platform services catalogue from `exposes` declarations
+# 0036. Render the platform catalog from `exposes` declarations
 
 ## Context
 
-Modules that consume the services of an installation have no machine-readable list
-of them. What an add-on or a core profile offers -- an MCP server, a REST API -- is
-known only from READMEs and from configuration each consumer writes by hand. The one
-list of MCP servers the core renders is LibreChat's configuration
-(`ai/librechat/librechat.yaml`): it is LibreChat's own format, it carries no audience
-and no data class, and it says nothing about whether a server may be consumed by
-other modules. Consumers such as papaia Studio and papaia-work need to see a new
-add-on's server when it is installed and lose it when it is removed, without
-depending on LibreChat (Fidonis/papaia#435).
+Modules that consume the services of an installation need a machine-readable list of
+what it offers: which tool servers and APIs exist, under which internal address and
+audience, for which identity and with which operations. Without one, what an add-on or
+a core profile offers is known only from READMEs and from configuration each consumer
+writes by hand. LibreChat's configuration (`ai/librechat/librechat.yaml`) lists tool
+servers, but in LibreChat's own format, without audience, identity or trust, and it is
+no interface for other modules.
+
+The format of such a list is not the core's to define. papaia-kit defines the manifest
+section `exposes` (schema `exposes.v1`) and the catalog `papaia.platform-services/1`
+(schema `platform-services.v1`). The core vendors these schemas and renders the catalog
+of one installation; the modules read it.
 
 ## Decision
 
-- Core modules declare what they offer in an `exposes.yaml` next to their compose
-  file; add-ons declare it under a new optional manifest key `exposes:` (addon_api 7,
-  an additive seam change: `current` goes to 7, `min` stays 1).
-- An entry has `id`, `kind` (`mcp`, `rest`, `llm_api`, `task_feed`, `flow_provider`),
-  `title` (`de` required), `url`, `auth` (`oidc_bearer`, `own_oauth`, `none`),
-  `consumable` and optionally `description`, `audience`, `token_exchange`,
-  `context_assertion`, `max_class`, `data_owner_group`, `suggested_tools`,
-  `classification_hint`, `links` and `reason`.
-- Every render writes `$PAPAIA_CONFIG_DIR/platform/services.json`
-  (`papaia.platform-services/1`) from the active core modules and add-ons, adding
-  `addon`, `version` and `profile`, sorted by id, with a digest over the services.
-  `generated_at` is kept while the digest is unchanged. The write is atomic.
-- Ids are unique across the installation; `oidc_bearer` needs an audience,
-  `own_oauth` is never consumable, and `consumable: false` needs a reason.
-  `addon install` refuses an add-on whose entries fail; a render with invalid entries
-  fails with a named error.
-- The schema of the format is `tools/schemas/platform-services.schema.json`. Additive
-  fields keep `papaia.platform-services/1`; a breaking change increments the format.
-- LibreChat's configuration and the add-on fragments it is rendered from stay as
-  they are and are independent of the catalogue.
+1. **Declarations in the kit's format.** An add-on declares each surface it offers in
+   `exposes:` of its `papaia-app.yaml`. The key belongs to contract generation 7
+   (`ADDON_API`), together with the rendering of `services.json` and `groups.json`. A
+   core profile declares the same list in an `exposes.yaml` next to its compose file;
+   the catalog reads the profiles named in `CORE_PROFILES` of `tools/lib/catalog.py`
+   while they are active. Today these are `rag` (`src/ai/rag/exposes.yaml`, the tool
+   server `qdrant.collections`) and `connect` (`src/infra/connect/exposes.yaml`, the
+   connection registry `connect`, ADR 0021). The profile `me` keeps an `exposes.yaml`
+   for the realm sync only and is not in the catalog. The schemas are those of
+   papaia-kit 0.1.0, vendored under `tools/schemas/kit` with the sha256 of every file in
+   `snapshot.json`.
+2. **Firecrawl and the knowledge map follow with papaia-work.** Their core profiles have
+   no `exposes.yaml` and are not in `CORE_PROFILES`, so the catalog does not list them.
+   Their entries come with papaia-work (Fidonis/papaia#435).
+3. **One writer.** `papaia-ctl catalog render` writes
+   `$PAPAIA_CONFIG_DIR/platform/services.json`, and so do every render of the
+   configuration (`setup`, `start`, the `addon` commands), `addon stop` and
+   `stop --addons`. Until `realm sync` writes the realm's groups, the render also writes
+   an empty `groups.json` (`papaia.platform-groups/1`: `id`, `path`, `display_name` and
+   `technical` per group, no members).
+4. **What an entry carries.** One entry per declared `id`, sorted by id. From the
+   declaration: `id`, `kind`, `title` and `description` in `de` and `en` (a missing
+   language falls back to the other, a longer text is shortened to 200 characters), and
+   `audience`, `identity`, `operations`, `events`, `downstream`, `standard_operations`
+   and `roles` as declared. Added by the core:
+   - `provider` (the add-on's name or `core:<profile>`) and `version`;
+   - `state`, `running` or `stopped`: an installed add-on stays listed while stopped, an
+     add-on that is not installed is absent, a core profile is listed while it is active;
+   - `trust`: `platform` for a core profile and for an add-on that the compatibility
+     matrix names for the suite of this core at a matching version, `addon` for every
+     other add-on; a module never declares it;
+   - `address`: the internal URL resolved from `address.service`, `port`, `scheme` and
+     `path` against the module's `docker-compose.yml` (the container name, else the
+     service name). Under the security profile `kritis` a module service is reached over
+     https under a name its server certificate covers (ADR 0019, ADR 0022);
+   - `ui[].public_url`: the public https address of each user interface, from
+     `<HOST_KEY>_HOST` in the root `.env` or the add-on's `.env`;
+   - `content_hash`: `sha256:` over the RFC 8785 form of the entry.
+
+   Fields that serve the core alone (`service_accounts`, `storage`, `requires`, ...)
+   stay out, because every consuming module mounts the catalog.
+5. **What the document carries besides `services`.** `format`, `generated_at`,
+   `addon_api` (the current contract generation), `security_profile`, `identity` (the
+   issuer, the internal token endpoint and the internal JWKS URI), `models` (the model
+   aliases with the data class of their route, ADR 0031), `branding`,
+   `approvals.four_eyes`, `platform_notices` and `delegations`.
+6. **Checks before anything is written.** Every section against `exposes.v1`, with an id
+   once per section and `resource.id_field` naming a property of the operation's
+   `input_schema` (`tools/lib/exposes.py`); every id once in the installation; every
+   `address.service` a service of the module's compose file; every user interface with a
+   public https host; the brand, logo and four-eyes overlays, the delegation lifetime and
+   the model routes the document publishes; the whole document against
+   `platform-services.v1` and at most 1 MiB. A failure names the provider and the field,
+   stops the render and leaves both files as they were; `catalog render` exits 3.
+7. **Add-on commands check first.** `addon check` reports a section the schema refuses as
+   an error on the axis `exposes`. `addon install`, `addon start`, `addon upgrade` and
+   `addon rollback` build the catalog of the installation they are about to save and
+   refuse an add-on that would break it (exit 2, `deployment.yaml` unchanged). They also
+   refuse a catalog id another provider declares, an audience another service serves and
+   a service or container name already in use, even where the installation has no
+   catalog yet.
+8. **Writes.** Atomic (temporary file, rename), mode 0644 in a 0755 directory, and only
+   when the content changed (`generated_at` aside). Every write leaves one
+   `papaia.audit/1` row attributed to the host.
+9. **No catalog without its preconditions.** While the core serves no contract generation
+   with `exposes` (7), or `OIDC_ISSUER` in the root `.env` is unset or not an https
+   address, the render writes no catalog and logs why; `catalog render` names the reason
+   and exits 3.
+10. **The chat follows the catalog.** An entry of `kind: mcp` with `trust: platform`,
+    identity `person`, an address and an audience gets an audience mapper on the
+    `librechat` client, unless the client already maps that audience, and a LibreChat
+    `mcpServers` entry, unless its module ships a LibreChat fragment of its own
+    (`tools/lib/chat_servers.py`). A tool server with
+    `trust: addon` reaches the chat only through the chat relay
+    ([ADR 0029](0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
 
 ## Consequences
 
-- Consumers read one file, mounted read-only, and need no knowledge of LibreChat's
-  format; LibreChat can become optional without losing the list of services.
-- The file contains internal addresses and audiences but no secrets, and it grants
-  nothing: consumers connect an entry only through their own approval.
-- Add-ons declare their MCP servers twice for a while: as a LibreChat fragment and as
-  an `exposes:` entry. The duplication ends where LibreChat is no longer used.
-- The `max_class` values of the core modules are a first proposal (Firecrawl
-  `public`, Qdrant `confidential`, Qdrant Ingest and the knowledge map `internal`);
-  operators and consumers may apply stricter values.
+- **Positive**: consumers read one directory, mounted read-only, in the format the kit
+  defines, and need no knowledge of LibreChat's format. They may rely on: ids that are
+  unique in the installation, entries sorted by id, `trust` set by the core, a
+  `content_hash` per entry that changes with that entry alone (stopping an add-on
+  changes the hashes of its entries and no other), and a file that passed
+  `platform-services.v1`, is replaced whole and is rewritten only on a change.
+- **Positive**: one declaration describes a module to several readers. Besides the
+  catalog, the realm sync takes roles, audiences and service accounts from it, the chat
+  its tool servers, and `privacy-pack` and `person` the declared storage.
+- **Neutral**: the catalog is an offer, not a permission. It holds internal addresses,
+  audiences and public addresses but no secrets, and it grants nothing.
+- **Neutral**: the document is checked against the kit's schema, so the core adds no
+  fields of its own; a new kit release reaches the core as a new vendored snapshot
+  (`tools/kit_snapshot.py`).
+- **Negative**: one invalid declaration stops every render. The add-on commands
+  therefore check the prospective catalog before they save the registration.
+- **Negative**: a core profile enters the catalog only with an `exposes.yaml` and an
+  entry in `CORE_PROFILES`. Firecrawl and the knowledge map are not listed in the 1.10.0
+  release line.
 
 ## Alternatives considered
 
-- **Consumers read the rendered `librechat.yaml`.** Ties every consumer to
-  LibreChat's format, which lacks audiences and data classes and is no interface.
-- **A hand-written list per consumer.** Goes stale with every add-on change.
-- **Derive entries from LibreChat fragments automatically.** Keeps the coupling and
-  cannot add what the fragments do not know (audience, data class, consumability).
+- **Consumers read the rendered `librechat.yaml`.** Rejected: ties every consumer to
+  LibreChat's format, which carries no audience, identity or trust and is no interface.
+- **A hand-written list per consumer.** Rejected: goes stale with every add-on change.
+- **Derive the entries from the LibreChat fragments.** Rejected: the fragments know no
+  audience, identity, operations or user interfaces. The core goes the other way and
+  derives chat entries from the catalog.
+
+## History
+
+This record was first written for a second renderer of the catalog
+(Fidonis/papaia#436), with the entry fields `url`, `auth` and `consumable` and a schema
+`tools/schemas/platform-services.schema.json` of its own. That renderer is not part of
+the 1.10.0 release line; the record was aligned with the catalog the core ships.
+
+## References
+
+- `tools/lib/catalog.py`, `tools/lib/exposes.py`, `tools/lib/chat_servers.py`
+- `tools/schemas/kit/`: `exposes.v1`, `platform-services.v1`, `platform-groups.v1`,
+  `snapshot.json`
+- [docs/architecture.md](../architecture.md), "Platform catalog"
+- `ADDON_API`, generation 7; its decision record is reserved as ADR 0017
+- [ADR 0019](0019-issue-internal-tls-from-one-platform-ca.md), the platform PKI
+- [ADR 0021](0021-connection-registry-as-a-core-profile.md), the core profile `connect`
+- [ADR 0022](0022-one-security-profile-for-the-whole-installation.md), the security profile
+- [ADR 0031](0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
+  the data class of model routes
+- Fidonis/papaia#435, the entries of Firecrawl and the knowledge map

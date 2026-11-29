@@ -54,7 +54,10 @@ based on merged pull requests; this file mirrors the published releases.
 - The optional `pki` profile (#423) and the second renderer of the platform services
   catalogue (#436) are not part of this release line: the platform PKI (ADR 0019) and the
   platform catalog stay the ones described in `docs/pki.md` and `docs/architecture.md`. Their
-  decision records are kept as ADR 0036 and ADR 0037 (numbers 0017 and 0019 are taken).
+  decision records were renumbered (0017 and 0019 are taken): ADR 0036 now describes the
+  platform catalog that ships and stays proposed, with the entries of Firecrawl and the
+  knowledge map to follow with papaia-work (#435); ADR 0037 is superseded by ADR 0019, and
+  its operator functions (renewal, CA rotation, company CA, external mode) continue in #442.
 
 ### Mein Bereich runs the image with the fixed pam packages of its base
 
