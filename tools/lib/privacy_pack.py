@@ -51,7 +51,7 @@ MODULE_FILES = {
     "papaia-flow": ("flow", "Flow"),
     "papaia-assist": ("assistenz", "Assistenz"),
     "papaia-me": ("mein-bereich", "Mein Bereich"),
-    "papaia-connections": ("anbindungen", "Anbindungen"),
+    "papaia-connect": ("anbindungen", "Anbindungen"),
 }
 CORE_FILE = ("kern", "Kern")
 _ADDON_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")

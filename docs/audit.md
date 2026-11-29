@@ -555,15 +555,15 @@ papaia-ctl audit cert <source>
 issues a client certificate (P-256, 825 days, `clientAuth`) for one source and lists its
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
-`papaia-me`, `papaia-connections`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
+`papaia-me`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
 `papaia-audit`, `mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, `papaia-ctl`. The files land in
 `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`, `client.key` with mode
 0600, `ca.crt` to check the server).
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
-the first container: `papaia-me` for the profile `me`, `papaia-connections` for
-`connections`. It issues one only when the folder holds no usable certificate: a file
+the first container: `papaia-me` for the profile `me`, `papaia-connect` for
+`connect`. It issues one only when the folder holds no usable certificate: a file
 missing, `ca.crt` not the current ingest CA, the certificate not signed by it, expired, not
 for `clientAuth` with the source as common name, its key not matching it, its fingerprint
 not listed for the source in `sources.json`, or one of the three names not a single regular

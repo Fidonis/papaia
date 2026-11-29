@@ -66,10 +66,10 @@
         "SSL_CERT_FILE"
       ],
       "with_profiles": {
-        "connections": [
-          "ME_CONNECTIONS_CA_FILE",
-          "ME_CONNECTIONS_CERT_FILE",
-          "ME_CONNECTIONS_KEY_FILE"
+        "connect": [
+          "ME_CONNECT_CA_FILE",
+          "ME_CONNECT_CERT_FILE",
+          "ME_CONNECT_KEY_FILE"
         ]
       }
     },

@@ -181,10 +181,10 @@ MODULES: dict[str, ModuleSpec] = {
         ),
         operator_derived=(f"{knowledge_map.MAP_DIR}/**",),
     ),
-    "connections": ModuleSpec(
-        name="connections",
-        profile="connections",
-        env_dirs=("infra/connections",),
+    "connect": ModuleSpec(
+        name="connect",
+        profile="connect",
+        env_dirs=("infra/connect",),
         # Both database logins were created with the generated passwords, and the
         # credentials in the database open only with the keys in its key volume: new
         # settings with the data kept would lock the registry out of its own data.

@@ -43,7 +43,7 @@ MODULE_NAMES = {
     "flow": "Flow",
     "me": "Me",
     "data": "Data",
-    "connections": "Connections",
+    "connect": "Connect",
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
 }

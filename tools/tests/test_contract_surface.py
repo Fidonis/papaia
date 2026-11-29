@@ -84,7 +84,7 @@ _SURFACE_CHANGED = (
 #
 # Gen 8 (additive): `personal_settings:`; `me-web` and `prefs` attachable. ADR 0020.
 #
-# Gen 9 (additive): `connections` attachable with a registry client. ADR 0021.
+# Gen 9 (additive): `connect` attachable with a registry client. ADR 0021.
 #
 # Gen 10 (additive): install-time approval hook -- approval at install up to the
 # highest declared class. ADR 0017 (addendum).
@@ -150,7 +150,7 @@ ADDON_API_GENERATIONS = {
         " (ADR 0017, 0018)"
     ),
     8: "`personal_settings:`; `me-web` and `prefs` attachable (ADR 0020)",
-    9: "`connections` attachable, registry client (ADR 0021)",
+    9: "`connect` attachable, registry client (ADR 0021)",
     10: (
         "install-time approval hook: approval at install up to the highest declared class"
         " (ADR 0017 addendum)"
@@ -203,12 +203,12 @@ ISOLATED_ATTACHABLE = frozenset({"litellm"})
 # Seam 1: core services an addon may attach to (and their profiles).
 ATTACHABLE_SERVICES = {
     "chatterbox": ["voice"],
-    # The connection registry (addon_api 9, ADR 0021). Add-ons attach `connections`; the
-    # database and the one-shot migration are on papaia-connections-db-net with the
+    # The connection registry (addon_api 9, ADR 0021). Add-ons attach `connect`; the
+    # database and the one-shot migration are on papaia-connect-db-net with the
     # registry alone (compat.NEVER_ATTACHABLE).
-    "connections": ["connections"],
-    "connections-db": ["connections"],
-    "connections-migrate": ["connections"],
+    "connect": ["connect"],
+    "connect-db": ["connect"],
+    "connect-migrate": ["connect"],
     "firecrawl": ["librechat-websearch"],
     "firecrawl-nuq-postgres": ["librechat-websearch"],
     "firecrawl-playwright-service": ["librechat-websearch"],

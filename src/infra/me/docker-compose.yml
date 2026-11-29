@@ -118,10 +118,10 @@ services:
       start_period: 15s
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # The connection registry (profile `connections`, ADR 0021): only while both profiles
-    # run on the host, the generated override docker-compose.me-connections.override.yml
-    # puts me-web on papaia-connections-net with its client certificate of the platform
-    # PKI (tools/lib/me_connections.py). No other service of the profile joins it.
+    # The connection registry (profile `connect`, ADR 0021): only while both profiles
+    # run on the host, the generated override docker-compose.me-connect.override.yml
+    # puts me-web on papaia-connect-net with its client certificate of the platform
+    # PKI (tools/lib/me_connect.py). No other service of the profile joins it.
     # papaia-audit-ingest-net: only for papaia-audit:8443 (page "Aktivität").
     networks:
       - papaia-net

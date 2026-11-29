@@ -1,7 +1,7 @@
 {
   "catalog": {
     "assist.me": "http://assist-api:8080/api/v2/me",
-    "connections": "https://connections:8080/",
+    "connect": "https://connect:8080/",
     "flow.me": "https://flow-api:8444/api/v1/me/settings",
     "flow.runs": "http://flow-module-relay:8080/"
   },

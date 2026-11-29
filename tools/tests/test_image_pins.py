@@ -735,7 +735,7 @@ def test_the_repin_procedure_is_documented():
 
 # ── module images published only on the release day ──────────────────────────
 #
-# A module image (papaia-me, papaia-connections, the manager) is published by its own
+# A module image (papaia-me, papaia-connect, the manager) is published by its own
 # release on the release day; until then the core pins the candidate built from the
 # module milestone and lists it in compat/release-day-images.yaml. Candidate mode
 # reports such a pin as a notice instead of asking the published registry; release
@@ -1173,7 +1173,7 @@ def test_candidate_digests_refuse(tmp_path, fixture_registry, entries, match):
 # ── the shipped tree ─────────────────────────────────────────────────────────
 
 
-RELEASE_DAY_MODULES = {"ghcr.io/fidonis/papaia-me", "ghcr.io/fidonis/papaia-connections",
+RELEASE_DAY_MODULES = {"ghcr.io/fidonis/papaia-me", "ghcr.io/fidonis/papaia-connect",
                        "ghcr.io/fidonis/papaia-manager"}
 
 

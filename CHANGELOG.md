@@ -14,6 +14,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changes of the 1.10.0 milestone merged into this release
 
+- refactor(connect): the connection registry is the profile `connect` of papaia-connect 0.1.0
+  (formerly `connections`, papaia-connections): `setup --connect`/`--no-connect` and
+  `--enable-connect=true|false`, variables `CONNECT_*` in `infra/connect/.env` and
+  `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE`, `ME_CONNECT_KEY_FILE`, role `connect-admin`,
+  audience `papaia-connect`, `secrets rotate connect/credentials`
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release
@@ -78,18 +83,18 @@ based on merged pull requests; this file mirrors the published releases.
 ### `start` issues the audit source certificates of Mein Bereich and the connection registry
 
 - `start` (one host and distributed) issues the client certificate of the audit sources
-  `papaia-me` (profile `me`) and `papaia-connections` (profile `connections`) after the audit
+  `papaia-me` (profile `me`) and `papaia-connect` (profile `connect`) after the audit
   store's own material and before the first container, when the folder
   `infra/audit/clients/<source>` holds no usable one (a file missing, another CA, not signed,
   expired, wrong name or purpose, key not matching, fingerprint not listed). Before, only
   `papaia-ctl audit cert` wrote them, a step no guide named, and `me-web`, `prefs` and
-  `connections` of a new installation restarted in a loop. A usable certificate is never
+  `connect` of a new installation restarted in a loop. A usable certificate is never
   replaced (`audit cert` stays the rotation); profiles that are off and add-on sources get
   nothing. Each issue is one `papaia.audit/1` row without key material; a failure stops
-  `start` with exit 2 before anything starts. `docs/audit.md` now lists `papaia-connections`
+  `start` with exit 2 before anything starts. `docs/audit.md` now lists `papaia-connect`
   among the sources.
 - Run as root, `start` and `audit cert` hand the files of these two client folders to
-  uid 10001, the user of `me-web`, `prefs` and `connections` (key 0600); the folder stays
+  uid 10001, the user of `me-web`, `prefs` and `connect` (key 0600); the folder stays
   root's with mode 0711, so that user cannot change its entries. A usable certificate that
   is not handed over yet is handed over without being replaced. Run as root, nothing in a
   client folder is followed: a symbolic link, hard link or special file at one of the three
@@ -144,7 +149,7 @@ based on merged pull requests; this file mirrors the published releases.
   (among them the subnet-pool override of `PAPAIA_SUBNET_POOL`) and the env file. Before,
   it passed neither override, so with a subnet pool Compose saw another definition of a
   core network and tried to recreate it under the services still using it; a scoped
-  restore (`--only=module:me`, `--only=module:connections`) into a running stack then
+  restore (`--only=module:me`, `--only=module:connect`) into a running stack then
   ended with exit code 3 and `Keycloak could not be started on its own`. Its service list
   and the image list of the Keycloak profile use the same arguments. The order is
   unchanged: images checked, Keycloak started alone, the post-restore step, then the
@@ -239,7 +244,7 @@ based on merged pull requests; this file mirrors the published releases.
 ### Module images published on the release day
 
 - `compat/release-day-images.yaml` lists the module images that are published only
-  on the release day (papaia-me, papaia-connections, papaia-manager) with the
+  on the release day (papaia-me, papaia-connect, papaia-manager) with the
   candidate digest the pins name, the module and the source commit of the module
   milestone. The list accepts module images under `ghcr.io/fidonis/` only; own
   images of the core and third-party images cannot be listed.
@@ -267,7 +272,7 @@ based on merged pull requests; this file mirrors the published releases.
 ### Mein Bereich and the connection registry on their release candidates
 
 - `me-web` and `prefs` run the image built from papaia-me `releases/0.1.0` (47ebc9e),
-  `connections` and `connections-migrate` the one built from papaia-connections
+  `connect` and `connect-migrate` the one built from papaia-connect
   `releases/0.1.0` (120b4e7); both pinned by the index digest (linux/amd64, linux/arm64)
   and regenerated lists of the variables each image reads, with the source commit.
 - `me-web` gets every setting the core owns: `ME_AUDIT_URL` and `ME_AUDIT_CLIENT_DIR`
@@ -282,10 +287,10 @@ based on merged pull requests; this file mirrors the published releases.
   file secret (`infra/me/secrets/prefs-db-password`, written by `papaia-ctl` from
   `infra/me/.env` before every start) instead of an `environment:` secret, which Compose
   refuses for the read-only service `prefs`.
-- New `python -m lib.connections_env generate|check`: `src/infra/connections/service-env.json`
+- New `python -m lib.connect_env generate|check`: `src/infra/connect/service-env.json`
   lists every variable the registry image reads; each is set or kept at the image's
-  default with a recorded reason, and `CONNECTIONS_DEV_OWNER_LOGIN` is set nowhere.
-- `src/infra/connections/exposes.yaml` takes the storage statement of 120b4e7 (journal
+  default with a recorded reason, and `CONNECT_DEV_OWNER_LOGIN` is set nowhere.
+- `src/infra/connect/exposes.yaml` takes the storage statement of 120b4e7 (journal
   kept 180 days, categories "Personen" and "Vollmachten"); the data protection package
   (`docs/de/datenschutz/vvt/kern.md`) is regenerated from it.
 
@@ -496,17 +501,17 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Mein Bereich at the connection registry
 
-- With the profiles `me` and `connections` both on, `me-web` gets a client certificate of
+- With the profiles `me` and `connect` both on, `me-web` gets a client certificate of
   the platform PKI next to its server certificate. A core `pki.yaml` may tie a client
   certificate to further profiles (`client.with_profiles`).
-- New generated override `docker-compose.me-connections.override.yml`: `me-web` joins
-  `papaia-connections-net` only while both profiles run on the host, with its certificate
-  directory read-only and the paths `ME_CONNECTIONS_CA_FILE`, `ME_CONNECTIONS_CERT_FILE` and
-  `ME_CONNECTIONS_KEY_FILE` (listed under `with_profiles` in `src/infra/me/service-env.json`).
-  The registry's `CONNECTIONS_PERSON_CLIENTS` gets `papaia-me` while `me` is on, and keeps
+- New generated override `docker-compose.me-connect.override.yml`: `me-web` joins
+  `papaia-connect-net` only while both profiles run on the host, with its certificate
+  directory read-only and the paths `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE` and
+  `ME_CONNECT_KEY_FILE` (listed under `with_profiles` in `src/infra/me/service-env.json`).
+  The registry's `CONNECT_PERSON_CLIENTS` gets `papaia-me` while `me` is on, and keeps
   the operator's value. Each change of the override is one `papaia.audit/1` row.
-- `me-web` is no longer on `papaia-connections-net` in the base compose file.
-- The pairing `papaia-me` -> `papaia-connections` may hold the effects `r` and `d` only;
+- `me-web` is no longer on `papaia-connect-net` in the base compose file.
+- The pairing `papaia-me` -> `papaia-connect` may hold the effects `r` and `d` only;
   the realm sync refuses any other effect for it. It is approved by a second host account.
 
 ### Test trust anchor for pre-release cores

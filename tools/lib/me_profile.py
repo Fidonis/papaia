@@ -21,7 +21,7 @@ when
 - the names a service gets only while another profile is on as well (`with_profiles`,
   set by a generated override, `HANDED_OVER`) are listed as such and are not in the
   compose file: the paths of me-web's client certificate for the connection registry
-  (lib/me_connections.py);
+  (lib/me_connect.py);
 - every channel name in the operator's `PREFS_DISABLED_CHANNELS` and `PREFS_DEFAULT_CHANNEL`
   (the compose default and `.env.example`) is a channel of the store: `channels` of `prefs`
   in the list, read from `CHANNELS` of the source's `src/prefs/model.py`; none twice.
@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, me_connections, smtp
+from . import common, me_connect, smtp
 
 PROFILE = "me"
 SERVICES = ("me-web", "prefs")
@@ -74,7 +74,7 @@ FILE_SECRETS = {"PREFS_DB_PASSWORD": Path("infra/me/secrets/prefs-db-password")}
 # Names a service gets only while another profile is on as well, from an override the core
 # generates, never from the compose file: service -> profile -> names.
 HANDED_OVER: dict[str, dict[str, tuple[str, ...]]] = {
-    "me-web": {me_connections.CONNECTIONS_PROFILE: tuple(sorted(me_connections.ME_ENV))},
+    "me-web": {me_connect.CONNECT_PROFILE: tuple(sorted(me_connect.ME_ENV))},
     "prefs": {},
 }
 

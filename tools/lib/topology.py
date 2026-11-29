@@ -237,10 +237,10 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=1,
         ),
         ServiceSpec(
-            "connections",
+            "connect",
             "Connection registry",
-            ("connections",),
-            ("infra/connections",),
+            ("connect",),
+            ("infra/connect",),
             start_group=1,
         ),
         ServiceSpec(
@@ -270,7 +270,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, and the connection registry mounts its certificates and
 # the rendered catalog from it and shares its network with me-web.
-CONTROLLER_ONLY = ("manager", "rag", "knowledge-map", "egress", "audit", "me", "connections")
+CONTROLLER_ONLY = ("manager", "rag", "knowledge-map", "egress", "audit", "me", "connect")
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"

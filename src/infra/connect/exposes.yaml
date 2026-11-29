@@ -1,31 +1,31 @@
-# Catalog declaration of the core profile `connections` (contract generation 9, schema
-# exposes.v1, ADR 0021). Taken from papaia-connections deploy/catalog/exposes.yaml at
+# Catalog declaration of the core profile `connect` (contract generation 9, schema
+# exposes.v1, ADR 0021). Taken from papaia-connect deploy/catalog/exposes.yaml at
 # 120b4e7, the commit of the pinned image, with two changes: `scheme: https`, since the
 # profile serves the registry over TLS, and an `id_field` on the resource of the two
 # operations that create an object (`propose_target`: host, `add_account`: label): the
 # platform catalog (platform-services.v1) needs one with every resource. `papaia-ctl catalog render` reads this file while the profile is on, and the
 # realm sync takes the role and the audience from it.
 #
-# Catalog entry of the connection registry (core profile `connections`,
+# Catalog entry of the connection registry (core profile `connect`,
 # contract generation 9). The core keeps this list as the `exposes.yaml` of
 # the profile and renders the platform catalog from it. The sealed hand-over
 # of credentials (`hand-over/v3`, module `sealing`) stays a contract of its
 # own: `use_account` returns the sealed form only, the client of this package
 # opens it.
 exposes:
-  - id: connections
+  - id: connect
     kind: rest
     title: {de: "Verbindungen", en: "Connections"}
     description:
       de: "Verbindungsregister: einzige Ablage für gespeicherte Zugangsdaten zu freigegebenen Zielen."
       en: "Connection registry: the one store for saved credentials of approved targets."
-    address: {service: connections, port: 8080, scheme: https}
-    audience: papaia-connections
+    address: {service: connect, port: 8080, scheme: https}
+    audience: papaia-connect
     identity: [person, service]
     requires:
       addon_api: [9]
     roles:
-      - name: connections-admin
+      - name: connect-admin
         title: {de: "Verbindungen verwalten", en: "Manage connections"}
         description:
           de: "Richtet Ziele ein, gibt sie frei und gibt angehaltene Dienste wieder frei."
@@ -298,11 +298,11 @@ exposes:
           de: >-
             Übergibt die Zugangsdaten versiegelt an den Schlüssel des aufrufenden Dienstes, gültig für einen
             Aufruf. Jede Übergabe steht im Journal und im Audit. Fehlt nur die Zustimmung der Person, lehnt
-            das Register mit CONNECTIONS-CONSENT-MISSING ab.
+            das Register mit CONNECT-CONSENT-MISSING ab.
           en: >-
             Hands the credentials over sealed to the key of the calling service, valid for one call. Every
             hand-over is journalled and audited. Where only the consent of the person is missing, the registry
-            refuses with CONNECTIONS-CONSENT-MISSING.
+            refuses with CONNECT-CONSENT-MISSING.
         via: rest
         method: POST
         path: /api/v1/use
@@ -326,12 +326,12 @@ exposes:
         data_class_max: confidential
         rights_check: server
     volumes:
-      - name: connections-db
+      - name: connect-db
         backup: include
-      - name: connections-keys
+      - name: connect-keys
         backup: include
     export:
-      exit: {format: papaia.connections-export/1, schema: schemas/connections-export-1.json}
+      exit: {format: papaia.connect-export/1, schema: schemas/connect-export-1.json}
     storage:
       personal_data: true
       retention: {until: deleted_by_person}
@@ -457,5 +457,5 @@ exposes:
           data_class: personal
           erasure: me_api
       secrets:
-        - {kind: database, location: connections-db}
-        - {kind: file, location: connections-keys}
+        - {kind: database, location: connect-db}
+        - {kind: file, location: connect-keys}

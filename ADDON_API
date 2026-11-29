@@ -26,7 +26,7 @@
 #      `models.needs`; `keycloak`, `litellm`, `papaia-audit`, `papaia-egress` attachable
 #      (ADR 0017, 0018)
 #   8  `personal_settings:`; `me-web` and `prefs` attachable (ADR 0020)
-#   9  `connections` attachable, registry client (ADR 0021)
+#   9  `connect` attachable, registry client (ADR 0021)
 #   10  install-time approval hook: approval at install up to the highest declared class
 #      (ADR 0017 addendum)
 #   11  `pki:`, internal TLS under the `kritis` security profile (ADR 0019, 0022)

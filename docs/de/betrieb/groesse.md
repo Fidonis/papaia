@@ -50,7 +50,7 @@ Image und Volume einmal gezählt.
 | Kern-Profil | Container | Images | Volumes | veröffentlichte Ports | Zweck |
 |---|---|---|---|---|---|
 | `audit` | 3 | 2 | 1 | 0 | Audit-Log `papaia-audit` mit Datenbank |
-| `connections` | 3 | 2 | 2 | 0 | Verbindungsregister |
+| `connect` | 3 | 2 | 2 | 0 | Verbindungsregister |
 | `egress` | 1 | 1 | 0 | 0 | einziger Ausgang `papaia-egress` |
 | `keycloak` | 2 | 2 | 1 | 0 | Anmeldedienst mit Datenbank |
 | `knowledge-map` | 1 | 1 | 1 | 0 | KI-Landkarte |

@@ -65,7 +65,7 @@ SERVICE_ENV_NAME = "service-env.json"
 # The generator of each variable list that names the source commit of its image.
 SERVICE_ENV_GENERATORS = {
     "src/infra/me/service-env.json": "lib.me_profile",
-    "src/infra/connections/service-env.json": "lib.connections_env",
+    "src/infra/connect/service-env.json": "lib.connect_env",
 }
 MAX_PINS = 512
 MAX_FILE_BYTES = 1024 * 1024

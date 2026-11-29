@@ -71,7 +71,7 @@ SOURCES = (
     "papaia-flow",
     "papaia-assist",
     "papaia-me",
-    "papaia-connections",
+    "papaia-connect",
     "papaia-manager",
     "papaia-lifecycle",
     "papaia-egress",
@@ -499,7 +499,7 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
 # test over the core's compose files keeps this table complete. Never an add-on source.
 PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
-    "connections": ("papaia-connections",),
+    "connect": ("papaia-connect",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -509,7 +509,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
 # holds the table to the compose files.
 SOURCE_READERS: dict[str, int] = {
     "papaia-me": 10001,
-    "papaia-connections": 10001,
+    "papaia-connect": 10001,
 }
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"

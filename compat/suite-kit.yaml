@@ -85,7 +85,7 @@ repos:
       version: 0.1.0
       commit: 849e344064472d94a5c934170f58162ef296c94c
       wheel_sha256: 7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e
-  - name: papaia-connections
+  - name: papaia-connect
     role: registry
     kit:
       version: 0.1.0

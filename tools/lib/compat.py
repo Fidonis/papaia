@@ -76,7 +76,7 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " (ADR 0017, 0018)"
     ),
     8: "`personal_settings:`; `me-web` and `prefs` attachable (ADR 0020)",
-    9: "`connections` attachable, registry client (ADR 0021)",
+    9: "`connect` attachable, registry client (ADR 0021)",
     10: (
         "install-time approval hook: approval at install up to the highest declared class"
         " (ADR 0017 addendum)"
@@ -234,7 +234,7 @@ def compose_files(root_compose: Path) -> list[Path]:
 # events to papaia-audit. The Docker socket broker shares its network with papaia-manager
 # alone (docs/docker-gate.md). The preference database is on papaia-prefs-db-net with
 # prefs alone; add-ons attach `prefs` (addon_api 8, ADR 0020). Add-ons attach the
-# registry `connections` (addon_api 9), never its database or its init container.
+# registry `connect` (addon_api 9), never its database or its init container.
 NEVER_ATTACHABLE = frozenset(
     {
         "papaia-audit-db",
@@ -242,8 +242,8 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-docker-gate",
         "prefs-db",
         # The registry's database and the container holding its owner login (ADR 0021).
-        "connections-db",
-        "connections-migrate",
+        "connect-db",
+        "connect-migrate",
         # The edge's start gate check: only the proxy asks it (sicherheit §4.9 (2a)).
         "papaia-startgate-check",
         # The start gate's deletions in chat and gateway: papaia-lifecycle alone calls it.

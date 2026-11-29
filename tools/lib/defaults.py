@@ -110,8 +110,8 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
         "KNOWLEDGE_MAP_STICKY": (
             ("true" if "knowledge-map" in profiles else "false") if config_seeded else ""
         ),
-        "CONNECTIONS_STICKY": (
-            ("true" if "connections" in profiles else "false") if config_seeded else ""
+        "CONNECT_STICKY": (
+            ("true" if "connect" in profiles else "false") if config_seeded else ""
         ),
         # Only a value chosen while the profile was on counts as a choice: the
         # template seeds cpu on every install, and that seed must not keep the

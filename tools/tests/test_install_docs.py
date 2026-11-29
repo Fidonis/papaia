@@ -1,4 +1,4 @@
-"""The public install guide for the core profiles `me` and `connections`.
+"""The public install guide for the core profiles `me` and `connect`.
 
 A reader must be able to enable, address and disable both profiles from the README alone,
 and see what an upgrade and a backup do with them. These tests hold that:
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import me_connections
+from lib import me_connect
 from tests.test_operator_docs_de import _FENCE, _HEADING, _LINK, _anchors, _prose_lines
 
 REPO = Path(__file__).resolve().parents[2]
@@ -30,14 +30,14 @@ CONFIGURATION = REPO / "docs" / "configuration.md"
 
 ROOT_ENV = REPO / "src" / ".env.example"
 ME_ENV = REPO / "src" / "infra" / "me" / ".env.example"
-CONNECTIONS_ENV = REPO / "src" / "infra" / "connections" / ".env.example"
+CONNECT_ENV = REPO / "src" / "infra" / "connect" / ".env.example"
 
 ME_SECTION = "Mein Bereich (`me`)"
-CONNECTIONS_SECTION = "Connection registry (`connections`)"
+CONNECT_SECTION = "Connection registry (`connect`)"
 PARTS = ("Enable.", "Address.", "Disable.", "Upgrade.", "Backup and restore.")
 
 # Names in backticks that look like variables: upper case, digits and underscores, at least
-# one underscore; a trailing `*` stands for a family (`CONNECTIONS_OPENBAO_*`).
+# one underscore; a trailing `*` stands for a family (`CONNECT_OPENBAO_*`).
 _VARIABLE = re.compile(r"`([A-Z][A-Z0-9]*_[A-Z0-9_]*\*?)`")
 _ENV_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=", re.MULTILINE)
 # Not variables of an .env file: placeholders of a command line and file names.
@@ -54,10 +54,10 @@ def _env_names(path: Path) -> set[str]:
 
 def _shipped_names() -> set[str]:
     """The names an operator sets in the shipped `.env` files, and the paths the generated
-    override hands to `me-web` while the registry runs (lib/me_connections.py)."""
+    override hands to `me-web` while the registry runs (lib/me_connect.py)."""
     return (
-        _env_names(ROOT_ENV) | _env_names(ME_ENV) | _env_names(CONNECTIONS_ENV)
-        | set(me_connections.ME_ENV)
+        _env_names(ROOT_ENV) | _env_names(ME_ENV) | _env_names(CONNECT_ENV)
+        | set(me_connect.ME_ENV)
     )
 
 
@@ -154,17 +154,17 @@ def test_a_comment_in_a_code_block_does_not_end_a_section():
 
 def test_the_service_table_has_a_row_for_each_profile():
     profiles = {row[1] for row in _table_after(_text(README), "Optional")}
-    assert {"`me`", "`connections`"} <= profiles
+    assert {"`me`", "`connect`"} <= profiles
 
 
 def test_the_toggle_paragraph_says_how_each_profile_is_switched_on():
     optional = _section(_text(README), "Optional")
-    assert "`--connections`" in optional
+    assert "`--connect`" in optional
     assert re.search(r"`me`[^.]*`COMPOSE_PROFILES`", optional), (
         "the toggle paragraph must say that `me` is switched on through COMPOSE_PROFILES"
     )
     assert f"[Mein Bereich](#{_slug_of(ME_SECTION)})" in optional
-    assert f"[Connection registry](#{_slug_of(CONNECTIONS_SECTION)})" in optional
+    assert f"[Connection registry](#{_slug_of(CONNECT_SECTION)})" in optional
 
 
 def _slug_of(heading: str) -> str:
@@ -176,7 +176,7 @@ def _slug_of(heading: str) -> str:
 # --- the two sections -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("heading", [ME_SECTION, CONNECTIONS_SECTION])
+@pytest.mark.parametrize("heading", [ME_SECTION, CONNECT_SECTION])
 def test_each_profile_has_its_parts(heading: str):
     body = _section(_text(README), heading)
     missing = [part for part in PARTS if f"**{part}**" not in body]
@@ -195,16 +195,16 @@ ME_FACTS = (
     "(docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)",
 )
 
-CONNECTIONS_FACTS = (
-    "setup --connections",
-    "setup --no-connections",
-    "https://connections:8080",
-    "stop --clean-up --profiles=connections",
+CONNECT_FACTS = (
+    "setup --connect",
+    "setup --no-connect",
+    "https://connect:8080",
+    "stop --clean-up --profiles=connect",
     "--volumes",
-    "`connections-db`",
-    "`connections-keys`",
-    "--only=module:connections",
-    "secrets rotate connections/credentials",
+    "`connect-db`",
+    "`connect-keys`",
+    "--only=module:connect",
+    "secrets rotate connect/credentials",
     "(docs/configuration.md#connection-registry-variables)",
     "(docs/adr/0021-connection-registry-as-a-core-profile.md)",
 )
@@ -212,8 +212,8 @@ CONNECTIONS_FACTS = (
 
 @pytest.mark.parametrize(
     ("heading", "facts"),
-    [(ME_SECTION, ME_FACTS), (CONNECTIONS_SECTION, CONNECTIONS_FACTS)],
-    ids=["me", "connections"],
+    [(ME_SECTION, ME_FACTS), (CONNECT_SECTION, CONNECT_FACTS)],
+    ids=["me", "connect"],
 )
 def test_each_section_names_what_the_core_uses(heading: str, facts: tuple[str, ...]):
     body = _section(_text(README), heading)
@@ -244,7 +244,7 @@ def test_the_stage_table_does_not_send_me_through_an_addon_checkout():
 # --- variables ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("heading", [ME_SECTION, CONNECTIONS_SECTION])
+@pytest.mark.parametrize("heading", [ME_SECTION, CONNECT_SECTION])
 def test_every_variable_a_section_names_is_shipped(heading: str):
     shipped = _shipped_names()
     named = set(_VARIABLE.findall(_section(_text(README), heading))) - _NOT_VARIABLES
@@ -254,8 +254,8 @@ def test_every_variable_a_section_names_is_shipped(heading: str):
 
 @pytest.mark.parametrize(
     ("env", "heading"),
-    [(ME_ENV, "Mein Bereich variables"), (CONNECTIONS_ENV, "Connection registry variables")],
-    ids=["me", "connections"],
+    [(ME_ENV, "Mein Bereich variables"), (CONNECT_ENV, "Connection registry variables")],
+    ids=["me", "connect"],
 )
 def test_the_configuration_page_documents_every_variable_of_the_profile(env: Path, heading: str):
     documented = set(_VARIABLE.findall(_section(_text(CONFIGURATION), heading)))
@@ -274,5 +274,5 @@ def test_the_headings_the_sections_rely_on_are_unique():
         for _, line in _prose_lines(_text(README))
         if (match := _HEADING.match(line))
     ]
-    for heading in (ME_SECTION, CONNECTIONS_SECTION):
+    for heading in (ME_SECTION, CONNECT_SECTION):
         assert headings.count(heading) == 1, heading

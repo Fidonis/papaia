@@ -63,12 +63,12 @@ def test_the_table_promises_tls_only_where_the_core_provides_it():
     # certificates are mounted where the core runs them.
     assert "Flow, the assistant, Me and the connection registry" in kritis
     assert module_tls.ADDONS == {"papaia-flow", "papaia-assist"}
-    assert module_tls.CORE_PROFILES == {"me", "connections"}
+    assert module_tls.CORE_PROFILES == {"me", "connect"}
     mounted = yaml.safe_dump(module_tls.override({"nginx", "me"}))
     for service in (module_tls.EDGE_SERVICE, module_tls.ME_SERVICE):
         assert f"${{PAPAIA_PKI_DIR}}/core/{service}:" in mounted
-    registry = (REPO / "src" / "infra" / "connections" / "docker-compose.yml").read_text()
-    assert "/pki/core/connections:/run/papaia/tls:ro" in registry
+    registry = (REPO / "src" / "infra" / "connect" / "docker-compose.yml").read_text()
+    assert "/pki/core/connect:/run/papaia/tls:ro" in registry
 
 
 def test_realm_hardening_takes_its_values_from_the_profile():

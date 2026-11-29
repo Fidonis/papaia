@@ -57,7 +57,7 @@ class SetupArgs:
     enable_rag: bool | None = None  # None = sticky / no change
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
-    enable_connections: bool | None = None  # None = sticky / no change
+    enable_connect: bool | None = None  # None = sticky / no change
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
     # Outbound mail relay (profile smtp). Every field None = sticky / no change.
@@ -1164,13 +1164,13 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
     return _toggle_profile(tree, "knowledge-map", args.enable_knowledge_map)
 
 
-def resolve_connections(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `connections` Compose profile (the connection registry, ADR 0021)
+def resolve_connect(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `connect` Compose profile (the connection registry, ADR 0021)
     based on the operator's choice; None keeps what a prior run wrote (sticky). Its two
     database passwords are generated with every module's secrets before this runs."""
-    if args.enable_connections is None:
+    if args.enable_connect is None:
         return tree
-    return _toggle_profile(tree, "connections", args.enable_connections)
+    return _toggle_profile(tree, "connect", args.enable_connect)
 
 
 def resolve_voice_variant(tree: EnvTree, args: SetupArgs) -> EnvTree:

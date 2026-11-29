@@ -89,9 +89,9 @@ FIXTURES: dict[str, list[str]] = {
     ],
     # The default install with the connection registry on; `default` is the same install
     # with it off (ADR 0021).
-    "connections": [
+    "connect": [
         "--app-host=https://papaia.example.org",
-        "--enable-connections=true",
+        "--enable-connect=true",
     ],
     "external-oidc": [
         "--app-host=https://papaia.example.org",
