@@ -3,7 +3,7 @@
   "source": {
     "package": "papaia-kit",
     "version": "0.1.0",
-    "commit": "849e344064472d94a5c934170f58162ef296c94c"
+    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc"
   },
   "files": {
     "exposes.v1.schema.json": "521b2ff266877f50600cea6d8cac6ddf0a2fc08548a5b5b8b63e5f2e464f7291",

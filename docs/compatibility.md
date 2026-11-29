@@ -128,7 +128,7 @@ kit cut outside the kit's matrix (currently `qdrant-mcp-rbac`) names that build 
 with a kit) until it binds the release.
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.1.0, the release build of kit commit `849e344`; the files it copies
+itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.

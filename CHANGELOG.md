@@ -394,7 +394,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Final kit 0.1.0
 
-- The core vendors the final kit 0.1.0, the release build of kit commit `849e344`
+- The core vendors the final kit 0.1.0, the release build of kit commit `b0d9d81`
   (`tools/vendor/papaia-kit/0.1.0/`, `tools/kit.lock`, `tools/pyproject.toml`,
   `tools/uv.lock`); the kit folded its earlier local cuts into this release. The register
   and schema snapshots name the final commit; the login theme resources are unchanged.
