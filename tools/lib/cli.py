@@ -530,9 +530,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 3
     if setup_args.me_left_off:
         print(
-            "WARNING: Mein Bereich is left off: with the mail relay on, its mail test cannot "
-            f"be set up ({setup_args.me_left_off}). 'papaia-ctl setup --me' switches it on and "
-            "names what is missing.",
+            f"WARNING: Mein Bereich is left off: {setup_args.me_left_off}.",
             file=sys.stderr,
         )
 

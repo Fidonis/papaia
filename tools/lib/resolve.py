@@ -78,8 +78,8 @@ class SetupArgs:
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
     # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
     smtp_password_to_store: str | None = field(default=None, repr=False)
-    # Set by resolve_me: the variable of Me's mail test that kept a first setup without a
-    # choice from switching Mein Bereich on ("" when it did not).
+    # Set by resolve_me: why a first setup without a choice left Mein Bereich off ("" when
+    # it did not), for the warning of `setup`.
     me_left_off: str = ""
     reranker_model: str | None = None  # None = sticky / no change
     allow_direct_port_access: bool = False
@@ -1176,15 +1176,26 @@ ME_ENV_DIR = "infra/me"
 def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
     """Whether a first setup without a choice switches Mein Bereich on.
 
-    Yes, unless the checkout ships no settings of the profile, or the mail relay is on and
-    the settings of Me's mail test cannot be derived (me_profile.mail_env): no https address
-    of Mein Bereich, as with `no_proxy`, a sender outside the relay's domains, a name of the
-    installation the relay cannot send under. An explicit `--enable-me=true` stops setup
-    there with the variable named; the default leaves the module off instead, and says why
-    in `args.me_left_off`."""
+    Yes, unless the checkout ships no settings of the profile, the installation signs in
+    with an external identity provider, or the mail relay is on and the settings of Me's
+    mail test cannot be derived (me_profile.mail_env): no https address of Mein Bereich, as
+    with `no_proxy`, a sender outside the relay's domains, a name of the installation the
+    relay cannot send under. With an external provider nothing writes the allow-list of
+    `prefs` yet (only the realm sync of the bundled Keycloak does), so Mein Bereich could
+    neither read nor write a preference (Fidonis/papaia#448); an explicit
+    `--enable-me=true` still switches it on. For the mail test it stops setup there with
+    the variable named. The default leaves the module off instead, and says why in
+    `args.me_left_off`."""
     if ME_ENV_DIR not in tree:
         return False
     root = tree.get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") == "external_oidc":
+        args.me_left_off = (
+            "with an external identity provider the preference service has no allow-list "
+            "yet, so it could neither read nor write a preference (Fidonis/papaia#448); "
+            "'papaia-ctl setup --me' switches it on anyway"
+        )
+        return False
     try:
         me_profile.mail_env(
             profiles=common.cluster_profiles(root) | {me_profile.PROFILE},
@@ -1193,7 +1204,11 @@ def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
             installation_name=args.installation_name,
         )
     except me_profile.MeProfileError as exc:
-        args.me_left_off = str(exc).split(":", 1)[0]
+        variable = str(exc).split(":", 1)[0]
+        args.me_left_off = (
+            f"with the mail relay on, its mail test cannot be set up ({variable}); "
+            "'papaia-ctl setup --me' names what is missing"
+        )
         return False
     return True
 

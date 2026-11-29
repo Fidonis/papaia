@@ -255,6 +255,25 @@ def test_without_an_https_address_the_relay_keeps_the_default_off(
     assert "me" not in _profiles(config_dir)
 
 
+_EXTERNAL = ("--auth-provider=external_oidc", "--oidc-issuer=https://login.papaia.test/realms/x")
+
+
+def test_an_external_identity_provider_keeps_the_default_off(real_repo, config_dir, capsys):
+    """With an external provider nothing writes the allow-list of `prefs` yet, so Mein Bereich
+    could neither read nor write a preference (#448): a first setup without a choice leaves
+    it off and says why; asked for, it is switched on anyway."""
+    assert _setup(real_repo, config_dir, *_EXTERNAL) == 0
+    assert "me" not in _profiles(config_dir)
+    err = capsys.readouterr().err
+    assert "Mein Bereich is left off" in err
+    assert "external identity provider" in err and "#448" in err and "setup --me" in err
+    assert defaults.compute_defaults(config_dir, real_repo)["ME_STICKY"] == "false"
+
+    assert _setup(real_repo, config_dir, "--enable-me=true") == 0
+    assert "me" in _profiles(config_dir)
+    assert "Mein Bereich is left off" not in capsys.readouterr().err
+
+
 def test_with_an_https_address_the_relay_keeps_the_default_on(real_repo, config_dir, capsys):
     assert _setup(real_repo, config_dir, *_MAIL) == 0
     assert {"me", "smtp"} <= set(_profiles(config_dir))

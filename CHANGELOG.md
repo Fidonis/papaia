@@ -45,7 +45,9 @@ based on merged pull requests; this file mirrors the published releases.
   stays inactive. Where Me's mail test cannot be set up (the mail relay on and no https
   address of Mein Bereich, as with `no_proxy`), a first setup without a choice leaves it off
   with a warning; `--me` stops there at the variable named. With an external identity
-  provider `ME_OIDC_CLIENT_SECRET` is `REPLACE_WITH_VALID_SECRET` like the other client
+  provider a first setup without a choice leaves it off with a warning as well: nothing
+  writes the allow-list of `prefs` there yet (#448); `--me` switches it on anyway. There
+  `ME_OIDC_CLIENT_SECRET` is `REPLACE_WITH_VALID_SECRET` like the other client
   secrets, and the manual steps of `setup` list the client `papaia-me` with its callback
   while the profile is on.
 - fix(render): quote the hash labels of the generated overrides (#438)

@@ -2966,11 +2966,13 @@ run from one pinned image of `papaia-me` ([ADR 0020](docs/adr/0020-mein-bereich-
 No service of the profile publishes a host port.
 
 **Enable.** The profile is on for a fresh install: a first `setup` without `--me` or `--no-me`
-switches it on, and an interactive `setup` asks for it with the default on. One exception: with
-the mail relay on, Me's mail test needs an https address of Mein Bereich, so without one (plain
-http, `no_proxy`) a first setup without a choice leaves it off and says so, and `setup --me`
-stops at the variable named. An installation that was set up without it keeps it off on later
-runs and during an upgrade until you switch it on:
+switches it on, and an interactive `setup` asks for it with the default on. Two exceptions,
+where a first setup without a choice leaves it off and says so: with the mail relay on, Me's
+mail test needs an https address of Mein Bereich, so without one (plain http, `no_proxy`)
+`setup --me` stops at the variable named; with an external identity provider nothing writes
+the allow-list of the preference service yet, so Mein Bereich could neither read nor write a
+preference (#448), and `setup --me` switches it on anyway. An installation that was set up
+without it keeps it off on later runs and during an upgrade until you switch it on:
 
 ```bash
 tools/papaia-ctl setup --me

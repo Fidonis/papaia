@@ -32,9 +32,11 @@ Funktion zusätzlich; „unabhängig“ heißt, keines der beiden sieht das ande
 Beide werden wie die anderen optionalen Module ein- und ausgeschaltet: mit `papaia-ctl setup
 --me` / `--no-me` und `--connect` / `--no-connect` oder im Manager unter Einstellungen > Module.
 Mein Bereich ist bei einer neuen Installation an, das Verbindungsregister aus; ein späteres
-`setup` behält die gespeicherte Wahl. Ausnahme: Ist der Mail-Ausgang an und hat Mein Bereich
-keine https-Adresse (http, `no_proxy`), bleibt Mein Bereich beim ersten `setup` ohne Wahl aus,
-und `setup` sagt das. Ausgeschaltet bleiben die Daten liegen (`prefs-pgdata`,
+`setup` behält die gespeicherte Wahl. Ausnahmen, in denen Mein Bereich beim ersten `setup` ohne
+Wahl aus bleibt und `setup` das sagt: Der Mail-Ausgang ist an und Mein Bereich hat keine
+https-Adresse (http, `no_proxy`); oder die Anmeldung läuft über einen externen
+Identitätsanbieter, denn dann schreibt noch niemand die Freigabeliste des Einstellungsdienstes
+und Mein Bereich könnte keine Einstellung lesen oder speichern (#448). Ausgeschaltet bleiben die Daten liegen (`prefs-pgdata`,
 `connect-db`, `connect-keys`), bis `papaia-ctl stop --clean-up --profiles=<profil> --volumes`
 sie löscht. Das Verbindungsregister läuft auch ohne Mein Bereich.
 
