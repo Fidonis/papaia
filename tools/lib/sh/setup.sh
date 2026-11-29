@@ -10,6 +10,8 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The Mein Bereich switch of the setup run in progress, same lifetime.
+SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
@@ -78,7 +80,7 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" connect="" ca_bundle=""
+    local knowledge_map="" me="" connect="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -90,6 +92,7 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
@@ -173,6 +176,8 @@ cmd_setup() {
             --knowledge-map) knowledge_map="true" ;;
             --ca-bundle=*) ca_bundle="${1#*=}" ;;
             --no-knowledge-map) knowledge_map="false" ;;
+            --me) me="true" ;;
+            --no-me) me="false" ;;
             --connect) connect="true" ;;
             --no-connect) connect="false" ;;
             --smtp) smtp="true" ;;
@@ -417,6 +422,11 @@ cmd_setup() {
             local _km_label="disabled"
             [ "$KNOWLEDGE_MAP_STICKY" = "true" ] && _km_label="enabled"
             info "  Knowledge map     = $_km_label"
+        fi
+        if [ -n "${ME_STICKY:-}" ]; then
+            local _me_label="disabled"
+            [ "$ME_STICKY" = "true" ] && _me_label="enabled"
+            info "  Mein Bereich      = $_me_label"
         fi
         if [ -n "${CONNECT_STICKY:-}" ]; then
             local _connect_label="disabled"
@@ -687,6 +697,30 @@ cmd_setup() {
                     ;;
             esac
         fi
+        if [ -z "$me" ]; then
+            # On for a fresh install (ADR 0020): every person's own settings and the
+            # preference store the modules read. A previous opt-out stays the default so a
+            # re-run does not flip it.
+            local me_default="1"
+            [ "${ME_STICKY:-}" = "false" ] && me_default="2"
+            printf '\n%sInstall Mein Bereich%s\n' "$CYAN" "$NC" >&2
+            printf '  1) Yes  — the personal settings page and the preference store the modules read (default)\n' >&2
+            printf '  2) No   — skip Mein Bereich\n' >&2
+            local me_choice
+            me_choice="$(prompt_with_default "  Choose" "$me_default")"
+            case "$me_choice" in
+                1|[Yy]|[Yy]es|YES) me="true" ;;
+                2|[Nn]|[Nn]o|NO)   me="false" ;;
+                *)
+                    warn "Unrecognized choice '$me_choice'; defaulting to enabled."
+                    me="true"
+                    ;;
+            esac
+            # On a fresh install a Yes is the default of the first setup: it is switched on
+            # unless the mail relay leaves its mail test without an https address, which
+            # setup then names instead of stopping (lib/resolve.py, resolve_me).
+            [ "$me" = "true" ] && [ -z "${ME_STICKY:-}" ] && me=""
+        fi
         if [ -z "$connect" ]; then
             # Off for a fresh install (ADR 0021): the registry serves modules that use
             # saved credentials. A previous opt-in stays the default on a re-run.
@@ -790,6 +824,7 @@ cmd_setup() {
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
+    [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$connect" ] && SETUP_CONNECT_ARGS+=(--enable-connect="$connect")
     # A variant is a property of the enabled profile: when voice ends up off
     # (an explicit --no-voice, a No at the prompt, or an untouched sticky
@@ -1456,6 +1491,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_ME_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_ME_ARGS[@]+"${SETUP_ME_ARGS[@]}"})
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})

@@ -159,10 +159,7 @@ def test_the_service_table_has_a_row_for_each_profile():
 
 def test_the_toggle_paragraph_says_how_each_profile_is_switched_on():
     optional = _section(_text(README), "Optional")
-    assert "`--connect`" in optional
-    assert re.search(r"`me`[^.]*`COMPOSE_PROFILES`", optional), (
-        "the toggle paragraph must say that `me` is switched on through COMPOSE_PROFILES"
-    )
+    assert "`--connect`" in optional and "`--me`" in optional
     assert f"[Mein Bereich](#{_slug_of(ME_SECTION)})" in optional
     assert f"[Connection registry](#{_slug_of(CONNECT_SECTION)})" in optional
 
@@ -184,11 +181,13 @@ def test_each_profile_has_its_parts(heading: str):
 
 
 ME_FACTS = (
-    "COMPOSE_PROFILES",
+    "setup --me",
+    "setup --no-me",
     "`ME_PUBLIC_URL`",
     "`me.<domain>`",
     "proxy list",
     "stop --clean-up --profiles=me",
+    "--volumes",
     "`prefs-pgdata`",
     "--only=module:me",
     "(docs/configuration.md#mein-bereich-variables)",

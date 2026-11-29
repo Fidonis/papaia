@@ -57,6 +57,8 @@ class SetupArgs:
     enable_rag: bool | None = None  # None = sticky / no change
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
+    # None = on for a first setup (fresh_init), sticky / no change afterwards
+    enable_me: bool | None = None
     enable_connect: bool | None = None  # None = sticky / no change
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
@@ -76,6 +78,9 @@ class SetupArgs:
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
     # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
     smtp_password_to_store: str | None = field(default=None, repr=False)
+    # Set by resolve_me: the variable of Me's mail test that kept a first setup without a
+    # choice from switching Mein Bereich on ("" when it did not).
+    me_left_off: str = ""
     reranker_model: str | None = None  # None = sticky / no change
     allow_direct_port_access: bool = False
     non_interactive: bool = False
@@ -1162,6 +1167,59 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_knowledge_map is None:
         return tree
     return _toggle_profile(tree, "knowledge-map", args.enable_knowledge_map)
+
+
+# The settings of the profile `me` (src/infra/me/.env.example).
+ME_ENV_DIR = "infra/me"
+
+
+def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
+    """Whether a first setup without a choice switches Mein Bereich on.
+
+    Yes, unless the checkout ships no settings of the profile, or the mail relay is on and
+    the settings of Me's mail test cannot be derived (me_profile.mail_env): no https address
+    of Mein Bereich, as with `no_proxy`, a sender outside the relay's domains, a name of the
+    installation the relay cannot send under. An explicit `--enable-me=true` stops setup
+    there with the variable named; the default leaves the module off instead, and says why
+    in `args.me_left_off`."""
+    if ME_ENV_DIR not in tree:
+        return False
+    root = tree.get("", {})
+    try:
+        me_profile.mail_env(
+            profiles=common.cluster_profiles(root) | {me_profile.PROFILE},
+            public_url=root.get("ME_PUBLIC_URL", ""),
+            relay=tree.get(smtp.MODULE_DIR, {}),
+            installation_name=args.installation_name,
+        )
+    except me_profile.MeProfileError as exc:
+        args.me_left_off = str(exc).split(":", 1)[0]
+        return False
+    return True
+
+
+def resolve_me(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `me` Compose profile (Mein Bereich, ADR 0020) based on the
+    operator's choice. On by default: a first setup without a choice switches it on where it
+    can work (`_me_by_default`); a later one without a choice keeps what a prior run wrote
+    (sticky), so an installation set up without it keeps it off until it is asked for. Runs
+    after the profiles, the relay and the addresses are resolved. Its secrets are generated
+    with every module's secrets before, and `ME_PUBLIC_URL` is derived with the other
+    addresses whether the profile is on or not."""
+    enabled = args.enable_me
+    if enabled is None:
+        if not args.fresh_init:
+            return tree
+        enabled = _me_by_default(tree, args)
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p and p != "me"]
+    if enabled:
+        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+        # profile a first setup switches on by default would move on every later run.
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, "me")
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
 
 
 def resolve_connect(tree: EnvTree, args: SetupArgs) -> EnvTree:

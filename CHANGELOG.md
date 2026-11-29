@@ -34,6 +34,17 @@ based on merged pull requests; this file mirrors the published releases.
   joins `papaia-audit-ingest-net`, and a thread of the gateway sends the outbox over mutual
   TLS, at most 500 rows per request; a row leaves the outbox only once acknowledged. A
   gateway on another node than the controller keeps its rows in that node's outbox.
+- feat(me): Mein Bereich is an optional module like the connection registry: `setup --me` /
+  `--no-me` and `--enable-me=true|false`, prompted with the default on; a first setup without
+  a choice switches it on, a later one keeps the stored choice, so an installation set up
+  without it stays without it. `module-info` and `module-purge --module=me` (data:
+  `prefs-pgdata`; settings: `infra/me/.env`, `ME_PUBLIC_URL`, the module list and the file of
+  the database password, the generated values kept, so the settings need no data) and
+  `stop --clean-up --volumes --profiles=me`. The connection registry runs without it:
+  `papaia-me` leaves its person clients and the pairing `papaia-me` -> `papaia-connect`
+  stays inactive. Where Me's mail test cannot be set up (the mail relay on and no https
+  address of Mein Bereich, as with `no_proxy`), a first setup without a choice leaves it off
+  with a warning; `--me` stops there at the variable named.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release

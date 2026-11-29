@@ -462,6 +462,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_rag=_tristate(args.enable_rag),
         enable_voice=_tristate(args.enable_voice),
         enable_knowledge_map=_tristate(args.enable_knowledge_map),
+        enable_me=_tristate(args.enable_me),
         enable_connect=_tristate(args.enable_connect),
         voice_variant=args.voice_variant or None,
         enable_smtp=_tristate(args.enable_smtp),
@@ -519,11 +520,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(pool_request)
         if round_record is not None:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
+        # After the profiles, the relay and the addresses: the default of a first setup
+        # depends on them.
+        tree = resolve.resolve_me(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
     except resolve.SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    if setup_args.me_left_off:
+        print(
+            "WARNING: Mein Bereich is left off: with the mail relay on, its mail test cannot "
+            f"be set up ({setup_args.me_left_off}). 'papaia-ctl setup --me' switches it on and "
+            "names what is missing.",
+            file=sys.stderr,
+        )
 
     if requested_topology is not None:
         # Checked against the resolved values before any of them is written, so a rejected
@@ -3724,6 +3735,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
+    # Omitted: on for a first setup, sticky afterwards (resolve.resolve_me).
+    p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-connect", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-smtp", choices=["true", "false"], default=None)
     p_setup.add_argument("--smtp-host", default=None)

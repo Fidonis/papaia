@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import backup, cli, common, modules
+from lib import backup, cli, common, me_area, me_profile, modules
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 PROJECT = "papaia"
@@ -27,6 +27,7 @@ RAG = {"qdrant-storage", "qdrant-ingest-cache", "qdrant-ingest-state"}
 MAIL = {"smtp-relay-queue"}
 VOICE = {"speaches-hf-cache", "chatterbox-hf-cache"}
 KNOWLEDGE_MAP = {"knowledge-map-telemetry"}
+ME = {"prefs-pgdata"}
 KM_OPERATOR_FILES = (
     "overlay/knowledge-map/sources.yaml",
     "overlay/knowledge-map/overrides.yaml",
@@ -117,6 +118,7 @@ def _all_volumes(keys: set[str], project: str = PROJECT) -> set[str]:
         ("mail", MAIL),
         ("voice", VOICE),
         ("knowledge-map", KNOWLEDGE_MAP),
+        ("me", ME),
     ],
 )
 def test_each_module_owns_exactly_its_volumes(name: str, keys: set[str]) -> None:
@@ -359,6 +361,89 @@ def test_resetting_the_mail_relay_removes_the_password_and_the_settings(
     after = _env(config_dir, "infra/smtp-relay")
     assert after["SMTP_RELAY_UPSTREAM_HOST"] == "" and after["SMTP_RELAY_FROM_ADDRESS"] == ""
     assert not password_file.exists()
+
+
+ME_SECRETS = ("ME_OIDC_CLIENT_SECRET", "ME_SESSION_SECRET", "PREFS_DB_PASSWORD")
+
+
+def test_the_files_of_me_are_the_ones_its_render_and_start_write() -> None:
+    spec = modules.spec("me")
+    assert spec.files == (
+        f"{me_area.REGISTRY_DIR}/**",
+        *(rel.as_posix() for rel in me_profile.FILE_SECRETS.values()),
+    )
+    # The reset keeps the generated values, so the preferences stay readable without
+    # deleting them as well.
+    assert (spec.regenerate_secrets, spec.settings_need_data) == (False, False)
+
+
+def test_resetting_me_keeps_its_generated_values_and_removes_its_files(
+    real_repo, config_dir
+) -> None:
+    _setup(real_repo, config_dir)
+    assert "me" in _profiles(config_dir)
+    env_path = config_dir / "infra" / "me" / ".env"
+    text = env_path.read_text(encoding="utf-8").replace("ME_DEFAULT_LANG=de", "ME_DEFAULT_LANG=en")
+    env_path.write_text(text, encoding="utf-8")
+    before = _env(config_dir, "infra/me")
+    assert before["ME_DEFAULT_LANG"] == "en"
+    files = [
+        config_dir / "personal-settings" / "registry.yaml",
+        config_dir / "personal-settings" / "module-ca" / "studio.pem",
+        config_dir / "infra" / "me" / "secrets" / "prefs-db-password",
+    ]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    others = _bytes(config_dir, real_repo, "infra/connect/.env", "infra/keycloak/.env")
+    _setup(real_repo, config_dir, "--enable-me=false")
+    assert _env(config_dir)["ME_PUBLIC_URL"] == "https://me.papaia.test"
+
+    touched = modules.reset_config(config_dir, real_repo, "me")
+
+    after = _env(config_dir, "infra/me")
+    assert after["ME_DEFAULT_LANG"] == "de"
+    assert {key: after[key] for key in ME_SECRETS} == {key: before[key] for key in ME_SECRETS}
+    assert _env(config_dir)["ME_PUBLIC_URL"] == ""
+    assert {"infra/me/.env", ".env"} <= set(touched)
+    for path in files:
+        assert not path.exists(), path
+        assert path.relative_to(config_dir).as_posix() in touched
+    assert (config_dir / "personal-settings").is_dir()
+    assert _bytes(config_dir, real_repo, "infra/connect/.env", "infra/keycloak/.env") == others
+
+    # Switched on again, setup derives the address once more.
+    _setup(real_repo, config_dir, "--enable-me=true")
+    assert _env(config_dir)["ME_PUBLIC_URL"] == "https://me.papaia.test"
+    assert {key: _env(config_dir, "infra/me")[key] for key in ME_SECRETS} == {
+        key: before[key] for key in ME_SECRETS
+    }
+
+
+def test_the_settings_of_me_may_be_reset_with_the_preferences_kept(
+    real_repo, config_dir, capsys, monkeypatch
+) -> None:
+    _setup(real_repo, config_dir, "--enable-me=false")
+    docker = _Docker(_all_volumes(ME))
+    monkeypatch.setattr(modules, "_docker", docker)
+    capsys.readouterr()
+
+    assert _cli(real_repo, config_dir, "module-purge", "--module=me", "--config") == 0
+    assert "reset infra/me/.env" in capsys.readouterr().out.splitlines()
+    assert docker.removed() == []
+
+    assert _cli(real_repo, config_dir, "module-purge", "--module=me", "--data") == 0
+    assert docker.removed() == [f"{PROJECT}_prefs-pgdata"]
+
+
+def test_the_data_of_me_is_not_deleted_while_it_is_on(real_repo, config_dir) -> None:
+    _setup(real_repo, config_dir)
+    docker = _Docker(_all_volumes(ME))
+
+    with pytest.raises(modules.ModuleError, match="still switched on"):
+        modules.purge_data(config_dir, real_repo, "me", runner=docker)
+
+    assert docker.removed() == []
 
 
 def _write_operator_files(config: Path) -> None:

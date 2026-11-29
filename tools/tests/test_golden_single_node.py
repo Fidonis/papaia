@@ -88,9 +88,16 @@ FIXTURES: dict[str, list[str]] = {
         "--smtp-from-name=papAIa",
     ],
     # The default install with the connection registry on; `default` is the same install
-    # with it off (ADR 0021).
+    # with it off (ADR 0021). Mein Bereich is on in both, by default.
     "connect": [
         "--app-host=https://papaia.example.org",
+        "--enable-connect=true",
+    ],
+    # The registry without Mein Bereich: no override puts me-web on the registry's network,
+    # and papaia-me is no person client of it.
+    "connect-without-me": [
+        "--app-host=https://papaia.example.org",
+        "--enable-me=false",
         "--enable-connect=true",
     ],
     "external-oidc": [

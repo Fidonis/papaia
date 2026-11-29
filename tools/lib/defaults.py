@@ -110,6 +110,7 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
         "KNOWLEDGE_MAP_STICKY": (
             ("true" if "knowledge-map" in profiles else "false") if config_seeded else ""
         ),
+        "ME_STICKY": (("true" if "me" in profiles else "false") if config_seeded else ""),
         "CONNECT_STICKY": (
             ("true" if "connect" in profiles else "false") if config_seeded else ""
         ),

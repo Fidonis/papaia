@@ -29,6 +29,15 @@ Funktion zusätzlich; „unabhängig“ heißt, keines der beiden sieht das ande
 
 ## Mein Bereich und das Verbindungsregister
 
+Beide werden wie die anderen optionalen Module ein- und ausgeschaltet: mit `papaia-ctl setup
+--me` / `--no-me` und `--connect` / `--no-connect` oder im Manager unter Einstellungen > Module.
+Mein Bereich ist bei einer neuen Installation an, das Verbindungsregister aus; ein späteres
+`setup` behält die gespeicherte Wahl. Ausnahme: Ist der Mail-Ausgang an und hat Mein Bereich
+keine https-Adresse (http, `no_proxy`), bleibt Mein Bereich beim ersten `setup` ohne Wahl aus,
+und `setup` sagt das. Ausgeschaltet bleiben die Daten liegen (`prefs-pgdata`,
+`connect-db`, `connect-keys`), bis `papaia-ctl stop --clean-up --profiles=<profil> --volumes`
+sie löscht. Das Verbindungsregister läuft auch ohne Mein Bereich.
+
 Mein Bereich und das Verbindungsregister liefern ihre Audit-Zeilen mit einem Client-Zertifikat
 der Audit-Ablage; `start` stellt es für jedes eingeschaltete der beiden Profile selbst aus, wenn
 es fehlt oder unbrauchbar ist, und ersetzt nie ein brauchbares (erneuern: `papaia-ctl audit cert
@@ -55,8 +64,8 @@ https-Verweis auf die Seite „Benachrichtigungen“.
   Mein Bereich keine https-Adresse hat (`PREFS_NOTIFICATIONS_URL`, aus `ME_PUBLIC_URL`) oder
   wenn der Name der Installation länger als 60 Zeichen ist (`PREFS_INSTALLATION_NAME`).
   Abhilfe: `papaia-ctl setup --smtp-from=<adresse>`, Mein Bereich über den Rand oder einen
-  externen Proxy mit https bereitstellen, `name` in `overlay/platform/branding.yaml` kürzen
-  oder das Profil `smtp` ausschalten.
+  externen Proxy mit https bereitstellen, `name` in `overlay/platform/branding.yaml` kürzen,
+  das Profil `smtp` ausschalten oder Mein Bereich (`papaia-ctl setup --no-me`).
 - Das Relais nimmt die Mail an und stellt sie zu; ist der Mailserver gerade nicht
   erreichbar, wartet sie in der Warteschlange des Relais (`papaia-ctl doctor` meldet das).
 - Verteilte Installation: Läuft das Relais auf einem anderen Knoten als der Controller (das

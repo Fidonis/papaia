@@ -24,7 +24,7 @@
 #                       [--rag|--no-rag] [--qdrant-host=URL]
 #                       [--voice|--no-voice] [--voice-variant=cpu|nvidia|hipblas|auto]
 #                       [--knowledge-map|--no-knowledge-map] [--ca-bundle=FILE]
-#                       [--connect|--no-connect]
+#                       [--me|--no-me] [--connect|--no-connect]
 #                       [--smtp|--no-smtp] [--smtp-host=HOST] [--smtp-port=PORT]
 #                       [--smtp-security=starttls|tls|none] [--smtp-user=NAME|--smtp-no-auth]
 #                       [--smtp-from=ADDRESS] [--smtp-from-name=NAME]
