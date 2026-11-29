@@ -25,8 +25,11 @@ based on merged pull requests; this file mirrors the published releases.
 - chore(images): `me-web` and `prefs` run the published papaia-me 0.1.0, `connect` and
   `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
   index digest (linux/amd64, linux/arm64), with the lists of the variables each image
-  reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`;
-  the manager is the one module image still listed there.
+  reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`.
+- chore(images): the manager runs the published papaia-manager 1.8.0, pinned by its
+  published index digest (linux/amd64, linux/arm64). It leaves
+  `compat/release-day-images.yaml`, which now lists no image, so the release mode of
+  `tools/check-image-pins` no longer stops at the list.
 - fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
   the audit source `litellm`, as ADR 0031 describes; until now they stayed in
   `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the

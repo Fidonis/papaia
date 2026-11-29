@@ -10,12 +10,4 @@
 # papaia-me and papaia-connect also with python -m lib.me_profile generate and
 # python -m lib.connect_env generate), and remove the entry.
 schema: papaia.release-day-images/1
-images:
-  # The manager's runtime base is not pinned by digest: its published digest will
-  # differ from this candidate, so it is re-pinned on the release day.
-  - image: ghcr.io/fidonis/papaia-manager
-    tag: 1.8.0
-    digest: sha256:952463319cc9e41d758d052a6164ada843e85203fd9a0bd726b5576fce7300b6
-    module: papaia-manager
-    source: 6bf4ae225338a7d355378b4a2b3201eba85fac01
-    built: 2026-11-25
+images: []
