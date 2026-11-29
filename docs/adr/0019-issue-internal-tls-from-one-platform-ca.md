@@ -10,7 +10,7 @@ tags:
   - tls
   - addons
   - papaia-ctl
-supersedes: null
+supersedes: 0037
 superseded_by: null
 ---
 

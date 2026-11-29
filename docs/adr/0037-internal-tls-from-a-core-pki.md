@@ -1,7 +1,7 @@
 ---
 adr: 0037
 title: Issue internal TLS certificates from one core CA in an optional pki profile
-status: Proposed
+status: Superseded
 date: 2026-11-20
 deciders:
   - WilhelmSebastian
@@ -11,10 +11,16 @@ tags:
   - addons
   - papaia-ctl
 supersedes: null
-superseded_by: null
+superseded_by: 0019
 ---
 
 # 0037. Issue internal TLS certificates from one core CA in an optional pki profile
+
+> **Superseded by [ADR 0019](0019-issue-internal-tls-from-one-platform-ca.md).** The
+> optional `pki` profile of this record (Fidonis/papaia#423) is not part of the 1.10.0
+> release line, which ships the platform PKI of ADR 0019. The operator functions of this
+> record (renewal, CA rotation, a company CA and the external mode) continue in
+> Fidonis/papaia#442. The record below is kept as it was proposed.
 
 ## Context
 
