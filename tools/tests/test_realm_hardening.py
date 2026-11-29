@@ -333,6 +333,38 @@ def test_an_update_names_the_switches_and_all_attributes():
     assert body["attributes"]["pkce.code.challenge.method"] == "S256"
 
 
+def test_a_client_update_carries_the_switches_and_the_whole_attribute_map():
+    """The client policy reads the switches and the PKCE method from the body of an
+    update, not from the stored client (Keycloak 26.7.0)."""
+    client = {
+        "id": "uuid-1",
+        "clientId": "svc-flow-events",
+        "secret": "never-sent-back",
+        "directAccessGrantsEnabled": False,
+        "implicitFlowEnabled": False,
+        "redirectUris": ["https://flow.example.org/cb"],
+        "attributes": {"papaia.managed": "true", "pkce.code.challenge.method": "S256"},
+    }
+    body = rh.client_update(client, attributes={"papaia.chain-holder": ""})
+    assert body == {
+        "directAccessGrantsEnabled": False,
+        "implicitFlowEnabled": False,
+        "attributes": {
+            "papaia.managed": "true",
+            "pkce.code.challenge.method": "S256",
+            "papaia.chain-holder": "",
+        },
+    }
+    assert rh.client_update(client, secret="s")["secret"] == "s"
+    assert rh.client_update(client, serviceAccountsEnabled=False)["serviceAccountsEnabled"] is False
+    # the client's own value of a switch goes along, also one the policy refuses
+    assert rh.client_update(dict(client, implicitFlowEnabled=True))["implicitFlowEnabled"] is True
+    assert client["attributes"] == {
+        "papaia.managed": "true",
+        "pkce.code.challenge.method": "S256",
+    }
+
+
 def test_a_bearer_only_client_is_left_alone():
     client = {"clientId": "broker", "bearerOnly": True, "directAccessGrantsEnabled": True}
     assert rh.harden_client(client, rh.load({})) == ({}, [])

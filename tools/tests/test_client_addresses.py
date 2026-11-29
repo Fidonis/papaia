@@ -167,14 +167,16 @@ def test_addresses_a_client_carried_before_are_replaced_by_the_declared_ones():
     realm = FakeRealm()
     _run(realm, _plan(_flow()))
     console = realm.by_client_id("flow-console")
+    # An update by hand, as a whole: the client policy refuses a part of it.
     realm.call(
         "PUT",
         f"/clients/{console['id']}",
-        {
-            "redirectUris": ["https://flow.example.org/*", "https://elsewhere.example.org/cb"],
-            "webOrigins": ["https://elsewhere.example.org"],
-            "attributes": {**console["attributes"], rh.POST_LOGOUT: "https://flow.example.org/*"},
-        },
+        rh.client_update(
+            console,
+            redirectUris=["https://flow.example.org/*", "https://elsewhere.example.org/cb"],
+            webOrigins=["https://elsewhere.example.org"],
+            attributes={rh.POST_LOGOUT: "https://flow.example.org/*"},
+        ),
     )
     _run(realm, _plan(_flow([CONSOLE])))
     assert _addresses(realm, "flow-console") == {
@@ -214,7 +216,7 @@ def test_a_manifest_without_the_key_plans_no_change():
     _run(realm, _plan(_flow()))
     console = realm.by_client_id("flow-console")
     by_hand = {"redirectUris": [f"{HOST}/by-hand"], "webOrigins": [HOST]}
-    realm.call("PUT", f"/clients/{console['id']}", by_hand)
+    realm.call("PUT", f"/clients/{console['id']}", rh.client_update(console, **by_hand))
     plan = _plan(_flow())
     assert plan.client_addresses == {}
     assert _run(realm, plan) == []
@@ -282,11 +284,12 @@ def test_a_hardening_run_after_the_sync_keeps_declared_and_removes_undeclared_ad
     realm.call(
         "PUT",
         f"/clients/{console['id']}",
-        {
-            "redirectUris": [f"{HOST}/auth/callback", "https://evil.example.org/cb"],
-            "webOrigins": [HOST, "*"],
-            "attributes": {**console["attributes"], rh.BACKCHANNEL: "https://evil.example.org/"},
-        },
+        rh.client_update(
+            console,
+            redirectUris=[f"{HOST}/auth/callback", "https://evil.example.org/cb"],
+            webOrigins=[HOST, "*"],
+            attributes={rh.BACKCHANNEL: "https://evil.example.org/"},
+        ),
     )
     later = _plan(_flow([CONSOLE]))
     later.hardening = rh.load(HOSTS)

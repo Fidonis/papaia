@@ -8,8 +8,11 @@ service-account user for every client created with `serviceAccountsEnabled` (wit
 `service_account` scope as a default scope of that client), groups, and the
 `offline_access` scope mapping the `offline_access` role, and the realm's client policies
 and profiles (empty, as in a fresh realm). The realm's own settings carry Keycloak's
-defaults of a new realm. Like Keycloak, a client policy with the `pkce-enforcer` executor
-refuses (HTTP 400) every update of a client it applies to whose PKCE method is not S256.
+defaults of a new realm. Like Keycloak 26.7.0, a client policy applies to an update by the
+stored client's attributes and checks the update's body alone: with `pkce-enforcer` a body
+without the PKCE method S256 is refused (HTTP 400), with `reject-implicit-grant` or
+`reject-ropc-grant` a body without the switch fails (HTTP 500) and one with it on is
+refused (HTTP 400).
 Every write is counted in `writes`. A role that does not exist is a `NotFound`, as Keycloak
 answers with HTTP 404. Clients can be deleted; turning `serviceAccountsEnabled` on or off
 creates or removes the service-account user. The realm's event settings and stored sign-in
@@ -417,16 +420,12 @@ class FakeRealm:
             held -= names
         return None
 
-    def _enforces_pkce(self, attributes: dict) -> bool:
-        """Whether an enabled client policy with a `pkce-enforcer` profile applies to a
-        client with these attributes (condition `client-attributes`, exact values)."""
-        enforcing = {
-            p["name"]
-            for p in self.profiles
-            if any(e.get("executor") == "pkce-enforcer" for e in p.get("executors") or [])
-        }
+    def _executors(self, attributes: dict) -> set[str]:
+        """The executors of the enabled client policies that apply to a client with these
+        attributes (condition `client-attributes`, exact values)."""
+        found: set[str] = set()
         for policy in self.policies:
-            if not policy.get("enabled") or not enforcing & set(policy.get("profiles") or []):
+            if not policy.get("enabled"):
                 continue
             for condition in policy.get("conditions") or []:
                 config = condition.get("configuration") or {}
@@ -434,8 +433,33 @@ class FakeRealm:
                     continue
                 wanted = json.loads(config.get("attributes") or "[]")
                 if all(attributes.get(a["key"]) == a["value"] for a in wanted):
-                    return True
-        return False
+                    found |= {
+                        e.get("executor")
+                        for p in self.profiles
+                        if p["name"] in (policy.get("profiles") or [])
+                        for e in p.get("executors") or []
+                    }
+        return found
+
+    def _check_update(self, client: dict, body: dict, path: str) -> None:
+        """An update of a client the policies apply to (by its stored attributes), checked
+        as Keycloak 26.7.0 checks it: against the body alone. No PKCE method S256 in the
+        body's attributes is a 400; a switch the body leaves out is a NullPointerException
+        (500), one that is on a 400."""
+        executors = self._executors(client.get("attributes") or {})
+        attributes = body.get("attributes") or {}
+        if "pkce-enforcer" in executors and attributes.get("pkce.code.challenge.method") != "S256":
+            raise urllib.error.HTTPError(path, 400, "invalid_client_metadata", {}, None)
+        for executor, switch in (
+            ("reject-implicit-grant", "implicitFlowEnabled"),
+            ("reject-ropc-grant", "directAccessGrantsEnabled"),
+        ):
+            if executor not in executors:
+                continue
+            if body.get(switch) is None:
+                raise urllib.error.HTTPError(path, 500, "NullPointerException", {}, None)
+            if body[switch]:
+                raise urllib.error.HTTPError(path, 400, "invalid_client_metadata", {}, None)
 
     # the API ---------------------------------------------------------------
     def call(self, method: str, path: str, body=None):
@@ -574,12 +598,7 @@ class FakeRealm:
         m = re.fullmatch(r"/clients/([^/]+)", route)
         if m and method == "PUT":
             client = self.clients[m.group(1)]
-            attributes = body.get("attributes", client.get("attributes") or {})
-            if (
-                self._enforces_pkce(attributes)
-                and attributes.get("pkce.code.challenge.method") != "S256"
-            ):
-                raise urllib.error.HTTPError(path, 400, "invalid_client_metadata", {}, None)
+            self._check_update(client, body, path)
             for key, value in body.items():
                 if key == "attributes":
                     # Keycloak keeps an attribute the body leaves out and removes one it

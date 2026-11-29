@@ -3272,7 +3272,7 @@ class _Reconciler(_Actions):
                     ),
                     "PUT",
                     f"/clients/{client['id']}",
-                    {"serviceAccountsEnabled": False},
+                    rh.client_update(client, serviceAccountsEnabled=False),
                 )
 
     def account_users(self) -> None:
@@ -3519,9 +3519,8 @@ class _Reconciler(_Actions):
             if client is None:
                 self._note(f"platform pairing waits for client {client_id}: not in the realm")
                 continue
-            attributes = dict(client.get("attributes") or {})
-            if attributes.get(TOKEN_EXCHANGE) != "true":
-                attributes[TOKEN_EXCHANGE] = "true"
+            if (client.get("attributes") or {}).get(TOKEN_EXCHANGE) != "true":
+                body = rh.client_update(client, attributes={TOKEN_EXCHANGE: "true"})
                 self.do(
                     Change(
                         "client",
@@ -3532,9 +3531,10 @@ class _Reconciler(_Actions):
                     ),
                     "PUT",
                     f"/clients/{client['id']}",
-                    # Only the attributes: no secret or other setting is sent back.
-                    {"clientId": client_id, "attributes": attributes},
+                    body,
                 )
+                # The steps after this one update the client from the same reading.
+                client["attributes"] = body["attributes"]
             have = set(client.get("optionalClientScopes") or [])
             for name in sorted(wanted - have):
                 self.by_id(
@@ -3603,7 +3603,7 @@ class _Reconciler(_Actions):
                 ),
                 "PUT",
                 f"/clients/{client['id']}",
-                {"attributes": {CHAIN_HOLDER_MARK: ""}},
+                rh.client_update(client, attributes={CHAIN_HOLDER_MARK: ""}),
             )
 
     def _never_audience_mappers(self, kind: str, name: str, holder: dict, base: str) -> None:
@@ -3697,7 +3697,7 @@ class _Reconciler(_Actions):
                 ),
                 "PUT",
                 f"/clients/{client['id']}",
-                {"attributes": {chat_relay.MARK: ""}},
+                rh.client_update(client, attributes={chat_relay.MARK: ""}),
             )
 
     # client policies -------------------------------------------------------
