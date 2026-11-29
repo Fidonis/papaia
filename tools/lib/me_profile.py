@@ -417,8 +417,8 @@ def _notifications_url(public_url: str) -> str:
         raise MeProfileError(
             f"PREFS_NOTIFICATIONS_URL: the link to the page \"Benachrichtigungen\" needs an "
             f"https address of Mein Bereich, but ME_PUBLIC_URL is {public_url.strip()!r}; "
-            "serve Mein Bereich over https (edge or external proxy) or switch the profile "
-            "smtp off"
+            "serve Mein Bereich over https (edge or external proxy), switch the profile "
+            "smtp off, or switch Mein Bereich off ('papaia-ctl setup --no-me')"
         )
     return url
 

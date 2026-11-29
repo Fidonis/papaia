@@ -27,7 +27,7 @@ files = [
   "test_legacy_migration.py",
 ]
 
-# 279 s
+# 279 s, plus about 130 s of the two trust-anchor files (29 November 2026)
 [shards.chat-modules]
 files = [
   "test_chat_optin.py",
@@ -35,6 +35,8 @@ files = [
   "test_chat_relay.py",
   "test_catalog.py",
   "test_doctor_modules.py",
+  "test_restore_test_trust_anchor.py",
+  "test_setup_test_trust_anchor.py",
 ]
 
 # 297 s
@@ -49,6 +51,7 @@ files = [
 ]
 
 # 168 s locally without HAProxy; test_link.py alone took about 150 s in CI with it.
+# test_setup_refused_first_run.py adds about 180 s (29 November 2026).
 [shards.link-runtime]
 files = [
   "test_link.py",
@@ -57,6 +60,7 @@ files = [
   "test_settings.py",
   "test_direct_ports_setup.py",
   "test_person_core.py",
+  "test_setup_refused_first_run.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that
@@ -86,7 +90,8 @@ files = [
   "test_replay.py",
 ]
 
-# 212 s. Needs public DNS: the mail test of test_me_connect_candidates_docker.py has the
+# 212 s, plus about 80 s of test_subnet_pool.py (29 November 2026). Needs public DNS:
+# the mail test of test_me_connect_candidates_docker.py has the
 # relay look up the MX of the recipient's domain (skipped with that reason without DNS).
 [shards.live-network]
 files = [
@@ -98,8 +103,10 @@ files = [
   "test_egress_docker.py",
   "test_knowledge_map_setup.py",
   "test_subnet_pool_docker.py",
+  "test_subnet_pool.py",
 ]
 
-# The catch-all shard: every other file.
+# The catch-all shard: every other file (about 290 s locally on 29 November 2026, after
+# the four slowest files moved to the shards above).
 [shards.unit]
 files = []

@@ -1,5 +1,5 @@
 """The optional modules (LocalAI, web search, RAG, the mail relay, voice, the knowledge map,
-the connection registry): what each owns.
+Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -25,7 +25,9 @@ collections in the Qdrant volume; settings reset with the data kept would leave 
 read. The connection registry is bound the same way: its two database logins carry the
 generated passwords, and its credentials open only with the keys in its own volume.
 `ModuleSpec.settings_need_data` marks such a module, and `purge` refuses its settings
-without its data.
+without its data. Mein Bereich is not bound: the settings reset keeps the generated password
+its database was created with (the module regenerates no secret), and nothing else in its
+settings decides how the stored preferences are read.
 
 A module can also have **questions**: the ones `setup` asks when the module is switched on
 (the public URL of LocalAI, of Qdrant). `info` lists them with the value that would be
@@ -59,6 +61,7 @@ from . import (
     envtree,
     knowledge_map,
     localai_native,
+    me_profile,
     resolve,
     secrets,
 )
@@ -180,6 +183,24 @@ MODULES: dict[str, ModuleSpec] = {
             knowledge_map.GOLDSET_REL_PATH,
         ),
         operator_derived=(f"{knowledge_map.MAP_DIR}/**",),
+    ),
+    "me": ModuleSpec(
+        name="me",
+        profile="me",
+        env_dirs=("infra/me",),
+        # Derived by `setup` (me.<domain>), never asked: a reset brings back the derivation.
+        root_keys=("ME_PUBLIC_URL",),
+        # The module list and the module CAs (lib/me_area.py), which the render writes again
+        # while the profile is on, and the file of the database password, which every start
+        # writes again from the kept value.
+        files=(
+            "personal-settings/**",
+            *(rel.as_posix() for rel in me_profile.FILE_SECRETS.values()),
+        ),
+        # No secret is regenerated: the database was created with PREFS_DB_PASSWORD, and
+        # the module's secrets are regenerated together or not at all. Kept, the password
+        # leaves the preferences readable after a settings reset, so the settings do not
+        # need the data.
     ),
     "connect": ModuleSpec(
         name="connect",

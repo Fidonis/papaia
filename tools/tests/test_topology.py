@@ -510,9 +510,11 @@ def test_each_node_starts_only_its_own_profiles(full: Installation):
         "localai",
         "manager",
         "rag",
-        # The single exit and the audit store stay on the controller (CONTROLLER_ONLY).
+        # The single exit, the audit store and Mein Bereich (on by default) stay on the
+        # controller (CONTROLLER_ONLY).
         "egress",
         "audit",
+        "me",
         "link-gateway",
     }
     # In the installation's own order, so a bundle diff only shows real changes.

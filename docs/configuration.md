@@ -201,9 +201,12 @@ a refused `setup` leaves the stored password as it was.
 
 ## Mein Bereich variables
 
-`src/infra/me/.env` (profile `me`, [ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)).
-The profile has no `setup` option: it is on while `me` is in `COMPOSE_PROFILES` (see
-[Mein Bereich in the README](../README.md#mein-bereich-me)). The compose file reads every key
+`src/infra/me/.env` (profile `me`, [ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)),
+switched with `papaia-ctl setup --me` / `--no-me`. The profile is on for a fresh install, except
+with the mail relay on and no https address of Mein Bereich (`PREFS_NOTIFICATIONS_URL`, below);
+a later `setup` keeps the stored choice (see [Mein Bereich in the README](../README.md#mein-bereich-me)).
+Resetting its settings (`module-purge --module=me --config`) keeps the three generated values, so
+the preferences in `prefs-pgdata` stay readable. The compose file reads every key
 through `${VAR}` interpolation (path 1); `python -m lib.me_profile check` keeps this file, the
 compose file and the variables the image reads in step. The browser address is
 `ME_PUBLIC_URL` in the root `.env` (above).

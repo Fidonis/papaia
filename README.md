@@ -58,14 +58,14 @@ Internal support containers (no published ports): `keycloak-postgres`,
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
-| Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy — see [Mein Bereich](#mein-bereich-me). |
+| Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. On for a fresh install — see [Mein Bereich](#mein-bereich-me). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 
-`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
-(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
+`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `me` and `connect` are toggled by `papaia-ctl setup`
+(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--me`, `--connect`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
-The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich has no `setup`
-option: `me` is switched on by adding it to `COMPOSE_PROFILES` as well. How to enable, address and
+The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`--me`) is on
+for a fresh install, the connection registry (`--connect`) is off. How to enable, address and
 disable both, and what an upgrade and a backup do with them: [Mein Bereich](#mein-bereich-me) and
 [Connection registry](#connection-registry-connect).
 
@@ -567,6 +567,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--voice` / `--no-voice` | _(prompted, default off)_ | Toggle the `voice` profile (the local [speech engines](#voice-local-speech)) |
 | `--voice-variant=cpu\|nvidia\|hipblas\|auto` | _(prompted while voice is on)_ | Which image the TTS engine runs on; `auto` probes the host like the LocalAI image choice |
 | `--knowledge-map` / `--no-knowledge-map` | _(prompted, default off)_ | Toggle the `knowledge-map` profile (the [knowledge map](docs/knowledge-map.md)); switching it on also generates its secrets on an installation set up before the module existed |
+| `--me` / `--no-me` | _(prompted, default on)_ | Toggle the `me` profile ([Mein Bereich](#mein-bereich-me), [ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)). A first setup without either switch turns it on (off, with a warning, when the mail relay is on and Mein Bereich has no https address); a later one keeps the stored choice |
 | `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
@@ -735,7 +736,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services and
+the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `me`, `connect`); the always-on services and
 the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
@@ -756,7 +757,8 @@ files' own table of who mounts what; for a native LocalAI its `models/` and `bac
 directories instead, listed under `directories` by `module-info`) and/or puts its settings back
 to what the release ships (its
 `.env` files and the public URL kept in the root `.env`, plus the files it keeps outside them:
-the mail relay's password, the RAG catalog, the rendered knowledge map). `--operator-files`
+the mail relay's password, the RAG catalog, the rendered knowledge map, the module list of Mein
+Bereich and the file of its database password). `--operator-files`
 deletes what the operator wrote by hand for the module (the knowledge map's declarations,
 overrides, governance records and gold set, listed under `operator_files` by `module-info`)
 and the rendered map built from them; neither `--data` nor `--config` touches these files. A question is open when its stored URL is empty, a
@@ -2373,7 +2375,7 @@ from `--app-host` when `--manager-host` is omitted. `--no-manager` leaves the pr
 | **Backup / Restore** | `papaia-ctl backup` and `restore` from the browser, with the restore-point catalogue and a configurable retention period. Backups can run on a schedule (every day, on chosen days, every few hours or a cron expression, in a timezone of choice), run by a scheduler inside the manager, so the host needs no cron job or systemd timer. |
 | **Users** (`/users`) | The accounts and the realm roles of the bundled Keycloak, without the Admin Console, for the identity role `papaia-admin` only (see [Access control](#access-control)). Create an account with a temporary password or a mailed link, enable or disable it, change its roles, reset its password, and view and end its sessions. The *Roles* tab lists the realm roles, creates and changes them and deletes one after showing who holds it; the roles the stack ships stay as they are. The page acts with the signed-in account's own Keycloak rights, so it needs a core whose realm gives `papaia-admin` the user and role administration rights (1.6.0 or newer; [ADR 0006](docs/adr/0006-manage-accounts-with-the-signed-in-users-token.md)). It does not exist where the accounts live in an external identity provider. |
 | **Mail** (`/mail`) | Two tabs under *System*, for administrators. *Notifications* lets recipients (an email address or a webhook URL) choose which events they receive: a failed job, an overdue backup, a service that stopped or turned unhealthy, an available update, an expiring certificate and a new or changed high finding of the AI map; each event is reported once per occurrence and a webhook URL is never shown again after it is saved. *Mail Server* sets up the stack's outbound relay: the mail server behind it (host, connection security, port, login, write-only password, sender), a connection test that sends nothing, a test mail through the relay and the length of its queue. Saving is a queued job that runs the core's own `setup`; the relay itself needs the `smtp` profile ([Outbound mail](#outbound-mail), 1.6.0 or newer), and the page says so on an older core. |
-| **Settings** | The manager's own configuration in three tabs. *Manager*: the name and second line at the top of the sidebar, an uploaded logo, and the interval of the Host page's measurements. *Modules*: the one place that switches the optional modules (LocalAI with its accelerator variant, web search, the RAG system, voice, the mail relay and the knowledge map) on and off; it asks what `papaia-ctl setup` asks where an answer is missing, and switching one off asks whether to keep its data and settings, delete the data, or delete both (the module's name has to be typed to delete); for the knowledge map a separate choice, off by default, also deletes the operator files. *Overlay*: edits the customer [overlay](#configuration--render-lifecycle) files for LibreChat, LiteLLM, SearXNG and Chatterbox (the speech synthesis of [voice](#voice-local-speech)) with a syntax check while typing, the effective result as a diff and **Apply** as a queued job that recreates the services reading the file; the previous version of every file is kept (the latest 20) and restored from a *Versions* tab. Switching on the RAG system and the mail relay, deleting a module's data or settings and the effective-result diff need a core with the module operations and `render-preview` (1.6.0 or newer); an older core still switches LocalAI and web search and switches modules off, keeping everything. |
+| **Settings** | The manager's own configuration in three tabs. *Manager*: the name and second line at the top of the sidebar, an uploaded logo, and the interval of the Host page's measurements. *Modules*: the one place that switches the optional modules (LocalAI with its accelerator variant, web search, the RAG system, voice, the mail relay, the knowledge map, Mein Bereich and the connection registry) on and off; it asks what `papaia-ctl setup` asks where an answer is missing, and switching one off asks whether to keep its data and settings, delete the data, or delete both (the module's name has to be typed to delete); for the knowledge map a separate choice, off by default, also deletes the operator files. *Overlay*: edits the customer [overlay](#configuration--render-lifecycle) files for LibreChat, LiteLLM, SearXNG and Chatterbox (the speech synthesis of [voice](#voice-local-speech)) with a syntax check while typing, the effective result as a diff and **Apply** as a queued job that recreates the services reading the file; the previous version of every file is kept (the latest 20) and restored from a *Versions* tab. Switching on the RAG system and the mail relay, deleting a module's data or settings and the effective-result diff need a core with the module operations and `render-preview` (1.6.0 or newer); an older core still switches LocalAI and web search and switches modules off, keeping everything. |
 | **Language** | The interface is in English and German. Every account chooses *Automatic*, *English* or *Deutsch* in the account menu at the bottom of the sidebar; the choice is stored on the server by the account's OIDC subject (`preferences.yaml`, part of a backup), so it is the same on every computer. *Automatic* follows the browser's language and falls back to `MANAGER_DEFAULT_LOCALE` in `src/manager/.env` (English unless set). Log lines, the audit log, job logs and the emails and webhooks of notifications stay in English. |
 
 ### Catalogues
@@ -2963,18 +2965,22 @@ zone. The profile has three services, `me-web`, `prefs` and `prefs-db`; `me-web`
 run from one pinned image of `papaia-me` ([ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)).
 No service of the profile publishes a host port.
 
-**Enable.** There is no `setup` option for `me`. Add the profile to `COMPOSE_PROFILES` in the
-root `.env` of the config directory, run `setup` once so it derives the address, and start:
+**Enable.** The profile is on for a fresh install: a first `setup` without `--me` or `--no-me`
+switches it on, and an interactive `setup` asks for it with the default on. Two exceptions,
+where a first setup without a choice leaves it off and says so: with the mail relay on, Me's
+mail test needs an https address of Mein Bereich, so without one (plain http, `no_proxy`)
+`setup --me` stops at the variable named; with an external identity provider nothing writes
+the allow-list of the preference service yet, so Mein Bereich could neither read nor write a
+preference (#448), and `setup --me` switches it on anyway. An installation that was set up
+without it keeps it off on later runs and during an upgrade until you switch it on:
 
 ```bash
-# $PAPAIA_CONFIG_DIR/.env: append me to the list that is there, for example
-COMPOSE_PROFILES=keycloak,nginx,oauth2-proxy,librechat,litellm,egress,audit,me
-
-tools/papaia-ctl setup
+tools/papaia-ctl setup --me
 tools/papaia-ctl start
 ```
 
-`setup` keeps a profile it does not switch itself, on every later run and during an upgrade.
+The choice is kept on every later run and during an upgrade; `setup` adds `me` to
+`COMPOSE_PROFILES` in the root `.env` of the config directory and derives the address.
 It seeds `infra/me/.env` in the config directory and fills its generated values
 (`ME_OIDC_CLIENT_SECRET`, `ME_SESSION_SECRET`, `PREFS_DB_PASSWORD`); do not edit them by hand. The
 database password reaches `prefs` and `prefs-db` as a secret file, never as a variable. The other
@@ -2996,19 +3002,28 @@ example `https://me.example.org`; an address you set yourself in the root `.env`
 Add-ons reach the store `prefs` after they list it under `networks.attach` (add-on contract
 generation 8, see [`docs/architecture.md`](docs/architecture.md)); `prefs-db` is never attachable.
 
-**Disable.** Remove `me` from `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env`, then remove the
-profile's containers:
+**Disable.** Switch the profile off and remove its containers:
 
 ```bash
+tools/papaia-ctl setup --no-me
 tools/papaia-ctl stop --clean-up --profiles=me
 ```
 
 What stays on disk: the volume `prefs-pgdata` with every person's saved preferences,
 `infra/me/.env` in the config directory with its generated values, and `ME_PUBLIC_URL` in the
-root `.env`. Adding `me` again and starting finds all of it. `stop --volumes` does not take the
-profile `me`; to delete the preferences as well, remove the volume after the stop with
-`docker volume rm <project>_prefs-pgdata` (`<project>` is `papaia`, or `papaia-<env>` for a
-named environment). Take a [backup](#backup) first if the preferences may be needed again.
+root `.env`. Keep the `.env` as long as you keep the volume: the database was created with its
+`PREFS_DB_PASSWORD`. `setup --me` and a start find all of it again. A connection registry that
+is on keeps running without Mein Bereich: `papaia-me` leaves its person clients, and the pairing
+`papaia-me` -> `papaia-connect` stays inactive until `me` is on again. To delete the
+preferences as well, add `--volumes`:
+
+```bash
+tools/papaia-ctl stop --clean-up --profiles=me --volumes
+```
+
+This removes the volume and cannot be undone except from a backup; take a [backup](#backup)
+first if the preferences may be needed again. papaia-manager's Modules tab switches the profile
+the same way (see [`stop`](#stop)).
 
 **Upgrade.** The image of `me-web` and `prefs` is pinned in `src/infra/me/docker-compose.yml`, so
 [`upgrade`](#upgrade) changes it together with the core in stage 2 (`core`) and starts the new
@@ -3032,7 +3047,10 @@ backup made with `backup --only=module:me` is restored with `restore-scoped --on
 `papaia-me` in the realm with the generated `ME_OIDC_CLIENT_SECRET`, and the realm sync manages it
 together with the bearer client of the audience `papaia-prefs` and the role `prefs-read`
 (declared in `src/infra/me/exposes.yaml`; with the profile off, none of them is planned). The
-client redirects only to `<ME_PUBLIC_URL>/auth/callback`. Mein Bereich may write to `prefs` only
+client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external identity provider
+(`--auth-provider=external_oidc`) you create these in the provider: `setup` lists them in its
+manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
+secret there. Mein Bereich may write to `prefs` only
 after its pairing is confirmed and, as a write pairing, approved by a second host account:
 
 ```bash

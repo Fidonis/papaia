@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -56,10 +57,23 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     # oauth2-proxy's --redirect-url base (src/infra/oauth2-proxy/docker-compose.yml).
     oauth2_url = (root.get("OAUTH2_PROXY_PUBLIC_URL") or "").rstrip("/") or app_host
 
+    active_profiles = _active_profiles(root)
+    rag_active = "rag" in active_profiles
+    knowledge_map_active = "knowledge-map" in active_profiles
+    me_active = "me" in active_profiles
+    # The .env of a core profile's sign-in client that is off asks for nothing.
+    unused = {
+        node
+        for profile, (_, node, _) in keycloak_role_sync.CORE_PROFILE_SIGN_IN.items()
+        if profile not in active_profiles
+    }
+
     # Collect env files that still contain REPLACE_WITH_VALID_SECRET
     placeholder = secrets._EXTERNAL_SECRET_PLACEHOLDER
     needs_edit: list[tuple[str, str]] = []
     for rel_dir, values in sorted(tree.items()):
+        if rel_dir in unused:
+            continue
         for key, value in sorted(values.items()):
             if value == placeholder:
                 env_file = f"{rel_dir}/.env" if rel_dir else ".env"
@@ -70,9 +84,10 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         ("litellm", litellm_redirect or f"{app_host}/sso/callback"),
         ("oauth2-proxy", f"{oauth2_url}/oauth2/callback"),
     ]
-    active_profiles = _active_profiles(root)
-    rag_active = "rag" in active_profiles
-    knowledge_map_active = "knowledge-map" in active_profiles
+    # Mein Bereich names its exact callback (realm_hardening: `<ME_PUBLIC_URL>/auth/callback`).
+    me_url = (root.get("ME_PUBLIC_URL") or "").rstrip("/") or "<ME_PUBLIC_URL>"
+    if me_active:
+        clients.append(("papaia-me", f"{me_url}/auth/callback"))
 
     sep = "─" * 65
     print()
@@ -91,6 +106,19 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("     and an audience mapper for each on the 'librechat' client's access tokens")
         print("   - the realm roles 'qdrant-ingest-operator' (required for the ingest MCP tools)")
         print("     and 'qdrant-admin'")
+        print()
+    if me_active:
+        me = tree.get("infra/me", {})
+        scope = me.get("ME_OIDC_SCOPE") or "openid profile"
+        print("   Mein Bereich (profile me), in the same provider:")
+        print("   - 'papaia-me' is a confidential client: authorization code flow with PKCE")
+        print(f"     (S256), web origin {_origin(me_url)}, scopes '{scope}'; its secret goes")
+        print("     into infra/me/.env as ME_OIDC_CLIENT_SECRET")
+        print("   - token exchange for 'papaia-me' to the audience 'papaia-prefs': a")
+        print("     resource-server client 'papaia-prefs' (no login flows) and an audience")
+        print("     mapper for it on the exchanged token")
+        print("   - the realm role 'prefs-read' for the service accounts that read a person's")
+        print("     notification preferences")
         print()
     if knowledge_map_active:
         print("   Knowledge map (profile knowledge-map), in the same provider:")
@@ -114,6 +142,12 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         "See src/infra/keycloak/README.md"
         " 'Switching to an External OIDC Provider' for details."
     )
+
+
+def _origin(url: str) -> str:
+    """Scheme and host (with port) of `url`; `url` itself when it has none."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else url
 
 
 def _active_profiles(root: dict[str, str]) -> set[str]:

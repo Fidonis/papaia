@@ -80,7 +80,8 @@ def test_the_deletable_profiles_are_the_profiles_of_the_optional_modules() -> No
 
 
 @pytest.mark.parametrize(
-    "profile", ["localai", "librechat-websearch", "rag", "smtp", "voice", "knowledge-map"]
+    "profile",
+    ["localai", "librechat-websearch", "rag", "smtp", "voice", "knowledge-map", "me", "connect"],
 )
 def test_volumes_are_deleted_with_the_containers_of_exactly_the_named_profile(
     tmp_path: Path, profile: str

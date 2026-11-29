@@ -1976,8 +1976,8 @@ Settings has three tabs: *Manager* (the manager's own configuration), *Modules* 
 The last two keep no second source of truth; both drive the core.
 
 **Modules.** The tab is the one place in the manager that switches the optional modules
-(LocalAI with its accelerator variant, web search, the RAG system, voice, the mail relay and the
-knowledge map) on and off.
+(LocalAI with its accelerator variant, web search, the RAG system, voice, the mail relay, the
+knowledge map, Mein Bereich and the connection registry) on and off.
 It stores the choice with the core's own `setup`, so validation, sticky values and generated
 secrets stay in one implementation, and starts the module's profile. Which volumes a module owns,
 what its settings consist of and which questions `setup` still needs answered when the module is
