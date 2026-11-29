@@ -18,7 +18,10 @@ based on merged pull requests; this file mirrors the published releases.
   (formerly `connections`, papaia-connections): `setup --connect`/`--no-connect` and
   `--enable-connect=true|false`, variables `CONNECT_*` in `infra/connect/.env` and
   `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE`, `ME_CONNECT_KEY_FILE`, role `connect-admin`,
-  audience `papaia-connect`, `secrets rotate connect/credentials`
+  audience `papaia-connect`, `secrets rotate connect/credentials`.
+  An installation of `1.10.0-rc.1` with `connections` switched on is not migrated: on rc.1,
+  `setup --no-connections` and `stop --clean-up --profiles=connections --volumes` remove the
+  profile and its data before the upgrade; `setup --connect` switches the registry on again.
 - chore(images): `me-web` and `prefs` run the published papaia-me 0.1.0, `connect` and
   `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
   index digest (linux/amd64, linux/arm64), with the lists of the variables each image
