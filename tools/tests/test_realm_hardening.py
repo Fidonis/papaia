@@ -324,6 +324,8 @@ def test_an_update_names_the_switches_and_all_attributes():
     assert drift == ["redirectUris"]
     assert body == {
         "redirectUris": [],
+        # Keycloak fills in the origins of new redirect URIs when an update names none.
+        "webOrigins": [],
         "directAccessGrantsEnabled": False,
         "implicitFlowEnabled": False,
         "attributes": client["attributes"],
@@ -331,6 +333,23 @@ def test_an_update_names_the_switches_and_all_attributes():
     del client["attributes"]["pkce.code.challenge.method"]
     body, _ = rh.harden_client(client, rh.load({}), uris_only=True)
     assert body["attributes"]["pkce.code.challenge.method"] == "S256"
+
+
+def test_new_redirect_uris_go_with_the_web_origins_the_client_keeps():
+    client = {
+        "clientId": "flow-engine",
+        "publicClient": False,
+        "standardFlowEnabled": True,
+        "redirectUris": [],
+        "webOrigins": [],
+        "attributes": {"papaia.managed": "true", "pkce.code.challenge.method": "S256"},
+    }
+    hardening = rh.Hardening(
+        clients={"flow-engine": rh.ClientUris(("https://flow.example.org/cb",), ())}
+    )
+    body, drift = rh.harden_client(client, hardening, uris_only=True)
+    assert "redirectUris" in drift and "webOrigins" not in drift
+    assert (body["redirectUris"], body["webOrigins"]) == (["https://flow.example.org/cb"], [])
 
 
 def test_a_client_update_carries_the_switches_and_the_whole_attribute_map():

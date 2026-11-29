@@ -2367,7 +2367,9 @@ PERSON_MAPPERS = (
     (
         "groups",
         "oidc-group-membership-mapper",
-        {**_IN_TOKENS, "claim.name": "groups", "full.path": "true"},
+        # Keycloak 26.7.0 writes `multivalued` into this mapper's configuration on the
+        # first token it maps; without it here every run after a sign-in would replace it.
+        {**_IN_TOKENS, "claim.name": "groups", "full.path": "true", "multivalued": "true"},
     ),
     (
         "email",

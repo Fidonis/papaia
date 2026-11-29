@@ -503,6 +503,10 @@ def harden_client(
         if managed:
             wanted_attributes[PKCE] = "S256"
         body["attributes"] = wanted_attributes
+        if "redirectUris" in body and "webOrigins" not in body:
+            # Keycloak 26.7.0 adds the origins of the redirect URIs to an update that names
+            # redirect URIs but no web origins; the next run would take them away again.
+            body["webOrigins"] = list(client.get("webOrigins") or [])
     return body, drift
 
 
