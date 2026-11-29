@@ -1168,6 +1168,8 @@ _PURGE = {"purge": {"service": "job", "args": ["purge", "--all"], "on_uninstall"
 
 
 def _install_acting(config_dir: Path, repo_root: Path, addon: Path) -> None:
+    # An action marked on_uninstall needs a core that serves addon_api 19.
+    shutil.copy(REAL_REPO / "ADDON_API", repo_root / "ADDON_API")
     args = _install_args(config_dir, repo_root, name="acting", path=str(addon))
     assert cmd_addon_install(args) == 0
 

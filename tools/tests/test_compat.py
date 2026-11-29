@@ -601,6 +601,31 @@ def test_manifest_generation_features_lists_used_keys():
     ]
 
 
+def test_an_uninstall_action_is_generation_19():
+    manifest = {
+        "actions": {
+            "purge": {"service": "job", "on_uninstall": True},
+            "reset": {"service": "job"},
+        }
+    }
+    assert compat.manifest_generation_features(manifest) == [("actions.purge.on_uninstall", 19)]
+    unmarked = {"actions": {"purge": {"service": "job", "on_uninstall": False}}}
+    assert compat.manifest_generation_features(unmarked) == []
+
+
+def test_an_uninstall_action_on_a_core_below_19_is_refused():
+    manifest = {
+        "requires": {"addon_api": [4]},
+        "actions": {"purge": {"service": "job", "on_uninstall": True}},
+    }
+    result = compat.evaluate_addon("a", manifest, _core(addon_api=(1, 18)))
+    assert result.status == compat.STATUS_INCOMPATIBLE
+    assert result.axis == "addon_api"
+    assert "actions.purge.on_uninstall" in result.reason
+    served = {**manifest, "requires": {"addon_api": [19]}}
+    assert compat.evaluate_addon("a", served, _core(addon_api=(1, 19))).status == compat.STATUS_OK
+
+
 @pytest.mark.parametrize(
     "nginx",
     [
@@ -634,4 +659,4 @@ def test_well_formed_ingress_entry_with_optional_fields_is_accepted():
 
 
 def test_generation_table_reaches_the_current_generation():
-    assert sorted(compat.ADDON_API_GENERATIONS) == list(range(1, 19))
+    assert sorted(compat.ADDON_API_GENERATIONS) == list(range(1, 20))

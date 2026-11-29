@@ -360,7 +360,7 @@ actions:                           # optional (addon_api 4): maintenance actions
     service: maintenance
     args: ["purge"]
     description: "Remove the records this add-on wrote into other add-ons"
-    on_uninstall: true             # optional, at most one action: run by `addon
+    on_uninstall: true             # optional (addon_api 19), at most one action: run by `addon
                                    # uninstall --purge-data` before the add-on's
                                    # containers and volumes are removed. For data the
                                    # add-on wrote outside its own volumes. A non-zero
@@ -508,6 +508,7 @@ generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.m
 | 16 | `networks.isolated`: internal add-on networks only `litellm` joins | 0026 |
 | 17 | `networks.join_addons[].network`: join the internal network a required add-on offers through an `exposes` entry instead of its `app_network` | 0027 |
 | 18 | `client_addresses`: the realm sync sets the sign-in addresses of a client the add-on owns as exact paths on its own interface | 0028 |
+| 19 | `actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs before the add-on's containers and volumes are removed | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

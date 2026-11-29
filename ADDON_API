@@ -41,5 +41,7 @@
 #      through an `exposes` entry instead of its `app_network` (ADR 0027)
 #   18  `client_addresses`: the realm sync sets the sign-in addresses of a client the add-on
 #      owns as exact paths on its own interface (ADR 0028)
-current=18
+#   19  `actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs
+#      before the add-on's containers and volumes are removed
+current=19
 min=1
