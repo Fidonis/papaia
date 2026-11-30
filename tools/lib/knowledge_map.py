@@ -38,7 +38,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import common, deployment, exposes
+from . import catalog, common, deployment, exposes
 
 # Where the rendered map lands inside $PAPAIA_CONFIG_DIR.
 MAP_DIR = "knowledge-map"
@@ -425,6 +425,7 @@ def collect_sources(
     active_profiles: set[str],
     active_addons: list[dict],
     rejected: list[dict] | None = None,
+    chat_names: dict[str, str] | None = None,
 ) -> tuple[dict[str, dict], list[str]]:
     """All declared sources by id, plus soft warnings.
 
@@ -434,7 +435,13 @@ def collect_sources(
 
     A declaration or override whose text matches an injection pattern is left
     out with a warning, and appended to `rejected` (id, origin, message) for
-    the lints, instead of stopping the render."""
+    the lints, instead of stopping the render.
+
+    `chat_names` (catalog id -> chat server, chat_server_names): a path that
+    names a server by its catalog id is read as naming that chat server, so the
+    inventory, the role inheritance and the checks see one name per server;
+    the render writes the catalog id again."""
+    names = chat_names or {}
     entries: dict[str, dict] = {}
     origins: dict[str, str] = {}
     rejection_warnings: list[str] = []
@@ -461,6 +468,7 @@ def collect_sources(
                     f"duplicate knowledge source id {source_id!r} "
                     f"({origins[source_id]} vs {origin})"
                 )
+            entry = rename_servers(entry, names)
             entry["provenance"] = {"declared_by": origin}
             entries[source_id] = entry
             origins[source_id] = origin
@@ -568,7 +576,7 @@ def collect_sources(
                     f"{OVERRIDES_REL_PATH}: override for {source_id!r} must "
                     f"not change the id (found {override['id']!r})"
                 )
-            merged = _merge_override(entries[source_id], override)
+            merged = rename_servers(_merge_override(entries[source_id], override), names)
             where = f"{OVERRIDES_REL_PATH}:{source_id}"
             try:
                 _validate_entry(merged, where)
@@ -694,6 +702,222 @@ def librechat_servers(config_dir: Path) -> dict[str, dict] | None:
     if not isinstance(servers, dict):
         return {}
     return {str(k): v if isinstance(v, dict) else {} for k, v in servers.items()}
+
+
+# ---- catalog ids (papaia-knowledge-map 0.3.0) ----
+#
+# From 0.3.0 on the map server takes its inventory of connected MCP servers from
+# the platform catalog (platform/services.json) and ignores the rendered
+# `kind: mcp` manifests while the catalog exists. A declared entry describes a
+# catalog server only when one of its `mcp` or `rag` paths names the entry's
+# catalog id as `target`; only then does the server check the path's key tools
+# against the operations the entry declares and hide the server from callers
+# who may not see the entry. Declarations name chat servers by their LibreChat
+# name (`Qdrant`, a module's audience), so the render writes the catalog id
+# wherever such a name identifies exactly one catalog entry. Everything before
+# the write (inventory, role inheritance, the checks) works on the chat names.
+
+_PATH_VIAS = ("mcp", "rag")
+
+
+def load_catalog(config_dir: Path, repo_root: Path) -> tuple[dict | None, list[str]]:
+    """The platform catalog document the render writes next to the map, None when the
+    installation has none (catalog.skip_reason) or it cannot be built (with a warning;
+    the catalog render names the error)."""
+    try:
+        return catalog.build(config_dir, repo_root), []
+    except catalog.CatalogError as exc:
+        return None, [
+            f"knowledge map: the platform catalog cannot be built ({exc}); access paths "
+            f"keep their chat server names"
+        ]
+
+
+def _fragment_servers(directory: Path) -> list[str]:
+    """The server names of a module's own LibreChat fragment."""
+    path = directory / "integration" / LIBRECHAT_CONFIG_REL_PATH
+    if not path.is_file():
+        return []
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    return [str(name) for name in servers] if isinstance(servers, dict) else []
+
+
+def _provider_dir(provider: str, repo_root: Path, active_addons: list[dict]) -> Path | None:
+    if provider.startswith("core:"):
+        directory = catalog.CORE_PROFILES.get(provider.removeprefix("core:"))
+        return repo_root / directory if directory else None
+    for addon in active_addons:
+        if addon.get("name") == provider:
+            return deployment.resolve_addon_path(addon, repo_root)
+    return None
+
+
+def _same_address(url: object, address: object) -> bool:
+    return (
+        isinstance(url, str)
+        and isinstance(address, str)
+        and bool(address)
+        and url.strip().rstrip("/") == address.rstrip("/")
+    )
+
+
+def catalog_aliases(
+    doc: dict | None,
+    servers: dict[str, dict] | None,
+    repo_root: Path,
+    active_addons: list[dict],
+) -> tuple[dict[str, str], list[str]]:
+    """Name -> catalog id of a `kind: mcp` entry of the catalog document `doc`, for each
+    name that identifies exactly one entry, plus warnings about names that do not. A
+    name is
+
+    - the catalog id itself (it always names its own entry);
+    - the entry's audience: the chat names the server of a catalog entry after it
+      (lib/chat_servers.py, and the relay's entries of add-ons outside the suite);
+    - a server of the merged chat configuration (`servers`) whose `url` is the entry's
+      internal address (the shipped fragment of a core profile: `Qdrant`);
+    - the one server of a module's own LibreChat fragment where the module declares
+      exactly one `kind: mcp` entry (a fragment that points at a public address).
+
+    Without a catalog nothing is renamed."""
+    if not doc:
+        return {}, []
+    entries = [e for e in doc.get("services") or [] if e.get("kind") == "mcp"]
+    ids = {str(e["id"]) for e in entries}
+    candidates: dict[str, set[str]] = {}
+
+    def add(name: object, entry_id: str) -> None:
+        if isinstance(name, str) and name:
+            candidates.setdefault(name, set()).add(entry_id)
+
+    by_provider: dict[str, list[str]] = {}
+    for entry in entries:
+        entry_id = str(entry["id"])
+        add(entry.get("audience"), entry_id)
+        by_provider.setdefault(str(entry.get("provider")), []).append(entry_id)
+        for name, cfg in (servers or {}).items():
+            if _same_address(cfg.get("url"), entry.get("address")):
+                add(name, entry_id)
+    for provider, provided in by_provider.items():
+        if len(provided) != 1:
+            continue
+        directory = _provider_dir(provider, repo_root, active_addons)
+        names = _fragment_servers(directory) if directory is not None else []
+        if len(names) == 1:
+            add(names[0], provided[0])
+    aliases = {entry_id: entry_id for entry_id in ids}
+    warnings = []
+    for name, found in sorted(candidates.items()):
+        if name in ids:
+            continue
+        if len(found) == 1:
+            aliases[name] = next(iter(found))
+        else:
+            warnings.append(
+                f"knowledge map: {name!r} names the catalog entries {', '.join(sorted(found))}; "
+                f"an access path to it keeps that name"
+            )
+    return aliases, warnings
+
+
+def chat_server_names(aliases: dict[str, str], servers: dict[str, dict] | None) -> dict[str, str]:
+    """Catalog id -> the one server of the merged chat configuration that names it. A
+    declaration may name either; the render's checks compare with chat server names."""
+    found: dict[str, set[str]] = {}
+    for name in servers or {}:
+        entry_id = aliases.get(name)
+        if entry_id is not None and entry_id != name:
+            found.setdefault(entry_id, set()).add(name)
+    return {entry_id: next(iter(names)) for entry_id, names in found.items() if len(names) == 1}
+
+
+def _rename(value: object, names: dict[str, str]) -> object:
+    return names.get(value, value) if isinstance(value, str) else value
+
+
+def rename_servers(entry: dict, names: dict[str, str]) -> dict:
+    """`entry` with the `target` of each `mcp` and `rag` path (also the v0.1 single-path
+    `mcp_server`) and the servers listed under `uses` renamed by `names`. A rendered
+    server entry (`kind: mcp` of the inventory) is left as it is."""
+    if not names or entry.get("kind") == "mcp":
+        return entry
+    renamed = dict(entry)
+    access = entry.get("access")
+    if isinstance(access, list):
+        renamed["access"] = [
+            {**path, "target": _rename(path.get("target"), names)}
+            if isinstance(path, dict) and path.get("via", "mcp") in _PATH_VIAS
+            and "target" in path
+            else path
+            for path in access
+        ]
+    elif isinstance(access, dict) and "mcp_server" in access:
+        renamed["access"] = {**access, "mcp_server": _rename(access["mcp_server"], names)}
+    if "mcp_server" in entry:
+        renamed["mcp_server"] = _rename(entry["mcp_server"], names)
+    if isinstance(entry.get("uses"), list):
+        renamed["uses"] = [_rename(server, names) for server in entry["uses"]]
+    return renamed
+
+
+def with_catalog_targets(entry: dict, aliases: dict[str, str]) -> dict:
+    """`entry` as the server gets it: its paths' targets and its `uses` named by their
+    catalog id where `aliases` knows the name (catalog_aliases). A rendered server
+    entry is left as it is: the server ignores it while the catalog exists."""
+    return rename_servers(entry, aliases)
+
+
+def catalog_lint(entries: dict[str, dict], doc: dict | None, aliases: dict[str, str]) -> list[dict]:
+    """With a catalog: the `mcp` and `rag` paths of declared entries the map server cannot
+    tie to a catalog entry, and the key tools it drops because the entry does not
+    declare them (`via: tools` operations)."""
+    if not doc:
+        return []
+    operations = {
+        str(e["id"]): {
+            str(op.get("name"))
+            for op in e.get("operations") or []
+            if isinstance(op, dict) and op.get("via") == "tools"
+        }
+        for e in doc.get("services") or []
+        if e.get("kind") == "mcp"
+    }
+    findings: list[dict] = []
+    for source_id in sorted(entries):
+        entry = entries[source_id]
+        if _is_inventoried(entry) or entry.get("kind", "source") not in ("source", "reference"):
+            continue
+        for path in _entry_paths(entry):
+            target = path.get("target")
+            if path.get("via", "mcp") not in _PATH_VIAS or not target:
+                continue
+            resolved = aliases.get(str(target))
+            if resolved is None:
+                findings.append(_finding(
+                    "medium", "target_not_in_catalog", source_id,
+                    f"{source_id} reaches {target!r}, which names no MCP server of the "
+                    f"platform catalog: the map server keeps the path as written, checks "
+                    f"none of its key tools and does not count it as a description of a "
+                    f"catalog server (such a server is listed as undeclared, for everyone)",
+                    "quality",
+                ))
+                continue
+            dropped = sorted(
+                str(tool) for tool in path.get("key_tools") or []
+                if str(tool) not in operations.get(resolved, set())
+            )
+            if dropped:
+                findings.append(_finding(
+                    "medium", "key_tools_not_in_catalog", source_id,
+                    f"{source_id} names tools {', '.join(dropped)} that the catalog entry "
+                    f"{resolved} does not declare; the map does not recommend them",
+                    "quality",
+                ))
+    return findings
 
 
 def _agents_dir(config_dir: Path, repo_root: Path) -> Path | None:
@@ -845,9 +1069,15 @@ def _add_inventory(config_dir: Path, repo_root: Path, entries: dict[str, dict]) 
     return warnings
 
 
-def lint(entries: dict[str, dict], servers: dict[str, dict] | None) -> list[dict]:
+def lint(
+    entries: dict[str, dict],
+    servers: dict[str, dict] | None,
+    catalog_ids: frozenset[str] = frozenset(),
+) -> list[dict]:
     """Findings that weaken the map, for the management view. Severity is
-    about the effect on answers: `high` can produce a wrong answer."""
+    about the effect on answers: `high` can produce a wrong answer. A path
+    whose target is a catalog id (`catalog_ids`) is not dead: the map server
+    reaches the server through the catalog."""
     findings: list[dict] = []
 
     def add(severity: str, code: str, target: str | None, message: str) -> None:
@@ -884,6 +1114,7 @@ def lint(entries: dict[str, dict], servers: dict[str, dict] | None) -> list[dict
                     isinstance(path, dict)
                     and path.get("via", "mcp") in ("mcp", "rag")
                     and path.get("target") not in servers
+                    and path.get("target") not in catalog_ids
                 ):
                     add("high", "dead_access_path", source_id,
                         f"{source_id} points at MCP server {path.get('target')!r}, "
@@ -1637,11 +1868,21 @@ def render(
 
     Runs only while the knowledge-map profile is active (the caller gates), so
     a lean installation renders nothing new. `today` dates the governance
-    exception expiry check (injectable for tests)."""
+    exception expiry check (injectable for tests).
+
+    With a platform catalog the manifests name the servers of their access
+    paths by catalog id (catalog_aliases), as papaia-knowledge-map 0.3.0
+    expects; lints.yaml names the paths it cannot tie to the catalog."""
+    servers = librechat_servers(config_dir)
+    # The catalog ids the served manifests name (papaia-knowledge-map 0.3.0).
+    catalog_doc, catalog_warnings = load_catalog(config_dir, repo_root)
+    aliases, alias_warnings = catalog_aliases(catalog_doc, servers, repo_root, active_addons)
     rejected: list[dict] = []
     entries, warnings = collect_sources(
-        repo_root, config_dir, active_profiles, active_addons, rejected=rejected
+        repo_root, config_dir, active_profiles, active_addons, rejected=rejected,
+        chat_names=chat_server_names(aliases, servers),
     )
+    warnings = catalog_warnings + alias_warnings + warnings
     governance = load_governance(config_dir)
     today = today if today is not None else date.today()
 
@@ -1665,14 +1906,15 @@ def render(
 
     index_sources = []
     for source_id in sorted(entries):
-        entry = dict(entries[source_id])
+        served = with_catalog_targets(entries[source_id], aliases)
+        entry = dict(served)
         # Manifests are model-facing: of the governance data only the
         # effective handling enums travel — never proposals, owners or
         # references, nor the inventory facts the checks use (ADR 0016).
         for key in _INTERNAL_KEYS:
             entry.pop(key, None)
         entry["handling"] = effective_handling(source_id, governance)
-        entry["content_hash"] = _content_hash(entries[source_id])
+        entry["content_hash"] = _content_hash(served)
         entry["generated_at"] = generated_at
         entry["valid_until"] = valid_until
         common.atomic_write(
@@ -1716,7 +1958,8 @@ def render(
         yaml.safe_dump(
             {
                 "generated_at": generated_at,
-                "findings": lint(entries, librechat_servers(config_dir))
+                "findings": lint(entries, servers, frozenset(aliases.values()))
+                + catalog_lint(entries, catalog_doc, aliases)
                 + _rejection_findings(rejected)
                 + governance_lint(entries, governance, today),
                 "warnings": warnings,
