@@ -1,4 +1,4 @@
-"""The images `addon install` checks before an add-on is registered.
+"""The images `addon install` and a start check before an add-on comes up.
 
 Before the install the add-on has no bundle .env in the configuration, and a source
 checkout has no .env either (only `.env.example`). Its compose file names required
@@ -12,6 +12,12 @@ it is known before the install (lib/addons.py, `image_listing_env`), once with e
 stand-ins for the values set later. Equal lists show the images do not depend on such a
 value; they are the images `up` starts. A compose file whose image depends on such a value
 is refused before anything is written.
+
+At a start the env is the one `up` reads. A cold `start` brings the add-ons up before
+LiteLLM runs, so the module key, which `start` makes after `up`, is still empty: the copy
+`up` reads gets a stand-in (the key is required by papaia-assist's compose file), the image
+check lists with two stand-ins in its place, and the add-on is started again once the key
+exists.
 """
 
 from __future__ import annotations
@@ -247,3 +253,93 @@ def test_an_empty_required_value_nothing_fills_still_fails_the_listing(tmp_path)
     assert done.returncode == 2
     assert "Could not list the images of add-on mod" in done.stderr
     assert common.parse_env_file(bundle / ".env.example")["APP_LEVEL"] == ""
+
+
+# ── the start: a key the core fills after `up` ──────────────────────────────
+
+_STARTED = (
+    "APP_IMAGE=\nAPP_DB_PASSWORD=0123abcd\nAPP_TENANT=acme\nAPP_CLIENT_SECRET=s3cr3t\n"
+    "PAPAIA_MODEL_KEY=\nAPP_OPTIONAL=\nAPP_LEVEL=info\nAPP_CONFIG_DIR=/srv/papaia/config\n"
+)
+
+
+def _installed(tmp_path: Path, bundle_env: str = _STARTED) -> tuple[Path, Path]:
+    """A bundle and the configuration of an add-on installed but never started: its module
+    key is made by `start` once LiteLLM runs, so the bundle .env holds it empty."""
+    bundle = _bundle(tmp_path)
+    config = tmp_path / "config"
+    (config / "addons" / "mod").mkdir(parents=True)
+    (config / "addons" / "mod" / ".env").write_text(bundle_env, encoding="utf-8")
+    (config / ".env").write_text(CORE_ENV, encoding="utf-8")
+    return bundle, config
+
+
+def test_the_start_listing_gives_only_an_empty_module_key_the_stand_in(tmp_path):
+    bundle, config = _installed(tmp_path)
+    env = _env(addons.start_listing_env(bundle, config, "mod", "S"))
+    assert env == {**_env(_STARTED), "PAPAIA_MODEL_KEY": "S"}
+    # Once the key exists, it is the value listed.
+    (config / "addons" / "mod" / ".env").write_text(
+        _STARTED.replace("PAPAIA_MODEL_KEY=\n", "PAPAIA_MODEL_KEY=sk-made\n"), encoding="utf-8"
+    )
+    assert _env(addons.start_listing_env(bundle, config, "mod", "S"))["PAPAIA_MODEL_KEY"] == (
+        "sk-made"
+    )
+
+
+def test_up_reads_the_pending_stand_in_until_the_key_exists(tmp_path):
+    """A cold `start` brings the add-ons up before LiteLLM runs; a compose file that
+    requires the key (`${PAPAIA_MODEL_KEY:?}`, papaia-assist) must still come up. The copy
+    `up` reads gets the stand-in, the bundle keeps the empty value, and the next
+    materialization after `start` made the key copies the key."""
+    bundle, config = _installed(tmp_path)
+    addons.materialize_addon_env(config, bundle, "mod")
+    copy = bundle / ".env"
+    assert _env(copy.read_text())["PAPAIA_MODEL_KEY"] == addons.PENDING_STAND_IN
+    assert (copy.stat().st_mode & 0o777) == 0o600
+    assert common.parse_env_file(config / "addons" / "mod" / ".env")["PAPAIA_MODEL_KEY"] == ""
+
+    (config / "addons" / "mod" / ".env").write_text(
+        _STARTED.replace("PAPAIA_MODEL_KEY=\n", "PAPAIA_MODEL_KEY=sk-made\n"), encoding="utf-8"
+    )
+    addons.materialize_addon_env(config, bundle, "mod")
+    assert copy.read_text() == (config / "addons" / "mod" / ".env").read_text()
+
+
+_START_SCRIPT = _SCRIPT.replace("_addon_install_image_list mod", "_addon_image_list mod")
+
+
+def _list_at_start(tmp_path: Path, bundle: Path) -> subprocess.CompletedProcess:
+    if BASH is None:
+        pytest.skip("bash is not available")
+    if not _compose_available():
+        if REQUIRE_COMPOSE:
+            pytest.fail("PAPAIA_REQUIRE_GOLDEN_COMPOSE is set but Docker Compose is missing")
+        pytest.skip("docker compose is not available")
+    script = (
+        _START_SCRIPT.replace("@CONFIG@", (tmp_path / "config").as_posix())
+        .replace("@REPO@", REPO.as_posix())
+        .replace("@PYTHON@", sys.executable)
+        .replace("@ADDON@", ADDON_SH.as_posix())
+        .replace("@BUNDLE@", bundle.as_posix())
+    )
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60,
+                          check=False)
+
+
+def test_a_cold_start_lists_the_images_before_the_module_key_exists(tmp_path):
+    bundle, _ = _installed(tmp_path)
+    done = _list_at_start(tmp_path, bundle)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == sorted([IMAGE, DB_IMAGE])
+
+
+def test_an_image_that_depends_on_the_module_key_is_refused_at_start(tmp_path):
+    compose = yaml.safe_load(yaml.safe_dump(_COMPOSE))
+    compose["services"]["app"]["image"] = "registry.invalid/example/app:${PAPAIA_MODEL_KEY:?}"
+    bundle = tmp_path / "mod" / "deploy" / "papaia-addon"
+    _installed(tmp_path)
+    (bundle / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    done = _list_at_start(tmp_path, bundle)
+    assert done.returncode == 2
+    assert "depend on a value" in done.stderr and "Nothing was started." in done.stderr

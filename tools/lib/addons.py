@@ -269,12 +269,65 @@ def prompt_change_me_vars(
     return updates
 
 
+# What `up` gets for a key the core fills after `up` and that is still empty: the module key,
+# before LiteLLM runs. Not a key: the add-on's model calls fail until `start` has made the
+# key and started the add-on again (lib/sh/lifecycle.sh, _model_keys_sync).
+PENDING_STAND_IN = "papaia-pending"
+
+
+def filled_later(manifest: dict, env: dict[str, str]) -> set[str]:
+    """The keys of `env` that the core fills after the add-on's first `up` and that have no
+    value yet: the module key before LiteLLM runs, the secret of a managed client that is
+    still a placeholder."""
+    return {key for key in _filled_at_start(manifest) if _set_later(key, env.get(key, ""), {key})}
+
+
+def _with_stand_ins(text: str, keys: set[str], stand_in: str) -> str:
+    """`text` of an env file with the value of each key in `keys` replaced by `stand_in`,
+    every other line kept as it is; a key the file lacks is appended."""
+    lines, seen = [], set()
+    for raw in text.splitlines():
+        comment = raw.strip().startswith("#")
+        key = raw.partition("=")[0].strip() if "=" in raw and not comment else ""
+        if key in keys:
+            lines.append(f"{key}={stand_in}")
+            seen.add(key)
+        else:
+            lines.append(raw)
+    lines += [f"{key}={stand_in}" for key in sorted(keys - seen)]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def start_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
+    """The add-on `.env` the image check of a start lists with: the one `up` interpolates
+    with (the bundle `.env`, which materialize_addon_env copies over the checkout's, else
+    the checkout's),
+    each key the core fills after `up` and that is still empty (filled_later) given
+    `stand_in`. Listed with two stand-ins, equal lists show that no image depends on it,
+    so the images `up` starts now with PENDING_STAND_IN are the ones it starts later with
+    the real value."""
+    from . import deployment  # deployment imports compat, which reaches back here
+
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    bundle = config_dir / "addons" / name / ".env"
+    source = bundle if bundle.is_file() else addon_path / ".env"
+    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    keys = filled_later(manifest or {}, common.parse_env_file(source))
+    return _with_stand_ins(text, keys, stand_in)
+
+
 def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -> None:
     """Copy the canonical bundle .env into the addon checkout before compose up.
 
     The addon's docker-compose.yml uses `env_file: ./.env`. This function
-    ensures the checkout .env is always in sync with the config bundle.
+    ensures the checkout .env is always in sync with the config bundle. A key the core
+    fills after `up` and that is still empty (the module key before LiteLLM runs) gets
+    PENDING_STAND_IN in the copy, so a compose file that requires it (`${KEY:?}`) still
+    comes up; `start` makes the key after `up` and starts the add-on again with it. The
+    bundle keeps the empty value.
     """
+    from . import deployment  # deployment imports compat, which reaches back here
+
     bundle_env = config_dir / "addons" / addon_name / ".env"
     target_env = addon_path / ".env"
     if bundle_env.is_file():
@@ -282,3 +335,8 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
         # containers read keeps the owner-only mode of the bundle.
         shutil.copyfile(bundle_env, target_env)
         os.chmod(target_env, 0o600)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        keys = filled_later(manifest or {}, common.parse_env_file(bundle_env))
+        if keys:
+            text = _with_stand_ins(bundle_env.read_text(encoding="utf-8"), keys, PENDING_STAND_IN)
+            common.atomic_write_private(target_env, text)

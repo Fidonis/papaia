@@ -61,7 +61,12 @@ based on merged pull requests; this file mirrors the published releases.
   core's value, listed twice with two stand-ins that must give the same images. Before, the listing used a bundle `.env` that does not exist
   before the install and a checkout `.env` a source checkout does not have, so every module
   with a required variable stopped with "Could not list the images". An image that depends
-  on a value set later is refused before anything is written.
+  on a value set later is refused before anything is written. A cold `start` with an
+  add-on whose compose file requires the module key (papaia-assist) stopped at the image
+  check and at `up`, since `start` makes the key only once LiteLLM runs: until then the
+  add-on's containers get the stand-in `papaia-pending` (the bundle `.env` keeps the empty
+  value), the image check lists it with two stand-ins there, and `start` starts the add-on
+  again with the key it made.
 - fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
   the audit source `litellm`, as ADR 0031 describes; until now they stayed in
   `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the
