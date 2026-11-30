@@ -66,6 +66,7 @@ SERVICE_ENV_NAME = "service-env.json"
 SERVICE_ENV_GENERATORS = {
     "src/infra/me/service-env.json": "lib.me_profile",
     "src/infra/connect/service-env.json": "lib.connect_env",
+    "src/ai/knowledge-map/service-env.json": "lib.knowledge_map_env",
 }
 MAX_PINS = 512
 MAX_FILE_BYTES = 1024 * 1024

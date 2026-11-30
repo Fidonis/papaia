@@ -37,10 +37,33 @@ def test_compose_ships_one_service_on_the_profile():
     services = _compose()["services"]
     assert set(services) == {"knowledge-map-mcp"}
     assert services["knowledge-map-mcp"]["profiles"] == ["knowledge-map"]
-    # The own audience comes first and is fixed (the realm template and the
-    # LibreChat fragment depend on it); operator extras may only follow.
-    audiences = services["knowledge-map-mcp"]["environment"]["OIDC_AUDIENCE"].split(",")
-    assert audiences == [AUDIENCE, "${KM_EXTRA_AUDIENCES:-}"]
+    # Exactly one audience, fixed: the realm template, the LibreChat fragment and
+    # the azp allow list name it. The chat's token with several audiences passes
+    # only at a `platform` server (ADR 0029).
+    environment = services["knowledge-map-mcp"]["environment"]
+    assert environment["OIDC_AUDIENCE"] == AUDIENCE
+    assert environment["AUTHZ_TRUST"] == "platform"
+    assert "OIDC_ALLOWED_AZP" not in environment
+    assert "OIDC_ROLES_CLAIM" not in environment
+
+
+def test_compose_mounts_the_allow_list_and_the_catalog_folders_read_only():
+    """The folders, not the files: both are replaced atomically and the server
+    reads a replaced file again without a restart."""
+    from lib import catalog, knowledge_map_access
+
+    service = _compose()["services"]["knowledge-map-mcp"]
+    mounts = {v.split(":")[1]: v for v in service["volumes"] if v.startswith("${")}
+    allowlist = service["environment"]["AUTHZ_ALLOWLIST_FILE"]
+    assert allowlist == knowledge_map_access.MOUNTED_FILE
+    folder = allowlist.rsplit("/", 1)[0]
+    assert mounts[folder] == (
+        f"${{PAPAIA_CONFIG_DIR}}/{knowledge_map_access.ALLOWLIST_DIR}:{folder}:ro"
+    )
+    catalog_file = service["environment"]["KM_CATALOG_FILE"]
+    folder = catalog_file.rsplit("/", 1)[0]
+    assert catalog_file.endswith(f"/{catalog.SERVICES_FILE}")
+    assert mounts[folder] == f"${{PAPAIA_CONFIG_DIR}}/{catalog.CATALOG_DIR}:{folder}:ro"
 
 
 def test_compose_mounts_only_the_gold_set_of_the_operator_files():
