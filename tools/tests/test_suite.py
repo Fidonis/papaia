@@ -194,10 +194,11 @@ def test_malformed_entries_are_rejected(mutate, message):
 
 
 def _with_kit(doc: dict) -> dict:
-    """Per-repo kit versions (PLT-37-A2, KIT-R4): the core and the MCP servers render
-    no kit UI, the manager and the modules do."""
+    """Per-repo kit versions (PLT-37-A2, KIT-R4) as in the candidate suite: the core and the
+    add-on repo render no kit UI, the manager and the modules do; the MCP servers vendor no
+    kit and carry no `kit` field."""
     for repo in doc["repos"]:
-        if repo["role"] != "kit":
+        if repo["role"] not in ("kit", "mcp"):
             repo["kit"] = {"version": "0.1.0", "renders_ui": repo["role"] in ("manager", "module")}
     return doc
 
@@ -205,6 +206,8 @@ def _with_kit(doc: dict) -> dict:
 def test_per_repo_kit_versions_pass_both_validators():
     doc = _with_kit(_bom())
     del doc["repos"][2]["kit"]["renders_ui"]  # optional: without it the repo renders kit UI
+    without_kit = [repo["name"] for repo in doc["repos"] if "kit" not in repo]
+    assert without_kit == ["qdrant-mcp-rbac", "paperless-mcp-rbac", "papaia-kit"]
     suite.validate_bom(doc)
     assert list(Draft202012Validator(BOM_SCHEMA).iter_errors(doc)) == []
 

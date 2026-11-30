@@ -82,6 +82,11 @@ based on merged pull requests; this file mirrors the published releases.
   second run: the `groups` mapper of `papaia-person` names `multivalued` as Keycloak stores
   it after the first sign-in, and an update that names sign-in addresses names the web
   origins as well. The Keycloak live tests follow the hardened realm.
+- fix(compat): `compat/suite-kit.yaml` records that the MCP servers vendor no kit. Neither
+  `qdrant-mcp-rbac` nor `paperless-mcp-rbac` has a `kit.lock` or a `papaia-kit`
+  dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0
+  with a `kit` field). Both entries now carry neither `kit` nor `kit_build`, so
+  `pk-check bom` counts 9 repos with a kit.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release
@@ -465,10 +470,10 @@ based on merged pull requests; this file mirrors the published releases.
   (`tools/vendor/papaia-kit/0.1.0/`, `tools/kit.lock`, `tools/pyproject.toml`,
   `tools/uv.lock`); the kit folded its earlier local cuts into this release. The register
   and schema snapshots name the final commit; the login theme resources are unchanged.
-- `compat/suite-kit.yaml` names the kit build of every repo (`kit_build`: version, commit,
-  wheel sha256) and the kit's commit, since the version alone does not tell two builds of
-  0.1.0 apart. `qdrant-mcp-rbac` still vendors an internal kit cut and has no `kit` field
-  until it binds the release.
+- `compat/suite-kit.yaml` names the kit build of every repo with a kit (`kit_build`:
+  version, commit, wheel sha256) and the kit's commit, since the version alone does not
+  tell two builds of 0.1.0 apart. The MCP servers vendor no kit; their entries carry
+  neither `kit` nor `kit_build`.
 
 ### Data class of every model route
 
