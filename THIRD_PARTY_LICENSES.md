@@ -53,7 +53,7 @@ their images there; the table below covers the Core only.
 | `curlimages/curl` | 8.16.0 (voice) / latest (localai) | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.3 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
 | `qdrant/qdrant` | v1.20.2 | Apache-2.0 | `ai/rag` | vector database |
-| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.4.2 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
+| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.0 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
 | `ghcr.io/fidonis/qdrant-ingest` | 1.1.0 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |
 | `ghcr.io/fidonis/papaia-knowledge-map` | 0.3.0 | MIT | `ai/knowledge-map` | Fidonis-maintained role-trimmed MCP directory of knowledge sources |
 | `docker.io/apache/tika` | 4.2.0-1 | Apache-2.0 | `ai/rag` | text extraction for qdrant-ingest |

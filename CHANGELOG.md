@@ -50,6 +50,10 @@ based on merged pull requests; this file mirrors the published releases.
   published index digest (linux/amd64, linux/arm64). It leaves
   `compat/release-day-images.yaml`, which now lists no image, so the release mode of
   `tools/check-image-pins` no longer stops at the list.
+- chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
+  published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
+  `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
+  input outside their schemas instead of converting it.
 - fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
   the audit source `litellm`, as ADR 0031 describes; until now they stayed in
   `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the
