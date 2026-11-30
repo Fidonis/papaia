@@ -124,8 +124,9 @@ def _classify(key: str, value: str, manifest: dict) -> str:
 def _prompt_default(key: str, manifest: dict, core_env: dict[str, str]) -> str | None:
     """What a new CHANGE_ME key falls back to without an answer, if anything."""
     cfg = (manifest.get("env_prompts") or {}).get(key) or {}
-    from_core = core_env.get(cfg.get("default_from_core", ""), "")
-    if from_core and from_core != "CHANGE_ME" and not common.marks_generated_secret(from_core):
+    core_key = addons.core_default_key(key, cfg, manifest)
+    from_core = core_env.get(core_key, "") if core_key is not None else ""
+    if addons.usable_value(from_core):
         return from_core
     default = cfg.get("default")
     return str(default) if default else None
@@ -283,7 +284,7 @@ def build_plan(candidate: Candidate, config_dir: Path) -> dict:
         current_example=common.parse_env_file(candidate.current_path / ".env.example"),
         new_example=common.parse_env_file(candidate.new_path / ".env.example"),
         bundle_env=common.parse_env_file(config_dir / "addons" / name / ".env"),
-        core_env=common.parse_env_file(config_dir / ".env"),
+        core_env=addons.core_values(config_dir, candidate.new_manifest),
     )
 
 

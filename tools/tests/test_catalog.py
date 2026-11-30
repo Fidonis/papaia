@@ -540,6 +540,71 @@ def test_a_ui_surface_without_a_public_host_is_refused(tmp_path):
         catalog.render(config_dir, REPO, now=NOW)
 
 
+# A local installation behind the bundled proxy: the core names the interfaces
+# `<host key>.itest.papaia.localhost` on the edge's https port (lib/ingress.py).
+LOCAL_EDGE = {
+    "PAPAIA_HOST": "https://localhost",
+    "COMPOSE_PROJECT_NAME": "papaia-itest",
+    "PAPAIA_PROJECT": "papaia-itest",
+    "REVERSE_PROXY_PROVIDER": "internal_nginx",
+    "INGRESS_HTTPS_EXT_PORT": "57143",
+}
+
+
+def _console_behind_the_proxy(tmp_path: Path, root: dict[str, str]) -> Path:
+    """The console add-on with its interface `flow` behind the core's proxy
+    (`integration.nginx`), the root .env without FLOW_HOST plus `root`."""
+    config_dir = _install(tmp_path, "", [("addon-console", "papaia-flow", "running")])
+    manifest_path = tmp_path / "addons" / "addon-console" / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["networks"] = {"app_network": "${PAPAIA_PROJECT:-papaia}-papaia-flow-net"}
+    manifest["integration"] = {
+        "nginx": [{"host_key": "flow", "service": "console-web", "port": 8443}]
+    }
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    env = {k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}
+    _write_env(config_dir / ".env", {**env, **root})
+    return config_dir
+
+
+def _console_url(config_dir: Path) -> str:
+    entries = {e["id"]: e for e in _services(config_dir)["services"]}
+    return entries["flow.console"]["ui"][0]["public_url"]
+
+
+def test_a_ui_surface_behind_the_proxy_gets_the_host_the_core_names_it(tmp_path):
+    """The core names an add-on's interface `<host key>.<domain>` (docs/architecture.md,
+    integration.nginx); the catalog takes that address when no .env sets FLOW_HOST, so an
+    install needs no such key (it refused papaia-studio with "no public https address")."""
+    config_dir = _console_behind_the_proxy(tmp_path, LOCAL_EDGE)
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.itest.papaia.localhost:57143/"
+
+
+def test_a_placeholder_host_counts_as_unset_and_a_set_one_wins(tmp_path):
+    config_dir = _console_behind_the_proxy(tmp_path, LOCAL_EDGE)
+    _write_env(config_dir / "addons" / "papaia-flow" / ".env", {"FLOW_HOST": "CHANGE_ME"})
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.itest.papaia.localhost:57143/"
+
+    _write_env(config_dir / ".env", {**ROOT_ENV, **LOCAL_EDGE})  # FLOW_HOST set in the root
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.papaia.example/"
+    _write_env(
+        config_dir / "addons" / "papaia-flow" / ".env", {"FLOW_HOST": "https://flow.other.example"}
+    )
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.other.example/"
+
+
+def test_without_a_proxy_the_core_names_no_host_and_the_surface_is_refused(tmp_path):
+    config_dir = _console_behind_the_proxy(
+        tmp_path, {**LOCAL_EDGE, "REVERSE_PROXY_PROVIDER": "no_proxy"}
+    )
+    with pytest.raises(catalog.CatalogError, match="exposes/0/ui/0/host_key.*FLOW_HOST"):
+        catalog.render(config_dir, REPO, now=NOW)
+
+
 def test_without_an_identity_provider_no_catalog_is_rendered(tmp_path):
     config_dir = _install(tmp_path, "rag", [])
     _write_env(config_dir / ".env", {"COMPOSE_PROFILES": "rag"})

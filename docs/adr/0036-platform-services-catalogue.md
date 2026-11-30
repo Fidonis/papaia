@@ -68,7 +68,9 @@ of one installation; the modules read it.
      service name). Under the security profile `kritis` a module service is reached over
      https under a name its server certificate covers (ADR 0019, ADR 0022);
    - `ui[].public_url`: the public https address of each user interface, from
-     `<HOST_KEY>_HOST` in the root `.env` or the add-on's `.env`;
+     `<HOST_KEY>_HOST` in the add-on's `.env` or the root `.env` (a placeholder such as
+     `CHANGE_ME` counts as unset), else the address the core gives the add-on's
+     `integration.nginx` entry of that host key (`<host key>.<domain>`, lib/ingress.py);
    - `content_hash`: `sha256:` over the RFC 8785 form of the entry.
 
    Fields that serve the core alone (`service_accounts`, `storage`, `requires`, ...)

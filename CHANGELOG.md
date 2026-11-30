@@ -69,6 +69,14 @@ based on merged pull requests; this file mirrors the published releases.
   joins `papaia-audit-ingest-net`, and a thread of the gateway sends the outbox over mutual
   TLS, at most 500 rows per request; a row leaves the outbox only once acknowledged. A
   gateway on another node than the controller keeps its rows in that node's outbox.
+- fix(catalog): an add-on's user interface gets the public address the core gives its
+  `integration.nginx` entry (`<host key>.<domain>`, locally
+  `<host key>.<env>.papaia.localhost` on the edge port) when neither `.env` sets
+  `<HOST_KEY>_HOST`; a placeholder such as `CHANGE_ME` counts as unset. `addon install`
+  refused every module with a user interface ("no public https address for host key"),
+  since `setup` writes no such key. A prompt's `default_from_core: <HOST_KEY>_HOST` and a
+  `CHANGE_ME` key `<HOST_KEY>_HOST` of the add-on's own interface take the same address,
+  at install (also in the image listing before it) and in the upgrade plan.
 - feat(me): Mein Bereich is an optional module like the connection registry: `setup --me` /
   `--no-me` and `--enable-me=true|false`, prompted with the default on; a first setup without
   a choice switches it on, a later one keeps the stored choice, so an installation set up
