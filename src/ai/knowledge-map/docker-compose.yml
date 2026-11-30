@@ -22,7 +22,7 @@
 services:
 
   knowledge-map-mcp:
-    image: ghcr.io/fidonis/papaia-knowledge-map:0.2.0
+    image: ghcr.io/fidonis/papaia-knowledge-map:0.3.0
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:     ${OIDC_ISSUER}
