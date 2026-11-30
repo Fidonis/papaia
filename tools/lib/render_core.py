@@ -378,6 +378,15 @@ def render(config_dir: Path, repo_root: Path) -> None:
         me_area.render(config_dir, repo_root)
     except (me_area.rs.RealmSyncError, OSError) as exc:
         raise RenderError(f"Mein Bereich: {exc}") from exc
+    # The knowledge map (profile `knowledge-map`): the folders of its azp allow list and
+    # of the catalog it mounts, and the list until the realm sync writes it (or removes
+    # it with the profile off).
+    from . import knowledge_map_access  # it imports realm_sync, like me_area
+
+    try:
+        knowledge_map_access.render(config_dir)
+    except (knowledge_map_access.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"knowledge map: {exc}") from exc
 
 
 LIFECYCLE_ACCOUNT = "svc-papaia-lifecycle"
