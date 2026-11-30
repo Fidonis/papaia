@@ -206,35 +206,16 @@ _addon_compose_by_name() {
     )
 }
 
-# The add-on env `up` interpolates with: the bundle .env of the configuration, which
-# `start` (lib.addons.materialize_addon_env) and a node (lib/node_shell.py) copy over
-# the checkout's before `up`; the checkout's while the add-on has no bundle .env.
-_addon_env_for_up() {
-    local addon_name="$1" addon_path="$2"
-    local bundle_env="$CONFIG_DIR/addons/$addon_name/.env"
-    if [ -f "$bundle_env" ]; then
-        printf '%s\n' "$bundle_env"
-    else
-        printf '%s\n' "$addon_path/.env"
-    fi
-}
-
 # Append the images the add-on $1 at $2 starts to the list file $3, resolved by compose
-# with the same files and env files as `up`, the env being the one `up` will see (see
-# _addon_env_for_up). Read on this host also in a distributed installation: only the
-# files are needed, not the node.
+# with the same files and env files as `up`, the env being the one `up` will see: the
+# bundle .env of the configuration, which `start` (lib.addons.materialize_addon_env) and a
+# node (lib/node_shell.py) copy over the checkout's before `up`, else the checkout's
+# (lib/addons.py, start_listing_env). A key the core fills only after `up` (the module key, made once
+# LiteLLM runs) and that is still empty gets a stand-in, as in the copy `up` reads
+# (lib/addons.py, materialize_addon_env); see _addon_listed_images. Read on this host also
+# in a distributed installation: only the files are needed, not the node.
 _addon_image_list() {
-    local addon_name="$1" addon_path="$2" out="$3" addon_env
-    if [ ! -f "$addon_path/docker-compose.yml" ]; then
-        error "Add-on $addon_name: $addon_path/docker-compose.yml not found; its images cannot be checked."
-        exit 2
-    fi
-    addon_env="$(_addon_env_for_up "$addon_name" "$addon_path")"
-    if ! _addon_compose_with_env config "$addon_name" "$addon_path" "$addon_env" \
-            --images >> "$out"; then
-        error "Could not list the images of add-on $addon_name. Nothing was started."
-        exit 2
-    fi
+    _addon_listed_images start "$@"
 }
 
 # The images `up` will start for an add-on that `addon install` is about to register, before
@@ -243,12 +224,20 @@ _addon_image_list() {
 # value. The env is therefore the one install and start will leave for `up`, as far as it is
 # known now (lib/addons.py, image_listing_env): the bundle .env completed with the keys of
 # the checkout's .env.example, and a stand-in for every value set later (a generated
-# secret, a prompt's answer, the model key). The images are listed with two different
-# stand-ins; equal lists show that no image depends on such a value, so they are exactly
-# the images `up` starts. `addon start` checks them again with the bundle .env itself.
-# $1 addon_name, $2 addon_path, $3 list file the images are appended to
+# secret, a prompt's answer, the model key). `addon start` checks them again with the bundle
+# .env itself.
 _addon_install_image_list() {
-    local addon_name="$1" addon_path="$2" out="$3" rc=0 i
+    _addon_listed_images install "$@"
+}
+
+# $1 install|start, $2 addon_name, $3 addon_path, $4 list file the images are appended to.
+# The env of the listing comes from `addon-image-env --for=$1`, once with each of two
+# stand-ins for the values set later; equal lists show that no image depends on such a
+# value, so they are exactly the images `up` starts, now and once the values exist.
+_addon_listed_images() {
+    local purpose="$1" addon_name="$2" addon_path="$3" out="$4" rc=0 i nothing
+    nothing="Nothing was started."
+    [ "$purpose" = install ] && nothing="Nothing was installed."
     if [ ! -f "$addon_path/docker-compose.yml" ]; then
         error "Add-on $addon_name: $addon_path/docker-compose.yml not found; its images cannot be checked."
         exit 2
@@ -259,14 +248,14 @@ _addon_install_image_list() {
         lists+=("$(mktemp)")
     done
     for i in 0 1; do
-        if ! py_cli addon-image-env --name="$addon_name" --path="$addon_path" \
+        if ! py_cli addon-image-env --for="$purpose" --name="$addon_name" --path="$addon_path" \
                 --stand-in="${stand_ins[$i]}" --out="${envs[$i]}"; then
             rc=2
             break
         fi
         if ! _addon_compose_with_env config "$addon_name" "$addon_path" "${envs[$i]}" \
                 --images > "${lists[$i]}"; then
-            error "Could not list the images of add-on $addon_name. Nothing was installed."
+            error "Could not list the images of add-on $addon_name. $nothing"
             rc=2
             break
         fi
@@ -276,7 +265,7 @@ _addon_install_image_list() {
     if [ "$rc" -eq 0 ] && ! cmp -s "${lists[0]}" "${lists[1]}"; then
         error "The images of add-on $addon_name depend on a value the install or the start sets"
         error "later (a generated secret, a prompt's answer or the model key), so they cannot be"
-        error "checked before the install. Nothing was installed."
+        error "checked before it exists. $nothing"
         rc=2
     fi
     [ "$rc" -eq 0 ] && cat "${lists[0]}" >> "$out"

@@ -345,7 +345,7 @@ docker() {
             local a prev="" env=""
             for a in "$@"; do [ "$prev" = --env-file ] && env="$a"; prev="$a"; done
             case "$env" in
-                */addons/*) if grep -q '^WIKI_IMAGE=' "$env"; then
+                ?*) if grep -q '^WIKI_IMAGE=' "$env" 2>/dev/null; then
                     sed -n 's/^WIKI_IMAGE=//p' "$env"; return 0; fi ;;
             esac
             echo "@REF@" ;;
@@ -369,6 +369,20 @@ py_cli() {
         upgrade-stage) [ "$2" = restore-point ] && return 0; echo "py_cli $*"; return ;;
         active-addons) echo wiki; return ;;
         addon-override-files) return ;;
+        # The env the image check lists with (lib/addons.py): here the one `up` uses.
+        addon-image-env)
+            local a name="" path="" out=""
+            for a in "$@"; do
+                case "$a" in
+                    --name=*) name="${a#*=}" ;;
+                    --path=*) path="${a#*=}" ;;
+                    --out=*) out="${a#*=}" ;;
+                esac
+            done
+            local bundle="@TMP@/config/addons/$name/.env"
+            if [ -f "$bundle" ]; then cp "$bundle" "$out"
+            elif [ -f "$path/.env" ]; then cp "$path/.env" "$out"; fi
+            return ;;
     esac
     echo "py_cli $*"
     case "$1" in

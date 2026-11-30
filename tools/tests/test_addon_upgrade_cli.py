@@ -186,6 +186,10 @@ def test_an_upgrade_plans_backs_up_applies_and_recreates_in_that_order(tmp_path:
         "cmd_backup --only=addon:paperless",
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
+        "py_cli addon-image-env",  # the image check lists twice (lib/sh/addon.sh)
+        "py_cli addon-project",
+        "docker compose",  # config --images
+        "py_cli addon-image-env",
         "py_cli addon-project",
         "docker compose",  # config --images
         "image-verify addon-upgrade",
@@ -316,6 +320,10 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "docker compose",  # ps
         "py_cli addon-rollback-apply",
         "py_cli addon-path",
+        "py_cli addon-image-env",
+        "py_cli addon-project",
+        "docker compose",  # config --images
+        "py_cli addon-image-env",
         "py_cli addon-project",
         "docker compose",  # config --images
         "image-verify addon-rollback",

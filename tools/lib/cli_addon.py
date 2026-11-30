@@ -1693,9 +1693,11 @@ _STAND_IN_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{0,31}\Z")
 
 
 def cmd_addon_image_env(args: argparse.Namespace) -> int:
-    """Write the add-on env `addon install` lists the images with to --out, mode 0600 (it
-    may hold the secrets of an add-on installed before): the bundle .env completed with the
-    keys of the checkout's .env.example, each value set later replaced by --stand-in."""
+    """Write the add-on env the image check lists with to --out, mode 0600 (it may hold the
+    add-on's secrets). `--for=install`: the bundle .env completed with the keys of the
+    checkout's .env.example, each value set later replaced by --stand-in. `--for=start`:
+    the env `up` uses, a key the core fills after `up` and that is still empty replaced by
+    --stand-in."""
     if not _STAND_IN_RE.match(args.stand_in):
         print("ERROR: --stand-in must be a short lowercase word", file=sys.stderr)
         return 2
@@ -1703,9 +1705,12 @@ def cmd_addon_image_env(args: argparse.Namespace) -> int:
     if not (addon_path / "docker-compose.yml").is_file():
         print(f"ERROR: {addon_path}/docker-compose.yml not found", file=sys.stderr)
         return 2
-    text = addons.image_listing_env(
-        addon_path, Path(args.config_dir), args.name, f"papaia-listing-{args.stand_in}"
-    )
+    if getattr(args, "purpose", "install") == "start":
+        listing = addons.start_listing_env
+    else:
+        listing = addons.image_listing_env
+    stand_in = f"papaia-listing-{args.stand_in}"
+    text = listing(addon_path, Path(args.config_dir), args.name, stand_in)
     common.atomic_write_private(Path(args.out), text)
     return 0
 
