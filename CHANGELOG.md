@@ -53,6 +53,15 @@ based on merged pull requests; this file mirrors the published releases.
   `ME_OIDC_CLIENT_SECRET` is `REPLACE_WITH_VALID_SECRET` like the other client
   secrets, and the manual steps of `setup` list the client `papaia-me` with its callback
   while the profile is on.
+- fix(realm): under the client policy `papaia-hardening`, Keycloak 26.7 refuses an update of
+  a managed client that names only some of its fields (400) or fails on it (500). So
+  `papaia-ctl service-account rotate` failed on every installation after its first start, the
+  role sync could not align the secret of `papaia-me`, and the realm sync could not remove
+  the chain holder or chat relay mark from a managed client. Every client update now carries
+  the client's switches and attributes. The realm sync also stays free of changes on its
+  second run: the `groups` mapper of `papaia-person` names `multivalued` as Keycloak stores
+  it after the first sign-in, and an update that names sign-in addresses names the web
+  origins as well. The Keycloak live tests follow the hardened realm.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release

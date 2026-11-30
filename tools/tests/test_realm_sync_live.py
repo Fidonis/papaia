@@ -11,6 +11,7 @@ Keycloak, so never point them at an installation.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -68,6 +69,32 @@ def _admin(method: str, path: str, body=None):
 
 def _client(client_id: str) -> dict:
     return _admin("GET", f"/papaia/clients?clientId={client_id}")[0]
+
+
+def _put_client(client: dict, **changes) -> None:
+    """Update `client` (as `_client` returns it) as a whole, with `changes`: the client
+    policy `papaia-hardening` checks the switches and the PKCE method in the body of every
+    update of a managed client (Keycloak 26.7.0 refuses a part of it with HTTP 400, or
+    fails with HTTP 500)."""
+    body = {k: v for k, v in client.items() if k != "secret"}
+    _admin("PUT", f"/papaia/clients/{client['id']}", dict(body, **changes))
+
+
+@contextlib.contextmanager
+def _password_grant(client_id: str):
+    """The password grant at `client_id` for the requests in the block, for a person's own
+    token. A managed client has none, and the policy `papaia-hardening` refuses it, so the
+    policy is set aside meanwhile; the client and the policy are put back afterwards."""
+    path = "/papaia/client-policies/policies"
+    policies = _admin("GET", path)["policies"]
+    client = _client(client_id)
+    try:
+        _admin("PUT", path, {"policies": [p for p in policies if p["name"] != "papaia-hardening"]})
+        _put_client(client, directAccessGrantsEnabled=True)
+        yield
+    finally:
+        _put_client(client)
+        _admin("PUT", path, {"policies": policies})
 
 
 def _clients_without_secrets() -> str:

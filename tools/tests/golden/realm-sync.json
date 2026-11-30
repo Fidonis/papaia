@@ -973,6 +973,7 @@
         "full.path": "true",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
+        "multivalued": "true",
         "userinfo.token.claim": "true"
        },
        "name": "groups",
@@ -1537,6 +1538,7 @@
         "full.path": "true",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
+        "multivalued": "true",
         "userinfo.token.claim": "true"
        },
        "name": "groups",
@@ -2469,6 +2471,7 @@
         "full.path": "true",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
+        "multivalued": "true",
         "userinfo.token.claim": "true"
        },
        "name": "groups",
@@ -3066,6 +3069,7 @@
         "full.path": "true",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
+        "multivalued": "true",
         "userinfo.token.claim": "true"
        },
        "name": "groups",

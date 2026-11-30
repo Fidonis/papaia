@@ -503,7 +503,28 @@ def harden_client(
         if managed:
             wanted_attributes[PKCE] = "S256"
         body["attributes"] = wanted_attributes
+        if "redirectUris" in body and "webOrigins" not in body:
+            # Keycloak 26.7.0 adds the origins of the redirect URIs to an update that names
+            # redirect URIs but no web origins; the next run would take them away again.
+            body["webOrigins"] = list(client.get("webOrigins") or [])
     return body, drift
+
+
+def client_update(client: dict, **changes) -> dict:
+    """The body of an update of an existing client (`client` as Keycloak returns it) that
+    changes `changes` and nothing else: the client's own switches and its whole attribute
+    map go along (`changes["attributes"]` merged into it; an empty value removes an
+    attribute). The client policy `papaia-hardening` checks the switches and the PKCE
+    method in the body of every update of a managed client, not in the stored client:
+    Keycloak 26.7.0 refuses a body without the PKCE method (400, invalid_client_metadata)
+    and fails on one without a switch (a NullPointerException, 500). The secret and the
+    rest of the client are not sent back."""
+    body: dict = {key: client.get(key) is True for key in SWITCHES}
+    attributes = dict(client.get("attributes") or {})
+    attributes.update(changes.pop("attributes", None) or {})
+    body.update(changes)
+    body["attributes"] = attributes
+    return body
 
 
 # ─────────────────────────────────────────────────────────────────────────

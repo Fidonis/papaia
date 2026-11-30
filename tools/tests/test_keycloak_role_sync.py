@@ -825,7 +825,8 @@ def _confidential_clients(fake: FakeKeycloak) -> list[dict]:
 
 def test_an_existing_client_keeps_everything_but_its_secret(tmp_path, monkeypatch):
     _write_realm_json(tmp_path, _rag_realm_def())
-    clients = _existing_confidential("secret-from-the-addon", rotated=True)
+    own = {"papaia.managed": "true", "pkce.code.challenge.method": "S256"}
+    clients = _existing_confidential("secret-from-the-addon", rotated=True, attributes=own)
     fake = FakeKeycloak(roles={}, clients=clients)
     _patch_common(monkeypatch, fake)
 
@@ -834,7 +835,17 @@ def test_an_existing_client_keeps_everything_but_its_secret(tmp_path, monkeypatc
     (ui,) = _confidential_clients(fake)
     assert ui.get("rotated") is True, "the rest of the client is not touched"
     assert "created_from" not in ui, "it is not recreated"
-    assert ui["put_bodies"] == [{"secret": "baked-secret"}], "only the secret is written"
+    # Only the secret changes. The client's own switches and attributes go along: the
+    # client policy papaia-hardening refuses an update of a managed client without them.
+    assert ui["put_bodies"] == [
+        {
+            "secret": "baked-secret",
+            "directAccessGrantsEnabled": False,
+            "implicitFlowEnabled": False,
+            "attributes": own,
+        }
+    ]
+    assert ui["attributes"] == own
 
 
 def test_a_secret_left_over_from_an_earlier_install_is_aligned_once(

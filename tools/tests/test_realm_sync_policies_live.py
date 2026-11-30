@@ -25,7 +25,14 @@ import pytest
 
 from lib import realm_sync as rs
 from tests.test_realm_sync import REGISTER, _flow, _pairings, _paperless, _studio
-from tests.test_realm_sync_live import URL, _admin, _client, pytestmark, realm  # noqa: F401
+from tests.test_realm_sync_live import (  # noqa: F401
+    URL,
+    _admin,
+    _client,
+    _password_grant,
+    pytestmark,
+    realm,
+)
 from tests.test_realm_sync_policies import _assist, _data
 
 TE = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -75,17 +82,13 @@ def _token_request(client_id: str, form: dict) -> tuple[int, dict]:
 
 
 def _person_token(client_id: str, password: str) -> str:
-    """A person's own token of `client_id`. The managed clients have no password grant;
-    it is switched on for this one request and off again (the sync would remove it)."""
-    client = _client(client_id)
-    _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": True})
-    try:
+    """A person's own token of `client_id`, with the password grant for this one request
+    (`_password_grant`)."""
+    with _password_grant(client_id):
         status, body = _token_request(
             client_id,
             {"grant_type": "password", "username": USER, "password": password, "scope": "openid"},
         )
-    finally:
-        _admin("PUT", f"/papaia/clients/{client['id']}", {"directAccessGrantsEnabled": False})
     assert status == 200, body.get("error")
     return body["access_token"]
 

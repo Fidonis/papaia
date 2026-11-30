@@ -383,13 +383,19 @@ def _align_secret(base_url, ctx, token, client_uuid: str, client: dict) -> bool:
     it into the realm and hands the same value to the service that signs in with it. A
     client that already existed, from an earlier add-on install for instance, keeps the
     secret it was created with, and the service is then refused at the token endpoint
-    (HTTP 401, "Invalid client credentials"). Only the secret is written; the rest of the
-    client is left as it is."""
+    (HTTP 401, "Invalid client credentials"). Only the secret changes; the rest of the
+    client is left as it is (a client the realm sync manages, such as `papaia-me`, is
+    under the client policy `papaia-hardening`, which refuses an update naming only the
+    secret: realm_hardening.client_update)."""
+    from . import realm_hardening as rh  # it imports this module
+
     secret = client["secret"]
     current = _api(base_url, ctx, token, "GET", f"/clients/{client_uuid}/client-secret") or {}
     if current.get("value") == secret:
         return False
-    _api(base_url, ctx, token, "PUT", f"/clients/{client_uuid}", {"secret": secret})
+    stored = _api(base_url, ctx, token, "GET", f"/clients/{client_uuid}") or {}
+    body = rh.client_update(stored, secret=secret)
+    _api(base_url, ctx, token, "PUT", f"/clients/{client_uuid}", body)
     print(f"  client secret updated: {client['clientId']}", flush=True)
     return True
 
@@ -624,8 +630,10 @@ def _sync_login_theme(base_url, ctx, token, realm_def: dict) -> int:
     The theme is a per-client attribute (never the realm's), so a login that a papAIa
     service starts is branded and a direct Keycloak login is not. An attribute that is
     already set stays, whatever it holds: a theme chosen by hand is never overwritten.
-    Keycloak's client update replaces the whole attribute map, so the existing
-    attributes are sent along. Returns the number of clients changed."""
+    The update carries the client's own attributes and switches as well
+    (realm_hardening.client_update). Returns the number of clients changed."""
+    from . import realm_hardening as rh  # it imports this module
+
     changed = 0
     for client in realm_def.get("clients", []):
         theme = (client.get("attributes") or {}).get("login_theme")
@@ -642,11 +650,10 @@ def _sync_login_theme(base_url, ctx, token, realm_def: dict) -> int:
             continue
         uuid = matches[0]["id"]
         current = _api(base_url, ctx, token, "GET", f"/clients/{uuid}") or {}
-        attributes = dict(current.get("attributes") or {})
-        if "login_theme" in attributes:
+        if "login_theme" in (current.get("attributes") or {}):
             continue
-        attributes["login_theme"] = theme
-        _api(base_url, ctx, token, "PUT", f"/clients/{uuid}", {"attributes": attributes})
+        body = rh.client_update(current, attributes={"login_theme": theme})
+        _api(base_url, ctx, token, "PUT", f"/clients/{uuid}", body)
         changed += 1
         print(f"  login theme set: {client['clientId']}", flush=True)
     return changed

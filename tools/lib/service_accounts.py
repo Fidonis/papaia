@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import keycloak_role_sync as kcs
 from . import kit_names
+from . import realm_hardening as rh
 from . import realm_sync as rs
 from . import service_account_keys as sak
 
@@ -70,7 +71,7 @@ def _register(call, audit, client: dict, keys: list[dict], action: str) -> None:
         rs.SERVICE_ACCOUNT, client["clientId"], action, "rotate_key", "service_account_rotated"
     )
     rs._Actions(call, True, audit).do(
-        change, "PUT", f"/clients/{client['id']}", {"attributes": attributes}
+        change, "PUT", f"/clients/{client['id']}", rh.client_update(client, attributes=attributes)
     )
     client["attributes"] = attributes
 
