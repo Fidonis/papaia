@@ -187,6 +187,12 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 
 # --- kit versions of the candidate suite ----------------------------------------------
 
+# Repos of the candidate suite that vendor no kit at all: no kit.lock and no papaia-kit
+# dependency at their release tag. Their entry carries neither `kit` nor `kit_build`, so
+# `pk-check bom` counts them out and nothing names a kit build for them. A repo that
+# starts to vendor the kit leaves this set and names the release build record.
+VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
+
 
 def _pk_check(path: Path) -> subprocess.CompletedProcess[str]:
     script = Path(sys.executable).with_name("pk-check")
@@ -201,6 +207,9 @@ def test_the_candidate_suite_passes_the_kit_suite_check():
     result = _pk_check(SUITE_KIT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "may be combined" in result.stdout
+    # Only the entries with a kit count; those of the repos without one are left out.
+    with_kit = [repo for repo in _suite_kit()["repos"] if "kit" in repo]
+    assert result.stdout.startswith(f"bom: {len(with_kit)} modules "), result.stdout
 
 
 @needs_kit
@@ -244,7 +253,8 @@ def test_the_candidate_suite_names_every_component_of_the_candidate_row():
 
 def test_every_kit_field_of_the_candidate_suite_passes_the_core_validator():
     for index, repo in enumerate(_suite_kit()["repos"]):
-        if repo["role"] == "kit" or repo["name"] in KIT_NOT_ON_A_RELEASE:
+        if repo["role"] == "kit" or repo["name"] in VENDORS_NO_KIT:
+            assert "kit" not in repo, repo["name"]
             continue
         suite.validate_module_kit(repo["kit"], f"repos[{index}].kit")
         assert isinstance(repo["kit"]["renders_ui"], bool), repo["name"]
@@ -261,38 +271,31 @@ def test_the_core_schema_takes_the_kit_field_from_the_vendored_kit_unchanged():
     assert core_schema["$defs"]["repo"]["properties"]["kit"] == {"$ref": "#/$defs/module_kit"}
 
 
-# Repos of the candidate suite that still vendor an internal kit cut, which is no release
-# of the kit's matrix (re-vendoring deferred by the owner). Their entry names that cut in
-# `kit_build` and carries no `kit` field, so `pk-check bom` does not claim a release for
-# them. Once such a repo binds the release, its entry moves back and it leaves this set.
-KIT_NOT_ON_A_RELEASE = {"qdrant-mcp-rbac"}
-
-
 def test_every_entry_names_the_commit_and_wheel_checksum_of_its_kit_build():
     """Two builds of one kit version differ only in commit and checksums, so every entry
-    names both; an entry on the release names exactly the release build record."""
+    with a kit names both, and exactly the release build record. A repo that vendors no kit
+    names neither a kit nor a build."""
     release = KIT_RELEASE["version"]
     on_release = {
         "version": release,
         "commit": KIT_RELEASE["commit"],
         "wheel_sha256": KIT_RELEASE_SHA256[f"papaia_kit-{release}-py3-none-any.whl"],
     }
-    seen = set()
+    without_kit = set()
     for repo in _suite_kit()["repos"]:
         if repo["role"] == "kit":
             assert repo["commit"] == KIT_RELEASE["commit"]
             assert "kit_build" not in repo
             continue
+        if repo["name"] in VENDORS_NO_KIT:
+            without_kit.add(repo["name"])
+            assert "kit" not in repo, repo["name"]
+            assert "kit_build" not in repo, repo["name"]
+            continue
         build = repo["kit_build"]
         assert set(build) == {"version", "commit", "wheel_sha256"}, repo["name"]
         assert re.fullmatch(r"[0-9a-f]{40}", build["commit"]), repo["name"]
         assert re.fullmatch(r"[0-9a-f]{64}", build["wheel_sha256"]), repo["name"]
-        if repo["name"] in KIT_NOT_ON_A_RELEASE:
-            seen.add(repo["name"])
-            assert "kit" not in repo, repo["name"]
-            assert build["commit"] != on_release["commit"], repo["name"]
-            assert build["wheel_sha256"] != on_release["wheel_sha256"], repo["name"]
-        else:
-            assert build == on_release, repo["name"]
-            assert repo["kit"]["version"] == release, repo["name"]
-    assert seen == KIT_NOT_ON_A_RELEASE
+        assert build == on_release, repo["name"]
+        assert repo["kit"]["version"] == release, repo["name"]
+    assert without_kit == VENDORS_NO_KIT

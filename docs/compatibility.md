@@ -102,12 +102,13 @@ scalar (`public_key: |`) so that it can be found without parsing the file.
 
 ### Kit versions of the suite
 
-Every repo of a suite vendors one release of the platform kit. The kit decides which of
-its releases may be combined: `pk-check bom` (part of the kit) refuses a suite where a
-repo is on a release outside the kit's compatibility matrix, where two repos differ in
-the major version, or where a `visual` kit release lies between two repos that render kit
-UI. Repos without kit UI (the core, the connection register, the add-ons, the MCP
-servers) are held to the matrix and the major version only.
+Every repo of a suite that uses the platform kit vendors one of its releases; the two MCP
+servers vendor no kit. The kit decides which of its releases may be combined:
+`pk-check bom` (part of the kit) refuses a suite where a repo is on a release outside the
+kit's compatibility matrix, where two repos differ in the major version, or where a
+`visual` kit release lies between two repos that render kit UI. Repos without kit UI (the
+core, the connection register, the add-ons) are held to the matrix and the major version
+only.
 
 [`compat/suite-kit.yaml`](../compat/suite-kit.yaml) holds the `kit` fields of the
 candidate suite, one entry per repo of the candidate row of the matrix plus the
@@ -116,16 +117,16 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 10 modules (6 render kit UI), kit 0.1.0 may be combined
+# bom: 9 modules (6 render kit UI), kit 0.1.0 may be combined
 ```
 
-Each entry also names the build it vendors in `kit_build` (version, commit and sha256 of
-the kit wheel), and the kit's entry names its commit: one kit version may have been built
-from more than one commit, so only commit and checksum tell two builds apart. An entry on
-the release names exactly the release build record. A repo that still vendors an internal
-kit cut outside the kit's matrix (currently `qdrant-mcp-rbac`) names that build in
-`kit_build` and carries no `kit` field, so the check above counts it out (10 of 11 repos
-with a kit) until it binds the release.
+Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
+sha256 of the kit wheel), and the kit's entry names its commit: one kit version may have
+been built from more than one commit, so only commit and checksum tell two builds apart.
+Every such entry names exactly the release build record. The MCP servers
+(`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
+dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
+them out (9 of the 11 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
 itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
