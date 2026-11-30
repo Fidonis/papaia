@@ -382,7 +382,10 @@ Active MCP profiles additionally need their **resource-server clients** (no
 login flows) plus an **audience mapper** for each on the `librechat` client's
 access tokens, mirroring the bundled realm: `mcp-qdrant` and
 `mcp-qdrant-ingest` for the `rag` profile, `mcp-knowledge-map` for the
-`knowledge-map` profile. Mein Bereich (profile `me`) needs token exchange for
+`knowledge-map` profile. The knowledge map also needs the `librechat` access
+tokens to name the client in `azp`, the realm roles in the flat `roles` claim
+and a session id (`sid`): it serves persons only and accepts the client
+`librechat` from its allow list. Mein Bereich (profile `me`) needs token exchange for
 `papaia-me` to the audience `papaia-prefs`: a resource-server client `papaia-prefs`
 (no login flows) with an audience mapper for it, and the realm role `prefs-read`.
 `papaia-ctl setup` prints the profile-specific checklist.

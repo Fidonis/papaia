@@ -18,9 +18,10 @@ served to the chat layer by `knowledge-map-mcp` through these tools:
 The server also offers the resource `knowledge-map://index` (the compact
 index for a system prompt), the prompt `navigator` (the working rules), and
 the same functions as REST under `/api/v1/` for callers without MCP — always
-with the user's access token, whose audience must be `mcp-knowledge-map` (or
-one of `KM_EXTRA_AUDIENCES`). Another assistant integrates the same way: an
-MCP client or REST caller that forwards the user's token.
+with a person's access token for the audience `mcp-knowledge-map`, from a
+client the map's allow list releases (see [Who may call the map](#who-may-call-the-map)).
+Another assistant integrates by exchanging the person's token for that
+audience.
 
 Design decisions and their rationale: [ADR 0013](adr/0013-knowledge-map-as-optional-core-profile.md)
 (profile) and [ADR 0014](adr/0014-knowledge-manifest-key-and-map-format.md)
@@ -51,6 +52,10 @@ Keycloak realm template carries the resource-server client `mcp-knowledge-map`
 and its audience mapper on the `librechat` client; on an existing realm `start`
 creates the client once the profile is on. External OIDC providers need an
 equivalent audience claim (see `src/infra/keycloak/README.md`).
+
+The server (papaia-knowledge-map 0.3.0) needs the identity provider at an
+**https** issuer (`OIDC_ISSUER`): it refuses to start with a plain http one,
+and `setup` warns about it while the profile is on.
 
 papaia-manager (1.7.0 and newer) shows the map on its *AI map* page, for
 administrators: the graph, the entries, the findings, a routing test, usage and
@@ -94,6 +99,13 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   (`mcp.docs-hub`, `mcp.docs-hub-2`). A server that no declared source reaches is marked
   *undeclared*: the map then knows it exists, so it never claims that
   information is unavailable while such a server is connected.
+  Since papaia-knowledge-map 0.3.0 the server takes the connected MCP servers
+  from the platform catalog instead (`platform/services.json`, mounted
+  read-only): every catalog entry of kind `mcp` becomes an entry
+  `mcp.<catalog id>` with its operations, their effects and data classes, and
+  a server installed later appears without a change to the map. The rendered
+  server entries stay for the render's checks and the management page; the
+  server ignores them while the catalog exists.
 - **Operator declarations** — `$PAPAIA_CONFIG_DIR/overlay/knowledge-map/sources.yaml`
   in the add-on schema, for the operator's own servers, places without any
   connector and Agent2Agent agents:
@@ -116,7 +128,10 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   ```
 
 - **Operator overrides** — `overlay/knowledge-map/overrides.yaml` augments
-  entries (including inventoried ones, e.g. to restrict a server to a role):
+  entries (including inventoried ones). An override of a rendered server
+  entry (`mcp.<name>`) no longer reaches the server, which takes its servers
+  from the catalog; a catalog server is restricted through the sources that
+  reach it (see [Access control](#access-control)):
 
   ```yaml
   sources:
@@ -147,13 +162,27 @@ its MCP server and as a snapshot in the vector index — one entry, two paths,
 each saying what it is `best_for`; a path may narrow visibility with its own
 `required_roles`.
 
+The `target` of an `mcp` or `rag` path names the server. The map server ties
+a source to a catalog server only when the path names the server's **catalog
+id** (`target: qdrant.collections`), and only then does it check the path's
+`key_tools` against the operations the catalog entry declares (a tool the
+entry does not declare is dropped) and hide the server from callers who may
+not see the source. A declaration may name the catalog id or, as before, the
+server's name in the chat: its LibreChat name (`Qdrant`), the audience the
+chat names a catalog server after (`flow`) or the one server of the module's
+own LibreChat fragment (`papaia Studio`). The render writes the catalog id
+into the manifest wherever such a name identifies exactly one catalog entry,
+and lists a path it cannot tie to the catalog as `target_not_in_catalog` and
+a key tool the entry does not declare as `key_tools_not_in_catalog` in
+`lints.yaml`.
+
 ### Checks and safety nets
 
 Each render writes `knowledge-map/lints.yaml` with what weakens the map —
-undeclared servers, paths to servers that are not connected, dangling
-references, sources without negative knowledge or examples, undelimited
-shared topics — plus the governance findings described below, all shown
-on the management page.
+undeclared servers, paths to servers that are not connected, paths and key
+tools the catalog does not know, dangling references, sources without
+negative knowledge or examples, undelimited shared topics — plus the
+governance findings described below, all shown on the management page.
 
 Map entries are model-facing text, so every string of a declaration or
 override is scanned for instruction-injection patterns. The scan is a
@@ -212,9 +241,93 @@ As soon as one of them is open (no roles), the inventoried entry is open too;
 an undeclared server reaches nothing declared and stays open. An explicit
 `required_roles` or `on_denied` override on the inventoried entry wins.
 
+The server applies the same rule to the servers of the catalog: a catalog
+server inherits the roles of the declared sources whose paths name its
+catalog id (see [Entry kinds and access paths](#entry-kinds-and-access-paths)).
+
 Note the scope: the map gates *knowing about* a source. Using it is still
 enforced by that source's own MCP server (audience check, its own RBAC) — the
 map adds a discovery gate in front, it replaces nothing.
+
+## Who may call the map
+
+`knowledge-map-mcp` checks every request on the MCP path and under `/api/v1/`
+with the check chain all servers of the platform share (papaia-kit): the
+token's signature and exact issuer, an access token, exactly the audience
+`mcp-knowledge-map`, a calling client (`azp`) that the allow list releases for
+reading, and a person (a token with a session id; service account tokens are
+refused, also when the allow list names their client). Roles come from the
+flat `roles` claim only; `scope`, `realm_access` and `resource_access` are
+not read. A refusal answers with `application/problem+json` (`PK-AUTH-001`,
+401, or `PK-ACCESS-001`, 403) without the reason, and writes one
+`papaia.audit/1` row (`result: denied`, never any part of the token) as a
+JSON line to the container's standard error; the reason is in the server log.
+
+**The chat.** LibreChat calls the map directly with the person's own token,
+like every tool server of the suite
+([ADR 0029](adr/0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
+That token carries the audience of every such server (one audience mapper per
+server on the `librechat` client). The map runs with `AUTHZ_TRUST=platform`,
+which admits a token with several audiences from the client `librechat`
+alone, as long as `mcp-knowledge-map` is one of them; any other caller needs a
+token of exactly that audience.
+
+**The allow list.** `papaia-ctl` writes the clients released for the map into
+`$PAPAIA_CONFIG_DIR/security/knowledge-map/azp-allowlist.json` (the kit's
+format, mounted read-only into the server alone as
+`/run/papaia/security/azp-allowlist.json`; the server reads a replaced file
+again without a restart and refuses every token while it is missing or
+invalid):
+
+```json
+{"version": 1, "audiences": {"mcp-knowledge-map": {"librechat": ["read"]}}}
+```
+
+- `librechat` with `read`, while the profile `librechat` is on;
+- every client of a confirmed pairing with `mcp-knowledge-map` that the realm
+  sync assigned, with the pairing's effects (the same rule as for `prefs` of
+  Mein Bereich). A pairing becomes assignable once the map declares its
+  audience in the platform catalog, which follows with its catalog entry
+  (#435); until then only the chat reaches the map. The chain holder
+  `papaia-data` is never released: the map configures no upstream origin.
+
+`setup` and `start` create the folder and, while there is no list yet, write
+the chat client's list before the server starts; the realm sync rewrites it
+after the realm is in line and removes it when the profile is off. With an
+external identity provider no realm sync runs, so `setup` and `start` keep
+the chat client's list themselves. The list is a file of its own, not a
+second audience in the list of `prefs`: a server refuses the whole file when
+one entry fails its checks, so a shared file would let a fault in one list
+lock out both servers.
+
+**Another assistant** (a team assistant, a workflow engine) reaches the map
+with the identity of its user, never with a service account: it exchanges the
+person's token for the audience `mcp-knowledge-map` (OAuth 2.0 Token Exchange,
+a confirmed pairing of its client with `mcp-knowledge-map`). Forwarding a
+token of another audience no longer works (see [Upgrading from
+papaia-knowledge-map 0.2.0](#upgrading-from-papaia-knowledge-map-020)).
+
+## Upgrading from papaia-knowledge-map 0.2.0
+
+The core pins papaia-knowledge-map 0.3.0. An installation that ran 0.2.0
+(core `1.10.0-rc.1` and older with the profile on) needs no step of its own:
+`papaia-ctl upgrade` runs `setup`, which
+
+- drops `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` from `ai/knowledge-map/.env`
+  and names each one that held a value: 0.3.0 accepts one audience, and its
+  callers come from the allow list. A caller that forwarded a token of
+  another audience exchanges it for `mcp-knowledge-map` instead;
+- warns while the profile is on and `OIDC_ISSUER` is not https, or
+  `KM_OIDC_JWKS_CACHE_TTL` lies outside 30 to 3600 seconds: the server does
+  not start with either;
+- writes the chat client's allow list and creates the folder of the platform
+  catalog, which the server now mounts read-only next to the rendered map.
+
+Operator declarations (`overlay/knowledge-map/sources.yaml`) may keep naming
+chat servers; name a catalog id (`papaia-ctl catalog render` writes
+`platform/services.json`) where `lints.yaml` reports `target_not_in_catalog`.
+Overrides of rendered server entries (`mcp.<name>`) no longer reach the
+server.
 
 ## Governance metadata
 
