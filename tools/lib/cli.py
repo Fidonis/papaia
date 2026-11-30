@@ -4178,6 +4178,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_path.add_argument("--name", required=True)
     p_addon_path.set_defaults(func=cli_addon.cmd_addon_path)
 
+    # The add-on env `addon install` lists the images with (lib/addons.py).
+    p_addon_image_env = sub.add_parser("addon-image-env")
+    p_addon_image_env.add_argument("--name", required=True)
+    p_addon_image_env.add_argument("--path", required=True)
+    p_addon_image_env.add_argument("--stand-in", required=True)
+    p_addon_image_env.add_argument("--out", required=True)
+    p_addon_image_env.set_defaults(func=cli_addon.cmd_addon_image_env)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers

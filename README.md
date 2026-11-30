@@ -3776,7 +3776,14 @@ container, `upgrade` checks the active add-ons with the target before anything c
 start. Each add-on is checked with the `.env` its containers start with: the one in
 `$PAPAIA_CONFIG_DIR/addons/<name>/`, which `start` copies into the add-on directory before the
 check and a node uses for its add-ons, so an image variable set there is the one checked.
-`addon install` checks the add-on's images before it is registered. A listed image
+`addon install` checks the add-on's images before it is registered, when its `.env` does
+not exist yet: it lists them with the `.env` install and start will leave in place (the
+one in the configuration, if any, completed with the keys of the add-on's `.env.example`),
+each value set later (a generated secret, the answer to a `CHANGE_ME` prompt, the model key,
+a client secret the start generates) once with each of two stand-ins; a `CHANGE_ME` key whose
+prompt names `default_from_core` gets the core's value, as a non-interactive install writes it.
+The two lists must be equal, so no image depends on such a value; an add-on whose image does is refused before
+anything is written. A listed image
 with another digest, or without a valid signature, is refused. So is an image of a
 repository the bill of materials lists under another tag, or untagged with a digest it does
 not list: a repository of the delivery is never accepted from elsewhere.

@@ -54,6 +54,14 @@ based on merged pull requests; this file mirrors the published releases.
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
   input outside their schemas instead of converting it.
+- fix(addon): `addon install` lists the add-on's images with the `.env` install and start
+  will leave for `up`: the bundle `.env` of the configuration, if any, completed with the
+  keys of the add-on's `.env.example`, each value set later (generated secret, prompt answer,
+  model key, client secret) replaced by a stand-in and a `default_from_core` key given the
+  core's value, listed twice with two stand-ins that must give the same images. Before, the listing used a bundle `.env` that does not exist
+  before the install and a checkout `.env` a source checkout does not have, so every module
+  with a required variable stopped with "Could not list the images". An image that depends
+  on a value set later is refused before anything is written.
 - fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
   the audit source `litellm`, as ADR 0031 describes; until now they stayed in
   `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the

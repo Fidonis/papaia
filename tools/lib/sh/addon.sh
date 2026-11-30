@@ -229,15 +229,64 @@ _addon_image_list() {
     fi
 }
 
+# The images `up` will start for an add-on that `addon install` is about to register, before
+# anything is written. Its bundle .env does not exist yet (or lacks the keys of a newer
+# version), and a source checkout has no .env, so the add-on's required variables have no
+# value. The env is therefore the one install and start will leave for `up`, as far as it is
+# known now (lib/addons.py, image_listing_env): the bundle .env completed with the keys of
+# the checkout's .env.example, and a stand-in for every value set later (a generated
+# secret, a prompt's answer, the model key). The images are listed with two different
+# stand-ins; equal lists show that no image depends on such a value, so they are exactly
+# the images `up` starts. `addon start` checks them again with the bundle .env itself.
+# $1 addon_name, $2 addon_path, $3 list file the images are appended to
+_addon_install_image_list() {
+    local addon_name="$1" addon_path="$2" out="$3" rc=0 i
+    if [ ! -f "$addon_path/docker-compose.yml" ]; then
+        error "Add-on $addon_name: $addon_path/docker-compose.yml not found; its images cannot be checked."
+        exit 2
+    fi
+    local -a stand_ins=(a b) envs=() lists=()
+    for i in 0 1; do
+        envs+=("$(mktemp)")
+        lists+=("$(mktemp)")
+    done
+    for i in 0 1; do
+        if ! py_cli addon-image-env --name="$addon_name" --path="$addon_path" \
+                --stand-in="${stand_ins[$i]}" --out="${envs[$i]}"; then
+            rc=2
+            break
+        fi
+        if ! _addon_compose_with_env config "$addon_name" "$addon_path" "${envs[$i]}" \
+                --images > "${lists[$i]}"; then
+            error "Could not list the images of add-on $addon_name. Nothing was installed."
+            rc=2
+            break
+        fi
+        # Compose prints the images in no fixed order.
+        LC_ALL=C sort -u -o "${lists[$i]}" "${lists[$i]}"
+    done
+    if [ "$rc" -eq 0 ] && ! cmp -s "${lists[0]}" "${lists[1]}"; then
+        error "The images of add-on $addon_name depend on a value the install or the start sets"
+        error "later (a generated secret, a prompt's answer or the model key), so they cannot be"
+        error "checked before the install. Nothing was installed."
+        rc=2
+    fi
+    [ "$rc" -eq 0 ] && cat "${lists[0]}" >> "$out"
+    rm -f ${envs[@]+"${envs[@]}"} ${lists[@]+"${lists[@]}"}
+    [ "$rc" -eq 0 ] || exit "$rc"
+}
+
 # Check the images of one add-on before it is registered or started (lib/images.py).
 # $1 command, $2 1 for --insecure-images, $3 addon_name, $4 addon_path,
 # rest = extra image-verify flags
 _verify_addon_images() {
     local command="$1" insecure="$2" addon_name="$3" addon_path="$4"
     shift 4
-    local list verified=0
+    local list verified=0 lister=_addon_image_list
+    # Before the add-on is registered: the env install and start will leave for `up`.
+    [ "$command" = "addon-install" ] && lister=_addon_install_image_list
     list="$(mktemp)"
-    ( _addon_image_list "$addon_name" "$addon_path" "$list" &&
+    ( "$lister" "$addon_name" "$addon_path" "$list" &&
         _verify_images "$command" "$REPO_ROOT" "" 0 "$insecure" \
             --addon-images="$addon_name=$list" "$@" ) || verified=$?
     rm -f "$list"

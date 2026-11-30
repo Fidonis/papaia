@@ -72,6 +72,82 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 _CHANGE_ME = "CHANGE_ME"
 
 
+def _set_later(key: str, value: str, filled_at_start: set[str]) -> bool:
+    """Whether install or start replaces `value` before `up`: a generated secret, an answer
+    to a CHANGE_ME prompt, a REPLACE_WITH_ placeholder, or an empty key the start fills
+    (the model key, the secret of a managed client)."""
+    if common.marks_generated_secret(value) or value.startswith((_CHANGE_ME, "REPLACE_WITH_")):
+        return True
+    return value == "" and key in filled_at_start
+
+
+def _filled_at_start(manifest: dict) -> set[str]:
+    """The keys `addon start` fills before `up` when they are empty: the model key of an
+    add-on with model needs and the secrets of the clients it names (lib/cli_addon.py)."""
+    from . import keycloak_role_sync, model_gateway  # both import the render path
+
+    keys = {c["secret_env"] for c in keycloak_role_sync.managed_clients(manifest)}
+    try:
+        if model_gateway.module_aliases(manifest):
+            keys.add(model_gateway.KEY_VAR)
+    except model_gateway.ModelGatewayError:
+        keys.add(model_gateway.KEY_VAR)  # refused at start; the listing need not decide
+    return keys
+
+
+def _from_core(key: str, value: str, prompts: dict, core_env: dict[str, str]) -> str | None:
+    """The value a non-interactive install writes for a CHANGE_ME key whose prompt names
+    `default_from_core` (prompt_change_me_vars), when the core has one; else None."""
+    if value != _CHANGE_ME:
+        return None
+    source = (prompts.get(key) or {}).get("default_from_core")
+    found = core_env.get(str(source), "") if source else ""
+    if found and found != _CHANGE_ME and not common.marks_generated_secret(found):
+        return found
+    return None
+
+
+def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
+    """The add-on `.env` that `up` interpolates with, as far as it is known before
+    `addon install`: the bundle `.env` of the configuration (sticky, kept as it is) and
+    the keys of the checkout's `.env.example` it lacks, as seed_addon_env writes them. A
+    CHANGE_ME key whose prompt takes its value from the core (`default_from_core`) gets
+    that value, as a non-interactive install writes it (often a path, which a stand-in
+    would turn into an undefined volume); every other value install or start sets later
+    (see _set_later) is `stand_in`.
+
+    `addon install` lists the images twice, with two stand-ins: equal lists show that no
+    image depends on a value set later, so the list is the one `up` starts with whatever
+    values the install and the start set (lib/sh/addon.sh)."""
+    from . import deployment  # deployment imports compat, which reaches back here
+
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    manifest = manifest or {}
+    filled = _filled_at_start(manifest)
+    prompts = manifest.get("env_prompts") or {}
+    core_env = common.parse_env_file(config_dir / ".env")
+
+    def listed(key: str, value: str) -> str:
+        known = _from_core(key, value, prompts, core_env)
+        if known is not None:
+            return known
+        return stand_in if _set_later(key, value, filled) else value
+
+    bundle_path = config_dir / "addons" / name / ".env"
+    bundle = common.parse_env_file(bundle_path)
+    lines: list[str] = []
+    if bundle_path.is_file():
+        for raw in bundle_path.read_text(encoding="utf-8").splitlines():
+            key = raw.partition("=")[0].strip() if "=" in raw.strip() else ""
+            value = listed(key, bundle[key]) if key and not raw.strip().startswith("#") else None
+            lines.append(raw if value is None or value == bundle[key] else f"{key}={value}")
+    for key, value in common.parse_env_file(addon_path / ".env.example").items():
+        if key in bundle:
+            continue
+        lines.append(f"{key}={listed(key, value)}")
+    return "".join(f"{line}\n" for line in lines)
+
+
 def resolve_addon_defaults(
     manifest: dict, provider_manifests: dict[str, dict], config_dir: Path
 ) -> dict[str, str]:
