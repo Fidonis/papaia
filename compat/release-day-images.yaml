@@ -7,7 +7,8 @@
 # such image is listed here with that digest and the commit it was built from. Candidate
 # mode reports a listed image as a release-day notice; release mode fails while this
 # list has an entry. On the release day: publish, re-pin (tools/check-image-pins repin;
-# papaia-me and papaia-connect also with python -m lib.me_profile generate and
-# python -m lib.connect_env generate), and remove the entry.
+# papaia-me, papaia-connect and papaia-knowledge-map also with python -m
+# lib.me_profile generate, python -m lib.connect_env generate and python -m
+# lib.knowledge_map_env generate), and remove the entry.
 schema: papaia.release-day-images/1
 images: []

@@ -124,8 +124,11 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("   Knowledge map (profile knowledge-map), in the same provider:")
         print("   - a resource-server client 'mcp-knowledge-map' (no login flows), and an")
         print("     audience mapper for it on the 'librechat' client's access tokens")
-        print("   - access tokens must carry the realm roles (flat 'roles' claim or")
-        print("     'realm_access.roles') for the role-based map trimming")
+        print("   - the 'librechat' access tokens must carry the realm roles in a flat")
+        print("     'roles' claim ('realm_access' is not read) for the role-based map")
+        print("     trimming, and a session id ('sid'): the map serves persons only")
+        print("   - the map accepts the chat client 'librechat' only")
+        print("     (security/knowledge-map/azp-allowlist.json, written by papaia-ctl)")
         print()
     if needs_edit:
         print("2. Replace REPLACE_WITH_VALID_SECRET in:")

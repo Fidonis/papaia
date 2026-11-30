@@ -14,6 +14,26 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changes of the 1.10.0 milestone merged into this release
 
+- feat(knowledge-map): the profile runs the published papaia-knowledge-map 0.3.0, pinned by
+  its published index digest (linux/amd64, linux/arm64), with the list of the variables the
+  image reads generated from the release tag (`src/ai/knowledge-map/service-env.json`,
+  `python -m lib.knowledge_map_env generate|check`). Every request passes the platform kit's
+  check chain: exactly the audience `mcp-knowledge-map`, a client of the map's azp allow
+  list, persons only, roles from the flat `roles` claim, an https issuer. The core writes
+  the list into `security/knowledge-map/azp-allowlist.json` (`setup` and `start` before the
+  server starts, the realm sync once the realm is in line; removed with the profile):
+  `librechat`, which reaches the map directly with the person's token like every tool
+  server of the suite (`AUTHZ_TRUST=platform`, ADR 0029), and the clients of assigned
+  pairings with `mcp-knowledge-map`. The server inventories the connected MCP servers from
+  the platform catalog, mounted read-only; the rendered manifests name a server by its
+  catalog id wherever the declared chat server name identifies one catalog entry, and
+  `lints.yaml` reports `target_not_in_catalog` and `key_tools_not_in_catalog`.
+  An installation of `1.10.0-rc.1` with the profile on is carried over by `setup`:
+  `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` are dropped from `ai/knowledge-map/.env` (a
+  value that was set is named; a caller that forwarded a token of another audience
+  exchanges it for `mcp-knowledge-map` instead), and a non-https `OIDC_ISSUER` or a
+  `KM_OIDC_JWKS_CACHE_TTL` outside 30 to 3600 seconds is named, since the server does not
+  start with either.
 - refactor(connect): the connection registry is the profile `connect` of papaia-connect 0.1.0
   (formerly `connections`, papaia-connections): `setup --connect`/`--no-connect` and
   `--enable-connect=true|false`, variables `CONNECT_*` in `infra/connect/.env` and

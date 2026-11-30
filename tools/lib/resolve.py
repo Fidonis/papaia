@@ -849,7 +849,65 @@ _REMOVED_KEYS: set[tuple[str, str]] = {
     # The image tag is pinned directly in manager/docker-compose.yml; no
     # ${MANAGER_IMAGE_TAG} interpolation is left to read it.
     ("", "MANAGER_IMAGE_TAG"),
+    # papaia-knowledge-map 0.3.0 takes exactly one audience and its callers from the azp
+    # allow list the core writes (lib/knowledge_map_access.py); a caller holding a token
+    # of another audience exchanges it. `dropped_knowledge_map_settings` names a value
+    # that was set before the keys go.
+    ("ai/knowledge-map", "KM_EXTRA_AUDIENCES"),
+    ("ai/knowledge-map", "KM_ALLOWED_AZP"),
 }
+
+KNOWLEDGE_MAP_PROFILE = "knowledge-map"
+# The key cache time papaia-knowledge-map 0.3.0 accepts (OIDC_JWKS_CACHE_TTL); outside
+# it the server refuses to start.
+KM_JWKS_CACHE_TTL_RANGE = (30, 3600)
+_KM_DROPPED = {
+    "KM_EXTRA_AUDIENCES": (
+        "the knowledge map accepts only tokens of the audience mcp-knowledge-map; a "
+        "caller that forwarded a token of another audience exchanges it for "
+        "mcp-knowledge-map instead (a confirmed pairing, docs/knowledge-map.md)"
+    ),
+    "KM_ALLOWED_AZP": (
+        "the clients the knowledge map accepts come from its azp allow list, which "
+        "papaia-ctl writes (security/knowledge-map/azp-allowlist.json)"
+    ),
+}
+
+
+def dropped_knowledge_map_settings(tree: EnvTree) -> list[str]:
+    """The settings of ai/knowledge-map/.env that `migrate_env_keys` drops and that held
+    a value, each with what replaces it. Call it before `migrate_env_keys`."""
+    values = tree.get("ai/knowledge-map") or {}
+    return [
+        f"{key}={values[key]} in ai/knowledge-map/.env is dropped: {why}."
+        for key, why in _KM_DROPPED.items()
+        if (values.get(key) or "").strip()
+    ]
+
+
+def knowledge_map_problems(tree: EnvTree) -> list[str]:
+    """What keeps the knowledge map server from starting while its profile is on: an
+    issuer that is not https (the check chain takes the exact https issuer) and a key
+    cache time outside KM_JWKS_CACHE_TTL_RANGE."""
+    root = tree.get("") or {}
+    if KNOWLEDGE_MAP_PROFILE not in common.cluster_profiles(root):
+        return []
+    problems = []
+    issuer = (root.get("OIDC_ISSUER") or "").strip()
+    if not issuer.startswith("https://"):
+        problems.append(
+            f"the knowledge map needs an https issuer, OIDC_ISSUER is {issuer or 'empty'!r}: "
+            "knowledge-map-mcp does not start until the identity provider is reached "
+            "over https (an https AUTH_HOST, --auth-host)"
+        )
+    raw = ((tree.get("ai/knowledge-map") or {}).get("KM_OIDC_JWKS_CACHE_TTL") or "").strip()
+    low, high = KM_JWKS_CACHE_TTL_RANGE
+    if raw and not (raw.isdigit() and low <= int(raw) <= high):
+        problems.append(
+            f"KM_OIDC_JWKS_CACHE_TTL={raw} in ai/knowledge-map/.env is outside {low} to "
+            f"{high} seconds: knowledge-map-mcp does not start with it"
+        )
+    return problems
 
 
 def migrate_env_keys(tree: EnvTree) -> EnvTree:

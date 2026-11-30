@@ -288,7 +288,8 @@ release (and a hotfix) is not cut until all of the following hold:
    published from its module's release tag, re-pinned with
    `tools/check-image-pins repin` (papaia-me also with
    `python -m lib.me_profile generate`, papaia-connect with
-   `python -m lib.connect_env generate`), and removed from the list; then
+   `python -m lib.connect_env generate`, papaia-knowledge-map with
+   `python -m lib.knowledge_map_env generate`), and removed from the list; then
    `tools/check-image-pins check --mode=release` passes with the list empty.
    Release mode fails while the list has an entry.
 
@@ -395,13 +396,17 @@ refused with the pinned tags named. Then:
 ```sh
 # 1. Move every pin of the image in compose and service-env.json at once.
 tools/check-image-pins repin --ref=ghcr.io/fidonis/papaia-me:0.1.0@sha256:<digest>
-# 2. papaia-me and papaia-connect: their variable lists name the source commit;
-#    regenerate them from a checkout of the module at the released tag.
+# 2. papaia-me, papaia-connect and papaia-knowledge-map: their variable lists
+#    name the source commit; regenerate them from a checkout of the module at
+#    the released tag.
 cd tools && python -m lib.me_profile generate --source <papaia-me at the tag> \
     --image ghcr.io/fidonis/papaia-me:0.1.0@sha256:<digest>
 python -m lib.connect_env generate --source <papaia-connect at the tag> \
     --image ghcr.io/fidonis/papaia-connect:0.1.0@sha256:<digest>
-python -m lib.me_profile check && python -m lib.connect_env check
+python -m lib.knowledge_map_env generate --source <papaia-knowledge-map at the tag> \
+    --image ghcr.io/fidonis/papaia-knowledge-map:0.3.0@sha256:<digest>
+python -m lib.me_profile check && python -m lib.connect_env check \
+    && python -m lib.knowledge_map_env check
 # 3. Remove the image from compat/release-day-images.yaml and check again.
 tools/check-image-pins check --mode=release
 ```
@@ -410,6 +415,10 @@ tools/check-image-pins check --mode=release
 compose file neither sets nor keeps at the image's default with a recorded reason
 (`DEFAULTS` in `tools/lib/connect_env.py`), and when the development setting
 `CONNECT_DEV_OWNER_LOGIN` is set or documented anywhere.
+`python -m lib.knowledge_map_env check` does the same for `knowledge-map-mcp`
+(`DEFAULTS` in `tools/lib/knowledge_map_env.py`) and fails when a setting the
+image refuses to start with (`OIDC_ALLOWED_AZP`, `OIDC_ROLES_CLAIM`) or one of
+the dropped `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` comes back.
 
 `repin` refuses an unpinned or floating reference, a loopback registry and an image
 pinned nowhere, and leaves the own images of the core to `tools/build-images pin`.

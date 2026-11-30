@@ -1042,7 +1042,10 @@ audience and title are the catalog's:
 - Only entries with `trust: platform` (a module of the suite matrix, or a core
   profile), identity `person`, an address and an audience qualify. LibreChat
   sends one token that carries the audience of every such server; a server
-  outside the suite never receives it.
+  outside the suite never receives it. A server that checks tokens with the
+  kit's check chain admits that token only as a `trust: platform` server and
+  only from the client `librechat`, which its azp allow list releases (the
+  knowledge map: `AUTHZ_TRUST=platform`, [docs/knowledge-map.md](knowledge-map.md#who-may-call-the-map)).
 - A tool server outside the suite (`trust: addon`) reaches the chat only
   through the core chat relay `papaia-chat-relay`, after the operator allowed
   that add-on: the relay exchanges the chat token for a token with exactly the

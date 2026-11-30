@@ -105,6 +105,11 @@ What it manages:
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, so a second person always approves it (`PAIRING_EFFECTS`, lib/me_connect.py).
+- the `azp` allow-list of the knowledge map (profile `knowledge-map`,
+  lib/knowledge_map_access.py), `$PAPAIA_CONFIG_DIR/security/knowledge-map/
+  azp-allowlist.json`: the chat client `librechat` while its profile is on and the clients
+  of the assigned confirmed pairings with `mcp-knowledge-map`, written after the realm and
+  removed when the profile is off.
 
 Every input is checked before the first write: a rejected declaration changes nothing. A
 second run reports 0 changes; `--check` compares without writing and reports every
@@ -4074,7 +4079,12 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
         register = load_register()
-        from . import audit_report_account, me_area, people_account  # they import this module
+        from . import (  # they import this module
+            audit_report_account,
+            knowledge_map_access,
+            me_area,
+            people_account,
+        )
 
         pairings = load_pairings(pairings_path(config_dir), register)
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
@@ -4182,6 +4192,11 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
                 enabled=me_area.enabled(root),
                 apply=not check,
                 audit=audit,
+            )
+            # The knowledge map's own list, by the same rule: the chat client and the
+            # assigned pairings with mcp-knowledge-map.
+            changes += knowledge_map_access.sync_allowlist(
+                plan, pairings, config_dir, root=root, apply=not check, audit=audit
             )
             from . import lifecycle_account  # it imports this module
 
