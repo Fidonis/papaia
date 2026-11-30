@@ -18,6 +18,10 @@ data of that module at the next replay. So a module sees one file there, its own
   reserved actions `erasure-replay` and `person-erase` and the service behind the add-on's
   personal-area entry (`exposes` kind `me`), which deletes on the person's request. No
   other service of the add-on, and no other add-on, gets anything of the target.
+* The installation key `security/erasure-hmac`, under which a journal names persons, is
+  made by `render` for the lifecycle profile and for every active add-on with writer
+  services (`writer_addons`), with or without the profile: such an add-on reads it in any
+  case and keeps a local copy of its journal when there is none at the backup target.
 * `epoch` and the journals of the core (`identity`, `core-chat`, `model-gateway`) stay with
   the core: papaia-lifecycle alone mounts the folder read-write (it writes `identity` and
   `epoch` and compares every journal); a module checks its own journal at start.
@@ -216,6 +220,44 @@ def _compose_services(addon_path: Path) -> set[str]:
     return {str(s) for s in services} if isinstance(services, dict) else set()
 
 
+def _active_writers(addon: dict, name: str, repo_root: Path) -> list[str]:
+    """The writer services of one deployment entry that its compose file has; none for an
+    inactive add-on. ErasureJournalError for a malformed declaration."""
+    from . import deployment  # deployment imports compat, which imports this module
+
+    if not addon.get("active") or not addon.get("path"):
+        return []
+    path = deployment.resolve_addon_path(addon, repo_root)
+    manifest, _ = deployment.load_addon_manifest(path)
+    if not manifest:
+        return []
+    try:
+        declared = writer_services(manifest)
+    except ErasureJournalError as exc:
+        raise ErasureJournalError(f"add-on '{name}': {exc}") from None
+    present = _compose_services(path)
+    return [s for s in declared if s in present]
+
+
+def writer_addons(config_dir: Path, repo_root: Path) -> list[str]:
+    """The active add-ons with at least one writer service. Each of them reads the
+    installation key `security/erasure-hmac`, with or without the lifecycle profile: without
+    it the module has no journal at the backup target, only its local copy, and names
+    persons there under the same key. So the core makes the key for them
+    (lib/render_core.py); the journal file and its mount stay with the profile."""
+    from . import deployment  # deployment imports compat, which imports this module
+
+    deployed = deployment.load(Path(config_dir)) or {}
+    found: list[str] = []
+    for addon in deployed.get("addons") or []:
+        name = addon.get("name") if isinstance(addon, dict) else None
+        if not isinstance(name, str) or not name or "/" in name:
+            continue
+        if _active_writers(addon, name, repo_root):
+            found.append(name)
+    return sorted(found)
+
+
 def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     """Write the journal override of every active add-on with writer services and create
     its journal file; remove the override of every other add-on, and of all while the
@@ -234,16 +276,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             continue
         out = override_path(config_dir, name)
         services: list[str] = []
-        if folder is not None and addon.get("active") and addon.get("path"):
-            path = deployment.resolve_addon_path(addon, repo_root)
-            manifest, _ = deployment.load_addon_manifest(path)
-            if manifest:
-                try:
-                    declared = writer_services(manifest)
-                except ErasureJournalError as exc:
-                    raise ErasureJournalError(f"add-on '{name}': {exc}") from None
-                present = _compose_services(path)
-                services = [s for s in declared if s in present]
+        if folder is not None:
+            services = _active_writers(addon, name, repo_root)
         if not services or folder is None:
             out.unlink(missing_ok=True)
             continue

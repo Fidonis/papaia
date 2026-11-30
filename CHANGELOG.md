@@ -86,6 +86,13 @@ based on merged pull requests; this file mirrors the published releases.
   second run: the `groups` mapper of `papaia-person` names `multivalued` as Keycloak stores
   it after the first sign-in, and an update that names sign-in addresses names the web
   origins as well. The Keycloak live tests follow the hardened realm.
+- fix(lifecycle): `render` makes the installation key `security/erasure-hmac` also without
+  the profile `lifecycle` while an active add-on has erasure writers (the services of its
+  actions `erasure-replay` and `person-erase` and of its personal-area entry). Such an
+  add-on mounts the key in any case; without it Docker made a directory in its place, the
+  add-on's key copy failed, and the directory then stopped the render once the profile was
+  switched on. An empty directory there is now replaced by the key, one with content stops
+  the render. The journal file and its mount still come with the profile only.
 - fix(compat): `compat/suite-kit.yaml` records that the MCP servers vendor no kit. Neither
   `qdrant-mcp-rbac` nor `paperless-mcp-rbac` has a `kit.lock` or a `papaia-kit`
   dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0
