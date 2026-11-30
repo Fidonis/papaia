@@ -147,23 +147,23 @@ def build_plan(
             if not addon or topology.addon_node(cluster.topology, entry) != name:
                 continue
             path = deployment.resolve_addon_path(entry, cluster.repo_root)
-            project = deployment.addon_project(entry, cluster.repo_root)
+            addon_project = deployment.addon_project(entry, cluster.repo_root)
             plan.addons.append(addon)
             keys = backup._top_level_volumes(path / "docker-compose.yml")
             excluded = backup.addon_volume_exclusions(path, keys)
             plan.excluded.extend(
-                {"volume": f"{project}_{key}", "reason": reason}
+                {"volume": f"{addon_project}_{key}", "reason": reason}
                 for key, reason in excluded.items()
             )
             for key in [k for k in keys if k not in excluded]:
-                volume = f"{project}_{key}"
+                volume = f"{addon_project}_{key}"
                 plan.artifacts.append(
                     backup.Artifact(
                         kind="volume",
                         archive=f"volumes/{volume}{backup.ARCHIVE_SUFFIX}",
                         source=volume,
                         owner=f"addon:{addon}",
-                        project=project,
+                        project=addon_project,
                         module=addon,
                         node=name,
                     )
@@ -179,7 +179,7 @@ def build_plan(
                         archive=f"binds/{name}--{addon}-{index}{backup.ARCHIVE_SUFFIX}",
                         source=f"{addon}:{index}",
                         owner=f"addon:{addon}",
-                        project=project,
+                        project=addon_project,
                         module=addon,
                         node=name,
                     )
