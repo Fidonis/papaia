@@ -4186,6 +4186,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_image_env.add_argument("--out", required=True)
     p_addon_image_env.set_defaults(func=cli_addon.cmd_addon_image_env)
 
+    p_addon_project = sub.add_parser("addon-project")
+    p_addon_project.add_argument("--name", required=True)
+    p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers

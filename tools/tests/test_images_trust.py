@@ -222,6 +222,7 @@ py_cli() {
         image-trust-anchor) [ -n "@ANCHOR@" ] || return 2; echo "@ANCHOR@"; return ;;
         new-correlation-id) echo "@CORRELATION@"; return ;;
         active-addons) return ;;
+        addon-project) echo "${2#--name=}"; return ;;
     esac
     echo "py_cli $*"
     case "$1" in
@@ -741,6 +742,7 @@ docker() {
 py_cli() {
     case "$1" in
         active-addons) echo wiki; return ;;
+        addon-project) echo "${2#--name=}"; return ;;
         addon-networks) echo "@ADDON_NET@"; return ;;
         override-external-nets)
             case "$2" in

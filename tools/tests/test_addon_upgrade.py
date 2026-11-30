@@ -408,9 +408,19 @@ def test_force_applies_a_version_the_gate_would_refuse(world):
     assert _entry(world["config"])["version"] == "1.1.0"
 
 
+def _forget_project(config_dir: Path) -> None:
+    """The entry as an earlier core wrote it: no recorded Compose project."""
+    deployed = _deployment(config_dir)
+    for entry in deployed["addons"]:
+        entry.pop("project", None)
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed, sort_keys=False))
+
+
 def test_a_directory_with_another_name_is_refused(world, capsys):
+    """For an add-on an earlier core installed: it runs under the name of its directory."""
     other = world["tmp"] / "v2" / "paperless-next"
     shutil.copytree(world["v2"], other)
+    _forget_project(world["config"])
     before = _snapshot(world["config"])
 
     assert _plan(world["config"], world["repo"], other) == 2
@@ -420,6 +430,13 @@ def test_a_directory_with_another_name_is_refused(world, capsys):
     assert "paperless-next" in err
     assert "project" in err
     assert _snapshot(world["config"]) == before
+
+
+def test_a_directory_with_another_name_is_fine_once_the_project_is_recorded(world):
+    other = world["tmp"] / "v2" / "paperless-next"
+    shutil.copytree(world["v2"], other)
+    assert _entry(world["config"])["project"] == "paperless"
+    assert _plan(world["config"], world["repo"], other) == 0
 
 
 def test_a_manifest_of_another_add_on_is_refused(world, capsys):

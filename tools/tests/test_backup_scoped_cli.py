@@ -38,6 +38,7 @@ py_cli() {
         backup-dir) echo "@BACKUPS@" ;;
         addon-path) echo "@ADDON_PATH@" ;;
         addon-override-files) ;;
+        addon-project) echo "${2#--name=}" ;;
         *) @PY_CLI@ ;;
     esac
 }

@@ -99,6 +99,17 @@ based on merged pull requests; this file mirrors the published releases.
   dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0
   with a `kit` field). Both entries now carry neither `kit` nor `kit_build`, so
   `pk-check bom` counts 9 repos with a kit.
+- fix(addon): each add-on runs in a Compose project of its own name, recorded in its entry
+  of `deployment.yaml` (`project`) by `addon install`. The project was the name of the
+  add-on's directory, and the suite modules all ship `deploy/papaia-addon`, so they shared
+  one project and its volumes (`papaia-addon_<key>`): `up` of one reported the others'
+  containers as orphans, `addon upgrade` and `addon rollback` of one (`up --remove-orphans`)
+  removed them, and the backup of one add-on took every volume of the project. An add-on
+  an earlier core installed keeps the directory name, under which its containers and volumes
+  exist, also after a re-install from another directory; two of them that shared a project,
+  and an add-on named like the core's project, are refused at install. Backups, status,
+  doctor, the subnet pool and the nodes of a distributed installation use the same project;
+  `addon upgrade` to a directory of another name is allowed once the project is recorded.
 - fix(render): quote the hash labels of the generated overrides (#438)
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release

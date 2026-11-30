@@ -229,7 +229,7 @@ def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
         found.append(
             Addon(
                 str(entry["name"]),
-                path.name,
+                deployment.addon_project(entry, repo_root),
                 manifest,
                 network if network and _NETWORK.match(network) else None,
                 tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) else (),

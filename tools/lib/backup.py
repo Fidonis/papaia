@@ -631,10 +631,9 @@ def build_plan(
     for entry in deployment.active_addons(deployment.load(config_dir)):
         name = entry.get("name") or ""
         addon_path = deployment.resolve_addon_path(entry, repo_root)
-        # The compose project of an add-on is the directory basename, not the
-        # manifest name -- that is how sh/addon.sh brings it up, and volume
-        # names are derived from the project.
-        project = addon_path.name
+        # Volume names are derived from the add-on's Compose project, the one
+        # sh/addon.sh brings it up with (deployment.addon_project).
+        project = deployment.addon_project(entry, repo_root)
         plan.addons.append(name)
         owner = f"addon:{name}"
 

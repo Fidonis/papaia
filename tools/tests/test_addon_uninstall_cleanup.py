@@ -43,6 +43,7 @@ py_cli() {
     echo "py_cli $*" >> "@LOG@"
     case "$1" in
         addon-path) echo "@ADDON_PATH@" ;;
+        addon-project) echo "${2#--name=}" ;;
         addon-uninstall-action)
             [ "@SPEC@" = "refuse" ] && { echo "ERROR: malformed" >&2; return 2; }
             [ "@SPEC@" = "none" ] && return 0
