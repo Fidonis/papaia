@@ -72,7 +72,12 @@ its name, and so is the add-on's start.
 
 `papaia-ctl addon start <name>` makes or checks the key before the add-on starts.
 `papaia-ctl start` does the same for every active module once LiteLLM is up, and starts
-again every add-on whose key changed. An add-on whose manifest is malformed is reported
+again every add-on whose key changed. A cold `start` brings the add-ons up before LiteLLM
+runs: until its key exists, an add-on's containers get the stand-in `papaia-pending` in its
+place (in the copy of the `.env` they read, never in the bundle), so a compose file that
+requires the key still comes up, and the image check lists the add-on with two stand-ins
+there to show that its images do not depend on the key. The add-on's model calls fail
+until `start` has made the key and started it again. An add-on whose manifest is malformed is reported
 and skipped; the others still get their keys. Should LiteLLM stop answering after an old
 key was deleted and before the new one exists, the old key leaves the add-on's `.env`,
 and the next `start` makes the new one. A key is kept while LiteLLM knows it and its models,
