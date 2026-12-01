@@ -41,6 +41,7 @@ py_cli() {
     case "$1" in
         addon-path) echo "@ADDON_PATH@" ;;
         addon-override-files) ;;
+        addon-project) echo "${2#--name=}" ;;
         addon-upgrade-plan)
             for a in "$@"; do
                 case "$a" in --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;; esac
@@ -180,15 +181,19 @@ def test_an_upgrade_plans_backs_up_applies_and_recreates_in_that_order(tmp_path:
     assert _verbs(calls) == [
         "py_cli addon-upgrade-plan",
         "py_cli addon-path",
+        "py_cli addon-project",  # the add-on's Compose project, for every call below
         "docker compose",  # ps: is it running?
         "cmd_backup --only=addon:paperless",
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
         "py_cli addon-image-env",  # the image check lists twice (lib/sh/addon.sh)
+        "py_cli addon-project",
         "docker compose",  # config --images
         "py_cli addon-image-env",
+        "py_cli addon-project",
         "docker compose",  # config --images
         "image-verify addon-upgrade",
+        "py_cli addon-project",
         "docker compose",  # up
     ]
     apply_call = next(c for c in calls if c.startswith("py_cli addon-upgrade-apply"))
@@ -311,14 +316,18 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
     assert _verbs(calls) == [
         "py_cli addon-rollback-plan",
         "py_cli addon-path",
+        "py_cli addon-project",
         "docker compose",  # ps
         "py_cli addon-rollback-apply",
         "py_cli addon-path",
         "py_cli addon-image-env",
+        "py_cli addon-project",
         "docker compose",  # config --images
         "py_cli addon-image-env",
+        "py_cli addon-project",
         "docker compose",  # config --images
         "image-verify addon-rollback",
+        "py_cli addon-project",
         "docker compose",  # up
     ]
     assert " up -d --remove-orphans" in calls[-1]

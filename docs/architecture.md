@@ -1243,8 +1243,13 @@ No Core changes required.
 | `papaia-ctl addon uninstall <name>` | Remove override + deployment entry → delete config bundle → `docker compose down` |
 | `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + `docker compose down -v` (also delete volumes) |
 
-The Compose calls above run with `-p <addon directory name>`, the add-on's `docker-compose.yml` and the
-core `.env`. When that file is missing (a deleted or half-written add-on directory), Compose cannot build
+The Compose calls above run with `-p <project>`, the add-on's `docker-compose.yml` and the
+core `.env`. The project is the add-on's name, which `addon install` records in its entry of
+`deployment.yaml` (`project`); an add-on an earlier core installed has no such field and keeps the
+name of its directory, under which its containers and volumes exist (a re-install records it). The
+directory name is not used for a new add-on, because the suite modules all ship
+`deploy/papaia-addon`. An add-on whose project another registered add-on or the core already has is
+refused at install. When that file is missing (a deleted or half-written add-on directory), Compose cannot build
 the project, and with the core `.env` in play it would act on the core project instead of the add-on.
 `stop` and `down` (so `addon stop`, `addon uninstall` and the add-on part of `stop --addons` and
 `restore`) therefore run as `docker compose -p <name> stop|down` alone, without `-f`, `--env-file` or the
@@ -1254,8 +1259,8 @@ that project. `addon start` and every other verb that needs the file are refused
 ### Upgrading an add-on
 
 An upgrade does not write into the directory the add-on is registered at. The new version is a
-directory of its own (`--path`, same directory name as before, because Compose derives the project
-name from it), and `addon upgrade` repoints `path` and `version` in `deployment.yaml` and keeps the
+directory of its own (`--path`; for an add-on without a recorded `project`, installed by an earlier
+core, the same directory name as before, because its project is that name), and `addon upgrade` repoints `path` and `version` in `deployment.yaml` and keeps the
 entry it replaced as `previous` (`path`, `version`, and the id of the restore point taken for the
 upgrade). `addon rollback` repoints back and clears `previous`, so one step back is possible and the
 files it needs are still on disk. The decision and its trade-offs are in

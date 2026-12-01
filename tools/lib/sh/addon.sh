@@ -9,6 +9,21 @@ _addon_path() {
     py_cli addon-path --name="$addon_name"
 }
 
+# The Compose project of add-on $1 (lib/deployment.py, addon_project): the one its entry
+# records, its directory's name for an add-on an earlier core installed, its name for one
+# not registered yet. Fails, with nothing run, when there is no usable one.
+_addon_project() {
+    local project
+    project="$(py_cli addon-project --name="$1")" || return 1
+    case "$project" in
+        ""|.|..|*/*)
+            error "Cannot tell which containers belong to addon $1: no usable Compose project name."
+            return 1
+            ;;
+    esac
+    printf '%s\n' "$project"
+}
+
 cmd_addon_install() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" addon_path="" addon_version="" force=0
     local node="" insecure_images=0 accept_unlisted=0
@@ -152,17 +167,16 @@ _addon_compose_with_env() {
     local root_env="$REPO_ROOT/src/.env"
     [ -f "$root_env" ] && env_files+=(--env-file "$root_env")
     [ -f "$addon_env" ] && env_files+=(--env-file "$addon_env")
-    # Pin the compose project name to the addon directory basename. Without this,
-    # the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which would
-    # bring the addon up under the core stack's project instead of its own. That
-    # breaks two things: papaia-manager's compute_status treats an addon as RUNNING
-    # only when a project named after the addon dir appears in `docker ps`, and
-    # `addon stop`/`addon uninstall` tear down using that same default project name
-    # -- so a mismatched project would leave the addon invisible and un-removable.
-    # This value matches docker compose's own default (basename of the compose
-    # file's directory), so `up` and the later `down` operate on the same project.
+    # Pin the compose project name to the add-on's own project (lib/deployment.py,
+    # addon_project): its name, recorded at install, or for an add-on an earlier core
+    # installed the name of its directory, under which its containers and volumes exist.
+    # Without -p the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which
+    # would bring the add-on up under the core stack's project. The directory name is no
+    # longer used for a new add-on: the suite modules all ship `deploy/papaia-addon`, so
+    # they shared one project: `up` of one counted the others as orphans, and the
+    # `--remove-orphans` of `addon upgrade` and `addon rollback` removed them.
     local project
-    project="$(basename "$addon_path")"
+    project="$(_addon_project "$addon_name")" || return 1
     docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"}
 }
 
@@ -177,7 +191,6 @@ _addon_compose_with_env() {
 _addon_compose_by_name() {
     local verb="$1" addon_name="$2" addon_path="$3"; shift 3
     local project
-    project="$(basename "$addon_path")"
     case "$verb" in
         stop|down) ;;
         *)
@@ -185,12 +198,7 @@ _addon_compose_by_name() {
             return 1
             ;;
     esac
-    case "$project" in
-        ""|.|..|/)
-            error "Cannot tell which containers belong to addon $addon_name: no usable directory name in '$addon_path'."
-            return 1
-            ;;
-    esac
+    project="$(_addon_project "$addon_name")" || return 1
     warn "$addon_path/docker-compose.yml not found -- running 'docker compose $verb' for project '$project' by name only."
     (
         unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR

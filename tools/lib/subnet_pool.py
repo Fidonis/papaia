@@ -565,7 +565,7 @@ def installation_projects(config_dir: Path, repo_root: Path, env: dict[str, str]
     """The Compose projects of this installation: the core's and one per add-on."""
     projects = {project(env)}
     for addon in _addons(deployment.load(config_dir)):
-        projects.add(deployment.resolve_addon_path(addon, repo_root).name)
+        projects.add(deployment.addon_project(addon, repo_root))
     return projects
 
 

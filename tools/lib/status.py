@@ -827,7 +827,9 @@ def collect(
             if not name or not entry.get("path"):
                 continue
             path = deployment.resolve_addon_path(entry, repo_root)
-            addon_projects.append((path.name, addon_inventory(path, name)))
+            addon_projects.append(
+                (deployment.addon_project(entry, repo_root), addon_inventory(path, name))
+            )
 
     report = StatusReport(
         generated_at=_timestamp(now),

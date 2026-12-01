@@ -39,6 +39,7 @@ usage() { :; }
 py_cli() {
     case "$1" in
         active-addons) echo crm ;;
+        addon-project) echo "${2#--name=}" ;;
     esac
 }
 docker() {
