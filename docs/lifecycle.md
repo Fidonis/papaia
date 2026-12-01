@@ -177,7 +177,9 @@ content. `module` is `identity`; `seq` rises by one per entry, without gaps;
 so the journal names nobody in clear. The key is made once by `papaia-ctl setup`/`start`
 (`render`) at `$PAPAIA_CONFIG_DIR/security/erasure-hmac` (mode 0600, mounted read-only)
 and is part of the backup of the configuration directory, never next to the journal; do
-not replace it, or old entries can no longer be matched to an account. The admin events
+not replace it, or old entries can no longer be matched to an account. `render` makes it
+with the profile and also without it while an active add-on has erasure writers (see
+*The modules' journals* below). The admin events
 are stored without representations, so a role entry names the scope (realm roles, the
 client, the group), not the single role. The service's own logout after a deactivation
 is not a second entry, and neither is a change to an account that stays disabled (it is
@@ -234,6 +236,14 @@ it writes `identity` and `epoch` and compares every journal. Each add-on gets it
 empty folder of their own; no add-on sees `epoch`, the core journals or the journal of
 another add-on, and `doctor erasure_journal` fails for any other mount of the folder that
 can write (README, *Each module reaches its own journal alone*).
+
+An add-on's writer services are the services of its reserved actions `erasure-replay`
+and `person-erase` and the service behind its personal-area entry (`exposes` kind `me`).
+Such an add-on reads the installation key in any case, so `render` makes the key for it
+also while the profile is off; then the core binds no journal file, and the module keeps
+its entries in its local copy until the profile is switched on. A directory Docker left
+in place of the key (an add-on that started before the key existed) is replaced by the
+key when it is empty; one with content stops `render`.
 
 The writer also accepts the core sources `core-chat` (`erase`, `erase_subject`) and
 `model-gateway` (`erase`, `erase_subject`, `key_revoke`) in their own files; the deletion

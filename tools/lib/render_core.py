@@ -45,6 +45,7 @@ from . import (
     delegation_lifetime,
     deployment,
     egress,
+    erasure_journal,
     federation,
     halt,
     hosted_model,
@@ -315,7 +316,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(str(exc)) from exc
 
     ensure_lifecycle_key(config_dir)
-    ensure_lifecycle_journal(config_dir)
+    ensure_lifecycle_journal(config_dir, repo_root)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -529,7 +530,7 @@ JOURNAL_TARGET_FILE = Path("security") / "erasure-journal-target"
 _ERASURE_KEY_TEXT = re.compile(rb"[0-9A-Fa-f]{64,2048}\r?\n?")
 
 
-def ensure_lifecycle_journal(config_dir: Path) -> None:
+def ensure_lifecycle_journal(config_dir: Path, repo_root: Path | None = None) -> None:
     """With the `lifecycle` profile, the installation key `erasure-hmac` and the journal
     folder `$PAPAIA_BACKUP_DIR/erasure-journal` exist before `up`; the container mounts
     both and Compose must not create them (sicherheit §4.9). The key is made once and
@@ -539,16 +540,56 @@ def ensure_lifecycle_journal(config_dir: Path) -> None:
     The backup target itself is never created, and the journal folder only once per
     target (recorded in `security/erasure-journal-target`): a missing folder after that
     is an unmounted target, whose empty mount point must not become an empty journal on
-    the host's own disk (RE-06, betrieb BE-16a Nr. 2a (e))."""
+    the host's own disk (RE-06, betrieb BE-16a Nr. 2a (e)).
+
+    Without the profile the key is still made when an active add-on of `repo_root` has
+    erasure writers (lib/erasure_journal.py, `writer_addons`): such an add-on mounts the
+    key in any case and keeps its journal as a local copy until the profile is on. The
+    journal folder and the backup target stay untouched then."""
     if "lifecycle" not in _active_profiles(config_dir):
+        if repo_root is not None and _erasure_writers(config_dir, repo_root):
+            ensure_erasure_key(config_dir)
         return
     backup_dir = common.parse_env_file(config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
     if not backup_dir:
         raise RenderError("the lifecycle profile needs PAPAIA_BACKUP_DIR (the erasure journal)")
     if not Path(backup_dir).is_absolute():
         raise RenderError(f"PAPAIA_BACKUP_DIR must be an absolute path, not {backup_dir!r}")
+    ensure_erasure_key(config_dir)
+    _ensure_journal_folder(config_dir, Path(backup_dir))
+
+
+def _erasure_writers(config_dir: Path, repo_root: Path) -> list[str]:
+    try:
+        return erasure_journal.writer_addons(config_dir, repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+def ensure_erasure_key(config_dir: Path) -> None:
+    """Make the installation key `security/erasure-hmac` once (mode 0600), or check the one
+    there. An empty directory in its place is what Docker leaves when a container mounted
+    the key before it existed: it holds nothing and is replaced by the key. Any other
+    directory stops the render, since it is not the core's."""
     key = config_dir / ERASURE_KEY_FILE
     key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        st = os.lstat(key)
+    except FileNotFoundError:
+        st = None
+    if st is not None and stat.S_ISDIR(st.st_mode):
+        try:
+            key.rmdir()
+        except OSError as exc:
+            raise RenderError(
+                f"{key} (erasure-hmac) is a directory that is not empty; the key belongs "
+                "there. Check what it holds, move it away and run again."
+            ) from exc
+        print(
+            f"WARNING: removed the empty directory {key} that Docker had created in place "
+            "of the installation key erasure-hmac; the key is made now.",
+            file=sys.stderr,
+        )
     try:
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except FileExistsError:
@@ -556,7 +597,6 @@ def ensure_lifecycle_journal(config_dir: Path) -> None:
     else:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(secrets.token_hex(32) + "\n")
-    _ensure_journal_folder(config_dir, Path(backup_dir))
 
 
 def _ensure_journal_folder(config_dir: Path, backup_dir: Path) -> None:

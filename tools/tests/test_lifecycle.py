@@ -408,6 +408,75 @@ def test_render_refuses_an_erasure_key_others_can_read(tmp_path):
         render_core.ensure_lifecycle_journal(tmp_path)
 
 
+def _writer_addon(tmp_path: Path, *, active: bool = True, writers: bool = True) -> Path:
+    """A configuration without the lifecycle profile and without a backup target, and one
+    add-on `mod`; with `writers` its manifest names the service of the reserved action
+    `erasure-replay`, an erasure writer (lib/erasure_journal.py)."""
+    config, addon = tmp_path / "config", tmp_path / "mod"
+    config.mkdir()
+    addon.mkdir()
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,egress\n")
+    manifest: dict = {"name": "mod"}
+    if writers:
+        manifest["actions"] = {"erasure-replay": {"service": "mod-api"}}
+    (addon / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
+    (addon / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"mod-api": {"image": "x"}, "mod-db": {"image": "x"}}})
+    )
+    (config / "deployment.yaml").write_text(
+        yaml.safe_dump({"addons": [{"name": "mod", "path": str(addon), "active": active}]})
+    )
+    return config
+
+
+def test_render_makes_the_erasure_key_for_an_addon_with_erasure_writers_without_the_profile(
+    tmp_path,
+):
+    """An add-on with erasure writers mounts the installation key whether or not the
+    lifecycle profile is on; without the key Docker made a directory in its place and the
+    add-on's key copy failed. The journal folder and the backup target stay untouched."""
+    config = _writer_addon(tmp_path)
+    render_core.ensure_lifecycle_journal(config, tmp_path / "repo")
+    key = config / "security" / "erasure-hmac"
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert len(lc.read_erasure_key(key)) == 32
+    assert not (config / "security" / "erasure-journal-target").exists()
+    before = key.read_bytes()
+    render_core.ensure_lifecycle_journal(config, tmp_path / "repo")
+    assert key.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("active", "writers"), [(False, True), (True, False)], ids=["inactive", "no-writers"]
+)
+def test_render_makes_no_erasure_key_without_the_profile_and_without_a_writer(
+    tmp_path, active, writers
+):
+    config = _writer_addon(tmp_path, active=active, writers=writers)
+    render_core.ensure_lifecycle_journal(config, tmp_path / "repo")
+    assert not (config / "security" / "erasure-hmac").exists()
+
+
+def test_render_replaces_the_empty_directory_docker_left_in_place_of_the_key(tmp_path, capsys):
+    config = _writer_addon(tmp_path)
+    key = config / "security" / "erasure-hmac"
+    key.mkdir(parents=True)  # what a bind mount of a missing source leaves behind
+    render_core.ensure_lifecycle_journal(config, tmp_path / "repo")
+    assert stat.S_ISREG(os.lstat(key).st_mode)
+    assert len(lc.read_erasure_key(key)) == 32
+    assert "removed the empty directory" in capsys.readouterr().err
+
+
+def test_render_refuses_a_directory_with_content_in_place_of_the_key(tmp_path):
+    config = _writer_addon(tmp_path)
+    key = config / "security" / "erasure-hmac"
+    key.mkdir(parents=True)
+    (key / "note").write_text("kept\n")
+    with pytest.raises(render_core.RenderError, match="not empty"):
+        render_core.ensure_lifecycle_journal(config, tmp_path / "repo")
+    assert (key / "note").read_text() == "kept\n"
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # in-memory Keycloak
 # ─────────────────────────────────────────────────────────────────────────
