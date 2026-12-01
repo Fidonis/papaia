@@ -46,10 +46,11 @@ based on merged pull requests; this file mirrors the published releases.
   `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
   index digest (linux/amd64, linux/arm64), with the lists of the variables each image
   reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`.
-- chore(images): the manager runs the published papaia-manager 1.8.0, pinned by its
+- chore(images): the manager runs the published papaia-manager 1.8.1, pinned by its
   published index digest (linux/amd64, linux/arm64). It leaves
   `compat/release-day-images.yaml`, which now lists no image, so the release mode of
-  `tools/check-image-pins` no longer stops at the list.
+  `tools/check-image-pins` no longer stops at the list. 1.8.1 reads an add-on's compose
+  project from its deployment entry, as the core records it.
 - chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
