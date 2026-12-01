@@ -46,10 +46,11 @@ based on merged pull requests; this file mirrors the published releases.
   `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
   index digest (linux/amd64, linux/arm64), with the lists of the variables each image
   reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`.
-- chore(images): the manager runs the published papaia-manager 1.8.0, pinned by its
+- chore(images): the manager runs the published papaia-manager 1.8.1, pinned by its
   published index digest (linux/amd64, linux/arm64). It leaves
   `compat/release-day-images.yaml`, which now lists no image, so the release mode of
-  `tools/check-image-pins` no longer stops at the list.
+  `tools/check-image-pins` no longer stops at the list. 1.8.1 reads an add-on's compose
+  project from its deployment entry, as the core records it.
 - chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
@@ -923,7 +924,7 @@ listed under [Unreleased].
 - The own images papaia-audit, papaia-docker-gate, papaia-egress, papaia-lifecycle and
   papaia-people are rebuilt with `tools/build-images build` for linux/amd64 and
   linux/arm64 and pinned as `<name>:1.10.0-rc.1@sha256:<digest>`.
-- papaia-manager 1.8.0 is pinned (`ghcr.io/fidonis/papaia-manager:1.8.0@sha256:<digest>`),
+- papaia-manager 1.8.1 is pinned (`ghcr.io/fidonis/papaia-manager:1.8.1@sha256:<digest>`),
   the manager range of suite 1.10.0 (`>=1.8.0,<1.9.0`).
 - `tools/check-image-pins check --mode=candidate` resolves the own images and the
   manager in the test registry. The pins of papaia-me and papaia-connections move with
