@@ -97,11 +97,11 @@ cmd_addon_install() {
 # than COMPOSE_PROJECT_NAME because the `-p <addon>` below pins the latter to
 # the addon name in compose's interpolation env.)  --env-file disables compose's
 # auto-discovery of the project .env, so the addon's own .env is passed second
-# (higher precedence). A third env file, last, holds the keys the core owns
-# (PAPAIA_PROJECT, PAPAIA_CONFIG_DIR, PAPAIA_PKI_DIR, PAPAIA_SECURITY_PROFILE,
-# PAPAIA_MODE; lib/addon_core_env.py) with the root .env's values: an addon .env
-# that names one of them (a module's .env.example may, for its own operation
-# without the core) neither shadows nor blanks it.
+# (higher precedence). A third env file, last, holds the keys the core owns (the
+# project, the configuration and PKI directories, the security profile and the mode;
+# lib/addon_core_env.py) with the root .env's values: an addon .env that names one
+# of them (a module's .env.example may, for its own operation without the core)
+# neither shadows nor blanks it.
 #
 # Without the addon's docker-compose.yml (a deleted or half-written addon
 # directory) compose cannot build the project, and `stop`/`down` fall back to

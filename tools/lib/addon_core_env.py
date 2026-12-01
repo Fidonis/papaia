@@ -52,7 +52,8 @@ def values(root: Mapping[str, str]) -> dict[str, str]:
     * `PAPAIA_PROJECT`: as written by setup, else the compose project, else `papaia`;
     * `PAPAIA_CONFIG_DIR`: as written by setup;
     * `PAPAIA_PKI_DIR`: as written by setup, else `<PAPAIA_CONFIG_DIR>/pki` (always that);
-    * `PAPAIA_SECURITY_PROFILE`: the profile, `standard` when empty (security_profile);
+    * the security profile (`security_profile.KEY`): `standard` when empty, as
+      security_profile has it;
     * `PAPAIA_MODE`: what the root `.env` says, empty without it. The core writes none.
 
     A key the root `.env` lacks is empty, so an add-on's `.env` cannot set it either."""
