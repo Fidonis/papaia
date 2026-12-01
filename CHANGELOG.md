@@ -106,6 +106,18 @@ based on merged pull requests; this file mirrors the published releases.
   add-on's key copy failed, and the directory then stopped the render once the profile was
   switched on. An empty directory there is now replaced by the key, one with content stops
   the render. The journal file and its mount still come with the profile only.
+- fix(addon): the keys of an add-on's environment the core owns (`PAPAIA_PROJECT`,
+  `PAPAIA_CONFIG_DIR`, `PAPAIA_PKI_DIR`, `PAPAIA_SECURITY_PROFILE`, `PAPAIA_MODE`;
+  `tools/lib/addon_core_env.py`) always come from the root `.env`. A module's
+  `.env.example` that named one shadowed or blanked the core's value: papaia-assist's
+  `PAPAIA_PKI_DIR=` made Compose bind `./pki` next to the bundle, so the assistant ran
+  without the certificates the core issued for it, and papaia-flow seeded its own project,
+  security profile, PKI directory and mode. `addon install` and `addon upgrade` no longer
+  seed these keys or ask for them, every `docker compose` of an add-on (on a node as well)
+  gets them last in an env file of their own with the core's values (empty when the root
+  `.env` lacks one; the core writes no `PAPAIA_MODE`), and the copy of the bundle `.env` in
+  the add-on checkout carries the core's values. A bundle `.env` an earlier core seeded
+  keeps its lines, which win nowhere.
 - fix(compat): `compat/suite-kit.yaml` records that the MCP servers vendor no kit. Neither
   `qdrant-mcp-rbac` nor `paperless-mcp-rbac` has a `kit.lock` or a `papaia-kit`
   dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0

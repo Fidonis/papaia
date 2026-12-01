@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common
+from . import addon_core_env, common
 
 
 def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
@@ -26,6 +26,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 
     Rules:
     - Keys already present in the bundle .env are never touched (sticky).
+    - Keys the core owns (lib/addon_core_env.py) are not seeded: the core passes them.
     - Values marked GENERATE_* get a fresh random secret.
     - All other values (CHANGE_ME markers, literals) are copied verbatim.
     """
@@ -48,7 +49,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 
     new_pairs: list[tuple[str, str]] = []
     for key, template_value in example_values.items():
-        if key in existing_keys:
+        if key in existing_keys or addon_core_env.owned(key):
             continue
         if common.marks_generated_secret(template_value):
             new_pairs.append((key, common.generate_secret(key)))
@@ -142,7 +143,7 @@ def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: s
             value = listed(key, bundle[key]) if key and not raw.strip().startswith("#") else None
             lines.append(raw if value is None or value == bundle[key] else f"{key}={value}")
     for key, value in common.parse_env_file(addon_path / ".env.example").items():
-        if key in bundle:
+        if key in bundle or addon_core_env.owned(key):
             continue
         lines.append(f"{key}={listed(key, value)}")
     return "".join(f"{line}\n" for line in lines)
@@ -205,7 +206,10 @@ def prompt_change_me_vars(
     """
     addon_defaults = addon_defaults or {}
     env_vals = common.parse_env_file(env_path)
-    change_me_keys = [k for k, v in env_vals.items() if v == _CHANGE_ME]
+    # A key the core owns wins nowhere, also when an earlier core seeded it as CHANGE_ME.
+    change_me_keys = [
+        k for k, v in env_vals.items() if v == _CHANGE_ME and not addon_core_env.owned(k)
+    ]
     if not change_me_keys:
         return {}
 
@@ -324,7 +328,9 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
     fills after `up` and that is still empty (the module key before LiteLLM runs) gets
     PENDING_STAND_IN in the copy, so a compose file that requires it (`${KEY:?}`) still
     comes up; `start` makes the key after `up` and starts the add-on again with it. The
-    bundle keeps the empty value.
+    bundle keeps the empty value. A key the core owns that the bundle names (an earlier
+    core seeded it) gets the core's value in the copy (lib/addon_core_env.py); the bundle
+    keeps its line.
     """
     from . import deployment  # deployment imports compat, which reaches back here
 
@@ -336,7 +342,14 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
         shutil.copyfile(bundle_env, target_env)
         os.chmod(target_env, 0o600)
         manifest, _ = deployment.load_addon_manifest(addon_path)
+        original = bundle_env.read_text(encoding="utf-8")
+        text = original
         keys = filled_later(manifest or {}, common.parse_env_file(bundle_env))
         if keys:
-            text = _with_stand_ins(bundle_env.read_text(encoding="utf-8"), keys, PENDING_STAND_IN)
+            text = _with_stand_ins(text, keys, PENDING_STAND_IN)
+        if any(addon_core_env.owned(key) for key in common.parse_env_file(bundle_env)):
+            text = addon_core_env.with_core_values(
+                text, common.parse_env_file(config_dir / ".env")
+            )
+        if text != original:
             common.atomic_write_private(target_env, text)

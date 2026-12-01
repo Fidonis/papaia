@@ -97,7 +97,11 @@ cmd_addon_install() {
 # than COMPOSE_PROJECT_NAME because the `-p <addon>` below pins the latter to
 # the addon name in compose's interpolation env.)  --env-file disables compose's
 # auto-discovery of the project .env, so the addon's own .env is passed second
-# (higher precedence).
+# (higher precedence). A third env file, last, holds the keys the core owns
+# (PAPAIA_PROJECT, PAPAIA_CONFIG_DIR, PAPAIA_PKI_DIR, PAPAIA_SECURITY_PROFILE,
+# PAPAIA_MODE; lib/addon_core_env.py) with the root .env's values: an addon .env
+# that names one of them (a module's .env.example may, for its own operation
+# without the core) neither shadows nor blanks it.
 #
 # Without the addon's docker-compose.yml (a deleted or half-written addon
 # directory) compose cannot build the project, and `stop`/`down` fall back to
@@ -149,9 +153,20 @@ _addon_compose_with_env() {
         done < <(py_cli addon-override-files ${selection[@]+"${selection[@]}"} 2> >(grep '^WARNING: ' >&2 || true))
     fi
     local -a env_files=()
-    local root_env="$REPO_ROOT/src/.env"
+    local root_env="$REPO_ROOT/src/.env" core_env=""
     [ -f "$root_env" ] && env_files+=(--env-file "$root_env")
     [ -f "$addon_env" ] && env_files+=(--env-file "$addon_env")
+    # The keys of the add-on's environment the core owns (lib/addon_core_env.py) come last,
+    # with the root .env's values, so the add-on's .env can neither shadow nor blank them.
+    if [ -f "$root_env" ]; then
+        core_env="$(mktemp)"
+        if ! py_cli addon-core-env --root-env="$root_env" --out="$core_env"; then
+            rm -f "$core_env"
+            error "Could not write the keys add-on $addon_name takes from the core."
+            return 2
+        fi
+        env_files+=(--env-file "$core_env")
+    fi
     # Pin the compose project name to the addon directory basename. Without this,
     # the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which would
     # bring the addon up under the core stack's project instead of its own. That
@@ -163,7 +178,10 @@ _addon_compose_with_env() {
     # file's directory), so `up` and the later `down` operate on the same project.
     local project
     project="$(basename "$addon_path")"
-    docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"}
+    local rc=0
+    docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"} || rc=$?
+    [ -z "$core_env" ] || rm -f "$core_env"
+    return "$rc"
 }
 
 # `docker compose -p <project> stop|down` for an addon whose docker-compose.yml

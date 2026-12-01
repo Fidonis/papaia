@@ -18,6 +18,7 @@ from pathlib import Path
 import yaml
 
 from . import (
+    addon_core_env,
     addon_upgrade,
     addons,
     catalog,
@@ -1684,6 +1685,14 @@ def cmd_addon_override_files(args: argparse.Namespace) -> int:
         paths = deployment.addon_override_files(config_dir, args.name)
     for path in paths:
         print(path)
+    return 0
+
+
+def cmd_addon_core_env(args: argparse.Namespace) -> int:
+    """Write the env file of the keys an add-on's environment takes from the core to --out
+    (lib/addon_core_env.py), with the values of the root .env at --root-env. Compose gets it
+    after the add-on's own .env, so the add-on's file can neither shadow nor blank them."""
+    addon_core_env.write(Path(args.root_env), Path(args.out))
     return 0
 
 

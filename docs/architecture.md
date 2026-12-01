@@ -1290,6 +1290,38 @@ client secret and the app share the same value (one source).
 `docker compose` can read variables via `env_file: ./.env`. The checkout stays
 git-pristine; the source of truth lives in the config directory.
 
+### Keys the core owns
+
+`setup` writes five keys into the root `.env` that add-ons read and must not set themselves
+(`tools/lib/addon_core_env.py`, the one list):
+
+| Key | Value |
+|---|---|
+| `PAPAIA_PROJECT` | the core's Compose project (`papaia`, `papaia-<env>`); scopes the add-on networks |
+| `PAPAIA_CONFIG_DIR` | the configuration directory the add-ons mount from |
+| `PAPAIA_PKI_DIR` | the platform PKI, always `<PAPAIA_CONFIG_DIR>/pki` ([pki.md](pki.md)) |
+| `PAPAIA_SECURITY_PROFILE` | `standard` or `kritis` ([configuration.md](configuration.md#security-profile-and-realm-hardening-variables)); empty means `standard` |
+| `PAPAIA_MODE` | what the root `.env` says; the core writes none, so it is empty unless the operator sets it there |
+
+A module's `.env.example` may name them for its own operation without the core. In the
+core's installation they always come from the root `.env`:
+
+- `addon install` and `addon upgrade` do not seed them into the bundle `.env` and ask for
+  none of them;
+- every `docker compose` of an add-on (`addon start`, `stop`, the image check, a node of a
+  distributed installation) passes a third env file after the root `.env` and the bundle
+  `.env`, with these five keys alone and the core's values. A key the root `.env` lacks is
+  passed empty, so an add-on's `.env` can neither shadow nor blank any of them; where the
+  core resolves an add-on's compose file itself (the bind directories of a backup, the
+  subnet pool, the data directories on a node) it takes them the same way;
+- the copy of the bundle `.env` in the add-on checkout carries the core's value for each of
+  them it names, for a service that reads it with `env_file: ./.env`.
+
+A bundle `.env` an earlier core seeded keeps its lines for these keys (also a
+`PAPAIA_CONFIG_DIR=CHANGE_ME` never answered); they win nowhere and nothing asks for them.
+Before, papaia-assist's `PAPAIA_PKI_DIR=` blanked the PKI directory, so Compose bound
+`./pki` next to the bundle and the assistant ran without the certificates the core issued.
+
 ---
 
 ## 9. Workspace Topology

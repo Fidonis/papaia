@@ -4197,6 +4197,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_override_files.add_argument("--usable", action="store_true")
     p_addon_override_files.set_defaults(func=cli_addon.cmd_addon_override_files)
 
+    # The env file of the keys the core owns, passed last to an add-on's compose.
+    p_addon_core_env = sub.add_parser("addon-core-env")
+    p_addon_core_env.add_argument("--root-env", required=True)
+    p_addon_core_env.add_argument("--out", required=True)
+    p_addon_core_env.set_defaults(func=cli_addon.cmd_addon_core_env)
+
     p_ctl_runtime_prune = sub.add_parser("ctl-runtime-prune")
     p_ctl_runtime_prune.set_defaults(func=cmd_ctl_runtime_prune)
 

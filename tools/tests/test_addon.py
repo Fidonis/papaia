@@ -123,8 +123,10 @@ def test_install_seeds_env_into_config_bundle(repo_root, config_dir):
     assert parsed["PAPERLESS_EXT_PORT"] == "8010"
     assert parsed["PAPERLESS_DBUSER"] == "paperless"
     # Keys with default_from_core are auto-filled from the core .env in non-interactive mode
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/srv/papaia/config"
     assert parsed["OIDC_ISSUER"] == "http://host.docker.internal:8110/realms/papaia"
+    # A key the core owns is not seeded: every compose of the add-on gets it from the core
+    # (lib/addon_core_env.py)
+    assert "PAPAIA_CONFIG_DIR" not in parsed
     # Keys without default_from_core stay as CHANGE_ME until set manually
     assert parsed["PAPERLESS_PUBLIC_URL"] == "CHANGE_ME"
     # Section banner is present
@@ -677,7 +679,7 @@ def test_install_warns_about_change_me_in_noninteractive_mode(repo_root, config_
 
     bundle_env = config_dir / "addons" / "paperless" / ".env"
     parsed = common.parse_env_file(bundle_env)
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/srv/papaia/config"
+    assert "PAPAIA_CONFIG_DIR" not in parsed  # the core's (lib/addon_core_env.py)
     assert parsed["OIDC_ISSUER"] == "http://host.docker.internal:8110/realms/papaia"
     assert parsed["PAPERLESS_PUBLIC_URL"] == "CHANGE_ME"
 
@@ -685,8 +687,9 @@ def test_install_warns_about_change_me_in_noninteractive_mode(repo_root, config_
 def test_install_applies_prompted_values(repo_root, config_dir, monkeypatch):
     _setup(repo_root, config_dir)
 
-    # Three CHANGE_ME keys in fixture order: PAPAIA_CONFIG_DIR, OIDC_ISSUER, PAPERLESS_PUBLIC_URL
-    answers = iter(["/opt/papaia-config", "https://kc.example.com/realms/papaia", "http://localhost:8010"])
+    # Two CHANGE_ME keys in fixture order: OIDC_ISSUER, PAPERLESS_PUBLIC_URL. PAPAIA_CONFIG_DIR,
+    # the third of the fixture, is the core's (lib/addon_core_env.py): not seeded, not asked.
+    answers = iter(["https://kc.example.com/realms/papaia", "http://localhost:8010"])
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
 
@@ -694,7 +697,7 @@ def test_install_applies_prompted_values(repo_root, config_dir, monkeypatch):
 
     bundle_env = config_dir / "addons" / "paperless" / ".env"
     parsed = common.parse_env_file(bundle_env)
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/opt/papaia-config"
+    assert "PAPAIA_CONFIG_DIR" not in parsed
     assert parsed["OIDC_ISSUER"] == "https://kc.example.com/realms/papaia"
     assert parsed["PAPERLESS_PUBLIC_URL"] == "http://localhost:8010"
 

@@ -38,7 +38,7 @@ from pathlib import Path
 
 import yaml
 
-from . import backup, common, compat, deployment, status
+from . import addon_core_env, backup, common, compat, deployment, status
 
 POOL_KEY = "PAPAIA_SUBNET_POOL"
 BLOCK_KEY = "PAPAIA_SUBNET_BLOCK"
@@ -276,10 +276,11 @@ def addon_keys(config_dir: Path, repo_root: Path, addon: dict, deployed: dict) -
 
 def addon_env(config_dir: Path, addon_path: Path) -> dict[str, str]:
     """What Compose interpolates an add-on's files with: the root .env, then the add-on's
-    own .env (lib/sh/addon.sh passes both, the add-on's second)."""
-    env = common.parse_env_file(config_dir / ".env")
-    env.update(common.parse_env_file(addon_path / ".env"))
-    return env
+    own .env, then the keys the core owns (lib/sh/addon.sh passes all three, in this
+    order; lib/addon_core_env.py)."""
+    return addon_core_env.interpolation_env(
+        common.parse_env_file(config_dir / ".env"), common.parse_env_file(addon_path / ".env")
+    )
 
 
 def own_networks(

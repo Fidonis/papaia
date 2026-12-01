@@ -40,7 +40,17 @@ from pathlib import Path
 
 import yaml
 
-from . import backup, backup_crypt, common, envtree, halt, migrations, nodes, topology
+from . import (
+    addon_core_env,
+    backup,
+    backup_crypt,
+    common,
+    envtree,
+    halt,
+    migrations,
+    nodes,
+    topology,
+)
 from .cluster import Cluster, ClusterError, _say
 from .topology import CATALOGUE
 
@@ -167,8 +177,10 @@ def build_plan(
                         node=name,
                     )
                 )
-            env = common.parse_env_file(cluster.config_dir / ".env")
-            env.update(common.parse_env_file(cluster.config_dir / "addons" / addon / ".env"))
+            env = addon_core_env.interpolation_env(
+                common.parse_env_file(cluster.config_dir / ".env"),
+                common.parse_env_file(cluster.config_dir / "addons" / addon / ".env"),
+            )
             for index, _directory in enumerate(
                 backup.addon_bind_dirs(path, env, cluster.config_dir)
             ):
