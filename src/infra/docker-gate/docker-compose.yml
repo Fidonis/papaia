@@ -39,7 +39,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base. Built, signed and pinned by
     # tools/build-images.
-    image: ghcr.io/fidonis/papaia-docker-gate:1.10.0-rc.1@sha256:0ef28b4820989f99e557ea2ef42f54e241f3657a249dddfa2d3f45a0bf6b24ab
+    image: ghcr.io/fidonis/papaia-docker-gate:1.10.0@sha256:9ffad92443d5a6298595bc2aebb18537958be3cc095304a352b7e1ab880110ea
     restart: unless-stopped
     command: ["python3", "-I", "/opt/papaia-docker-gate/docker_gate.py"]
     environment:

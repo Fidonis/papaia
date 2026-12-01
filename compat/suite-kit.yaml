@@ -1,5 +1,6 @@
-# Kit versions of the candidate suite: the field `kit` of the suite bill of materials
-# (papaia.suite-bom/1) for every repo of the candidate row of compat/suite.yaml.
+# Kit versions of the suite of this core: the field `kit` of the suite bill of materials
+# (papaia.suite-bom/1) for every repo of the row of compat/suite.yaml that holds the core's
+# VERSION (the candidate row while the suite is prepared).
 #
 # `version` is the kit release the repo vendors (its kit.lock); `renders_ui` says
 # whether the repo renders kit UI. The core, the connection register and the add-ons

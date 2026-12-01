@@ -12,6 +12,28 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.10.0] - 2026-12-01
+
+Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.0), the
+connection registry (papaia-connect 0.1.0), the add-ons of papaia-addons 1.4.0 with the MCP
+servers qdrant-mcp-rbac and paperless-mcp-rbac, and papaia-knowledge-map 0.3.0. Studio, Data,
+Flow and the assistant follow with 1.10.1.
+
+- `VERSION` is `1.10.0`. A version tag is refused unless `VERSION` is exactly the tag's
+  version, and the core no longer accepts a test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)).
+- The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
+  papaia-lifecycle, papaia-people and papaia-replay are built reproducibly with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.10.0@sha256:<digest>`; the tag run publishes them to `ghcr.io/fidonis/` and
+  signs them.
+- The release key is pinned in `compat/release-key.pub`. The signed bill of materials
+  `compat/suite-1.10.0.yaml` lists every image of the delivery, and each digest is signed
+  with the release key in `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade`
+  check every image without `--insecure-images`.
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+
 ### Changes of the 1.10.0 milestone merged into this release
 
 - feat(knowledge-map): the profile runs the published papaia-knowledge-map 0.3.0, pinned by
@@ -933,25 +955,6 @@ Descriptions replaced by `exposes:` in this release (no parallel operation):
   unreadable certificate is still issued again.
 - A static test fails when a pipeline in `tools/papaia-ctl` or `tools/lib` ends in a
   reader that stops early (`grep -q`, `grep -m`, `grep -l`, `head`, `sed -n '…q'`).
-
-## [1.10.0-rc.1] - 2026-11-23
-
-Release candidate of 1.10.0 (suite 1.10.0). It is not published: its images are served
-from a test registry until the release publishes and signs them. The changes are the ones
-listed under [Unreleased].
-
-- `VERSION` is `1.10.0-rc.1`. The start check reads the bill of materials of suite
-  1.10.0 (`compat/suite-1.10.0.yaml`) and prints "(candidate)".
-- The own images papaia-audit, papaia-docker-gate, papaia-egress, papaia-lifecycle and
-  papaia-people are rebuilt with `tools/build-images build` for linux/amd64 and
-  linux/arm64 and pinned as `<name>:1.10.0-rc.1@sha256:<digest>`.
-- papaia-manager 1.8.1 is pinned (`ghcr.io/fidonis/papaia-manager:1.8.1@sha256:<digest>`),
-  the manager range of suite 1.10.0 (`>=1.8.0,<1.9.0`).
-- `tools/check-image-pins check --mode=candidate` resolves the own images and the
-  manager in the test registry. The pins of papaia-me and papaia-connections move with
-  their releases.
-- The release re-pins every image to its published digest (docs/compatibility.md,
-  "Pinned images resolve") before the 1.10.0 tag.
 
 ## [1.9.0] - 2026-11-20
 

@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 import kit_snapshot
-from lib import suite
+from lib import images, suite
 
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parent
@@ -194,6 +194,14 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
 
 
+def _suite_row(matrix: dict) -> dict:
+    """The matrix row of this core's suite: the candidate row while VERSION is a
+    pre-release or the suite is being prepared, the released row once it is released."""
+    row, _ = suite.matrix_rows(matrix, images.core_version(REPO))
+    assert row is not None, "compat/suite.yaml has no row for this core"
+    return row
+
+
 def _pk_check(path: Path) -> subprocess.CompletedProcess[str]:
     script = Path(sys.executable).with_name("pk-check")
     assert script.is_file(), "papaia-kit is not installed: uv sync --locked --extra dev"
@@ -232,7 +240,7 @@ def test_the_candidate_suite_carries_this_core_on_its_vendored_kit():
     doc = _suite_kit()
     assert doc["schema"] == suite.BOM_SCHEMA
     matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
-    (candidate,) = [row for row in matrix["suites"] if row["status"] == "candidate"]
+    candidate = _suite_row(matrix)
     assert doc["suite"] == candidate["suite"]
     repos = {repo["name"]: repo for repo in doc["repos"]}
     version = _lock()["version"]
@@ -243,7 +251,7 @@ def test_the_candidate_suite_carries_this_core_on_its_vendored_kit():
 
 def test_the_candidate_suite_names_every_component_of_the_candidate_row():
     matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
-    (candidate,) = [row for row in matrix["suites"] if row["status"] == "candidate"]
+    candidate = _suite_row(matrix)
     # Components that are not their repo's name: the manager and the Paperless add-on.
     repo_of = {"manager": "papaia-manager", "paperless": "papaia-addons"}
     names = {repo["name"] for repo in _suite_kit()["repos"]}
@@ -255,7 +263,7 @@ def test_the_candidate_suite_names_no_module_the_candidate_row_leaves_out():
     """Studio, Data, Flow and the assistant follow with 1.10.1: a module of the kit file is a
     component of the candidate row, and Me is the one module of suite 1.10.0."""
     matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
-    (candidate,) = [row for row in matrix["suites"] if row["status"] == "candidate"]
+    candidate = _suite_row(matrix)
     modules = {repo["name"] for repo in _suite_kit()["repos"] if repo["role"] == "module"}
     assert modules <= set(candidate["versions"])
     if candidate["suite"] == "1.10.0":
