@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **Version** | 1.10.0-rc.1 |
-| **Manager** | papaia-manager 1.8.0 |
+| **Manager** | papaia-manager 1.8.1 |
 | **Date** | 2026-11-23 |
 | **Status** | Release candidate — describes 1.10.0-rc.1 as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |

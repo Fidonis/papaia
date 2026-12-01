@@ -897,7 +897,7 @@ listed under [Unreleased].
 - The own images papaia-audit, papaia-docker-gate, papaia-egress, papaia-lifecycle and
   papaia-people are rebuilt with `tools/build-images build` for linux/amd64 and
   linux/arm64 and pinned as `<name>:1.10.0-rc.1@sha256:<digest>`.
-- papaia-manager 1.8.0 is pinned (`ghcr.io/fidonis/papaia-manager:1.8.0@sha256:<digest>`),
+- papaia-manager 1.8.1 is pinned (`ghcr.io/fidonis/papaia-manager:1.8.1@sha256:<digest>`),
   the manager range of suite 1.10.0 (`>=1.8.0,<1.9.0`).
 - `tools/check-image-pins check --mode=candidate` resolves the own images and the
   manager in the test registry. The pins of papaia-me and papaia-connections move with
