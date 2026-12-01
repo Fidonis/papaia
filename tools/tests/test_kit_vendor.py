@@ -251,6 +251,19 @@ def test_the_candidate_suite_names_every_component_of_the_candidate_row():
     assert missing == set()
 
 
+def test_the_candidate_suite_names_no_module_the_candidate_row_leaves_out():
+    """Studio, Data, Flow and the assistant follow with 1.10.1: a module of the kit file is a
+    component of the candidate row, and Me is the one module of suite 1.10.0."""
+    matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
+    (candidate,) = [row for row in matrix["suites"] if row["status"] == "candidate"]
+    modules = {repo["name"] for repo in _suite_kit()["repos"] if repo["role"] == "module"}
+    assert modules <= set(candidate["versions"])
+    if candidate["suite"] == "1.10.0":
+        assert modules == {"papaia-me"}
+        for name in ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist"):
+            assert name not in candidate["versions"], name
+
+
 def test_every_kit_field_of_the_candidate_suite_passes_the_core_validator():
     for index, repo in enumerate(_suite_kit()["repos"]):
         if repo["role"] == "kit" or repo["name"] in VENDORS_NO_KIT:

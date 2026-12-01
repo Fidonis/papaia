@@ -112,6 +112,14 @@ based on merged pull requests; this file mirrors the published releases.
   with a `kit` field). Both entries now carry neither `kit` nor `kit_build`, so
   `pk-check bom` counts 9 repos with a kit.
 - fix(render): quote the hash labels of the generated overrides (#438)
+- chore(compat): suite 1.10.0 is the core, papaia-manager, Me, the first-party add-ons and
+  the connection registry. The candidate row of `compat/suite.yaml` and
+  `compat/suite-kit.yaml` no longer name papaia-studio, papaia-data, papaia-flow and
+  papaia-assist: the four modules follow with 1.10.1, together with what the core adds for
+  them. Until then `addon check` judges them by the add-on contract alone and notes that the
+  matrix lists no version of them, and the platform catalog lists them as add-ons outside the
+  suite (`trust: addon`); Me is the module of the delivery bill of materials, and
+  `pk-check bom` counts 5 repos with a kit.
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release
 - chore(deps): bump the compose-patch group: LibreChat v0.8.9, its RAG API v0.9.1 and
