@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import catalog, cli_addon, compat, exposes, schema_check
+from lib import catalog, cli_addon, compat, exposes, schema_check, suite
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
@@ -417,7 +417,8 @@ def test_canonical_json_refuses_values_without_a_canonical_form():
         ),
     ],
 )
-def test_render_matches_the_golden_catalog(tmp_path, case, profiles, addons):
+def test_render_matches_the_golden_catalog(tmp_path, monkeypatch, case, profiles, addons):
+    _flow_in_the_suite(monkeypatch)
     config_dir = _install(tmp_path, profiles, addons)
     assert catalog.render(config_dir, REPO, now=NOW) is True
     rendered = _services(config_dir)
@@ -426,6 +427,35 @@ def test_render_matches_the_golden_catalog(tmp_path, case, profiles, addons):
     schema_check.validate(rendered, _schema("platform-services.v1.schema.json"))
     for entry in rendered["services"]:
         assert entry["content_hash"] == catalog.content_hash(entry)
+
+
+def _flow_in_the_suite(monkeypatch) -> None:
+    """The golden catalog shows a module of the suite next to an add-on outside it: Flow
+    with a version in the matrix row of this core. Suite 1.10.0 leaves the module out
+    (it follows with 1.10.1), so the matrix of this checkout gets the cell here."""
+    shipped = suite.load_matrix(REPO)
+
+    def load(_repo_root):
+        matrix = json.loads(json.dumps(shipped))
+        for row in matrix["suites"]:
+            row["versions"].setdefault("papaia-flow", ">=0.1.0,<0.2.0")
+        return matrix
+
+    monkeypatch.setattr(catalog.suite, "load_matrix", load)
+
+
+def test_a_module_the_matrix_row_leaves_out_is_an_addon_outside_the_suite(tmp_path):
+    """With the matrix of this checkout: Flow is `platform` only while the row of this
+    core (or the one before) names it; in suite 1.10.0 it does not (ADR 0029)."""
+    config_dir = _install(
+        tmp_path, "rag", [("addon-console", "papaia-flow", "stopped")]
+    )
+    assert catalog.render(config_dir, REPO, now=NOW) is True
+    matrix = suite.load_matrix(REPO)
+    row, before = suite.matrix_rows(matrix, compat.resolve_core_target(REPO).platform_version)
+    listed = any("papaia-flow" in (r or {}).get("versions", {}) for r in (row, before))
+    flow = [e for e in _services(config_dir)["services"] if e["provider"] == "papaia-flow"]
+    assert flow and {e["trust"] for e in flow} == {"platform" if listed else "addon"}
 
 
 def test_the_catalog_carries_no_secret_and_no_core_only_field(tmp_path):

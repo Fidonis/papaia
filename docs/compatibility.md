@@ -20,11 +20,16 @@ A `candidate` row describes a suite whose release is still being prepared.
 | Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
-| 1.10.0 | candidate | `>=1.10.0,<1.11.0` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.0 | candidate | `>=1.10.0,<1.11.0` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
-`paperless`. The manager is part of the core and pinned in
+`paperless`. Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
+follow with 1.10.1, together with what the core adds for them. Until then `addon check`
+judges them by the add-on contract alone and notes that the matrix lists no version of
+them, and the platform catalog lists them as add-ons outside the suite (`trust: addon`,
+[ADR 0029](adr/0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
+The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
 pinned in `src/infra/connect/docker-compose.yml`.
@@ -117,7 +122,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 9 modules (6 render kit UI), kit 0.1.0 may be combined
+# bom: 5 modules (2 render kit UI), kit 0.1.0 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -126,7 +131,7 @@ been built from more than one commit, so only commit and checksum tell two build
 Every such entry names exactly the release build record. The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
-them out (9 of the 11 repos besides the kit carry a kit).
+them out (5 of the 7 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
 itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
