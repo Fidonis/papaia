@@ -342,7 +342,7 @@ def test_own_images_round_trip_through_a_registry(
         finally:
             _run("docker", "image", "rm", served, check=False)
 
-    # The Alpine-based images carry the fixed krb5 on both platforms.
+    # The Alpine-based images carry the fixed krb5 and OpenSSL on both platforms.
     for name in sorted(ALPINE_IMAGES):
         served = f"{prefix}{name}@{built[name]['digest']}"
         try:

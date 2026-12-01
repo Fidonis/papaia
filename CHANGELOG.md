@@ -925,6 +925,15 @@ Descriptions replaced by `exposes:` in this release (no parallel operation):
 - A static test fails when a pipeline in `tools/papaia-ctl` or `tools/lib` ends in a
   reader that stops early (`grep -q`, `grep -m`, `grep -l`, `head`, `sed -n '…q'`).
 
+### Security
+
+- `papaia-audit` carries `libcrypto3` and `libssl3` `3.5.10-r0` on linux/amd64 and
+  linux/arm64. The pinned `python:3.12.16-alpine3.24` base still has `3.5.9-r0` with
+  CVE-2026-124709 (HIGH: a denial of service in the QUIC server of OpenSSL), fixed from
+  `3.5.9-r2` on. The `alpine-fixes` stage installs `3.5.10-r0`, the version the Alpine
+  repositories of the base serve, next to `krb5-libs` `1.22.3-r0`, the same way; the base
+  digest is unchanged. The image is rebuilt and re-pinned.
+
 ## [1.10.0-rc.1] - 2026-11-23
 
 Release candidate of 1.10.0 (suite 1.10.0). It is not published: its images are served
