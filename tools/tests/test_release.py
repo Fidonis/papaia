@@ -15,7 +15,7 @@ import pytest
 import yaml
 from test_images import FakeRegistry, _bom, _core, _image, _new_keypair
 
-from lib import images, semver, suite
+from lib import images, release_version, semver, suite
 
 REPO = Path(__file__).resolve().parents[2]
 RELEASE = "1.10.0"
@@ -42,6 +42,11 @@ def test_the_core_is_the_release_of_suite_1_10_0():
     assert not semver.parse_version(version).prerelease
     assert images.suite_version(version) == SUITE
     assert images.bom_path(REPO, version) == REPO / "compat" / f"suite-{SUITE}.yaml"
+
+
+def test_the_tag_v1_10_0_passes_the_release_version_check():
+    """The job release-version of the tag run (.github/workflows/images.yml) accepts it."""
+    assert release_version.check(REPO, f"v{RELEASE}") == RELEASE
 
 
 def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_10_0():
