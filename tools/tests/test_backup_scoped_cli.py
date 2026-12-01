@@ -37,6 +37,8 @@ py_cli() {
     case "$1" in
         backup-dir) echo "@BACKUPS@" ;;
         addon-path) echo "@ADDON_PATH@" ;;
+        # The keys the core owns (lib/addon_core_env.py): an empty env file here.
+        addon-core-env) ;;
         addon-override-files) ;;
         addon-project) echo "${2#--name=}" ;;
         *) @PY_CLI@ ;;
@@ -198,10 +200,13 @@ def test_the_scoped_teardown_goes_through_the_addon_compose_wrapper(tmp_path: Pa
     assert done.returncode == 0, done.stderr
     downs = [c for c in calls if c.startswith("docker compose")]
     root = (tmp_path / "root").as_posix()
-    assert downs == [
+    # The last env file holds the keys the core owns (lib/addon_core_env.py).
+    assert len(downs) == 1
+    assert downs[0].startswith(
         f"docker compose -p paperless -f {addon.as_posix()}/docker-compose.yml"
-        f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env down"
-    ]
+        f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env --env-file "
+    )
+    assert downs[0].endswith(" down")
     assert "RESTORE-STEP\tteardown\taddon:paperless\tok" in done.stdout
 
 

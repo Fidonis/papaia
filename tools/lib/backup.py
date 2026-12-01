@@ -35,7 +35,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import yaml
 
-from . import common, compat, deployment
+from . import addon_core_env, common, compat, deployment
 
 INDEX_NAME = "backup.yaml"
 LOG_NAME = "backup.log"
@@ -667,9 +667,11 @@ def build_plan(
             )
         plan.skipped.extend(skipped)
 
-        addon_env = dict(root_env)
-        addon_env.update(common.parse_env_file(config_dir / "addons" / name / ".env"))
-        addon_env.update(common.parse_env_file(addon_path / ".env"))
+        addon_env = addon_core_env.interpolation_env(
+            root_env,
+            common.parse_env_file(config_dir / "addons" / name / ".env"),
+            common.parse_env_file(addon_path / ".env"),
+        )
         for bind in addon_bind_dirs(addon_path, addon_env, config_dir):
             try:
                 rel = bind.relative_to(addon_path).as_posix()

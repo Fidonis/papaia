@@ -19,7 +19,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import addons, common, compat, components, deployment, keycloak_role_sync, semver
+from . import (
+    addon_core_env,
+    addons,
+    common,
+    compat,
+    components,
+    deployment,
+    keycloak_role_sync,
+    semver,
+)
 
 SCHEMA_VERSION = 1
 
@@ -151,7 +160,8 @@ def _env_delta(
     managed = {c["secret_env"] for c in keycloak_role_sync.managed_clients(manifest)}
     new_keys = []
     for key, value in new_example.items():
-        if key in bundle_env:
+        # A key the core owns is not seeded (lib/addon_core_env.py): nothing to supply.
+        if key in bundle_env or addon_core_env.owned(key):
             continue
         kind = _classify(key, value, manifest)
         item: dict = {
@@ -177,6 +187,7 @@ def _env_delta(
             {"key": k, "from": current_example[k], "to": v}
             for k, v in new_example.items()
             if k in current_example
+            and not addon_core_env.owned(k)
             and current_example[k] != v
             and _classify(k, v, manifest) == KEY_LITERAL
             and _classify(k, current_example[k], candidate.current_manifest) == KEY_LITERAL

@@ -50,6 +50,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -57,7 +58,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import backup, common, deployment, envtree, link, migrations, topology
+from . import addon_core_env, backup, common, deployment, envtree, link, migrations, topology
 
 # One word of a command. No path separators, no shell metacharacters, no leading dash
 # except for the few `--name=value` options a verb declares.
@@ -530,10 +531,12 @@ def _addon(ctx: Context, target: str) -> tuple[str, Path]:
     return name, path
 
 
-def addon_compose_argv(ctx: Context, name: str, path: Path, *args: str) -> list[str]:
+def addon_compose_argv(
+    ctx: Context, name: str, path: Path, *args: str, core_env: Path | None = None
+) -> list[str]:
     """`docker compose` for one add-on, as `papaia-ctl addon` runs it on a single host:
     its own project (deployment.addon_project), its override files, the root and its own
-    .env."""
+    .env, and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
     files = ["-f", str(path / "docker-compose.yml")]
     overrides = ctx.bundle / "overrides" / "addons"
     if overrides.is_dir():
@@ -542,6 +545,8 @@ def addon_compose_argv(ctx: Context, name: str, path: Path, *args: str) -> list[
     env_files = ["--env-file", str(ctx.checkout / "src" / ".env")]
     if (path / ".env").is_file():
         env_files += ["--env-file", str(path / ".env")]
+    if core_env is not None:
+        env_files += ["--env-file", str(core_env)]
     project = node_addon_projects(ctx).get(name) or path.name
     return ["docker", "compose", "-p", project, *files, *env_files, *args]
 
@@ -549,10 +554,17 @@ def addon_compose_argv(ctx: Context, name: str, path: Path, *args: str) -> list[
 def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     name, path = _addon(ctx, target)
     materialize(ctx)
+    root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
         shutil.copyfile(source, path / ".env")
-    return ctx.run(addon_compose_argv(ctx, name, path, *args))
+        if any(addon_core_env.owned(key) for key in common.parse_env_file(source)):
+            text = source.read_text(encoding="utf-8")
+            common.atomic_write_private(path / ".env", addon_core_env.with_core_values(text, root))
+    with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
+        core_env = Path(tmp) / "core.env"
+        common.atomic_write_private(core_env, addon_core_env.env_text(root))
+        return ctx.run(addon_compose_argv(ctx, name, path, *args, core_env=core_env))
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
@@ -888,9 +900,11 @@ def _state_dir(ctx: Context, index: str) -> Path:
 
 def _addon_dir(ctx: Context, addon: str, index: str) -> tuple[Path, str]:
     name, path = _addon(ctx, f"addon:{addon}")
-    env = common.parse_env_file(ctx.bundle / ".env")
-    env.update(common.parse_env_file(ctx.bundle / "addons" / name / ".env"))
-    env.update(common.parse_env_file(path / ".env"))
+    env = addon_core_env.interpolation_env(
+        common.parse_env_file(ctx.bundle / ".env"),
+        common.parse_env_file(ctx.bundle / "addons" / name / ".env"),
+        common.parse_env_file(path / ".env"),
+    )
     dirs = backup.addon_bind_dirs(path, env, ctx.config_dir)
     if not index.isdigit() or int(index) >= len(dirs):
         raise Refused(f"add-on '{name}' has no data directory {index} on node '{ctx.node}'")

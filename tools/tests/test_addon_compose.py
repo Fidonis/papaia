@@ -9,6 +9,7 @@ logs its arguments and the `COMPOSE_*` variables it sees, so what is checked is 
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -84,10 +85,15 @@ def test_with_the_compose_file_the_call_stays_pinned_to_the_addon_project(
 
     assert done.returncode == 0, done.stderr
     assert len(calls) == 1
-    assert calls[0].startswith(
-        f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
-        f" --env-file {tmp_path.as_posix()}/src/.env down -v |"
-    )
+    # The last env file holds the keys the core owns (lib/addon_core_env.py).
+    assert re.match(
+        re.escape(
+            f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
+            f" --env-file {tmp_path.as_posix()}/src/.env --env-file "
+        )
+        + r"\S+ down -v \|",
+        calls[0],
+    ), calls[0]
 
 
 @pytest.mark.parametrize("verb", ["stop", "down"])
