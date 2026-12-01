@@ -1,9 +1,9 @@
 {
   "format": "papaia.me-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-me:0.1.0@sha256:fb4c2cbc6e04a817ea5a280c1a4625781948dee9640087953c9cbb2fd741305e",
+  "image": "ghcr.io/fidonis/papaia-me:0.1.1@sha256:76a676aed36ac4c4974db8934a9bfff0b031118c420801e1430b8f57d90c5259",
   "source": {
     "repository": "papaia-me",
-    "commit": "b65193fc20e6454ed7498437eef0bd1eda6c02bc"
+    "commit": "43d78951f03900e32bf5371feedd7e52231d722c"
   },
   "services": {
     "me-web": {

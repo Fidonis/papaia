@@ -14,7 +14,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 ## [1.10.0] - 2026-12-01
 
-Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.0), the
+Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.1), the
 connection registry (papaia-connect 0.1.0), the add-ons of papaia-addons 1.4.0 with the MCP
 servers qdrant-mcp-rbac and paperless-mcp-rbac, and papaia-knowledge-map 0.3.0. Studio, Data,
 Flow and the assistant follow with 1.10.1.
@@ -73,6 +73,10 @@ Flow and the assistant follow with 1.10.1.
   `compat/release-day-images.yaml`, which now lists no image, so the release mode of
   `tools/check-image-pins` no longer stops at the list. 1.8.1 reads an add-on's compose
   project from its deployment entry, as the core records it.
+- fix(images): `me-web` and `prefs` run the published papaia-me 0.1.1, pinned by its
+  published index digest (linux/amd64, linux/arm64), with the list of the variables the
+  image reads regenerated from the release tag. 0.1.1 takes the fixed zlib package of
+  Debian bookworm into the image (CVE-2026-85091); the variables it reads are unchanged.
 - chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
