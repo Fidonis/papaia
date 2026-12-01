@@ -96,16 +96,17 @@ def _filled_at_start(manifest: dict) -> set[str]:
     return keys
 
 
-def _from_core(key: str, value: str, prompts: dict, core_env: dict[str, str]) -> str | None:
-    """The value a non-interactive install writes for a CHANGE_ME key whose prompt names
-    `default_from_core` (prompt_change_me_vars), when the core has one; else None."""
+def _from_core(
+    key: str, value: str, prompts: dict, core_env: dict[str, str], manifest: dict
+) -> str | None:
+    """The value a non-interactive install writes for a CHANGE_ME key it takes from the
+    core (prompt_change_me_vars: `default_from_core`, or the address of one of the
+    add-on's own interfaces, see core_default_key), when the core has one; else None."""
     if value != _CHANGE_ME:
         return None
-    source = (prompts.get(key) or {}).get("default_from_core")
-    found = core_env.get(str(source), "") if source else ""
-    if found and found != _CHANGE_ME and not common.marks_generated_secret(found):
-        return found
-    return None
+    core_key = core_default_key(key, prompts.get(key) or {}, manifest)
+    found = core_env.get(core_key, "") if core_key is not None else ""
+    return found if usable_value(found) else None
 
 
 def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
@@ -126,10 +127,10 @@ def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: s
     manifest = manifest or {}
     filled = _filled_at_start(manifest)
     prompts = manifest.get("env_prompts") or {}
-    core_env = common.parse_env_file(config_dir / ".env")
+    core_env = core_values(config_dir, manifest)
 
     def listed(key: str, value: str) -> str:
-        known = _from_core(key, value, prompts, core_env)
+        known = _from_core(key, value, prompts, core_env, manifest)
         if known is not None:
             return known
         return stand_in if _set_later(key, value, filled) else value
@@ -147,6 +148,38 @@ def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: s
             continue
         lines.append(f"{key}={listed(key, value)}")
     return "".join(f"{line}\n" for line in lines)
+
+
+def core_values(config_dir: Path, manifest: dict) -> dict[str, str]:
+    """The core's values a prompt default reads (`default_from_core`): the root `.env`, and
+    `<HOST_KEY>_HOST` of each of the add-on's own web interfaces, the address the core gives
+    it (`<host key>.<domain>`, lib/ingress.py), where the root `.env` sets no value for it.
+    Without a proxy or a domain there is no such address."""
+    from . import ingress  # ingress imports gen_override, which reaches back here
+
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    try:
+        derived = ingress.addon_host_env(manifest, root)
+    except ingress.IngressError:
+        derived = {}
+    return {**root, **{k: v for k, v in derived.items() if not usable_value(root.get(k, ""))}}
+
+
+def usable_value(value: str) -> bool:
+    """A value someone set, not an empty one or a placeholder of the templates."""
+    return bool(value) and value != _CHANGE_ME and not common.marks_generated_secret(value)
+
+
+def core_default_key(key: str, cfg: dict, manifest: dict) -> str | None:
+    """The core value a CHANGE_ME key of the add-on falls back to: the one its
+    `default_from_core` names, else, for a key `<HOST_KEY>_HOST` of one of its own web
+    interfaces, that key (the address the core gives the interface, see core_values)."""
+    from . import ingress
+
+    if cfg.get("default_from_core"):
+        return str(cfg["default_from_core"])
+    own = {ingress.host_variable(k) for k in ingress.addon_host_keys(manifest)}
+    return key if key in own else None
 
 
 def resolve_addon_defaults(
@@ -216,7 +249,7 @@ def prompt_change_me_vars(
     prompts_cfg = manifest.get("env_prompts") or {}
 
     if not sys.stdin.isatty():
-        core_env = common.parse_env_file(config_dir / ".env")
+        core_env = core_values(config_dir, manifest)
         auto_filled: dict[str, str] = {}
         still_change_me: list[str] = []
 
@@ -225,9 +258,10 @@ def prompt_change_me_vars(
             if key in addon_defaults:
                 auto_filled[key] = addon_defaults[key]
                 continue
-            if "default_from_core" in cfg:
-                value = core_env.get(cfg["default_from_core"], "")
-                if value and value != _CHANGE_ME and not common.marks_generated_secret(value):
+            core_key = core_default_key(key, cfg, manifest)
+            if core_key is not None:
+                value = core_env.get(core_key, "")
+                if usable_value(value):
                     auto_filled[key] = value
                     continue
             still_change_me.append(key)
@@ -254,10 +288,12 @@ def prompt_change_me_vars(
         label = cfg.get("label") or key
         default = cfg.get("default", "")
 
-        if "default_from_core" in cfg:
+        core_key = core_default_key(key, cfg, manifest)
+        if core_key is not None:
             if core_env is None:
-                core_env = common.parse_env_file(config_dir / ".env")
-            default = core_env.get(cfg["default_from_core"], default)
+                core_env = core_values(config_dir, manifest)
+            value = core_env.get(core_key, "")
+            default = value if usable_value(value) else default
 
         if key in addon_defaults:
             source = str(cfg.get("default_from_addon", "")).split(":")[0]

@@ -301,11 +301,34 @@ def _addon_sources(
                 RUNNING if entry.get("state") == RUNNING else STOPPED,
                 manifest["exposes"],
                 addon_path / "docker-compose.yml",
-                {**env, **bundle},
+                addon_host_env(manifest, env, bundle),
                 manifest.get("pki"),
             )
         )
     return sources
+
+
+def _set(value: str) -> bool:
+    """A value someone set, not one of the templates' placeholders."""
+    return bool(value) and not (
+        common.marks_generated_secret(value) or value.startswith(("CHANGE_ME", "REPLACE_WITH_"))
+    )
+
+
+def addon_host_env(manifest: dict, root: dict[str, str], bundle: dict[str, str]) -> dict:
+    """Where an add-on's `<HOST_KEY>_HOST` is looked up: a value set in its own `.env`, then
+    one set in the root `.env`, then the address the core gives each of its web interfaces
+    (`<host key>.<domain>`, lib/ingress.py), so the hosts the core names itself need no key.
+    A placeholder such as CHANGE_ME counts as not set."""
+    from . import ingress  # ingress imports gen_override, which imports the render path
+
+    try:
+        derived = ingress.addon_host_env(manifest, root)
+    except ingress.IngressError:
+        derived = {}
+    root_set = {k: v for k, v in root.items() if _set(v)}
+    bundle_set = {k: v for k, v in bundle.items() if _set(v)}
+    return {**derived, **root_set, **bundle_set}
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -387,7 +410,8 @@ def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
     ):
         raise CatalogError(
             f"{where}/host_key: no public https address for host key '{host_key}' "
-            f"(set {variable} in the root .env or the add-on's .env)"
+            f"(set {variable} in the root .env or the add-on's .env; the core names it "
+            "itself only for an integration.nginx entry served by https host name)"
         )
     return f"https://{parts.netloc}{parts.path.rstrip('/')}{path}"
 

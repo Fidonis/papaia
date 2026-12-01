@@ -79,9 +79,14 @@ def _load_manifest(path: Path, name: str, what: str) -> dict:
     return manifest
 
 
-def _check_same_directory_name(name: str, current_path: Path, new_path: Path) -> None:
-    # Compose derives the project name from the directory name (see
-    # _addon_compose); another name would leave the running project orphaned.
+def _check_same_directory_name(
+    name: str, current_path: Path, new_path: Path, entry: dict | None = None
+) -> None:
+    # An add-on an earlier core installed runs under the name of its directory (its
+    # entry records no project, deployment.addon_project): another name would leave the
+    # running project orphaned. An entry with a recorded project keeps it anywhere.
+    if entry is not None and deployment.is_project_name(entry.get(deployment.PROJECT_KEY)):
+        return
     if new_path.name != current_path.name:
         raise UpgradeError(
             f"the directory of the new version is called '{new_path.name}', but addon"
@@ -97,7 +102,7 @@ def prepare(deployed: dict, repo_root: Path, name: str, new_path: Path) -> Candi
         raise UpgradeError(f"--path is not a directory: {new_path}")
     new_path = new_path.resolve()
     current_path = deployment.resolve_addon_path(entry, repo_root)
-    _check_same_directory_name(name, current_path, new_path)
+    _check_same_directory_name(name, current_path, new_path, entry)
     current_manifest, error = deployment.load_addon_manifest(current_path)
     if current_manifest is None:
         raise UpgradeError(f"cannot read the installed version: {error}")
@@ -133,8 +138,9 @@ def _classify(key: str, value: str, manifest: dict) -> str:
 def _prompt_default(key: str, manifest: dict, core_env: dict[str, str]) -> str | None:
     """What a new CHANGE_ME key falls back to without an answer, if anything."""
     cfg = (manifest.get("env_prompts") or {}).get(key) or {}
-    from_core = core_env.get(cfg.get("default_from_core", ""), "")
-    if from_core and from_core != "CHANGE_ME" and not common.marks_generated_secret(from_core):
+    core_key = addons.core_default_key(key, cfg, manifest)
+    from_core = core_env.get(core_key, "") if core_key is not None else ""
+    if addons.usable_value(from_core):
         return from_core
     default = cfg.get("default")
     return str(default) if default else None
@@ -294,7 +300,7 @@ def build_plan(candidate: Candidate, config_dir: Path) -> dict:
         current_example=common.parse_env_file(candidate.current_path / ".env.example"),
         new_example=common.parse_env_file(candidate.new_path / ".env.example"),
         bundle_env=common.parse_env_file(config_dir / "addons" / name / ".env"),
-        core_env=common.parse_env_file(config_dir / ".env"),
+        core_env=addons.core_values(config_dir, candidate.new_manifest),
     )
 
 
@@ -418,7 +424,9 @@ def rollback_target(deployed: dict, repo_root: Path, name: str) -> tuple[dict, P
     target = deployment.resolve_addon_path(previous, repo_root)
     if not target.is_dir():
         raise UpgradeError(f"the previous version of '{name}' is gone: {target}")
-    _check_same_directory_name(name, deployment.resolve_addon_path(entry, repo_root), target)
+    _check_same_directory_name(
+        name, deployment.resolve_addon_path(entry, repo_root), target, entry
+    )
     return entry, target, _load_manifest(target, name, "the previous version at")
 
 

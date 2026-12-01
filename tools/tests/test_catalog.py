@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import catalog, cli_addon, compat, exposes, schema_check
+from lib import catalog, cli_addon, compat, exposes, schema_check, suite
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
@@ -417,7 +417,8 @@ def test_canonical_json_refuses_values_without_a_canonical_form():
         ),
     ],
 )
-def test_render_matches_the_golden_catalog(tmp_path, case, profiles, addons):
+def test_render_matches_the_golden_catalog(tmp_path, monkeypatch, case, profiles, addons):
+    _flow_in_the_suite(monkeypatch)
     config_dir = _install(tmp_path, profiles, addons)
     assert catalog.render(config_dir, REPO, now=NOW) is True
     rendered = _services(config_dir)
@@ -426,6 +427,35 @@ def test_render_matches_the_golden_catalog(tmp_path, case, profiles, addons):
     schema_check.validate(rendered, _schema("platform-services.v1.schema.json"))
     for entry in rendered["services"]:
         assert entry["content_hash"] == catalog.content_hash(entry)
+
+
+def _flow_in_the_suite(monkeypatch) -> None:
+    """The golden catalog shows a module of the suite next to an add-on outside it: Flow
+    with a version in the matrix row of this core. Suite 1.10.0 leaves the module out
+    (it follows with 1.10.1), so the matrix of this checkout gets the cell here."""
+    shipped = suite.load_matrix(REPO)
+
+    def load(_repo_root):
+        matrix = json.loads(json.dumps(shipped))
+        for row in matrix["suites"]:
+            row["versions"].setdefault("papaia-flow", ">=0.1.0,<0.2.0")
+        return matrix
+
+    monkeypatch.setattr(catalog.suite, "load_matrix", load)
+
+
+def test_a_module_the_matrix_row_leaves_out_is_an_addon_outside_the_suite(tmp_path):
+    """With the matrix of this checkout: Flow is `platform` only while the row of this
+    core (or the one before) names it; in suite 1.10.0 it does not (ADR 0029)."""
+    config_dir = _install(
+        tmp_path, "rag", [("addon-console", "papaia-flow", "stopped")]
+    )
+    assert catalog.render(config_dir, REPO, now=NOW) is True
+    matrix = suite.load_matrix(REPO)
+    row, before = suite.matrix_rows(matrix, compat.resolve_core_target(REPO).platform_version)
+    listed = any("papaia-flow" in (r or {}).get("versions", {}) for r in (row, before))
+    flow = [e for e in _services(config_dir)["services"] if e["provider"] == "papaia-flow"]
+    assert flow and {e["trust"] for e in flow} == {"platform" if listed else "addon"}
 
 
 def test_the_catalog_carries_no_secret_and_no_core_only_field(tmp_path):
@@ -536,6 +566,71 @@ def test_a_ui_surface_without_a_public_host_is_refused(tmp_path):
     config_dir = _install(tmp_path, "", [("addon-console", "papaia-flow", "running")])
     env = {k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}
     _write_env(config_dir / ".env", env)
+    with pytest.raises(catalog.CatalogError, match="exposes/0/ui/0/host_key.*FLOW_HOST"):
+        catalog.render(config_dir, REPO, now=NOW)
+
+
+# A local installation behind the bundled proxy: the core names the interfaces
+# `<host key>.itest.papaia.localhost` on the edge's https port (lib/ingress.py).
+LOCAL_EDGE = {
+    "PAPAIA_HOST": "https://localhost",
+    "COMPOSE_PROJECT_NAME": "papaia-itest",
+    "PAPAIA_PROJECT": "papaia-itest",
+    "REVERSE_PROXY_PROVIDER": "internal_nginx",
+    "INGRESS_HTTPS_EXT_PORT": "57143",
+}
+
+
+def _console_behind_the_proxy(tmp_path: Path, root: dict[str, str]) -> Path:
+    """The console add-on with its interface `flow` behind the core's proxy
+    (`integration.nginx`), the root .env without FLOW_HOST plus `root`."""
+    config_dir = _install(tmp_path, "", [("addon-console", "papaia-flow", "running")])
+    manifest_path = tmp_path / "addons" / "addon-console" / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["networks"] = {"app_network": "${PAPAIA_PROJECT:-papaia}-papaia-flow-net"}
+    manifest["integration"] = {
+        "nginx": [{"host_key": "flow", "service": "console-web", "port": 8443}]
+    }
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    env = {k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}
+    _write_env(config_dir / ".env", {**env, **root})
+    return config_dir
+
+
+def _console_url(config_dir: Path) -> str:
+    entries = {e["id"]: e for e in _services(config_dir)["services"]}
+    return entries["flow.console"]["ui"][0]["public_url"]
+
+
+def test_a_ui_surface_behind_the_proxy_gets_the_host_the_core_names_it(tmp_path):
+    """The core names an add-on's interface `<host key>.<domain>` (docs/architecture.md,
+    integration.nginx); the catalog takes that address when no .env sets FLOW_HOST, so an
+    install needs no such key (it refused papaia-studio with "no public https address")."""
+    config_dir = _console_behind_the_proxy(tmp_path, LOCAL_EDGE)
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.itest.papaia.localhost:57143/"
+
+
+def test_a_placeholder_host_counts_as_unset_and_a_set_one_wins(tmp_path):
+    config_dir = _console_behind_the_proxy(tmp_path, LOCAL_EDGE)
+    _write_env(config_dir / "addons" / "papaia-flow" / ".env", {"FLOW_HOST": "CHANGE_ME"})
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.itest.papaia.localhost:57143/"
+
+    _write_env(config_dir / ".env", {**ROOT_ENV, **LOCAL_EDGE})  # FLOW_HOST set in the root
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.papaia.example/"
+    _write_env(
+        config_dir / "addons" / "papaia-flow" / ".env", {"FLOW_HOST": "https://flow.other.example"}
+    )
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _console_url(config_dir) == "https://flow.other.example/"
+
+
+def test_without_a_proxy_the_core_names_no_host_and_the_surface_is_refused(tmp_path):
+    config_dir = _console_behind_the_proxy(
+        tmp_path, {**LOCAL_EDGE, "REVERSE_PROXY_PROVIDER": "no_proxy"}
+    )
     with pytest.raises(catalog.CatalogError, match="exposes/0/ui/0/host_key.*FLOW_HOST"):
         catalog.render(config_dir, REPO, now=NOW)
 

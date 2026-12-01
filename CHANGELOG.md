@@ -74,6 +74,14 @@ based on merged pull requests; this file mirrors the published releases.
   joins `papaia-audit-ingest-net`, and a thread of the gateway sends the outbox over mutual
   TLS, at most 500 rows per request; a row leaves the outbox only once acknowledged. A
   gateway on another node than the controller keeps its rows in that node's outbox.
+- fix(catalog): an add-on's user interface gets the public address the core gives its
+  `integration.nginx` entry (`<host key>.<domain>`, locally
+  `<host key>.<env>.papaia.localhost` on the edge port) when neither `.env` sets
+  `<HOST_KEY>_HOST`; a placeholder such as `CHANGE_ME` counts as unset. `addon install`
+  refused every module with a user interface ("no public https address for host key"),
+  since `setup` writes no such key. A prompt's `default_from_core: <HOST_KEY>_HOST` and a
+  `CHANGE_ME` key `<HOST_KEY>_HOST` of the add-on's own interface take the same address,
+  at install (also in the image listing before it) and in the upgrade plan.
 - feat(me): Mein Bereich is an optional module like the connection registry: `setup --me` /
   `--no-me` and `--enable-me=true|false`, prompted with the default on; a first setup without
   a choice switches it on, a later one keeps the stored choice, so an installation set up
@@ -123,7 +131,26 @@ based on merged pull requests; this file mirrors the published releases.
   dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0
   with a `kit` field). Both entries now carry neither `kit` nor `kit_build`, so
   `pk-check bom` counts 9 repos with a kit.
+- fix(addon): each add-on runs in a Compose project of its own name, recorded in its entry
+  of `deployment.yaml` (`project`) by `addon install`. The project was the name of the
+  add-on's directory, and the suite modules all ship `deploy/papaia-addon`, so they shared
+  one project and its volumes (`papaia-addon_<key>`): `up` of one reported the others'
+  containers as orphans, `addon upgrade` and `addon rollback` of one (`up --remove-orphans`)
+  removed them, and the backup of one add-on took every volume of the project. An add-on
+  an earlier core installed keeps the directory name, under which its containers and volumes
+  exist, also after a re-install from another directory; two of them that shared a project,
+  and an add-on named like the core's project, are refused at install. Backups, status,
+  doctor, the subnet pool and the nodes of a distributed installation use the same project;
+  `addon upgrade` to a directory of another name is allowed once the project is recorded.
 - fix(render): quote the hash labels of the generated overrides (#438)
+- chore(compat): suite 1.10.0 is the core, papaia-manager, Me, the first-party add-ons and
+  the connection registry. The candidate row of `compat/suite.yaml` and
+  `compat/suite-kit.yaml` no longer name papaia-studio, papaia-data, papaia-flow and
+  papaia-assist: the four modules follow with 1.10.1, together with what the core adds for
+  them. Until then `addon check` judges them by the add-on contract alone and notes that the
+  matrix lists no version of them, and the platform catalog lists them as add-ons outside the
+  suite (`trust: addon`); Me is the module of the delivery bill of materials, and
+  `pk-check bom` counts 5 repos with a kit.
 - ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
   same pinned release
 - chore(deps): bump the compose-patch group: LibreChat v0.8.9, its RAG API v0.9.1 and

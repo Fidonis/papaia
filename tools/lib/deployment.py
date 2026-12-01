@@ -12,6 +12,7 @@ addon's checkout path and loading its papaia-app.yaml manifest.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -44,6 +45,37 @@ def resolve_addon_path(addon: dict, repo_root: Path) -> Path:
     if not p.is_absolute():
         p = repo_root / p
     return p.resolve()
+
+
+# The Compose project of an add-on, recorded in its deployment entry by `addon install`.
+PROJECT_KEY = "project"
+# Docker Compose's rule for a project name.
+_PROJECT_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,62}\Z")
+
+
+def addon_project(addon: dict, repo_root: Path) -> str:
+    """The Compose project of an installed add-on: its containers, networks and volumes
+    carry this name. `addon install` records it in the entry (`project`): the add-on's own
+    name. An entry without it was installed by an earlier core, which used the name of the
+    add-on's directory; that name stays its project, so its volumes stay where they are.
+    Several module bundles share one directory name (`deploy/papaia-addon`), which is why a
+    new add-on no longer gets it."""
+    recorded = addon.get(PROJECT_KEY)
+    if isinstance(recorded, str) and _PROJECT_RE.match(recorded):
+        return recorded
+    return resolve_addon_path(addon, repo_root).name
+
+
+def is_project_name(value: object) -> bool:
+    return isinstance(value, str) and bool(_PROJECT_RE.match(value))
+
+
+def addon_project_of(config_dir: Path, repo_root: Path, name: str) -> str | None:
+    """The Compose project of the registered add-on `name`, or None."""
+    for entry in load(config_dir).get("addons") or []:
+        if entry.get("name") == name and entry.get("path"):
+            return addon_project(entry, repo_root)
+    return None
 
 
 ADDON_OVERRIDES = Path("overrides") / "addons"

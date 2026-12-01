@@ -2641,7 +2641,10 @@ def _check_uplink_network(
         warns.append(f"the members of {network} could not be listed")
         return fails, warns
     details["members"] = [m[0] for m in members]
-    project = addon[1].name if addon else None
+    project = (
+        deployment.addon_project_of(ctx.config_dir, ctx.repo_root or Path.cwd(), addon[0])
+        if addon else None
+    )
     foreign = [
         name
         for name, service, owner in members

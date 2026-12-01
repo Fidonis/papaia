@@ -461,6 +461,41 @@ def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: st
     return False
 
 
+def _project_refuses(config_dir: Path, repo_root: Path, entries: list[dict], name: str) -> bool:
+    """Refuse an add-on whose Compose project is no valid project name, is the core's, or
+    is the project of another registered add-on: `up` of one counts the other's containers
+    as orphans, `addon upgrade` (`--remove-orphans`) removes them, and a backup of one
+    takes the volumes of both. Two add-ons an earlier core installed from
+    directories of one name (`deploy/papaia-addon` of the suite modules) share one."""
+    entry = next(e for e in entries if e.get("name") == name)
+    project = entry.get(deployment.PROJECT_KEY)
+    if not deployment.is_project_name(project):
+        print(
+            f"ERROR: addon '{name}': its name cannot name its Compose project (a-z, 0-9, '-' "
+            "and '_', starting with a letter or a digit).",
+            file=sys.stderr,
+        )
+        return True
+    core = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
+    if project == core:
+        print(f"ERROR: addon '{name}': its Compose project '{project}' is the core's.",
+              file=sys.stderr)
+        return True
+    for other in entries:
+        if other is entry or not other.get("name") or not other.get("path"):
+            continue
+        if deployment.addon_project(other, repo_root) == project:
+            print(
+                f"ERROR: addon '{name}' would share the Compose project '{project}' with "
+                f"add-on '{other['name']}', which an earlier core started under the name of "
+                "its directory. Uninstall that add-on and install it again: from this core "
+                "on, each add-on runs under its own name.",
+                file=sys.stderr,
+            )
+            return True
+    return False
+
+
 def _render_integration(config_dir: Path, repo_root: Path) -> None:
     """Re-render the core config and regenerate the addon overrides from
     deployment.yaml, as every addon verb that changes the registration does."""
@@ -552,6 +587,10 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         addon_defaults = {}
 
     if existing:
+        # The Compose project stays the one the add-on runs under: for an entry of an
+        # earlier core the name of the directory it was registered at, kept from now on
+        # whatever directory it is registered at.
+        existing.setdefault(deployment.PROJECT_KEY, deployment.addon_project(existing, repo_root))
         if args.path:
             if deployment.resolve_addon_path(existing, repo_root).resolve() != addon_path:
                 # Registering another directory starts over: the version `previous` records
@@ -565,8 +604,10 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             existing["node"] = node
     else:
         # Installed, not yet started: the catalog lists it as stopped until `addon start`.
+        # Its Compose project is its own name: module bundles share their directory name.
         entry: dict = {
-            "name": name, "path": str(addon_path), "active": True, "state": catalog.STOPPED
+            "name": name, "path": str(addon_path), "active": True, "state": catalog.STOPPED,
+            deployment.PROJECT_KEY: name,
         }
         if args.version:
             entry["version"] = args.version
@@ -575,6 +616,8 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         addon_entries.append(entry)
 
     # Before anything is seeded: a refused install leaves no bundle behind.
+    if _project_refuses(config_dir, repo_root, addon_entries, name):
+        return 2
     if _conflicts_refuse(config_dir, repo_root, deployed, name):
         return 2
     try:
@@ -1670,6 +1713,20 @@ def cmd_addon_image_env(args: argparse.Namespace) -> int:
     stand_in = f"papaia-listing-{args.stand_in}"
     text = listing(addon_path, Path(args.config_dir), args.name, stand_in)
     common.atomic_write_private(Path(args.out), text)
+    return 0
+
+
+def cmd_addon_project(args: argparse.Namespace) -> int:
+    """Print the Compose project of an add-on (deployment.addon_project); for an add-on
+    that is not registered yet the one `addon install` will record, its name."""
+    project = deployment.addon_project_of(
+        Path(args.config_dir), Path(args.repo_root), args.name
+    )
+    project = project or args.name
+    if not deployment.is_project_name(project):
+        print(f"ERROR: addon '{args.name}' has no usable Compose project name.", file=sys.stderr)
+        return 2
+    print(project)
     return 0
 
 

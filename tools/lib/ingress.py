@@ -333,6 +333,29 @@ def addon_routes(manifest: dict, root: dict[str, str]) -> list[Route]:
     return routes
 
 
+def host_variable(host_key: str) -> str:
+    """The variable of a host key's public address, `<HOST_KEY>_HOST` (ADR 0036)."""
+    return host_key.upper().replace("-", "_") + "_HOST"
+
+
+def addon_host_keys(manifest: dict) -> list[str]:
+    """The host keys of the add-on's `integration.nginx` list (none without the list)."""
+    nginx = (manifest.get("integration") or {}).get("nginx")
+    if not isinstance(nginx, list):
+        return []
+    return [
+        e["host_key"] for e in nginx if isinstance(e, dict) and isinstance(e.get("host_key"), str)
+    ]
+
+
+def addon_host_env(manifest: dict, root: dict[str, str]) -> dict[str, str]:
+    """`<HOST_KEY>_HOST` of each of the add-on's web interfaces: the public address the
+    proxy serves it under (`addon_routes`, `<host key>.<domain>`). The catalog and
+    `default_from_core` take it where no `.env` sets the key. Empty without the list form
+    or without a proxy; IngressError for an interface that cannot be served."""
+    return {host_variable(r.host_key): r.public_url for r in addon_routes(manifest, root)}
+
+
 def _module_tls(root: dict[str, str]) -> bool:
     try:
         return module_tls.required(root)

@@ -510,6 +510,17 @@ def node_addons(ctx: Context) -> dict[str, Path]:
     return found
 
 
+def node_addon_projects(ctx: Context) -> dict[str, str]:
+    """The add-ons placed on this node: name -> its Compose project (as on the
+    controller, deployment.addon_project)."""
+    found: dict[str, str] = {}
+    for entry in deployment.active_addons(deployment.load(ctx.bundle)):
+        name = str(entry.get("name") or "")
+        if name and entry.get("path"):
+            found[name] = deployment.addon_project(entry, ctx.checkout)
+    return found
+
+
 def _addon(ctx: Context, target: str) -> tuple[str, Path]:
     name = target.removeprefix("addon:")
     path = node_addons(ctx).get(name)
@@ -524,8 +535,8 @@ def addon_compose_argv(
     ctx: Context, name: str, path: Path, *args: str, core_env: Path | None = None
 ) -> list[str]:
     """`docker compose` for one add-on, as `papaia-ctl addon` runs it on a single host:
-    its own project (the directory name), its override files, the root and its own .env,
-    and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
+    its own project (deployment.addon_project), its override files, the root and its own
+    .env, and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
     files = ["-f", str(path / "docker-compose.yml")]
     overrides = ctx.bundle / "overrides" / "addons"
     if overrides.is_dir():
@@ -536,7 +547,8 @@ def addon_compose_argv(
         env_files += ["--env-file", str(path / ".env")]
     if core_env is not None:
         env_files += ["--env-file", str(core_env)]
-    return ["docker", "compose", "-p", path.name, *files, *env_files, *args]
+    project = node_addon_projects(ctx).get(name) or path.name
+    return ["docker", "compose", "-p", project, *files, *env_files, *args]
 
 
 def _addon_compose(ctx: Context, target: str, *args: str) -> int:
@@ -872,9 +884,10 @@ def node_volumes(ctx: Context) -> dict[str, list[str]]:
     for key, owner in backup.resolve_core_volume_owners(ctx.checkout).items():
         if profiles.intersection(owner.profiles):
             found[f"{project}_{key}"] = list(owner.services)
-    for _name, path in node_addons(ctx).items():
+    projects = node_addon_projects(ctx)
+    for name, path in node_addons(ctx).items():
         for key in backup._top_level_volumes(path / "docker-compose.yml"):
-            found[f"{path.name}_{key}"] = []
+            found[f"{projects.get(name) or path.name}_{key}"] = []
     return found
 
 
@@ -895,7 +908,7 @@ def _addon_dir(ctx: Context, addon: str, index: str) -> tuple[Path, str]:
     dirs = backup.addon_bind_dirs(path, env, ctx.config_dir)
     if not index.isdigit() or int(index) >= len(dirs):
         raise Refused(f"add-on '{name}' has no data directory {index} on node '{ctx.node}'")
-    return dirs[int(index)], path.name
+    return dirs[int(index)], node_addon_projects(ctx).get(name) or path.name
 
 
 def _source(ctx: Context, args: list[str]) -> tuple[str, str, list[str]]:

@@ -42,6 +42,7 @@ _pull_quietly() { return 1; }
 _addon_path() { echo "@ADDON_PATH@"; }
 py_cli() {
     case "$1" in
+        addon-project) echo "${2#--name=}"; return 0 ;;
         override-external-nets)
             local file="${2#--file=}"
             [ -f "$file.nets" ] && cat "$file.nets"
