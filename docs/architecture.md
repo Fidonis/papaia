@@ -308,7 +308,11 @@ env_prompts:                       # optional: metadata per .env.example key
     max:   65535                   # for integer/decimal: upper bound
     pattern: "^[a-z]+$"           # regex for type: text (HTML + server)
     default: "http://localhost"    # static fallback value
-    default_from_core: ENV_KEY     # value from the Core .env (overrides default)
+    default_from_core: ENV_KEY     # value from the Core .env (overrides default);
+                                   # `<HOST_KEY>_HOST` of one of the add-on's own
+                                   # integration.nginx entries is the address the core
+                                   # gives it unless the Core .env sets the key. A
+                                   # CHANGE_ME key named so needs no default_from_core.
   OTHER_API_KEY:
     secret: true
     default_from_addon: "other-addon:OTHER_API_KEY"
@@ -1148,7 +1152,8 @@ read-only; the core is their only writer.
   `addon stop` and `stop --addons`. It holds one entry per declared id, sorted by id,
   with `state` (`running` or `stopped`), `trust` (`platform` for core profiles and
   for add-ons of the suite matrix, otherwise `addon`), the resolved internal address,
-  the public URL of each user interface (`<HOST_KEY>_HOST`, https only) and a
+  the public URL of each user interface (`<HOST_KEY>_HOST`, https only; without the
+  key the address the core gives the add-on's `integration.nginx` entry) and a
   `content_hash` (sha256 over the RFC 8785 form of the entry). Branding comes from
   the overlay file `platform/branding.yaml` (`name`, `suffix`, `contact`; logo
   `platform/brand-logo`, a PNG, JPEG or WebP image that each module serves under
