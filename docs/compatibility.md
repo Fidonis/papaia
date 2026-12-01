@@ -20,7 +20,7 @@ A `candidate` row describes a suite whose release is still being prepared.
 | Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
-| 1.10.0 | candidate | `>=1.10.0,<1.11.0` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.0 | released | `>=1.10.0,<1.11.0` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -116,8 +116,8 @@ core, the connection register, the add-ons) are held to the matrix and the major
 only.
 
 [`compat/suite-kit.yaml`](../compat/suite-kit.yaml) holds the `kit` fields of the
-candidate suite, one entry per repo of the candidate row of the matrix plus the
-connection register, both MCP servers and the kit itself. The bill of materials copies
+suite of this core, one entry per repo of the matrix row that holds the core's `VERSION`
+(the candidate row while the suite is prepared) plus the connection register, both MCP servers and the kit itself. The bill of materials copies
 these fields unchanged. CI (job "Kit release and suite kit versions") runs the check:
 
 ```sh
