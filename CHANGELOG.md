@@ -12,6 +12,29 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.10.1-rc.1] - 2026-12-02
+
+Release candidate of 1.10.1 (suite 1.10.1). It is not published: its images are served
+from a test registry until the release publishes and signs them. Suite 1.10.1 names
+Studio, Data, Flow and the assistant again, together with what the core adds for them
+(add-on contract generation 20).
+
+- `VERSION` is `1.10.1-rc.1`. The core accepts the test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)), and the
+  start check reads the bill of materials of suite 1.10.1 (`compat/suite-1.10.1.yaml`)
+  and prints "(candidate)".
+- The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
+  papaia-lifecycle, papaia-people and papaia-replay are rebuilt with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.10.1-rc.1@sha256:<digest>`.
+- papaia-manager 1.8.1 stays pinned, in the manager range of suite 1.10.1
+  (`>=1.8.0,<1.9.0`).
+- `compat/suite-kit.yaml` describes suite 1.10.1: papaia-studio, papaia-data, papaia-flow
+  and papaia-assist are modules of it again, so `pk-check bom` counts 9 repos with a kit.
+- `tools/check-image-pins check --mode=candidate` resolves the own images in the test
+  registry. The release re-pins every image to its published digest
+  (docs/compatibility.md, "Pinned images resolve") before the 1.10.1 tag.
+
 ## [1.10.0] - 2026-12-02
 
 Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.1), the
