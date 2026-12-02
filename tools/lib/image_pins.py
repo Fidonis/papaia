@@ -15,6 +15,14 @@ after the pin was taken. This check reads every pin of the checkout
 and asks the registry for each one: the digest must exist, and the tag must point to
 exactly that digest. Each problem names the file and line of the pin.
 
+The bill of materials is read as the start check reads it: an image whose digest
+`compat/image-exceptions.yaml` releases from the tag rule is checked by its digest
+alone, as its compose pin is. An image of the bill of materials that the core does not
+pin itself (an add-on or MCP image, pinned by the repository that lists it) must still
+be served by its digest; a tag that moved upstream since that repository pinned it is
+a notice, not a finding, since the delivery pulls it by digest and only that repository
+can re-pin it.
+
 Two modes:
 
 - `release`: every pin is resolved at the registry it names. A pin that names a loopback
@@ -53,7 +61,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -84,6 +92,9 @@ class Pin:
     line: int  # 1-based
     where: str  # the field, e.g. services.me-web.image
     ref: str
+    # The repository of the bill of materials that lists the image; empty for the
+    # compose files and the variable lists of the core.
+    owner: str = ""
 
     @property
     def location(self) -> str:
@@ -118,6 +129,9 @@ class Result:
     pins: list[Pin]
     findings: list[Finding]
     notices: list[Notice]
+    # Images of the bill of materials the core does not pin whose tag moved upstream;
+    # their digests are served. Reported, never a finding.
+    moved: list[Finding] = field(default_factory=list)
 
 
 # ── collecting the pins ──────────────────────────────────────────────────────
@@ -186,9 +200,12 @@ def _service_env_pins(root: Path, path: Path) -> list[Pin]:
     raise PinError(f"{rel}: the image must be written on the line of its key")
 
 
-def _bom_pins(root: Path, path: Path) -> list[Pin]:
+def _bom_pins(root: Path, path: Path,
+              exceptions: set[tuple[str, str, str]] = frozenset()) -> list[Pin]:
     """The images of a bill of materials, located without trusting it: the check reads
-    names, tags and digests only; the start check verifies the signature."""
+    names, tags and digests only; the start check verifies the signature. An image whose
+    digest `exceptions` (images.load_exceptions) releases from the tag rule is read
+    without its tag, as its compose pin is and as the start check matches it."""
     text = _read(path)
     rel = _rel(root, path)
     try:
@@ -200,6 +217,8 @@ def _bom_pins(root: Path, path: Path) -> list[Pin]:
         if key.value != "repos" or not isinstance(repos, yaml.SequenceNode):
             continue
         for r_index, repo in enumerate(repos.value):
+            owner_node = {k.value: v for k, v in _mapping_items(repo)}.get("name")
+            owner = owner_node.value if isinstance(owner_node, yaml.ScalarNode) else ""
             for rkey, entries in _mapping_items(repo):
                 if rkey.value != "images" or not isinstance(entries, yaml.SequenceNode):
                     continue
@@ -210,9 +229,17 @@ def _bom_pins(root: Path, path: Path) -> list[Pin]:
                         raise PinError(f"{rel}:{entry.start_mark.line + 1}: repos[{r_index}]"
                                        f".images[{i_index}] needs name, tag and digest")
                     name, tag, digest = (part.value for part in parts)
+                    ref = f"{name}:{tag}@{digest}"
+                    try:
+                        untagged = images.parse_ref(f"{name}@{digest}")
+                    except images.ImageError:
+                        untagged = None
+                    if untagged is not None and (
+                        untagged.registry, untagged.repository, untagged.digest
+                    ) in exceptions:
+                        ref = f"{name}@{digest}"
                     found.append(Pin(rel, parts[2].start_mark.line + 1,
-                                     f"repos[{r_index}].images[{i_index}]",
-                                     f"{name}:{tag}@{digest}"))
+                                     f"repos[{r_index}].images[{i_index}]", ref, owner))
     return found
 
 
@@ -234,7 +261,7 @@ def collect(repo_root: Path) -> list[Pin]:
         pins += _service_env_pins(root, path)
     bom = images.bom_path(root, images.core_version(root))
     if bom.is_file():
-        pins += _bom_pins(root, bom)
+        pins += _bom_pins(root, bom, images.load_exceptions(root))
     if len(pins) > MAX_PINS:
         raise PinError(f"more than {MAX_PINS} pins")
     return pins
@@ -306,6 +333,18 @@ def _problem(registry, ref: images.Ref) -> str | None:
     return digest or tag or transport
 
 
+def _foreign(registry, ref: images.Ref) -> tuple[str | None, str | None]:
+    """(finding, notice) of an image of the bill of materials that the core does not pin
+    itself: its digest must be served at the registry it names; a tag that now points to
+    another digest is a notice. A missing tag stays a finding."""
+    digest, tag, transport = _ask(registry, ref)
+    if digest is not None or transport is not None:
+        return digest or transport, None
+    if tag is not None and tag.startswith(f"tag {ref.tag} points to "):
+        return None, tag
+    return tag, None
+
+
 def _behind(prefix: str, text: str) -> images.Ref:
     """The pin as a mirror serves it: the reference as written, behind the prefix (as
     `PAPAIA_IMAGE_MIRROR` places every image, images.mirrored)."""
@@ -374,7 +413,9 @@ def evaluate(
 
     pins = collect(root)
     exceptions = images.load_exceptions(root)
+    pinned_by_core = _core_digests(pins, exceptions)
     findings: list[Finding] = []
+    moved: list[Finding] = []
     answers: dict[str, str | None] = {}
     noticed: dict[str, list[Pin]] = {}
     used: set[str] = set()
@@ -397,6 +438,14 @@ def evaluate(
             elif notice:
                 noticed.setdefault(entry.image, []).append(pin)
             continue
+        if pin.owner and (ref.registry, ref.repository, ref.digest) not in pinned_by_core:
+            problem, notice = _foreign(registry, ref)
+            if problem is not None:
+                findings.append(Finding(pin, problem))
+            elif notice is not None:
+                moved.append(Finding(pin, f"{notice}; {pin.owner} pins it, the delivery "
+                                          "pulls it by digest"))
+            continue
         if pin.ref not in answers:
             answers[pin.ref] = _resolve(pin.ref, ref, registry, mode, prefix, own_prefix,
                                         built)
@@ -404,7 +453,19 @@ def evaluate(
             findings.append(Finding(pin, answers[pin.ref]))
     findings += _list_findings(mode, entries, used, builds)
     notices = [Notice(listed[image], tuple(found)) for image, found in noticed.items()]
-    return Result(pins, findings, notices)
+    return Result(pins, findings, notices, moved)
+
+
+def _core_digests(pins: list[Pin], exceptions: set[tuple[str, str, str]]
+                  ) -> set[tuple[str, str, str]]:
+    """(registry, repository, digest) of every valid pin of the core's own files."""
+    found: set[tuple[str, str, str]] = set()
+    for pin in pins:
+        if pin.owner or images.pin_problem(pin.ref, exceptions) is not None:
+            continue
+        ref = images.parse_ref(pin.ref)
+        found.add((ref.registry, ref.repository, ref.digest))
+    return found
 
 
 def _list_pin(entry: release_day.Entry, index: int) -> Pin:
@@ -625,18 +686,24 @@ def main(argv: list[str] | None = None, *, registry=None) -> int:
     marker = "::notice::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTICE: "
     for notice in notices:
         print(f"{marker}{notice}")
+    for item in result.moved:
+        print(f"{marker}{item}")
     for finding in findings:
         print(f"ERROR: {finding}", file=sys.stderr)
     where = f", candidate registry {args.registry}" if args.mode == "candidate" else ""
     waiting = sum(len(notice.pins) for notice in notices)
     later = (f"; {waiting} pin(s) of {len(notices)} image(s) published only on release day"
              if notices else "")
+    if result.moved:
+        later += (f"; {len(result.moved)} tag(s) moved upstream on images other "
+                  "repositories pin, whose digests are served")
     if findings:
         print(f"{len(findings)} of {len(pins)} pin(s) do not resolve ({args.mode} mode{where})"
               f"{later}.", file=sys.stderr)
         return 1
-    print(f"{len(pins) - waiting} pin(s) resolve: every digest exists and every tag points "
-          f"to it{later} ({args.mode} mode{where}).")
+    tags = "every other tag points to it" if result.moved else "every tag points to it"
+    print(f"{len(pins) - waiting} pin(s) resolve: every digest exists and {tags}"
+          f"{later} ({args.mode} mode{where}).")
     return 0
 
 

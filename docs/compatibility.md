@@ -316,7 +316,17 @@ pushed) or a tag that was moved to another build after the pin was taken.
   (`compat/suite-<suite>.yaml`, when it is there),
 
 and resolves each one: the digest must exist and the tag must point to exactly that
-digest. Every problem names file, line and field; exit code 0 when every pin
+digest. The bill of materials is read as the start check reads it:
+
+- an image whose digest `compat/image-exceptions.yaml` releases from the tag rule is
+  resolved by its digest alone, as its compose pin is, whatever its `tag` field says;
+- an image the core does not pin itself (an add-on or MCP image, pinned by the
+  repository that lists it) must still be served by its digest, but a tag that moved
+  upstream since that repository pinned it is reported as a notice, not a finding:
+  the delivery pulls the image by digest, and only that repository can re-pin it with
+  its next release. A tag that no longer exists stays a finding.
+
+Every problem names file, line and field; exit code 0 when every pin
 resolves, 1 when one does not, 2 on invalid input. The check only reads (pull access,
 with the host's Docker credentials when there are any; a HEAD request where the
 registry answers it) and needs no push credential.

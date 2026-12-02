@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import urllib.error
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -224,6 +225,151 @@ def test_the_bill_of_materials_of_the_suite_is_read_too(tmp_path):
     assert [(p.line, p.ref) for p in bom] == [(7, f"{APP}:1.0.0@{D_OTHER}")]
 
 
+def _bom(root: Path, *repos: tuple[str, list[tuple[str, str, str]]]) -> None:
+    lines = ["schema: papaia.suite-bom/1", "repos:"]
+    for name, entries in repos:
+        lines += [f"  - name: {name}", "    images:"]
+        for image, tag, digest in entries:
+            lines += [f"      - name: {image}", f"        tag: {tag}", f"        digest: {digest}"]
+    (root / "compat" / "suite-1.10.0.yaml").write_text("\n".join(lines) + "\n",
+                                                       encoding="utf-8")
+
+
+def _tag_exception(root: Path, image: str, digest: str) -> None:
+    expires = (date.today() + timedelta(days=30)).isoformat()
+    (root / "compat" / "image-exceptions.yaml").write_text(
+        "schema: papaia.image-exceptions/1\n"
+        "exceptions:\n"
+        f"  - image: {image}\n"
+        f"    digest: {digest}\n"
+        "    rule: tag\n"
+        "    reason: upstream keeps no tag of its own for the pinned build\n"
+        f"    expires: \"{expires}\"\n",
+        encoding="utf-8",
+    )
+
+
+def test_an_excepted_digest_pin_of_the_bill_of_materials_is_read_without_its_tag(tmp_path):
+    root = _checkout(tmp_path, f"{APP}@{D_KNOWN}")
+    _tag_exception(root, APP, D_KNOWN)
+    _bom(root, ("papaia", [(APP, "untagged", D_KNOWN), (DB, "18.3", D_KNOWN)]))
+
+    bom = [p for p in image_pins.collect(root) if p.path == "compat/suite-1.10.0.yaml"]
+    assert [p.ref for p in bom] == [f"{APP}@{D_KNOWN}", f"{DB}:18.3@{D_KNOWN}"]
+    assert {p.owner for p in bom} == {"papaia"}
+
+    served = {("ghcr.io", "example/app", D_KNOWN): D_KNOWN} | _served(f"{DB}:18.3@{D_KNOWN}")
+    _, findings = _check(root, Upstream(served), mode="release")
+    assert findings == []
+
+
+def test_an_unexcepted_tag_of_the_bill_of_materials_is_still_resolved(tmp_path):
+    root = _checkout(tmp_path, f"{APP}:1.0.0@{D_KNOWN}")
+    _bom(root, ("papaia", [(APP, "untagged", D_KNOWN)]))
+    served = _served(f"{APP}:1.0.0@{D_KNOWN}") | _served(f"{DB}:18.3@{D_KNOWN}")
+
+    _, findings = _check(root, Upstream(served), mode="release")
+
+    assert [(f.pin.path, f.reason) for f in findings] == [
+        ("compat/suite-1.10.0.yaml", "tag untagged does not exist")]
+
+
+def _addon_checkout(tmp_path: Path, addon_digest: str) -> Path:
+    app, db = f"{APP}:1.0.0@{D_KNOWN}", f"{DB}:18.3@{D_KNOWN}"
+    root = _checkout(tmp_path, app, db)
+    _bom(root, ("papaia", [(APP, "1.0.0", D_KNOWN), (DB, "18.3", D_KNOWN)]),
+         ("papaia-addons", [("docker.io/library/postgres", "18.7", addon_digest)]))
+    return root
+
+
+def test_a_moved_tag_of_an_image_the_core_does_not_pin_is_a_notice(tmp_path):
+    root = _addon_checkout(tmp_path, D_OTHER)
+    served = (_served(f"{APP}:1.0.0@{D_KNOWN}") | _served(f"{DB}:18.3@{D_KNOWN}")
+              | {("docker.io", "library/postgres", D_OTHER): D_OTHER,
+                 ("docker.io", "library/postgres", "18.7"): D_UNKNOWN})
+
+    result = image_pins.evaluate(root, mode="release", registry=Upstream(served), env=NO_CI)
+
+    assert result.findings == []
+    assert [(m.pin.location, m.pin.owner) for m in result.moved] == [
+        ("compat/suite-1.10.0.yaml:15", "papaia-addons")]
+    assert result.moved[0].reason == (
+        f"tag 18.7 points to {D_UNKNOWN}, not to the pinned digest; papaia-addons pins it, "
+        "the delivery pulls it by digest")
+
+
+@pytest.mark.parametrize("served_tag, reason", [
+    (None, "tag 18.7 does not exist"),
+    (D_OTHER, None),
+])
+def test_an_image_the_core_does_not_pin_still_needs_its_digest_and_a_tag(
+        tmp_path, served_tag, reason):
+    root = _addon_checkout(tmp_path, D_OTHER)
+    served = (_served(f"{APP}:1.0.0@{D_KNOWN}") | _served(f"{DB}:18.3@{D_KNOWN}")
+              | {("docker.io", "library/postgres", D_OTHER): D_OTHER})
+    if served_tag is not None:
+        served[("docker.io", "library/postgres", "18.7")] = served_tag
+
+    result = image_pins.evaluate(root, mode="release", registry=Upstream(served), env=NO_CI)
+
+    assert [f.reason for f in result.findings] == ([reason] if reason else [])
+    assert result.moved == []
+
+
+def test_an_unknown_digest_of_an_image_the_core_does_not_pin_is_a_finding(tmp_path):
+    root = _addon_checkout(tmp_path, D_UNKNOWN)
+    served = (_served(f"{APP}:1.0.0@{D_KNOWN}") | _served(f"{DB}:18.3@{D_KNOWN}")
+              | {("docker.io", "library/postgres", "18.7"): D_OTHER})
+
+    result = image_pins.evaluate(root, mode="release", registry=Upstream(served), env=NO_CI)
+
+    assert [(f.pin.location, f.reason) for f in result.findings] == [
+        ("compat/suite-1.10.0.yaml:15", "unknown digest")]
+    assert result.moved == []
+
+
+def test_a_moved_tag_of_an_image_the_core_pins_stays_a_finding_in_the_bill_of_materials(
+        tmp_path):
+    root = _addon_checkout(tmp_path, D_OTHER)
+    _bom(root, ("papaia", [(APP, "1.0.0", D_KNOWN)]),
+         ("papaia-addons", [(APP, "1.0.0", D_KNOWN)]))
+    served = ({("ghcr.io", "example/app", D_KNOWN): D_KNOWN,
+               ("ghcr.io", "example/app", "1.0.0"): D_OTHER}
+              | _served(f"{DB}:18.3@{D_KNOWN}"))
+
+    result = image_pins.evaluate(root, mode="release", registry=Upstream(served), env=NO_CI)
+
+    moved_reason = f"tag 1.0.0 points to {D_OTHER}, not to the pinned digest"
+    assert {(f.pin.path, f.reason) for f in result.findings} == {
+        ("src/app/docker-compose.yml", moved_reason),
+        ("src/app/service-env.json", moved_reason),
+        ("compat/suite-1.10.0.yaml", moved_reason),
+    }
+    assert len([f for f in result.findings if f.pin.path.startswith("compat/")]) == 2
+    assert result.moved == []
+
+
+def test_the_command_reports_a_moved_tag_of_another_repository_and_exits_0(tmp_path, capsys,
+                                                                         monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    for name in ("GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    root = _addon_checkout(tmp_path, D_OTHER)
+    served = (_served(f"{APP}:1.0.0@{D_KNOWN}") | _served(f"{DB}:18.3@{D_KNOWN}")
+              | {("docker.io", "library/postgres", D_OTHER): D_OTHER,
+                 ("docker.io", "library/postgres", "18.7"): D_UNKNOWN})
+
+    status = image_pins.main(["--repo-root", str(root), "check", "--mode=release"],
+                             registry=Upstream(served))
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "NOTICE: compat/suite-1.10.0.yaml:15: repos[1].images[0]:" in out
+    assert "papaia-addons pins it, the delivery pulls it by digest" in out
+    assert "every digest exists and every other tag points to it; 1 tag(s) moved upstream on "\
+        "images other repositories pin, whose digests are served (release mode)." in out
+
+
 def test_the_shipped_tree_names_every_compose_pin_and_the_me_env_list():
     pins = image_pins.collect(REPO)
     found = {(p.path, p.ref) for p in pins}
@@ -234,7 +380,10 @@ def test_the_shipped_tree_names_every_compose_pin_and_the_me_env_list():
     assert len(me) == 1 and me[0].ref.startswith("ghcr.io/fidonis/papaia-me:")
     for pin in pins:
         lines = (REPO / pin.path).read_text(encoding="utf-8").splitlines()
-        assert pin.ref in lines[pin.line - 1], pin.location
+        # The bill of materials writes name, tag and digest on lines of their own; the
+        # line of its pin is the one of the digest.
+        expected = pin.ref.rsplit("@", 1)[1] if pin.owner else pin.ref
+        assert expected in lines[pin.line - 1], pin.location
 
 
 # ── candidate mode against the fixture registry ──────────────────────────────
