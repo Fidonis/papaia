@@ -1091,7 +1091,11 @@ the entries generated from the platform catalog + customer overlay.
 **Entries from the catalog.** A tool server declared in `exposes:` with
 `kind: mcp` needs no fragment and no audience mapper of its own. The core
 derives both from its catalog entry (`lib/chat_servers.py`), so address,
-audience and title are the catalog's:
+audience and title are the catalog's. LibreChat refuses its whole configuration
+for a server title with anything but letters, digits, spaces, hyphens and
+apostrophes, or one that does not begin with a letter or digit; the title is
+reduced to that ("Workflows in the chat (Flow)" becomes "Workflows in the chat
+Flow"), and the audience stands in when nothing is left:
 
 - Only entries with `trust: platform` (a module of the suite matrix, or a core
   profile), identity `person`, an address and an audience qualify. LibreChat
