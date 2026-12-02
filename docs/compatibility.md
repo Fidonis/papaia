@@ -502,7 +502,10 @@ CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200), which the
 pinned `python:3.12.16-alpine3.24` digest still carries in `1.22.2-r1`, and
 `libcrypto3` and `libssl3` `3.5.10-r0`: the base carries `3.5.9-r0` with
 CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
-`3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve.
+`3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
+and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r32`: the base carries
+`1.37.0-r31` with CVE-2026-140044, fixed in `1.37.0-r32`, the version the
+repositories of the base serve.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.
