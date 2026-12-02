@@ -19,16 +19,25 @@ A `candidate` row describes a suite whose release is still being prepared.
 The row of a core is the first whose core range holds its version, so a patch suite
 such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 
-| Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
-| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
-| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
-| 1.11.0 | candidate | `>=1.11.0,<1.12.0` | 1..21 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
+| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
+| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
+| 1.11.0 | candidate | `>=1.11.0,<1.12.0` | 1..21 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
-`paperless`. Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
+`paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`.
+
+The two Qdrant add-ons join the suite with 1.11.0: from 3.0.0 on they describe their tool
+server in the platform catalog, so the core writes its chat entry and token mapper and a
+module such as the workplace can reach it through a confirmed pairing. Their 2.x line is
+named in row 1.10.1, where it ran before: core 1.11.0 accepts it as an add-on of the suite
+before, with its own chat entry as until now, so `upgrade` does not stop at an installed 2.x
+add-on, and the add-on is updated to 3.x afterwards.
+
+Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
 follow with 1.10.1, together with what the core adds for them. Until then `addon check`
 judges them by the add-on contract alone and notes that the matrix lists no version of
 them, and the platform catalog lists them as add-ons outside the suite (`trust: addon`,
