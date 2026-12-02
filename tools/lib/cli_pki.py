@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import edge_pki, envtree, ingress, pki
+from . import deployment, edge_pki, envtree, ingress, pki, status, topology
 
 
 def _issue_edge(config_dir: Path, repo_root: Path, force: bool) -> int:
@@ -57,16 +57,64 @@ def _issue_edge(config_dir: Path, repo_root: Path, force: bool) -> int:
     return 0
 
 
+_CA_STEPS = {
+    "staged": "  Step 1 of 2: every bundle now trusts the new CA next to the active one. Once the"
+              " services have loaded it (`generation`, or a restart), 'papaia-ctl pki rotate-ca'"
+              " makes it the active one; otherwise that happens on its own after"
+              f" {pki.STAGE_DAYS} days.",
+    "activated": "  Step 2 of 2: the new CA is active and every certificate was issued again;"
+                 " the old CA stays trusted until its last certificate has ended.",
+}
+
+
+def _remote_services(config_dir: Path, labels: list[str]) -> dict[str, list[str]]:
+    """In a distributed installation: node -> the services of `labels` placed on another
+    node than the controller."""
+    try:
+        if not topology.is_distributed(config_dir):
+            return {}
+        topo = topology.load_config(config_dir)
+        addons = {
+            str(e.get("name") or ""): e
+            for e in deployment.active_addons(deployment.load(config_dir))
+        }
+    except (topology.TopologyError, OSError, ValueError):
+        return {}
+    remote: dict[str, list[str]] = {}
+    for label in labels:
+        module, _, service = label.partition("/")
+        entry = addons.get(module)
+        node = topology.addon_node(topo, entry) if entry is not None else topo.node_of(service)
+        if node != topo.controller:
+            remote.setdefault(node, []).append(label)
+    return remote
+
+
 def cmd_pki_issue(args: argparse.Namespace) -> int:
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     try:
+        imported = None
+        if args.ca_cert or args.ca_key or args.ca_chain:
+            if not (args.ca_cert and args.ca_key):
+                raise pki.PkiError("--cert and --key go together; --chain needs both")
+            imported = pki.check_import(
+                Path(args.ca_cert), Path(args.ca_key),
+                Path(args.ca_chain) if args.ca_chain else None,
+            )  # fmt: skip
         requests = pki.collect(config_dir, repo_root)
-        result = pki.issue(config_dir, requests, force=args.force, rotate_ca=args.rotate_ca)
+        result = pki.issue(config_dir, requests, force=args.force,
+                           rotate_ca=args.rotate_ca or imported is not None,
+                           import_ca=imported)  # fmt: skip
     except (pki.PkiError, OSError) as exc:
         print(f"ERROR: platform PKI: {exc}", file=sys.stderr)
         return 3
     if result.ca:
         print(f"  platform CA {result.ca}", flush=True)
+        if result.ca in _CA_STEPS:
+            print(_CA_STEPS[result.ca], flush=True)
+        if imported is not None:
+            print(f"  The source files of the imported CA are no longer needed; remove"
+                  f" {args.ca_key} from where it is.", flush=True)  # fmt: skip
     for verb, labels in (
         ("issued", result.issued),
         ("renewed", result.renewed),
@@ -83,21 +131,86 @@ def cmd_pki_issue(args: argparse.Namespace) -> int:
             " their next start.",
             flush=True,
         )
+    changed = [*result.issued, *result.renewed, *result.bundle_updated]
+    for node, labels in sorted(_remote_services(config_dir, changed).items()):
+        print(
+            f"WARNING: issued on the controller for services on node {node}: "
+            f"{', '.join(labels)}. Restart them there once the files of "
+            f"{pki.pki_dir(config_dir)} for them are in place on that node; this version "
+            "does not carry them over.",
+            file=sys.stderr,
+        )
     return _issue_edge(config_dir, repo_root, args.force)
 
 
 def cmd_pki_status(args: argparse.Namespace) -> int:
+    """Exit 1 when a certificate needs a look (pki.status) or nothing is issued yet."""
     report = pki.status(Path(args.config_dir))
-    report["certificates"] += edge_pki.status(Path(args.config_dir))
+    edge = edge_pki.status(Path(args.config_dir))
+    report["certificates"] += edge
+    report["attention"] += [
+        row["certificate"] for row in edge if row["days_left"] < pki.LEAF_WARN_DAYS
+    ]
+    code = 1 if report["attention"] or not report["inventory"] else 0
     if args.json:
         print(json.dumps(report, indent=2))
-        return 0
+        return code
     if not report["certificates"]:
         print("No certificates issued yet; 'papaia-ctl start' issues them.")
-        return 0
+        return code
     width = max(len(row["certificate"]) for row in report["certificates"])
     for row in report["certificates"]:
-        print(f"{row['certificate']:<{width}}  {row['not_after']}  {row['days_left']:>5} days")
+        mark = "  <- needs a look" if row["certificate"] in report["attention"] else ""
+        days = f"{row['days_left']:>5} days"
+        print(f"{row['certificate']:<{width}}  {row['not_after']}  {days}{mark}")
+    if report["attention"]:
+        print(
+            f"{len(report['attention'])} certificate(s) end soon: a leaf within"
+            f" {pki.LEAF_WARN_DAYS} days or a CA within {pki.CA_WARN_DAYS} days. 'papaia-ctl pki"
+            " renew' renews what is due; a CA needs 'papaia-ctl pki rotate-ca'.",
+            file=sys.stderr,
+        )
+    return code
+
+
+def _running_containers(config_dir: Path) -> list[str] | None:
+    """The running containers of the installation's project; None when Docker can't say."""
+    project = status.compose_project(config_dir)
+    done = status.run_command(
+        ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}"]
+    )
+    if done.returncode != 0:
+        return None
+    return [line for line in done.stdout.split() if line]
+
+
+def cmd_pki_purge(args: argparse.Namespace) -> int:
+    """Deletes the issued files (and with --ca the CA) while the stack is stopped."""
+    config_dir = Path(args.config_dir)
+    running = _running_containers(config_dir)
+    if running is None:
+        print("ERROR: Docker cannot tell whether the stack runs; nothing was deleted.",
+              file=sys.stderr)  # fmt: skip
+        return 3
+    if running:
+        print(
+            f"ERROR: {len(running)} container(s) of the installation run; stop the stack"
+            " ('papaia-ctl stop') before 'pki purge'. Nothing was deleted.",
+            file=sys.stderr,
+        )
+        return 3
+    try:
+        removed = pki.purge(config_dir, ca=args.ca)
+    except (pki.PkiError, OSError) as exc:
+        print(f"ERROR: platform PKI: {exc}", file=sys.stderr)
+        return 3
+    if not removed:
+        print("  Nothing to delete.")
+        return 0
+    for label in removed:
+        print(f"  deleted {label}", flush=True)
+    print("  The next 'papaia-ctl start' issues the certificates again"
+          + (" from a new CA." if args.ca else "."), flush=True)  # fmt: skip
     return 0
 
 
@@ -125,7 +238,14 @@ def add_parsers(sub) -> None:
     p = sub.add_parser("pki-issue")
     p.add_argument("--force", action="store_true")
     p.add_argument("--rotate-ca", action="store_true")
+    p.add_argument("--ca-cert", default="")
+    p.add_argument("--ca-key", default="")
+    p.add_argument("--ca-chain", default="")
     p.set_defaults(func=cmd_pki_issue)
+
+    p = sub.add_parser("pki-purge")
+    p.add_argument("--ca", action="store_true")
+    p.set_defaults(func=cmd_pki_purge)
 
     p = sub.add_parser("pki-status")
     p.add_argument("--json", action="store_true")

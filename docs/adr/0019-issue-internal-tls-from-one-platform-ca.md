@@ -102,6 +102,35 @@ bundle with the existing thresholds (warning under 30 days, failure under 7 or e
 - **A service mesh with sidecar proxies** — a large footprint for single-host installations
   and no client identity inside the application.
 
+## Amendment 1 (2026-12-02): operator functions
+
+Operators of larger installations need more than issue and renew. With core 1.11.0:
+
+- **A new CA in two steps.** `papaia-ctl pki rotate-ca` first stages a new CA: it joins
+  every bundle while the active CA keeps issuing. Run again, or on its own 30 days later,
+  the staged CA becomes the active one and issues every leaf again; the old CA stays in the
+  bundles until its last leaf has ended. A year before the active CA ends a run stages a
+  new one on its own. Replacing the CA and the leaves in one run (`certs renew --ca` until
+  1.10) let a peer that had not loaded the new bundle yet refuse the new leaves.
+- **A CA of the company PKI.** `rotate-ca --cert --key --chain` stages an intermediate of
+  the company PKI instead (CA:TRUE, keyCertSign, at least RSA 3072 or EC, outliving the
+  leaf lifetime, a chain that verifies up to the root). Its root goes into the bundles, the
+  CA and its intermediates follow every leaf. Every certificate below that root is then
+  trusted for TLS between the services, which still authorize a peer by its name. A
+  company CA is never replaced by one papaia-ctl makes; a run warns a year before its end.
+- **Certificates issued elsewhere.** With `PAPAIA_PKI_MODE=external` papaia-ctl issues
+  nothing and keeps no CA; it checks a complete set below `<config>/pki/external/` and
+  installs it like an issued one, or refuses it as a whole with every problem named.
+- **Renewal by the leaf's own lifetime.** A leaf is renewed once two thirds of its own
+  lifetime have passed, and never outlives its CA.
+- **Commands.** `pki status` (exit 1 when a leaf ends within 14 days or a CA within 90),
+  `pki renew`, `pki rotate-ca`, `pki purge` (with the stack stopped); `certs renew|status`
+  stay as the older names. `doctor certs` warns for the platform PKI under 14 days for a
+  leaf and under 90 days for a CA.
+- **Distributed installations.** Issuing stays on the controller; a run names the services
+  on other nodes whose files changed. Carrying the files to those nodes is not part of
+  1.11.0.
+
 ## References
 
 - [docs/pki.md](../pki.md) — operator documentation

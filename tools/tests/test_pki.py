@@ -216,17 +216,33 @@ def test_force_renews_every_leaf_with_the_same_ca(install):
     assert (root / "studio" / "studio-db" / "tls.key").read_bytes() != key_before
 
 
-def test_a_new_ca_keeps_the_old_one_trusted_until_its_last_leaf_has_ended(install):
+def test_a_new_ca_is_staged_first_and_keeps_the_old_one_trusted_after_it(install):
     now = datetime.now(timezone.utc)
     _issue(install, now=now)
     root = pki.pki_dir(install["config"])
     old_ca = (root / "ca" / "ca.crt").read_text()
+    old_leaf = (root / "studio" / "studio-db" / "tls.crt").read_text()
+
+    staged = _issue(install, now=now, rotate_ca=True)
+
+    # Step 1: every bundle trusts the new CA next to the old one; no leaf changes yet.
+    new_ca = (root / "ca" / "next.crt").read_text()
+    assert staged.ca == "staged" and staged.renewed == [] and len(staged.bundle_updated) == 4
+    bundle = (root / "studio" / "studio-db" / "ca.crt").read_text()
+    assert old_ca in bundle and new_ca in bundle
+    assert (root / "studio" / "studio-db" / "tls.crt").read_text() == old_leaf
+    assert [ca["role"] for ca in pki.read_inventory(install["config"])["ca"]] == [
+        "active",
+        "staged",
+    ]
 
     result = _issue(install, now=now, rotate_ca=True)
 
-    assert len(result.renewed) == 4
+    # Step 2: the new CA issues every leaf again; the old one stays trusted.
+    assert result.ca == "activated" and len(result.renewed) == 4
+    assert (root / "ca" / "ca.crt").read_text() == new_ca
     bundle = (root / "studio" / "studio-db" / "ca.crt").read_text()
-    assert old_ca in bundle and (root / "ca" / "ca.crt").read_text() in bundle
+    assert old_ca in bundle and new_ca in bundle
     assert [ca["role"] for ca in pki.read_inventory(install["config"])["ca"]] == [
         "active",
         "retired",
@@ -264,7 +280,7 @@ def test_a_new_ca_that_fails_halfway_leaves_the_old_ca_whole(install, monkeypatc
     assert _ca_pair(root) == before and _ca_matches(root)
     assert not (root / "ca" / "retired.json").exists()
     assert sorted(p.name for p in (root / "ca").iterdir()) == ["ca.crt", "ca.key"]
-    assert _issue(install, rotate_ca=True).ca == "rotated" and _ca_matches(root)
+    assert _issue(install, rotate_ca=True).ca == "staged" and _ca_matches(root)
 
 
 def test_a_ca_key_that_does_not_match_its_certificate_is_replaced(install):
