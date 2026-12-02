@@ -21,14 +21,14 @@
 # papaia-kit dependency. Their entries carry neither `kit` nor `kit_build`, so the suite
 # check counts them out.
 #
-# Studio, Data, Flow and the assistant are no part of suite 1.10.0 (they follow with 1.10.1),
-# so the file names Me as the one module.
+# Suite 1.10.1 names Studio, Data, Flow and the assistant again (suite 1.10.0 left them
+# out), so the file names them as modules next to Me.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
 # same release and its commit (tools/tests/test_kit_vendor.py). docs/compatibility.md
 # explains the file.
 schema: papaia.suite-bom/1
-suite: 1.10.0
+suite: 1.10.1
 repos:
   - name: papaia
     role: core
@@ -49,6 +49,42 @@ repos:
       commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
       wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
   - name: papaia-me
+    role: module
+    kit:
+      version: 0.1.0
+      renders_ui: true
+    kit_build:
+      version: 0.1.0
+      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
+      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+  - name: papaia-studio
+    role: module
+    kit:
+      version: 0.1.0
+      renders_ui: true
+    kit_build:
+      version: 0.1.0
+      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
+      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+  - name: papaia-data
+    role: module
+    kit:
+      version: 0.1.0
+      renders_ui: true
+    kit_build:
+      version: 0.1.0
+      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
+      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+  - name: papaia-flow
+    role: module
+    kit:
+      version: 0.1.0
+      renders_ui: true
+    kit_build:
+      version: 0.1.0
+      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
+      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+  - name: papaia-assist
     role: module
     kit:
       version: 0.1.0

@@ -126,7 +126,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 5 modules (2 render kit UI), kit 0.1.0, 0.1.1 may be combined
+# bom: 9 modules (6 render kit UI), kit 0.1.0, 0.1.1 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -138,7 +138,7 @@ earlier build of kit 0.1.0 (commit `849e344`), and no add-on image carries the k
 next release vendors the release build. The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
-them out (5 of the 7 repos besides the kit carry a kit).
+them out (9 of the 11 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
 itself vendors kit 0.1.1, the release build of kit commit `996d48c`; the files it copies
