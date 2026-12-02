@@ -470,16 +470,23 @@ cmd_start() {
     # an add-on compose file picks its image through variables of the bundle .env that
     # addon-start copies over the checkout's, and the re-render may change the overrides.
     # --no-keycloak: Keycloak may not be up yet; the keycloak-role-sync step below
-    # creates the add-on clients. Nothing is started here.
+    # creates the add-on clients. Nothing is started here. An add-on that cannot be
+    # prepared is left out of this start; the core and the other add-ons still start, and
+    # `start` names it and fails at its end.
     local addon_name addon_path
-    local -a active_addons=()
+    local -a active_addons=() ready_addons=() failed_addons=()
     if [ "$addons" -eq 1 ]; then
         while IFS= read -r addon_name; do
             [ -n "$addon_name" ] && active_addons+=("$addon_name")
         done < <(py_cli active-addons 2>/dev/null)
         for addon_name in ${active_addons[@]+"${active_addons[@]}"}; do
             info "  addon $addon_name: materialising env"
-            py_cli addon-start --name="$addon_name" --no-keycloak ${check_flags[@]+"${check_flags[@]}"}
+            if py_cli addon-start --name="$addon_name" --no-keycloak ${check_flags[@]+"${check_flags[@]}"}; then
+                ready_addons+=("$addon_name")
+            else
+                error "Add-on $addon_name could not be prepared; it is left out of this start."
+                failed_addons+=("$addon_name")
+            fi
         done
     fi
 
@@ -509,12 +516,18 @@ cmd_start() {
     # no add-on or core module before it succeeded (BE-17).
     _post_restore_before_modules "$insecure_images" || return 3
 
+    # Before the core: an add-on's network has to exist before the core's overrides can
+    # attach to it. One that fails is recorded and the next one starts.
     if [ "$addons" -eq 1 ]; then
         info "Starting active addons..."
-        for addon_name in ${active_addons[@]+"${active_addons[@]}"}; do
-            addon_path="$(_addon_path "$addon_name")"
+        for addon_name in ${ready_addons[@]+"${ready_addons[@]}"}; do
             info "  addon $addon_name: starting"
-            _addon_compose_up "$addon_name" "$addon_path"
+            if addon_path="$(_addon_path "$addon_name")" \
+                    && _addon_compose_up "$addon_name" "$addon_path"; then
+                continue
+            fi
+            error "Add-on $addon_name did not start; the core starts without it."
+            failed_addons+=("$addon_name")
         done
     fi
 
@@ -570,6 +583,9 @@ cmd_start() {
     fi
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
+    fi
+    if [ "${#failed_addons[@]}" -gt 0 ]; then
+        failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
     fi
 
     if [ "${#failed_steps[@]}" -gt 0 ]; then
