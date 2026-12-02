@@ -112,6 +112,10 @@ Modellschlüssel ein.
   werden konnten oder ein Add-on mit neuem Modellschlüssel nicht neu gestartet werden konnte
   (die Meldung nennt das Add-on; Wiederholen: `papaia-ctl start --addons`). Ein fehlgeschlagener Proxy-Abgleich bleibt eine Warnung. `upgrade` und
   `restore` starten über `start` und schlagen dann mit fehl.
+- **Add-on ohne Modellschlüssel beim ersten Start.** Beim ersten `start` läuft LiteLLM noch
+  nicht, wenn die Add-ons hochfahren. Ein Add-on, das ohne seinen Modellschlüssel nicht
+  hochkommt, startet `start` nach dem Einrichten der Schlüssel erneut. Läuft es dann, nennt
+  `start` es nicht als gescheitert und hängt die Kerndienste an seine Netze.
 
 ## Upgrade und Rückweg
 

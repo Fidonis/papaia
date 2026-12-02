@@ -1680,13 +1680,17 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_addon_networks(args: argparse.Namespace) -> int:
-    """Print the Docker network name for each active addon (one per line).
+    """Print, one per line, every network of an active add-on that a core override joins
+    and the add-on's own compose file creates: its app network, its front network, its
+    isolated networks (addon_api 16) and its egress network.
 
-    Used by papaia-ctl start to pre-create external networks before the core
-    compose starts, so the stack comes up cleanly even when no addon container
-    is running yet. Any `${PAPAIA_PROJECT:-...}` scoping in the manifest is
-    resolved here against the rendered core .env, so the printed name matches the
-    bridge the addon's own compose file creates.
+    `papaia-ctl start` chooses the core's overrides before the add-ons are up and counts
+    these networks as present, so the core joins all of them in the same start and the
+    image check covers those overrides; a network left out here would be joined only at
+    the next start. Any `${PAPAIA_PROJECT:-...}` scoping in the manifest is resolved here
+    against the rendered core .env, so the printed name matches the bridge the addon's
+    own compose file creates. A declaration the compatibility check refuses is left out;
+    the override generation names it.
     """
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -1702,6 +1706,14 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
         name = str(addon.get("name") or "")
         if gen_override.has_front_network(name, addon_path):
             print(gen_override.front_network_name(name, config_dir))
+        for isolated in gen_override.isolated_network_names(manifest, config_dir, addon_path):
+            print(isolated)
+        try:
+            declaration = egress.addon_egress(manifest, config_dir, addon_path)
+        except egress.EgressError:
+            declaration = None
+        if declaration is not None:
+            print(declaration["network"])
     return 0
 
 
