@@ -843,6 +843,7 @@ What the sync manages:
 | Sign-in addresses | A module declares `client_addresses` in its manifest (top level, addon_api 18) for confidential clients it owns: `client`, `host_key` (one of its `integration.nginx` entries), `redirects` (1 to 8 paths), optional `post_logout` (up to 8 paths), `backchannel_logout` (one path) and `web_origin` (true or false). Every path is absolute and exact: no wildcard, query, fragment, `..`, `.` or empty segment, no percent-encoding. The sync puts the public URL the installation gives that interface (scheme, host name and port of the edge, lib/ingress.py) in front of each path and sets exactly these as `redirectUris`, `webOrigins`, `post.logout.redirect.uris` and `backchannel.logout.url`, with the marker `papaia.sign-in-addresses=declared`; the hardening step takes them as the client's configured hosts, so it keeps them and removes every other entry. When the declaration goes (entry or key removed, add-on removed or disabled), every address of a marked client and the marker go; an uninstalled add-on's clients are deleted with them. A client without a declaration keeps what it has. Refused before any write (exit 2, `compat` reports a malformed manifest naming the entry): a client of another owner, a core client (`papaia` or a core profile), a public, bearer-only or exchange-only client, an unregistered client, an unknown host key, a path outside the rules, more than 8 entries, redirects or post-logout paths. Without host names (`no_proxy`) the client gets no address and the run notes it; the `kritis` profile refuses a plain-http edge. One audit row per change (`realm_sync.harden_client`). See [client-addresses.md](client-addresses.md), ADR 0028. |
 | Service accounts | One client `svc-<module>-<purpose>` per entry of `service_accounts[]` (see "Declared service accounts" below): a service account and nothing else, `private_key_jwt`, only the declared audiences and roles. Undeclared accounts are reported by `--check` and removed by the sync. |
 | Paperless name list | `$PAPAIA_CONFIG_DIR/security/paperless-gate/users.json`, see "Name list of the Paperless gate" below. |
+| Add-on allow lists | `$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json`, one per audience of an active add-on, see "azp allow lists of the add-on servers" below. |
 
 Every input is checked before the first write: a refused declaration or pairings file
 changes nothing (exit 2). A second run reports 0 changes. `--check` lists each deviation
@@ -918,6 +919,52 @@ applied a change, the run stops and reports a failed sync. A change that names a
 scope Keycloak does not know (on a managed client, an unmanaged one or the sync account)
 is skipped with a note, `realm sync` then ends with exit 1 ("incomplete") and `--check`
 keeps reporting it. No client secret is printed or written.
+
+### azp allow lists of the add-on servers
+
+Every server of a module checks each token with the platform kit's check chain (contract
+`authz.md`): it admits only a calling client (`azp`) that its allow list names for its own
+audience, and only the effects the list releases for that client. The core writes one list
+per audience that an active add-on declares in `exposes` (the `audience` of an entry), in
+the kit's format and with that audience alone:
+
+```text
+$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
+```
+
+```json
+{"version": 1, "audiences": {"papaia-data": {"papaia-studio-gateway": ["read", "check"]}}}
+```
+
+- A list releases every client of a confirmed pairing with its audience that the realm
+  sync assigned (the scope `aud-<audience>` is one of the client's optional scopes), with
+  the pairing's effects (`r` read, `w` write, `d` delete, `x` check). A pairing that waits
+  for approval, or whose two sides are not both installed, is not on it. No other client
+  is released, the chat client `librechat` included. The chain holder `papaia-data` is
+  released like any other client; a server that accepts it must configure its upstream
+  origin (the kit refuses a list that releases the chain holder without one).
+- The render (`setup`, `start`, `addon install`, `addon start`) creates the folder of
+  every such audience (mode 0755) before the containers start and, while there is no list
+  yet, writes an empty one (mode 0644): the server starts and refuses every token until
+  the realm sync has written the pairings. Compose never creates the folder as root.
+- The realm sync rewrites a list after the realm is in line: a pairing is released once
+  its scope is assigned and withdrawn in the same run that revokes it. `realm sync --check`
+  reports a list that differs as `fail: file security/addon-azp/<audience>/...`.
+- When no active add-on declares an audience any longer (the add-on was switched off or
+  uninstalled), the render and the realm sync remove its list, and its folder once that is
+  empty. A folder that holds anything else stays.
+- Every write and every removal is one `papaia.audit/1` row without the list's content
+  (operation `addon_azp_allowlist.write` or `addon_azp_allowlist.delete`; writer
+  `papaia-ctl/addon-azp` from the render, `papaia-ctl/realm-sync` from the realm sync).
+- With an external identity provider no realm sync runs and the lists stay empty: the
+  pairings are the provider's business there.
+
+The add-on mounts the **folder** of each audience it serves read-only, never the file: the
+list is replaced by rename, and a file mount would keep showing the old one. A server
+that serves two audiences mounts two folders. One file per audience, as for the knowledge
+map: a server refuses the whole file when one entry fails its checks, so a shared file
+would let a fault in one list lock out every server, and each server sees only the
+clients released for it. The lists hold no secret.
 
 ### Name list of the Paperless gate
 

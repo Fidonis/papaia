@@ -722,8 +722,11 @@ def test_sync_applies_audits_and_check_then_reports_ok(tmp_path, connected, caps
     assert "Realm sync complete" in capsys.readouterr().out
     outbox = rs.audit_path(config_dir)
     assert outbox.stat().st_mode & 0o777 == 0o600
-    # One row per Keycloak write, and one for the group list next to the catalog.
-    assert len(outbox.read_text().splitlines()) == len(connected.writes) + 1
+    # One row per Keycloak write, one for the group list next to the catalog and one for
+    # the azp allow list of the add-on's audience.
+    rows = [json.loads(line) for line in outbox.read_text().splitlines()]
+    assert len(rows) == len(connected.writes) + 2
+    assert [r["operation"] for r in rows].count("realm_sync.addon_azp_allowlist.write") == 1
 
     writes = len(connected.writes)
     assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
