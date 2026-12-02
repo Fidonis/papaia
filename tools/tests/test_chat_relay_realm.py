@@ -9,7 +9,9 @@
 - the audience mapper `papaia-chat-relay-audience` sits on `librechat` only while an
   opt-in is confirmed; nowhere else, never as a scope;
 - the realm policy `chat-relay` lets the relay exchange only subject tokens of
-  `librechat`; the one-audience policies apply to it like to every managed client.
+  `librechat`; the one-audience policies apply to it like to every managed client;
+- the chat is optional: while its profile is off no chat client runs, the relay is not
+  planned and its confirmed opt-ins wait (chat_relay.chat_clients).
 
 The sync runs against the in-memory Admin API (tests/realm_fake.py).
 """
@@ -17,6 +19,7 @@ The sync runs against the in-memory Admin API (tests/realm_fake.py).
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -201,6 +204,34 @@ def test_the_policy_lets_the_relay_exchange_only_tokens_of_the_chat():
     }
 
 
+def test_without_a_chat_the_relay_waits():
+    plan = _plan([_connect()], _opt_in("mcp-paperless"), chat_clients=())
+    assert RELAY not in plan.clients
+    assert "chat-relay" not in plan.policies
+    assert plan.retired == frozenset({RELAY})
+    assert plan.chat_clients == ()
+    assert any("no chat runs" in note for note in plan.notes)
+    # The eligibility of an opt-in is checked all the same.
+    with pytest.raises(rs.RealmSyncError, match="not eligible for the chat relay"):
+        _plan([_connect(), _map()], _opt_in("mcp-knowledge-map"), chat_clients=())
+
+
+@pytest.mark.parametrize(
+    ("profiles", "expected"),
+    [("keycloak,librechat,litellm", ("librechat",)), ("keycloak,litellm", ()), ("", ())],
+)
+def test_the_chat_clients_follow_the_profiles(profiles, expected):
+    assert chat_relay.chat_clients(p for p in profiles.split(",") if p) == expected
+
+
+def test_the_policy_names_every_chat_client_exactly():
+    assert rs._one_of(("librechat",)) == "^librechat$"
+    pattern = rs._one_of(("librechat", "papaia-work"))
+    assert re.fullmatch(pattern, "librechat") and re.fullmatch(pattern, "papaia-work")
+    for other in ("librechat2", "xlibrechat", "papaia-workx", "papaia_work", ""):
+        assert not re.fullmatch(pattern, other), other
+
+
 def test_two_opt_ins_are_never_exchanged_together():
     plan = _plan([_connect(), _wiki()], _opt_in("mcp-paperless", "mcp-wiki"))
     assert "papaia-one-aud-mcp-paperless-mcp-wiki" in plan.policies
@@ -255,6 +286,23 @@ def test_the_mapper_sits_on_the_chat_client_only_while_an_opt_in_exists():
     assert "chat-relay" not in {p["name"] for p in realm.policies}
     assert {"remove_mapper", "delete_client"} <= {c.operation for c in changes}
     assert _run(realm, _plan([_connect()])) == []
+
+
+def test_switching_the_chat_off_retires_the_relay_and_its_mapper():
+    realm = _realm()
+    _run(realm, _plan([_connect()], _opt_in("mcp-paperless")))
+    assert _relay_mappers(realm)
+
+    changes = _run(realm, _plan([_connect()], _opt_in("mcp-paperless"), chat_clients=()))
+    assert _relay_mappers(realm) == []
+    assert RELAY not in {c["clientId"] for c in realm.clients.values()}
+    assert "chat-relay" not in {p["name"] for p in realm.policies}
+    assert {"remove_mapper", "delete_client"} <= {c.operation for c in changes}
+
+    # Switched on again, the waiting opt-in is served at once.
+    _run(realm, _plan([_connect()], _opt_in("mcp-paperless")))
+    (mapper,) = _relay_mappers(realm)
+    assert mapper in realm.by_client_id("librechat")["protocolMappers"]
 
 
 def test_a_relay_mapper_elsewhere_is_removed():

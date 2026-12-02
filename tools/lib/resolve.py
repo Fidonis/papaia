@@ -47,6 +47,9 @@ class SetupArgs:
     external_reverse_proxy: bool | None = None  # None = unset / auto-detect (legacy alias)
     # None = sticky; "internal_nginx" | "external_proxy" | "no_proxy"
     reverse_proxy_provider: str | None = None
+    # The chat (profile librechat); None = sticky / no change, on in a first setup's
+    # default profiles (resolve_reverse_proxy)
+    enable_librechat: bool | None = None
     enable_web_search: bool | None = None  # None = sticky / no change
     enable_local_ai: bool | None = None  # None = sticky / no change
     # LocalAI accelerator image variant (gpu_detect.VARIANTS); None = sticky / no change
@@ -805,6 +808,10 @@ def resolve_reverse_proxy(tree: EnvTree, args: SetupArgs) -> EnvTree:
     return tree
 
 
+# The chat: LibreChat with its stores and the chat relay (ADR 0029). An optional profile,
+# on by default: resolve_reverse_proxy puts it into a first setup's profiles, and an
+# installation that has it keeps it until `--no-librechat`.
+CHAT_PROFILE = "librechat"
 _WEB_SEARCH_PROFILE = "librechat-websearch"
 _WEB_SEARCH_LEGACY_PROFILES = {"searxng", "firecrawl", "jinaai"}
 
@@ -948,9 +955,34 @@ def migrate_web_search_profiles(tree: EnvTree) -> EnvTree:
     return tree
 
 
+def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `librechat` Compose profile (the chat, its stores and the chat
+    relay) based on the operator's choice; None keeps what a prior run wrote (sticky), so
+    a first setup and an upgrade keep the chat on. A profile already listed keeps its
+    place. Switching the chat off keeps its data and settings and also switches off the
+    web search, which serves only the chat (resolve_web_search)."""
+    if args.enable_librechat is None:
+        return tree
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if args.enable_librechat:
+        if CHAT_PROFILE in profiles:
+            return tree
+        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+        # profile would move on every later run.
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, CHAT_PROFILE)
+    else:
+        dropped = {CHAT_PROFILE, _WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+        profiles = [p for p in profiles if p not in dropped]
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
 def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `librechat-websearch` Compose profile based on the
-    operator's web-search choice.
+    operator's web-search choice. Web search serves only the chat: switching it on while
+    the profile `librechat` is off is refused (resolve_librechat runs before).
 
     When `enable_web_search` is None the call is a no-op — whatever was
     already written to COMPOSE_PROFILES on a prior run is preserved (sticky)."""
@@ -958,6 +990,11 @@ def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
         return tree
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if args.enable_web_search and CHAT_PROFILE not in profiles:
+        raise SetupError(
+            "web search serves the chat and needs it: switch the chat on with "
+            "--librechat or leave out --web-search"
+        )
     profiles = [
         p for p in profiles
         if p != _WEB_SEARCH_PROFILE and p not in _WEB_SEARCH_LEGACY_PROFILES

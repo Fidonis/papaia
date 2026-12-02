@@ -1,5 +1,5 @@
-"""The optional modules (LocalAI, web search, RAG, the mail relay, voice, the knowledge map,
-Mein Bereich, the connection registry): what each owns.
+"""The optional modules (the chat, LocalAI, web search, RAG, the mail relay, voice, the
+knowledge map, Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -114,6 +114,15 @@ class ModuleSpec:
 
 
 MODULES: dict[str, ModuleSpec] = {
+    "librechat": ModuleSpec(
+        name="librechat",
+        profile=resolve.CHAT_PROFILE,
+        env_dirs=("ai/librechat",),
+        # No secret is regenerated: the client secret is also in the realm, and the keys
+        # that encrypt the stored credentials and sessions open only the data they wrote.
+        # Kept, they leave the chat's data readable after a settings reset, so the
+        # settings do not need the data.
+    ),
     "localai": ModuleSpec(
         name="localai",
         profile="localai",

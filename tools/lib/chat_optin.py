@@ -206,7 +206,7 @@ def _assess(
     audience = entry["audience"]
     if audience not in register.audiences:
         raise _not_eligible(addon, f"serves the audience '{audience}', which is not registered")
-    if audience in register.exchange_clients() or audience in (RELAY, chat_relay.CHAT_CLIENT):
+    if audience in register.exchange_clients() or audience in (RELAY, *chat_relay.CHAT_CLIENTS):
         raise OptInError(
             "exchange_client",
             f"the audience '{audience}' of add-on '{addon}' exchanges tokens itself; the "

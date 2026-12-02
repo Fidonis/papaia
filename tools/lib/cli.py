@@ -454,6 +454,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         oidc_issuer=args.oidc_issuer,
         reverse_proxy_provider=args.reverse_proxy_provider or None,
         external_reverse_proxy=_tristate(args.external_reverse_proxy),
+        enable_librechat=_tristate(args.enable_librechat),
         enable_web_search=_tristate(args.enable_web_search),
         enable_local_ai=_tristate(args.enable_local_ai),
         localai_variant=args.localai_variant or None,
@@ -505,6 +506,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_hostnames(tree, setup_args)
         tree = resolve.resolve_reverse_proxy(tree, setup_args)
         tree = resolve.migrate_web_search_profiles(tree)
+        tree = resolve.resolve_librechat(tree, setup_args)
         tree = resolve.resolve_web_search(tree, setup_args)
         tree = resolve.resolve_local_ai(tree, setup_args)
         tree = resolve.resolve_localai_variant(tree, setup_args)
@@ -3731,6 +3733,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
     )
     p_setup.add_argument("--external-reverse-proxy", choices=["true", "false"], default=None)
+    # Omitted: on in a first setup's default profiles, sticky afterwards
+    # (resolve.resolve_librechat).
+    p_setup.add_argument("--enable-librechat", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-web-search", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-local-ai", choices=["true", "false"], default=None)
     p_setup.add_argument("--localai-variant", choices=list(gpu_detect.VARIANTS), default=None)

@@ -16,6 +16,7 @@
 #                       [--oidc-issuer=URL]
 #                       [--reverse-proxy-provider=internal_nginx|external_proxy|no_proxy]
 #                       [--external-reverse-proxy|--no-external-reverse-proxy]
+#                       [--librechat|--no-librechat]
 #                       [--web-search|--no-web-search] [--reranker-model=NAME]
 #                       [--local-ai|--no-local-ai] [--localai-host=URL]
 #                       [--localai-variant=cpu|nvidia-cuda-12|nvidia-cuda-13|intel|hipblas|vulkan|auto]
@@ -231,7 +232,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,224p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,225p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

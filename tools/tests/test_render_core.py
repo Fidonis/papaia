@@ -344,12 +344,14 @@ def test_render_switching_the_relay_off_restores_the_plain_realm(repo_root, conf
     _setup_minimal(repo_root, config_dir)
     render_core.render(config_dir, repo_root)
     plain = _realm_file(config_dir).read_bytes()
+    # Back to these, the chat among them: without it its client loses its addresses.
+    profiles = common.parse_env_file(config_dir / ".env")["COMPOSE_PROFILES"]
     _enable_smtp(config_dir)
     render_core.render(config_dir, repo_root)
     assert _realm_file(config_dir).read_bytes() != plain
 
     values = common.parse_env_file(config_dir / ".env")
-    values["COMPOSE_PROFILES"] = "keycloak"
+    values["COMPOSE_PROFILES"] = profiles
     common.atomic_write(
         config_dir / ".env", "".join(f"{key}={value}\n" for key, value in values.items())
     )

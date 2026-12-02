@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import catalog, deployment
+from . import catalog, common, deployment
 
 LIBRECHAT_CLIENT = "librechat"
 LIBRECHAT_PROFILE = "librechat"
@@ -193,10 +193,11 @@ def generated_audiences(config_dir: Path, repo_root: Path) -> set[str]:
 
 
 def chat_on(root_env: dict[str, str]) -> bool:
-    """Whether the chat's profile is on in the root .env. The chat is optional (addon_api
-    21): while it is off, the steps an add-on needs only for the chat are no manual step.
-    Without a profile list (before the first setup) it counts as on, as by default."""
-    if "COMPOSE_PROFILES" not in root_env:
+    """Whether the chat's profile is on for the installation, on any of its nodes
+    (common.cluster_profiles of the root .env). The chat is optional (addon_api 21):
+    while it is off, the steps an add-on needs only for the chat are no manual step and
+    the chat's client signs nobody in. Without a profile list (before the first setup)
+    it counts as on, as by default."""
+    if "COMPOSE_PROFILES" not in root_env and common.ACTIVE_MODULES_KEY not in root_env:
         return True
-    profiles = {p.strip() for p in root_env["COMPOSE_PROFILES"].split(",")}
-    return LIBRECHAT_PROFILE in profiles
+    return LIBRECHAT_PROFILE in common.cluster_profiles(root_env)

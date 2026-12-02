@@ -13,6 +13,11 @@ The relay is part of the profile `librechat` and runs the core's own image
 `ghcr.io/fidonis/papaia-chat-relay` (one standard-library Python file,
 `src/infra/chat-relay/relay.py`). Without an allowed add-on it refuses every call.
 
+The chat is optional (`papaia-ctl setup --no-librechat`). While it is off the relay does
+not run and its client is not in the realm: a confirmed opt-in waits, and the realm sync
+says so. Switched on again, the waiting opt-ins are served at once. The realm policy
+`chat-relay` names the chat clients that run (`lib/chat_relay.py`, `chat_clients`).
+
 ## The path of one call
 
 ```
