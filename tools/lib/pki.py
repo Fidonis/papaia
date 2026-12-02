@@ -4,10 +4,13 @@ Contract `papaia.platform-pki/1` (docs/pki.md). Modules ask for certificates in 
 block of their manifest (contract generation 11); a core module asks in a `pki.yaml` next
 to its compose file. papaia-ctl issues them with the host's openssl into
 
-    <config>/pki/ca/ca.key, ca.crt, retired.json      the CA; only papaia-ctl reads it
+    <config>/pki/ca/ca.key, ca.crt, chain.crt, active.json   the active CA; only papaia-ctl
+    <config>/pki/ca/next.key, next.crt, next-chain.crt, next.json   reads it: a staged CA
+    <config>/pki/ca/retired.json                                    and the retired ones
     <config>/pki/ca-bundle.crt, inventory.json
     <config>/pki/<module>/<service>/{ca.crt, tls.crt, tls.key, client.crt, client.key,
                                      generation, request.json}
+    <config>/pki/external/...        PAPAIA_PKI_MODE=external: the operator's certificates
 
 and keeps the one trust bundle of the installation, `<config>/certs/trust/ca-bundle.pem`:
 the platform CA plus the company roots the operator imported (`setup --ca-bundle`). A
@@ -17,6 +20,14 @@ Every run is idempotent: it issues what is missing, renews a leaf once two third
 lifetime have passed or its request or CA changed, and removes what is no longer asked
 for. Each of these writes is one `papaia.audit/1` row; a run with nothing to do writes
 nothing.
+
+A new CA comes in two steps (`pki rotate-ca`, or on its own a year before the CA ends):
+it is staged, so every bundle trusts it next to the active one, and becomes the active
+CA, issuing every leaf again, on the next `rotate-ca` or STAGE_DAYS later. The CA it
+replaces stays in the bundles until its last leaf has ended. The staged CA can be an
+intermediate of the company PKI (`rotate-ca --cert --key --chain`); its root goes into
+the bundles, its chain into every leaf. With PAPAIA_PKI_MODE=external papaia-ctl issues
+nothing and installs a complete set of certificates issued elsewhere.
 """
 
 from __future__ import annotations
@@ -31,6 +42,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -42,17 +54,33 @@ from . import common, deployment, realm_sync, security_profile
 
 FORMAT = "papaia.platform-pki/1"
 LEAF_DAYS = 90
-# A leaf is renewed when a third of its lifetime is left.
+# A leaf is renewed when a third of its lifetime is left (30 of 90 days).
 RENEW_LEFT_DAYS = 30
 CA_DAYS = 3650
-# A CA is replaced a year before it ends, so no leaf outlives its issuer.
+# A year before the CA ends a new one is staged, so no leaf outlives its issuer.
 CA_RENEW_LEFT_DAYS = 365
+# A staged CA becomes the active one on its own once it has been in every bundle this
+# long: a leaf is renewed with 30 days left, so a service restarted to load its own new
+# leaf has loaded the staged CA by then too. `pki rotate-ca` run again does it at once.
+STAGE_DAYS = 30
+# `pki status` and `doctor certs`: a leaf with fewer days left, or the active or staged CA
+# with fewer than CA_WARN_DAYS, needs a look; under FAIL_DAYS `doctor` fails.
+LEAF_WARN_DAYS = 14
+CA_WARN_DAYS = 90
+FAIL_DAYS = 7
+# Root `.env`: `issue` (default) or `external` for certificates issued outside papAIa.
+MODE_KEY = "PAPAIA_PKI_MODE"
+MODES = ("issue", "external")
+# Where the operator puts the certificates of `external` mode, below the PKI directory.
+EXTERNAL_DIR = "external"
+# An imported RSA CA key needs at least this many bits.
+MIN_RSA_BITS = 3072
 CORE_MODULE = "core"
 CORE_REQUEST_FILE = "pki.yaml"
 # The edge CA's own directory (lib/edge_pki.py, ADR 0035); the platform PKI leaves it alone.
 EDGE_DIR = "edge"
 # Names an add-on cannot use: they are directories of the layout or the core's.
-RESERVED_MODULES = frozenset({"ca", EDGE_DIR, CORE_MODULE})
+RESERVED_MODULES = frozenset({"ca", EDGE_DIR, CORE_MODULE, EXTERNAL_DIR})
 MAX_SERVICES = 64
 MAX_DNS = 32
 # Profiles a core request's client certificate may additionally depend on.
@@ -102,6 +130,25 @@ class Result:
     @property
     def changed(self) -> list[str]:
         return [*self.issued, *self.renewed, *self.removed]
+
+
+@dataclass(frozen=True)
+class CaImport:
+    """A CA of the company PKI to stage (`pki rotate-ca --cert --key --chain`), checked by
+    `check_import`: its certificate, its key and the chain up to the root ("" when the CA
+    is self-signed)."""
+
+    cert: str
+    key: str
+    chain: str = ""
+
+
+def mode(root_env: dict[str, str]) -> str:
+    """The PKI mode of the root `.env`: `issue` or `external`."""
+    value = (root_env.get(MODE_KEY) or MODES[0]).strip()
+    if value not in MODES:
+        raise PkiError(f"{MODE_KEY}={value}: use one of {', '.join(MODES)}")
+    return value
 
 
 def pki_dir(config_dir: Path) -> Path:
@@ -340,6 +387,33 @@ def _subject(pem: str) -> str:
     return _openssl(["x509", "-noout", "-subject"], stdin=pem).strip().partition("=")[2].strip()
 
 
+def _not_before(pem: str) -> datetime:
+    line = _openssl(["x509", "-noout", "-startdate"], stdin=pem).strip()
+    value = " ".join(line.partition("=")[2].split())
+    return datetime.strptime(value, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+
+
+def _self_signed(pem: str) -> bool:
+    names = _openssl(["x509", "-noout", "-subject", "-issuer", "-nameopt", "RFC2253"], stdin=pem)
+    lines = [line.partition("=")[2].strip() for line in names.splitlines() if line.strip()]
+    return len(lines) == 2 and lines[0] == lines[1]
+
+
+def _pems(text: str) -> list[str]:
+    """The PEM certificates in `text`, each with clean lines and a final newline."""
+    return [
+        "\n".join(line.strip() for line in m.group(0).splitlines() if line.strip()) + "\n"
+        for m in _PEM_RE.finditer(text)
+    ]
+
+
+def _public_key(path: Path | None = None, pem: str | None = None) -> str:
+    """The public key of a private key file, or of a certificate given as `pem`."""
+    if pem is not None:
+        return _openssl(["x509", "-noout", "-pubkey"], stdin=pem).strip()
+    return _openssl(["pkey", "-pubout", "-passin", "pass:", "-in", str(path)]).strip()
+
+
 def _serial() -> str:
     # Random and positive: 159 bits, as RFC 5280 asks for at most 20 octets.
     return "0x" + format(secrets.randbits(159) | 1 << 158, "x")
@@ -361,35 +435,153 @@ def _sign(ca: Path, csr: Path, ext: str, out: Path, days: int) -> None:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _create_ca(ca: Path) -> None:
-    """A new CA key and certificate. Both are made as temporaries next to the live files
-    and moved into place only once both exist, the key first; a failure leaves the old
-    pair as it was."""
+def _ca_files(ca: Path, slot: str) -> tuple[Path, Path, Path]:
+    """Key, certificate and chain of the active CA (slot `ca`) or of the staged one
+    (`next`)."""
+    if slot == "ca":
+        return ca / "ca.key", ca / "ca.crt", ca / "chain.crt"
+    return ca / "next.key", ca / "next.crt", ca / "next-chain.crt"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def _anchors(cert: str, chain: str) -> list[str]:
+    """What a peer must trust to accept the leaves of a CA: the CA itself when it is
+    self-signed, else the root of its chain."""
+    if _self_signed(cert):
+        return [cert if cert.endswith("\n") else cert + "\n"]
+    return [pem for pem in _pems(chain) if _self_signed(pem)]
+
+
+def _intermediates(cert: str, chain: str) -> str:
+    """What follows every leaf of a CA: nothing for a self-signed CA, else the CA and the
+    intermediates of its chain up to (not including) the root."""
+    if not cert or _self_signed(cert):
+        return ""
+    return "".join([*_pems(cert), *(pem for pem in _pems(chain) if not _self_signed(pem))])
+
+
+def _staged(ca: Path) -> dict | None:
+    """The record of the staged CA (`staged_at`, `source`), or None. `next.json` is written
+    last, so a staging cut off halfway counts as none."""
+    key, cert, _ = _ca_files(ca, "next")
+    if not (key.is_file() and cert.is_file()):
+        return None
+    try:
+        data = json.loads((ca / "next.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("staged_at"), str) else None
+
+
+def _source(ca: Path) -> str:
+    """`pki` for the CA papaia-ctl made, `company` for one imported with `rotate-ca`."""
+    try:
+        data = json.loads((ca / "active.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "pki"
+    return str(data.get("source") or "pki") if isinstance(data, dict) else "pki"
+
+
+def _create_ca(ca: Path, slot: str = "ca") -> None:
+    """A new CA key and certificate, active (slot `ca`) or staged (`next`). Both are made
+    as temporaries next to the live files and moved into place only once both exist, the
+    key first; a failure leaves the old pair as it was."""
     common.ensure_dir(ca)
     os.chmod(ca, 0o700)
-    key, cert = ca / "ca.key.new", ca / "ca.crt.new"
+    live_key, live_cert, live_chain = _ca_files(ca, slot)
+    key, cert = live_key.with_name(live_key.name + ".new"), live_cert.with_name(
+        live_cert.name + ".new"
+    )
     try:
         _new_key(key)
         _openssl(["req", "-new", "-x509", "-key", str(key), "-out", str(cert),
                   "-days", str(CA_DAYS), "-sha256", "-subj", "/CN=papaia-platform-ca/O=papAIa",
                   "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
                   "-addext", "keyUsage=critical,keyCertSign,cRLSign"])  # fmt: skip
-        os.replace(key, ca / "ca.key")
-        os.replace(cert, ca / "ca.crt")
+        os.replace(key, live_key)
+        os.replace(cert, live_cert)
+        live_chain.unlink(missing_ok=True)
+        if slot == "ca":
+            (ca / "active.json").unlink(missing_ok=True)
     finally:
         for leftover in (key, cert, key.with_name(key.name + ".tmp")):
             leftover.unlink(missing_ok=True)
 
 
-def _ca_pair_matches(ca: Path) -> bool:
-    """Whether ca.key is the key of ca.crt (a rotation cut off between the two moves, or a
-    file replaced by hand, leaves a pair that cannot sign)."""
+def _stage(ca: Path, now: datetime, imported: CaImport | None) -> None:
+    """A new CA next to the active one: made here, or the imported one. A CA staged before
+    is replaced as a whole; `next.json` comes last."""
+    (ca / "next.json").unlink(missing_ok=True)
+    key, cert, chain = _ca_files(ca, "next")
+    if imported is None:
+        _create_ca(ca, "next")
+    else:
+        common.ensure_dir(ca)
+        os.chmod(ca, 0o700)
+        tmp = key.with_name(key.name + ".new")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(imported.key)
+        os.replace(tmp, key)
+        common.atomic_write(cert, imported.cert)
+        if imported.chain:
+            common.atomic_write(chain, imported.chain)
+        else:
+            chain.unlink(missing_ok=True)
+    record = {"staged_at": _iso(now), "source": "company" if imported else "pki"}
+    common.atomic_write(ca / "next.json", json.dumps(record, indent=2) + "\n")
+
+
+def _drop_staged(ca: Path) -> None:
+    (ca / "next.json").unlink(missing_ok=True)
+    for path in _ca_files(ca, "next"):
+        path.unlink(missing_ok=True)
+
+
+def _activate(ca: Path, now: datetime) -> None:
+    """The staged CA becomes the active one. The anchors of the one it replaces are retired
+    first, so they stay in the bundles until its last leaf has ended; then key,
+    certificate and chain move over, the key first. A run cut off between key and
+    certificate finds a key that matches the staged certificate and finishes the move."""
+    staged = _staged(ca)
+    assert staged is not None
+    old_cert, old_chain = _read(ca / "ca.crt"), _read(ca / "chain.crt")
+    if old_cert:
+        _retire(ca, "".join(_anchors(old_cert, old_chain)), now)
+    for source, target, private in zip(_ca_files(ca, "next"), _ca_files(ca, "ca"),
+                                       (True, False, False), strict=True):  # fmt: skip
+        if not source.is_file():
+            target.unlink(missing_ok=True)
+            continue
+        tmp = target.with_name(target.name + ".new")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if private else 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(source.read_text(encoding="utf-8"))
+        os.replace(tmp, target)
+    record = {"source": staged.get("source", "pki"), "activated_at": _iso(now)}
+    common.atomic_write(ca / "active.json", json.dumps(record, indent=2) + "\n")
+    _drop_staged(ca)
+
+
+def _ca_end(cert: str, chain: str) -> datetime:
+    """The end of the CA's own certificate or of the first one of its chain to end."""
+    return min(_not_after(pem) for pem in [cert, *_pems(chain)])
+
+
+def _ca_pair_matches(ca: Path, cert: Path | None = None) -> bool:
+    """Whether ca.key is the key of ca.crt, or of `cert` (a rotation cut off between the
+    two moves, or a file replaced by hand, leaves a pair that cannot sign)."""
     try:
-        key = _openssl(["pkey", "-pubout", "-in", str(ca / "ca.key")])
-        cert = _openssl(["x509", "-noout", "-pubkey", "-in", str(ca / "ca.crt")])
+        key = _public_key(ca / "ca.key")
+        pem = _public_key(pem=_read(cert or ca / "ca.crt"))
     except PkiError:
         return False
-    return key.strip() == cert.strip()
+    return key == pem
 
 
 def _retire(ca: Path, pem: str, now: datetime) -> None:
@@ -408,13 +600,23 @@ def _retired(ca: Path) -> list[dict]:
 
 
 def _bundle_pems(ca: Path, now: datetime) -> list[tuple[str, str]]:
-    """(pem, role) of the CAs the services trust: the active one, then the retired ones
-    whose last leaf may still be in use."""
-    pems = [((ca / "ca.crt").read_text(encoding="utf-8"), "active")]
+    """(pem, role) of the CAs the services trust: the active one, a staged one, then the
+    retired ones whose last leaf may still be in use. Each anchor once."""
+    found: list[tuple[str, str]] = []
+
+    def add(pems: list[str], role: str) -> None:
+        for pem in pems:
+            if all(pem.strip() != have.strip() for have, _ in found):
+                found.append((pem, role))
+
+    add(_anchors(_read(ca / "ca.crt"), _read(ca / "chain.crt")), "active")
+    if _staged(ca) is not None:
+        add(_anchors(_read(ca / "next.crt"), _read(ca / "next-chain.crt")), "staged")
     for entry in _retired(ca):
         if datetime.strptime(entry["drop_after"], _TIME).replace(tzinfo=timezone.utc) > now:
-            pems.append((entry["pem"], "retired"))
-    return pems
+            pems = _pems(entry["pem"])
+            add(pems if len(pems) > 1 else [entry["pem"]], "retired")
+    return found
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -457,10 +659,13 @@ def _leaf_due(directory: Path, request: ServiceRequest, now: datetime) -> bool:
         if not cert.is_file() or not (directory / f"{kind}.key").is_file():
             return True
         try:
-            left = _not_after(cert.read_text(encoding="utf-8")) - now
+            pem = cert.read_text(encoding="utf-8")
+            end = _not_after(pem)
+            lifetime = end - _not_before(pem)
         except (PkiError, ValueError):
             return True
-        if left < timedelta(days=RENEW_LEFT_DAYS):
+        # Two thirds of the leaf's own lifetime have passed (day 60 of 90).
+        if end - now < lifetime / 3:
             return True
     return False
 
@@ -482,8 +687,10 @@ def _owner(path: Path, uid: int | None) -> None:
         os.chown(path, uid, -1)
 
 
-def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str) -> None:
-    """One key and certificate (`tls` for the server, `client`) into `directory`."""
+def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str, days: int,
+                chain: str) -> None:  # fmt: skip
+    """One key and certificate (`tls` for the server, `client`) into `directory`, valid for
+    `days`; `chain` (the intermediates of a company CA) follows the leaf."""
     key, cert = directory / f"{kind}.key", directory / f"{kind}.crt"
     new_key, csr, new_cert = (directory / f".{kind}.{s}" for s in ("key", "csr", "crt"))
     common_ext = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
@@ -496,7 +703,10 @@ def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str) -
         _new_key(new_key)
         _openssl(["req", "-new", "-key", str(new_key), "-out", str(csr),
                   "-subj", f"/CN={request.name}/O=papAIa"])  # fmt: skip
-        _sign(ca, csr, ext, new_cert, LEAF_DAYS)
+        _sign(ca, csr, ext, new_cert, days)
+        if chain:
+            with new_cert.open("a", encoding="utf-8") as handle:
+                handle.write(chain)
         for path in (new_key, new_cert):
             _owner(path, request.uid)
         os.chmod(new_cert, 0o644)
@@ -509,7 +719,8 @@ def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str) -
 
 
 def _write_service(ca: Path, root: Path, request: ServiceRequest, bundle: str, issuer: str,
-                   *, certificates: bool) -> None:  # fmt: skip
+                   *, certificates: bool, days: int = LEAF_DAYS, chain: str = "",
+                   stamp: dict | None = None) -> None:  # fmt: skip
     directory = root / request.module / request.name
     common.ensure_dir(directory)
     os.chmod(directory, 0o700)
@@ -517,13 +728,14 @@ def _write_service(ca: Path, root: Path, request: ServiceRequest, bundle: str, i
     if certificates:
         for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
             if wanted:
-                _issue_leaf(ca, directory, request, kind)
+                _issue_leaf(ca, directory, request, kind, days, chain)
             else:
                 (directory / f"{kind}.key").unlink(missing_ok=True)
                 (directory / f"{kind}.crt").unlink(missing_ok=True)
     common.atomic_write(directory / "ca.crt", bundle)
     common.atomic_write(
-        directory / "request.json", json.dumps(_stamp(request, issuer), indent=2) + "\n"
+        directory / "request.json",
+        json.dumps(stamp or _stamp(request, issuer), indent=2) + "\n",
     )
     generation = directory / "generation"
     current = generation.read_text(encoding="ascii").strip() if generation.is_file() else "0"
@@ -540,53 +752,116 @@ def issue(
     now: datetime | None = None,
     force: bool = False,
     rotate_ca: bool = False,
+    import_ca: CaImport | None = None,
 ) -> Result:
-    """Brings the files of the PKI in line with `requests`. `force` renews every leaf,
-    `rotate_ca` replaces the CA (the old one stays trusted until its last leaf ended)."""
+    """Brings the files of the PKI in line with `requests`. `force` renews every leaf.
+    `rotate_ca` takes the next step of a new CA: it stages one, or makes the staged one
+    active; `import_ca` stages a CA of the company PKI. With PAPAIA_PKI_MODE=external the
+    operator's certificates are checked and installed instead."""
+    root_env = common.parse_env_file(config_dir / ".env")
     with _locked(config_dir):
-        return _issue(config_dir, requests, now or datetime.now(timezone.utc), force, rotate_ca)
+        when = now or datetime.now(timezone.utc)
+        if mode(root_env) == "external":
+            if rotate_ca or import_ca is not None:
+                raise PkiError(
+                    f"{MODE_KEY}=external: papaia-ctl issues no certificates and keeps no CA "
+                    "to rotate; replace the certificates below "
+                    f"{pki_dir(config_dir) / EXTERNAL_DIR} instead"
+                )
+            return _install_external(config_dir, requests, when)
+        return _issue(config_dir, requests, when, force, rotate_ca, import_ca)
 
 
-def _issue(
-    config_dir: Path, requests: list[ServiceRequest], now: datetime, force: bool, rotate_ca: bool
-) -> Result:
-    root, result, audit = pki_dir(config_dir), Result(), _Audit(config_dir)
-    ca = root / "ca"
-    try:
-        common.ensure_dir(root)
-        if not (ca / "ca.key").is_file() or not (ca / "ca.crt").is_file():
+def _ca_step(ca: Path, now: datetime, rotate_ca: bool, import_ca: CaImport | None,
+             audit: _Audit, result: Result) -> None:  # fmt: skip
+    """Makes, repairs, stages or activates the CA as this run asks for."""
+    name = "papaia-platform-ca"
+    if not (ca / "ca.key").is_file() or not (ca / "ca.crt").is_file():
+        audit.before()
+        _create_ca(ca)
+        audit.row("ca", name, "created", "ca_create")
+        result.ca = "created"
+    elif not _ca_pair_matches(ca):
+        if _staged(ca) is not None and _ca_pair_matches(ca, ca / "next.crt"):
+            # An activation cut off between the key and the certificate: finish it.
             audit.before()
-            _create_ca(ca)
-            audit.row("ca", "papaia-platform-ca", "created", "ca_create")
-            result.ca = "created"
-        elif not _ca_pair_matches(ca):
+            _activate(ca, now)
+            audit.row("ca", name, "activated", "ca_activate")
+            result.ca = "activated"
+        else:
             current = (ca / "ca.crt").read_text(encoding="utf-8")
             audit.before()
             _create_ca(ca)
             _retire(ca, current, now)
-            audit.row("ca", "papaia-platform-ca", "recreated", "ca_repair")
+            audit.row("ca", name, "recreated", "ca_repair")
             result.ca = "recreated"
             result.warnings.append(
                 "the CA key did not match the CA certificate; a new CA was created and "
                 "every certificate issued again"
             )
-        else:
-            current = (ca / "ca.crt").read_text(encoding="utf-8")
-            if rotate_ca or _not_after(current) - now < timedelta(days=CA_RENEW_LEFT_DAYS):
-                audit.before()
-                _create_ca(ca)
-                _retire(ca, current, now)
-                audit.row("ca", "papaia-platform-ca", "replaced", "ca_rotate")
-                result.ca = "rotated"
+    staged = _staged(ca)
+    if staged is not None and _read(ca / "next.crt").strip() == _read(ca / "ca.crt").strip():
+        _drop_staged(ca)  # an activation that ended before its clean-up
+        staged = None
+    if import_ca is not None:
+        audit.before()
+        _stage(ca, now, import_ca)
+        audit.row("ca", _subject(import_ca.cert), "staged", "ca_import")
+        result.ca = "staged"
+        return
+    if staged is not None:
+        since = now - datetime.strptime(staged["staged_at"], _TIME).replace(tzinfo=timezone.utc)
+        if rotate_ca or since >= timedelta(days=STAGE_DAYS):
+            audit.before()
+            _activate(ca, now)
+            audit.row("ca", name, "activated", "ca_activate")
+            result.ca = "activated"
+        return
+    current = _read(ca / "ca.crt")
+    left = _ca_end(current, _read(ca / "chain.crt")) - now
+    if rotate_ca or (left < timedelta(days=CA_RENEW_LEFT_DAYS) and _source(ca) == "pki"):
+        audit.before()
+        _stage(ca, now, None)
+        audit.row("ca", name, "staged", "ca_stage")
+        result.ca = "staged"
+    elif left < timedelta(days=CA_RENEW_LEFT_DAYS):
+        result.warnings.append(
+            f"the company CA {_subject(current)} ends on {_iso(now + left)[:10]}; stage its "
+            "successor with 'papaia-ctl pki rotate-ca --cert=... --key=... --chain=...'"
+        )
+
+
+def _issue(
+    config_dir: Path,
+    requests: list[ServiceRequest],
+    now: datetime,
+    force: bool,
+    rotate_ca: bool,
+    import_ca: CaImport | None = None,
+) -> Result:
+    root, result, audit = pki_dir(config_dir), Result(), _Audit(config_dir)
+    ca = root / "ca"
+    try:
+        common.ensure_dir(root)
+        _ca_step(ca, now, rotate_ca, import_ca, audit, result)
         pems = _bundle_pems(ca, now)
         bundle = "".join(pem if pem.endswith("\n") else pem + "\n" for pem, _ in pems)
-        issuer = hashlib.sha256(pems[0][0].encode("utf-8")).hexdigest()
+        active = (ca / "ca.crt").read_text(encoding="utf-8")
+        chain = _read(ca / "chain.crt")
+        issuer = hashlib.sha256(active.encode("utf-8")).hexdigest()
+        # A leaf never outlives its CA: in the CA's last days it ends with it.
+        days = min(LEAF_DAYS, int((_ca_end(active, chain) - now).total_seconds() // 86400))
+        if days < 1:
+            raise PkiError(
+                f"the platform CA {_subject(active)} ends within a day; make a new one "
+                "active with 'papaia-ctl pki rotate-ca'"
+            )
+        leaf_chain = _intermediates(active, chain)
         if not (root / "ca-bundle.crt").is_file() or (root / "ca-bundle.crt").read_text(
             encoding="utf-8"
         ) != bundle:
             common.atomic_write(root / "ca-bundle.crt", bundle)
 
-        wanted = {(r.module, r.name) for r in requests}
         for request in requests:
             directory = root / request.module / request.name
             stamp_path = directory / "request.json"
@@ -604,49 +879,355 @@ def _issue(
             else:
                 continue
             audit.before()
-            _write_service(ca, root, request, bundle, issuer, certificates=True)
+            _write_service(ca, root, request, bundle, issuer, certificates=True, days=days,
+                           chain=leaf_chain)  # fmt: skip
             operation = "issue" if action == "issued" else "renew"
             audit.row("certificate", request.label, action, operation)
             (result.issued if action == "issued" else result.renewed).append(request.label)
-            if (
-                request.uid is not None
-                and platform.system() == "Linux"
-                and hasattr(os, "geteuid")
-                and os.geteuid() not in (0, request.uid)
-            ):
-                result.warnings.append(
-                    f"{request.label}: the files belong to uid {os.geteuid()}, the service "
-                    f"runs as uid {request.uid}; run 'papaia-ctl certs renew' as root"
-                )
+            _warn_owner(request, result)
 
-        for module_dir in sorted(
-            p for p in root.iterdir() if p.is_dir() and p.name not in ("ca", EDGE_DIR)
-        ):
-            for directory in sorted(p for p in module_dir.iterdir() if p.is_dir()):
-                if (module_dir.name, directory.name) in wanted:
-                    continue
-                if not (directory / "request.json").is_file():
-                    continue  # not written by the PKI: left alone
-                audit.before()
-                shutil.rmtree(directory)
-                label = f"{module_dir.name}/{directory.name}"
-                audit.row("certificate", label, "removed", "remove")
-                result.removed.append(label)
-            if not any(module_dir.iterdir()):
-                module_dir.rmdir()
-
-        _write_inventory(root, requests, pems)
+        _remove_unrequested(root, requests, audit, result)
+        _write_inventory(root, requests, pems, _source(ca))
         _write_trust_bundle(config_dir, bundle)
     finally:
         audit.close()
     return result
 
 
+def _warn_owner(request: ServiceRequest, result: Result) -> None:
+    if (
+        request.uid is not None
+        and platform.system() == "Linux"
+        and hasattr(os, "geteuid")
+        and os.geteuid() not in (0, request.uid)
+    ):
+        result.warnings.append(
+            f"{request.label}: the files belong to uid {os.geteuid()}, the service "
+            f"runs as uid {request.uid}; run 'papaia-ctl pki renew' as root"
+        )
+
+
+def _issued_dirs(root: Path):
+    """(module directory, service directory) of everything the PKI wrote for a service."""
+    if not root.is_dir():
+        return
+    for module_dir in sorted(
+        p for p in root.iterdir() if p.is_dir() and p.name not in ("ca", EDGE_DIR, EXTERNAL_DIR)
+    ):
+        for directory in sorted(p for p in module_dir.iterdir() if p.is_dir()):
+            if (directory / "request.json").is_file():
+                yield module_dir, directory
+
+
+def _remove_unrequested(root: Path, requests: list[ServiceRequest], audit: _Audit,
+                        result: Result) -> None:  # fmt: skip
+    wanted = {(r.module, r.name) for r in requests}
+    for module_dir, directory in list(_issued_dirs(root)):
+        if (module_dir.name, directory.name) in wanted:
+            continue
+        audit.before()
+        shutil.rmtree(directory)
+        label = f"{module_dir.name}/{directory.name}"
+        audit.row("certificate", label, "removed", "remove")
+        result.removed.append(label)
+        if not any(module_dir.iterdir()):
+            module_dir.rmdir()
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# a CA of the company PKI
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _key_size(pem: str) -> tuple[str, int]:
+    """(algorithm, bits) of a certificate's public key."""
+    text = _openssl(["x509", "-noout", "-text"], stdin=pem)
+    algorithm = re.search(r"Public Key Algorithm:\s*(\S+)", text)
+    bits = re.search(r"Public-Key:\s*\((\d+) bit", text)
+    return (algorithm.group(1) if algorithm else "", int(bits.group(1)) if bits else 0)
+
+
+def _read_input(path: Path, what: str) -> str:
+    try:
+        if path.stat().st_size > MAX_BUNDLE_BYTES:
+            raise PkiError(f"{what} {path}: larger than {MAX_BUNDLE_BYTES // 1024} KiB")
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or "not a text file"
+        raise PkiError(f"{what} {path}: cannot be read ({reason})") from None
+
+
+def check_import(cert_path: Path, key_path: Path, chain_path: Path | None,
+                 now: datetime | None = None) -> CaImport:  # fmt: skip
+    """A CA of the company PKI that can issue the leaves: one CA certificate (CA:TRUE,
+    keyCertSign) that matches the key, is valid now and outlives the leaf lifetime; an
+    RSA key of at least MIN_RSA_BITS or an EC key. A CA that is not self-signed needs its
+    chain up to the root, which must verify. PkiError naming the first problem."""
+    now = now or datetime.now(timezone.utc)
+    text = _read_input(cert_path, "--cert")
+    if "PRIVATE KEY" in text:
+        raise PkiError(f"--cert {cert_path}: contains a private key; give it with --key")
+    pems = _pems(text)
+    if len(pems) != 1:
+        raise PkiError(f"--cert {cert_path}: must hold exactly one certificate in PEM form")
+    cert = pems[0]
+    try:
+        name = _subject(cert)
+    except PkiError:
+        raise PkiError(f"--cert {cert_path}: the certificate is not readable") from None
+    if not _is_ca(cert):
+        raise PkiError(f"--cert {cert_path}: {name} is not a CA certificate (CA:TRUE)")
+    usage = _openssl(["x509", "-noout", "-ext", "keyUsage"], stdin=cert)
+    if "Certificate Sign" not in usage:
+        raise PkiError(f"--cert {cert_path}: {name} may not sign certificates (keyCertSign)")
+    if _not_before(cert) > now:
+        raise PkiError(f"--cert {cert_path}: {name} is not valid yet")
+    if _not_after(cert) - now < timedelta(days=LEAF_DAYS + 1):
+        raise PkiError(
+            f"--cert {cert_path}: {name} ends within {LEAF_DAYS + 1} days; a CA must outlive "
+            "the leaves it issues"
+        )
+    algorithm, bits = _key_size(cert)
+    if algorithm == "rsaEncryption" and bits < MIN_RSA_BITS:
+        raise PkiError(f"--cert {cert_path}: an RSA key needs at least {MIN_RSA_BITS} bits")
+    if algorithm not in ("rsaEncryption", "id-ecPublicKey"):
+        raise PkiError(f"--cert {cert_path}: the key must be RSA or EC, not {algorithm}")
+    key = _read_input(key_path, "--key")
+    try:
+        matches = _public_key(key_path) == _public_key(pem=cert)
+    except PkiError:
+        raise PkiError(
+            f"--key {key_path}: cannot be read (a key with a passphrase is not supported)"
+        ) from None
+    if not matches:
+        raise PkiError(f"--key {key_path}: is not the key of {name}")
+    if _self_signed(cert):
+        if chain_path is not None:
+            raise PkiError("--chain: only for a CA that is not self-signed")
+        return CaImport(cert, key)
+    if chain_path is None:
+        raise PkiError(
+            f"--cert {cert_path}: {name} is not self-signed; give its issuers up to the root "
+            "with --chain"
+        )
+    chain_text = _read_input(chain_path, "--chain")
+    if "PRIVATE KEY" in chain_text:
+        raise PkiError(f"--chain {chain_path}: contains a private key")
+    chain = _pems(chain_text)
+    roots = [pem for pem in chain if _self_signed(pem)]
+    if not chain or not roots:
+        raise PkiError(f"--chain {chain_path}: holds no root certificate (self-signed)")
+    for pem in chain:
+        if not _is_ca(pem):
+            raise PkiError(f"--chain {chain_path}: {_subject(pem)} is not a CA certificate")
+    workdir = Path(tempfile.mkdtemp(prefix="papaia-pki-"))
+    try:
+        (workdir / "roots.pem").write_text("".join(roots), encoding="utf-8")
+        (workdir / "chain.pem").write_text("".join(chain), encoding="utf-8")
+        (workdir / "ca.pem").write_text(cert, encoding="utf-8")
+        try:
+            _openssl(["verify", "-CAfile", str(workdir / "roots.pem"), "-untrusted",
+                      str(workdir / "chain.pem"), str(workdir / "ca.pem")])  # fmt: skip
+        except PkiError as exc:
+            raise PkiError(
+                f"--chain {chain_path}: does not lead {name} to a root ({exc})"
+            ) from None
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return CaImport(cert, key, "".join(chain))
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# external mode
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _rfc2253(pem: str, what: str) -> str:
+    return _openssl(["x509", "-noout", what, "-nameopt", "RFC2253"], stdin=pem).partition("=")[
+        2
+    ].strip()
+
+
+def _dns_names(pem: str) -> set[str]:
+    try:
+        text = _openssl(["x509", "-noout", "-ext", "subjectAltName"], stdin=pem)
+    except PkiError:
+        return set()
+    return {
+        part.strip()[4:]
+        for line in text.splitlines()
+        for part in line.split(",")
+        if part.strip().startswith("DNS:")
+    }
+
+
+def _check_external_leaf(source: Path, request: ServiceRequest, kind: str, bundle_file: Path | None,
+                         now: datetime) -> list[str]:  # fmt: skip
+    label = f"{EXTERNAL_DIR}/{request.label}/{kind}.crt"
+    cert_path, key_path = source / f"{kind}.crt", source / f"{kind}.key"
+    missing = [p.name for p in (cert_path, key_path) if not p.is_file()]
+    if missing:
+        return [f"{EXTERNAL_DIR}/{request.label}: {' and '.join(missing)} missing"]
+    pems = _pems(_read(cert_path))
+    if not pems:
+        return [f"{label}: no certificate in PEM form"]
+    leaf, problems = pems[0], []
+    try:
+        if _not_after(leaf) <= now:
+            problems.append(f"{label}: has expired")
+    except PkiError:
+        return [f"{label}: the certificate is not readable"]
+    try:
+        if _public_key(key_path) != _public_key(pem=leaf):
+            problems.append(f"{label}: does not match {kind}.key")
+    except PkiError:
+        problems.append(f"{EXTERNAL_DIR}/{request.label}/{kind}.key: cannot be read "
+                        "(a key with a passphrase is not supported)")  # fmt: skip
+    if kind == "tls":
+        lacking = [name for name in request.dns if name not in _dns_names(leaf)]
+        if lacking:
+            problems.append(f"{label}: subjectAltName lacks {', '.join(lacking)}")
+    else:
+        names = [part for part in _rfc2253(leaf, "-subject").split(",") if part.startswith("CN=")]
+        if names != [f"CN={request.name}"]:
+            problems.append(f"{label}: its subject must be CN={request.name}")
+    if bundle_file is not None:
+        purpose = "sslserver" if kind == "tls" else "sslclient"
+        try:
+            _openssl(["verify", "-purpose", purpose, "-CAfile", str(bundle_file), "-untrusted",
+                      str(cert_path), str(cert_path)])  # fmt: skip
+        except PkiError as exc:
+            usage = "serverAuth" if kind == "tls" else "clientAuth"
+            problems.append(f"{label}: does not verify against ca-bundle.crt for {usage} ({exc})")
+    return problems
+
+
+def _external_stamp(request: ServiceRequest, issuer: str, source: Path) -> dict:
+    digest = hashlib.sha256()
+    for name in ("tls.crt", "tls.key", "client.crt", "client.key"):
+        if (source / name).is_file():
+            digest.update(name.encode() + b"\0" + (source / name).read_bytes() + b"\0")
+    return {**_stamp(request, issuer), "files": digest.hexdigest()}
+
+
+def _install_external(config_dir: Path, requests: list[ServiceRequest], now: datetime) -> Result:
+    """Checks every certificate below `external/` first and names every problem at once;
+    only a complete, usable set is installed like an issued one."""
+    root, result, audit = pki_dir(config_dir), Result(), _Audit(config_dir)
+    external = root / EXTERNAL_DIR
+    bundle_path = external / "ca-bundle.crt"
+    problems: list[str] = []
+    bundle = ""
+    if not bundle_path.is_file():
+        problems.append(f"{EXTERNAL_DIR}/ca-bundle.crt is missing")
+    else:
+        try:
+            bundle = "".join(check_bundle(bundle_path))
+        except PkiError as exc:
+            problems.append(str(exc).replace(str(root) + "/", ""))
+    for request in requests:
+        for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
+            if wanted:
+                problems += _check_external_leaf(
+                    external / request.module / request.name, request, kind,
+                    bundle_path if bundle else None, now,
+                )  # fmt: skip
+    if problems:
+        raise PkiError(
+            f"{MODE_KEY}=external: the certificates below {external} cannot be used; nothing "
+            "was changed:\n  " + "\n  ".join(problems)
+        )
+    issuer = "external:" + hashlib.sha256(bundle.encode("utf-8")).hexdigest()
+    try:
+        common.ensure_dir(root)
+        for request in requests:
+            source = external / request.module / request.name
+            directory = root / request.module / request.name
+            stamp = _external_stamp(request, issuer, source)
+            stamp_path = directory / "request.json"
+            before = (
+                json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.is_file() else None
+            )
+            if before == stamp and _read(directory / "ca.crt") == bundle:
+                continue
+            audit.before()
+            common.ensure_dir(directory)
+            os.chmod(directory, 0o700)
+            _owner(directory, request.uid)
+            for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
+                for suffix, private in (("key", True), ("crt", False)):
+                    target = directory / f"{kind}.{suffix}"
+                    if not wanted:
+                        target.unlink(missing_ok=True)
+                        continue
+                    tmp = directory / f".{kind}.{suffix}"
+                    tmp.unlink(missing_ok=True)
+                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                 0o600 if private else 0o644)  # fmt: skip
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write((source / f"{kind}.{suffix}").read_bytes())
+                    _owner(tmp, request.uid)
+                    os.replace(tmp, target)  # the key first, as for an issued leaf
+            _write_service(root / "ca", root, request, bundle, issuer, certificates=False,
+                           stamp=stamp)  # fmt: skip
+            audit.row("certificate", request.label, "installed", "install")
+            (result.issued if before is None else result.renewed).append(request.label)
+            _warn_owner(request, result)
+        _remove_unrequested(root, requests, audit, result)
+        pems = [(pem, "external") for pem in _pems(bundle)]
+        if _read(root / "ca-bundle.crt") != bundle:
+            common.atomic_write(root / "ca-bundle.crt", bundle)
+        _write_inventory(root, requests, pems, "external")
+        _write_trust_bundle(config_dir, bundle)
+    finally:
+        audit.close()
+    return result
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# purge
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def purge(config_dir: Path, *, ca: bool = False) -> list[str]:
+    """Deletes what the PKI wrote for the services (their directories with `request.json`,
+    `ca-bundle.crt`, `inventory.json`) and, with `ca`, the CA. Other files in the PKI
+    directory, the edge CA and the `external/` input stay. The next run issues everything
+    again (with `ca`: from a new CA). Returns what was deleted."""
+    root, removed, audit = pki_dir(config_dir), [], _Audit(config_dir)
+    with _locked(config_dir):
+        try:
+            for module_dir, directory in list(_issued_dirs(root)):
+                audit.before()
+                shutil.rmtree(directory)
+                removed.append(f"{module_dir.name}/{directory.name}")
+                if not any(module_dir.iterdir()):
+                    module_dir.rmdir()
+            for name in ("ca-bundle.crt", "inventory.json"):
+                if (root / name).is_file():
+                    audit.before()
+                    (root / name).unlink()
+                    removed.append(name)
+            if removed:
+                audit.row("pki", "issued files", "purged", "purge")
+            if ca and (root / "ca").is_dir():
+                audit.before()
+                shutil.rmtree(root / "ca")
+                removed.append("ca")
+                audit.row("ca", "papaia-platform-ca", "purged", "ca_purge")
+            if removed:
+                _write_trust_bundle(config_dir, "")
+        finally:
+            audit.close()
+    return removed
+
+
 def _iso(value: datetime) -> str:
     return value.strftime(_TIME)
 
 
-def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list) -> None:
+def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
+                     source: str = "pki") -> None:  # fmt: skip
     services = []
     for request in sorted(requests, key=lambda r: r.label):
         directory = root / request.module / request.name
@@ -664,6 +1245,7 @@ def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list) -> 
         services.append(entry)
     inventory = {
         "format": FORMAT,
+        "source": source,
         "ca": [
             {
                 "subject": _subject(pem),
@@ -691,27 +1273,61 @@ def read_inventory(config_dir: Path) -> dict | None:
 
 
 def status(config_dir: Path, now: datetime | None = None) -> dict:
-    """Every certificate of the inventory with its end and days left."""
+    """Every certificate of the inventory with its end and days left. `attention` names
+    those that need a look: a leaf under LEAF_WARN_DAYS, the active or staged CA under
+    CA_WARN_DAYS; `inventory` is False before the first run."""
     now = now or datetime.now(timezone.utc)
-    inventory = read_inventory(config_dir) or {"ca": [], "services": []}
-    rows = [(f"ca {ca['subject']} ({ca['role']})", ca["not_after"]) for ca in inventory["ca"]]
+    found = read_inventory(config_dir)
+    inventory = found or {"ca": [], "services": []}
+    rows = [
+        (f"ca {ca['subject']} ({ca['role']})", ca["not_after"],
+         CA_WARN_DAYS if ca["role"] in ("active", "staged", "external") else None)
+        for ca in inventory["ca"]
+    ]  # fmt: skip
     for service in inventory["services"]:
         label = f"{service['module']}/{service['name']}"
         for key, file in (("server_not_after", "tls.crt"), ("client_not_after", "client.crt")):
             if key in service:
-                rows.append((f"{label}/{file}", service[key]))
-    certificates = []
-    for label, end in rows:
+                rows.append((f"{label}/{file}", service[key], LEAF_WARN_DAYS))
+    certificates, attention = [], []
+    for label, end, limit in rows:
         days = (datetime.strptime(end, _TIME).replace(tzinfo=timezone.utc) - now).days
         certificates.append({"certificate": label, "not_after": end, "days_left": days})
-    return {"format": FORMAT, "certificates": certificates}
+        if limit is not None and days < limit:
+            attention.append(label)
+    return {
+        "format": FORMAT,
+        "inventory": found is not None,
+        "source": inventory.get("source", "pki"),
+        "certificates": certificates,
+        "attention": attention,
+    }
+
+
+def warn_days(config_dir: Path, path: Path) -> int | None:
+    """The days under which `doctor certs` warns for a file of the platform PKI: a leaf
+    LEAF_WARN_DAYS, the active or staged CA CA_WARN_DAYS; None for any other file."""
+    root = pki_dir(config_dir)
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return None
+    if relative.parts in (("ca", "ca.crt"), ("ca", "next.crt")):
+        return CA_WARN_DAYS
+    if (
+        len(relative.parts) == 3
+        and relative.parts[0] not in ("ca", EDGE_DIR, EXTERNAL_DIR)
+        and relative.name in ("tls.crt", "client.crt")
+    ):
+        return LEAF_WARN_DAYS
+    return None
 
 
 def doctor_files(config_dir: Path) -> list[Path]:
     """The certificates `doctor certs` checks besides the Keycloak ones: the platform CA,
     every service certificate and the trust bundle."""
     root = pki_dir(config_dir)
-    files = sorted((root / "ca").glob("ca.crt"))
+    files = sorted((root / "ca").glob("ca.crt")) + sorted((root / "ca").glob("next.crt"))
     files += sorted(root.glob("*/*/tls.crt")) + sorted(root.glob("*/*/client.crt"))
     trust = trust_bundle_path(config_dir)
     return files + ([trust] if trust.is_file() else [])
