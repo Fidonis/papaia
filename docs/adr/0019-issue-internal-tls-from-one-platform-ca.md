@@ -127,6 +127,12 @@ Operators of larger installations need more than issue and renew. With core 1.11
   `pki renew`, `pki rotate-ca`, `pki purge` (with the stack stopped); `certs renew|status`
   stay as the older names. `doctor certs` warns for the platform PKI under 14 days for a
   leaf and under 90 days for a CA.
+- **The calls to the upstream identity provider trust the bundle.** Keycloak reads the
+  trust bundle as its truststore and papaia-lifecycle trusts it for the status sync, both
+  on top of the public CAs they trust anyway, so a provider with a certificate of the
+  company PKI is trusted once its root is imported with `setup --ca-bundle`. Both read the
+  bundle at their start; on another node they get it with their node bundle. The mail
+  sender remains a later step.
 - **Distributed installations.** Issuing stays on the controller; a run names the services
   on other nodes whose files changed. Carrying the files to those nodes is not part of
   1.11.0.

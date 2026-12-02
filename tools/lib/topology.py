@@ -125,7 +125,7 @@ class ServiceSpec:
     env_dirs: tuple[str, ...]
     start_group: int
     public_url: tuple[str, str] | None = None
-    # Certificates of $PAPAIA_CONFIG_DIR/certs the service needs beyond the CA certificate.
+    # Files below $PAPAIA_CONFIG_DIR/certs the service needs beyond the CA certificate.
     certs: tuple[str, ...] = ()
 
 
@@ -146,7 +146,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
             ("infra/keycloak",),
             start_group=0,
             public_url=("", "AUTH_HOST"),
-            certs=("keycloak.crt", "keycloak.key"),
+            certs=("keycloak.crt", "keycloak.key", "trust/ca-bundle.pem"),
         ),
         ServiceSpec(
             "litellm",
@@ -221,6 +221,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
             ("lifecycle",),
             (),
             start_group=1,
+            certs=("trust/ca-bundle.pem",),
         ),
         ServiceSpec(
             "audit",

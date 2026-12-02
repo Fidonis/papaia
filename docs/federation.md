@@ -17,6 +17,11 @@ and `papaia-ctl realm sync` removes what an earlier federation set up.
   reports `fail`, because locks in the directory would not reach papaia;
 - an upstream provider that speaks OpenID Connect with the authorisation code flow and
   accepts `private_key_jwt` client authentication;
+- when the provider's certificate comes from a company PKI rather than a public CA: its
+  root certificate in the trust bundle, `papaia-ctl setup --ca-bundle=FILE`
+  ([pki.md](pki.md#company-ca-certificates)). Keycloak (code exchange, keys) and the
+  status sync trust that bundle on top of the public CAs; restart both after a later
+  import, setup names them;
 - a read-only account at the directory for the status sync, with exactly two rights:
   read users and read group memberships;
 - for the warning mail: the mail relay (profile `smtp`) and `PAPAIA_OPERATIONS_MAIL`

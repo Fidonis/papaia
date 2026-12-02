@@ -184,6 +184,29 @@ def _running_containers(config_dir: Path) -> list[str] | None:
     return [line for line in done.stdout.split() if line]
 
 
+# The services that read the trust bundle at their start only (docs/pki.md "Company CA
+# certificates"): Keycloak, and papaia-lifecycle for the status sync of a federation.
+TRUST_READERS = ("keycloak", "papaia-lifecycle")
+
+
+def _running_trust_readers(config_dir: Path) -> list[str]:
+    """The running containers of the installation that read the trust bundle at their
+    start; [] when there are none or Docker can't say."""
+    project = status.compose_project(config_dir)
+    done = status.run_command(
+        ["docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
+         "--format", '{{.Names}}\t{{.Label "com.docker.compose.service"}}']
+    )  # fmt: skip
+    if done.returncode != 0:
+        return []
+    names = []
+    for line in done.stdout.splitlines():
+        name, _, service = line.partition("\t")
+        if service.strip() in TRUST_READERS and name.strip():
+            names.append(name.strip())
+    return sorted(names)
+
+
 def cmd_pki_purge(args: argparse.Namespace) -> int:
     """Deletes the issued files (and with --ca the CA) while the stack is stopped."""
     config_dir = Path(args.config_dir)
@@ -230,7 +253,12 @@ def cmd_pki_import_bundle(args: argparse.Namespace) -> int:
     except (pki.PkiError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
-    print(f"  {count} company CA certificate(s) in {pki.trust_bundle_path(Path(args.config_dir))}")
+    config_dir = Path(args.config_dir)
+    print(f"  {count} company CA certificate(s) in {pki.trust_bundle_path(config_dir)}")
+    print("  Keycloak and papaia-lifecycle read them at their next start.")
+    running = _running_trust_readers(config_dir)
+    if running:
+        print(f"  They are running now; restart them: docker restart {' '.join(running)}")
     return 0
 
 

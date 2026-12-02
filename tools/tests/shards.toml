@@ -85,6 +85,7 @@ files = [
   "test_model_gateway_docker.py",
   "test_model_gateway_audit_docker.py",
   "test_paperless_gate_docker.py",
+  "test_keycloak_trust_docker.py",
   "test_smtp_relay_docker.py",
   "test_sql_uplink_docker.py",
   "test_replay.py",

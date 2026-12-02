@@ -316,9 +316,23 @@ certificates of a company PKI. Their root certificates go in **one** place:
 `<config>/certs/trust/ca-bundle.pem`. It holds the platform CA and the company roots. A
 service that connects to such a system mounts this file read-only and points
 `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS` at it (Keycloak: its
-truststore path); no service keeps a second list. No core service mounts the file yet:
-Keycloak's truststore and the mail sender still use their own defaults, so a company
-root does not reach them in this release.
+truststore path); no service keeps a second list.
+
+Two core services use the file for the upstream identity provider of a
+[federation](federation.md), on top of the public CAs they trust anyway, with the host name
+checked:
+
+- Keycloak reads it as its truststore (`KC_TRUSTSTORE_PATHS`) for its calls to the provider
+  (code exchange, keys);
+- `papaia-lifecycle` trusts it for the status sync, which reads the provider's directory.
+  Its calls to the stack's own Keycloak keep their own CA file.
+
+A provider whose certificate comes from the company PKI is therefore trusted once its root
+is imported as below; a provider with a certificate of a public CA works with or without
+imported roots. Both services read the file at their start: after a later import, setup
+names them and, when they run, the `docker restart` that loads the new roots. On another
+node they get the file with their node bundle. The mail sender still uses its own
+defaults, so a company root does not reach it in this release.
 
 Give the roots to setup, as a PEM file with one or more certificates:
 

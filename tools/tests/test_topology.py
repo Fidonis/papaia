@@ -660,6 +660,22 @@ def test_no_bundle_contains_the_ca_key(full: Installation):
     assert not (topology.bundle_dir(full.config, "internal") / "certs/keycloak.key").exists()
 
 
+def test_a_keycloak_on_another_node_gets_the_trust_bundle(full: Installation):
+    # Keycloak reads the trust bundle as its truststore; without the file it does not
+    # start. The bundle holds certificates only.
+    trust = full.config / "certs" / "trust"
+    trust.mkdir(parents=True, exist_ok=True)
+    (trust / "ca-bundle.pem").write_text("bundle\n", encoding="utf-8")
+    (trust / "company.pem").write_text("company\n", encoding="utf-8")
+    project(full, dmz_split())
+    edge = topology.bundle_dir(full.config, "edge")
+    assert (edge / "certs/trust/ca-bundle.pem").read_text(encoding="utf-8") == "bundle\n"
+    assert not (edge / "certs/trust/company.pem").exists()
+    assert not (topology.bundle_dir(full.config, "internal") / "certs/trust").exists()
+    # papaia-lifecycle reads it for the status sync of a federation, next to Keycloak.
+    assert "trust/ca-bundle.pem" in topology.CATALOGUE["lifecycle"].certs
+
+
 def test_the_audit_key_of_the_gateway_never_leaves_the_controller(full: Installation):
     # `start` issues the gateway's certificate of the audit source litellm on the
     # controller. A gateway on another node gets an empty folder of its own instead: it
