@@ -3310,9 +3310,11 @@ made-up address (the seeded `*.lan` ones, say) cannot receive mail.
 the mail as `<name of the installation> <sender address>` and drops a `Sender` header, so a task
 from Flow and a reminder from the assistant arrive from the same sender. The name is `name` in
 `$PAPAIA_CONFIG_DIR/overlay/platform/branding.yaml` (the name the interfaces show; `papAIa`
-without it; `papaia-ctl settings set branding.name …` writes it); after renaming the
-installation, run `papaia-ctl setup` once so the relay takes the new name over. A name with characters beyond letters, digits, spaces, `-`, `_` and `+` is sent
-encoded (RFC 2047); `$`, `#`, quotes and backslashes cannot be part of it.
+without it; `papaia-ctl settings set branding.name …` writes it). After a rename the relay and
+Mein Bereich take the new name over with the next `papaia-ctl start` (or `setup`); the start
+recreates the relay. A name with characters beyond letters, digits, spaces, `-`, `_` and `+` is
+sent encoded (RFC 2047); `$`, `#`, quotes and backslashes cannot be part of it, and a start with
+such a name stops before anything is started.
 
 **Text and a link only.** Notifications of the modules are rendered with the mail template of
 papaia-kit (`dist/mail/notification.{html,txt}.j2`: subject `<kind>: <title>`, first line
