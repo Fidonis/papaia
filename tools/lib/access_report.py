@@ -17,12 +17,13 @@ line, and never printed.
 
 The inputs file `$PAPAIA_CONFIG_DIR/infra/audit/service/access-report-inputs.json`
 (format `papaia.access-report-inputs/1`, tools/schemas/access-report-inputs.schema.json)
-is written on every `realm sync`, which `start` runs, with the master admin the sync
+is written by every `realm sync`, which `start` runs, with the master admin the sync
 holds anyway: the managed module clients (uuid, client id), the declared service accounts
 with owner, deputy and audience, the confirmed exchange-right pairings and the platform
 pairings of the realm sync, the ids of the emergency account, the delegation lifetime,
-the offline-session limits of the realm and the recertification period. It holds no
-secret and no credential; papaia-audit sees it read-only.
+the offline-session limits of the realm and the recertification period. A sync that
+finds the same inputs keeps the file as it is, with its time. It holds no secret and no
+credential; papaia-audit sees it read-only.
 """
 
 from __future__ import annotations
@@ -178,17 +179,51 @@ def build_inputs(
     }
 
 
+def _without_time(document: object) -> object:
+    if isinstance(document, dict):
+        return {key: value for key, value in document.items() if key != "written_at"}
+    return document
+
+
+def _holds(path: Path, document: dict) -> bool:
+    """Whether the file at `path` holds `document` apart from `written_at`. A link, a
+    file that is not JSON or one of another shape is rewritten."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    return _without_time(current) == _without_time(document)
+
+
+def _holds_text(path: Path, text: str) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return path.read_text(encoding="ascii") == text
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def write_inputs(config_dir: Path, document: dict) -> Path:
     """Write the inputs file atomically; readable by papaia-audit (no secret in it).
     Next to it a copy of the local CA certificate (public), with which papaia-audit
-    checks Keycloak's certificate; the CA key stays where it is."""
+    checks Keycloak's certificate; the CA key stays where it is.
+
+    A file that already holds the document apart from `written_at` is kept as it is, with
+    its time: `written_at` is when the inputs last changed, and a `start` without changes
+    rewrites neither file."""
     path = inputs_path(config_dir)
-    common.atomic_write(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+    if not _holds(path, document):
+        common.atomic_write(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
     os.chmod(path, 0o644)
     ca = Path(config_dir) / "certs" / "local-ca.crt"
     if ca.is_file() and not ca.is_symlink():
         target = path.with_name(KEYCLOAK_CA_FILE)
-        common.atomic_write(target, ca.read_text(encoding="ascii"))
+        text = ca.read_text(encoding="ascii")
+        if not _holds_text(target, text):
+            common.atomic_write(target, text)
         os.chmod(target, 0o644)
     return path
 
