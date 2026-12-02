@@ -23,14 +23,15 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
 | 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
-| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
 `paperless`. Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
-follow with 1.10.1, together with what the core adds for them. Until then `addon check`
-judges them by the add-on contract alone and notes that the matrix lists no version of
-them, and the platform catalog lists them as add-ons outside the suite (`trust: addon`,
+come with suite 1.10.1, together with what the core adds for them (add-on contract
+generation 20, which a 1.10.0 core does not serve). A core whose row does not name a
+module judges it by the add-on contract alone and notes that the matrix lists no version
+of it, and the platform catalog lists it as an add-on outside the suite (`trust: addon`,
 [ADR 0029](adr/0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
