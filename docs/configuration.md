@@ -510,9 +510,10 @@ edge name, since that port is no longer published. With direct port access, afte
 
 When a plain-http browser URL (`PAPAIA_HOST`, `MANAGER_PUBLIC_URL`,
 `LITELLM_PUBLIC_URL`, `LOCALAI_PUBLIC_URL`, `QDRANT_PUBLIC_URL`, `NPM_ADMIN_HOST` or
-LibreChat's `DOMAIN_SERVER`) is on the `AUTH_HOST` hostname or a subdomain of it — the
-local default: papaia-manager, LiteLLM, LocalAI and Qdrant on `http://host.docker.internal`,
-Keycloak on `https://host.docker.internal:8110` — the papaia realm sets Keycloak's
+LibreChat's `DOMAIN_SERVER`) is on the `AUTH_HOST` hostname or a subdomain of it — with
+direct ports on `http://host.docker.internal`: LocalAI there, Keycloak on
+`https://host.docker.internal:8110`; the interfaces that only browsers reach are on
+`http://localhost` there — the papaia realm sets Keycloak's
 `Strict-Transport-Security` header to `max-age=0`. HSTS applies to a hostname on every
 port, and Keycloak's default (one year, `includeSubDomains`) would make the browser
 upgrade those http URLs to https. `papaia-ctl start` applies the value to an existing

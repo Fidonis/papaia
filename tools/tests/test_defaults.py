@@ -130,3 +130,23 @@ def test_the_localai_runtime_is_sticky_once_seeded(repo_root, config_dir):
     env = config_dir / ".env"
     env.write_text(env.read_text(encoding="utf-8") + "LOCALAI_RUNTIME=native\n", encoding="utf-8")
     assert defaults.compute_defaults(config_dir, repo_root)["LOCALAI_RUNTIME_STICKY"] == "native"
+
+
+def test_an_earlier_port_address_is_no_stored_choice(repo_root, config_dir):
+    # What an earlier release derived on http://host.docker.internal: setup derives it
+    # again (localhost), so neither the prompt nor `setup -y` keeps it.
+    _set_up(config_dir, repo_root)
+    values = common.parse_env_file(config_dir / ".env")
+    values["MANAGER_PUBLIC_URL"] = "http://host.docker.internal:8120"
+    values["LITELLM_PUBLIC_URL"] = "http://host.docker.internal:8200"
+    common.write_env_file(config_dir / ".env", values)
+    out = defaults.compute_defaults(config_dir, repo_root)
+    assert out["MANAGER_HOST_STICKY"] == ""
+    assert out["LITELLM_HOST_STICKY"] == ""
+
+    values["MANAGER_PUBLIC_URL"] = "https://manager.example.org"
+    values["LITELLM_PUBLIC_URL"] = "http://host.docker.internal:9200"
+    common.write_env_file(config_dir / ".env", values)
+    out = defaults.compute_defaults(config_dir, repo_root)
+    assert out["MANAGER_HOST_STICKY"] == "https://manager.example.org"
+    assert out["LITELLM_HOST_STICKY"] == "http://host.docker.internal:9200"

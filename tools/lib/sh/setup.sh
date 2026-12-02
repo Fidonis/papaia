@@ -1116,15 +1116,25 @@ _derive_auth_default() {
     py_cli derive-auth-host "$1" "${KEYCLOAK_EXT_PORT:-8110}"
 }
 
+# The scheme and host of an app host as a browser on this machine reaches a plain-http
+# port of it: host.docker.internal over plain http becomes localhost, because the bundled
+# Keycloak serves https on that name and HSTS covers every port. The authoritative
+# derivation is resolve.browser_host.
+_browser_base() {
+    case "$1" in
+        http://host.docker.internal|http://host.docker.internal[:/]*) printf 'http://localhost' ;;
+        *) printf '%s' "$1" | sed -E 's#^(https?://[^:/]+).*#\1#' ;;
+    esac
+}
+
 _derive_litellm_default() {
-    local host="$1" port="${LITELLM_EXT_PORT:-8200}" base edge
+    local host="$1" port="${LITELLM_EXT_PORT:-8200}" edge
     edge="$(_derive_edge_default litellm "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_localai_default() {
@@ -1412,27 +1422,25 @@ _prompt_voice_variant() {
 _derive_manager_default() {
     # Best-effort bash-side prefill for the papaia-manager URL prompt; the
     # authoritative derivation lives in resolve.derive_manager_url_default.
-    local host="$1" port="${MANAGER_EXT_PORT:-8120}" base edge
+    local host="$1" port="${MANAGER_EXT_PORT:-8120}" edge
     edge="$(_derive_edge_default manager "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_qdrant_default() {
     # Best-effort bash-side prefill for the Qdrant URL prompt; the authoritative
     # derivation lives in resolve.derive_qdrant_url_default.
-    local host="$1" port="${QDRANT_EXT_PORT:-6333}" base edge
+    local host="$1" port="${QDRANT_EXT_PORT:-6333}" edge
     edge="$(_derive_edge_default qdrant "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_librechat_default() {
