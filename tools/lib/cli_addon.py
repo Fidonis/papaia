@@ -21,6 +21,7 @@ from . import (
     addon_core_env,
     addon_upgrade,
     addons,
+    audit,
     catalog,
     chat_optin,
     chat_servers,
@@ -507,6 +508,46 @@ def _render_integration(config_dir: Path, repo_root: Path) -> None:
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
 
 
+def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
+    """The active add-ons that deliver audit rows as the source of their own name
+    (audit.ADDON_SOURCES) and whose manifest carries that name. One whose manifest cannot
+    be read adds nothing here; `addon start` refuses it itself."""
+    found = []
+    for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+        name = entry.get("name")
+        if name not in audit.ADDON_SOURCES or not entry.get("path"):
+            continue
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root)
+        )
+        if isinstance(manifest, dict) and manifest.get("name") == name:
+            found.append(name)
+    return found
+
+
+def _ensure_audit_certificate(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the add-on's containers start: the audit client certificate of an add-on
+    that is an audit source (audit.ADDON_SOURCES), in infra/audit/clients/<name>, when that
+    folder holds no usable one. The folder exists before `up`, so Docker never creates it
+    for root. Exit 2 with the cause when it cannot be issued; nothing for other add-ons."""
+    if name not in audit.ADDON_SOURCES or manifest.get("name") != name:
+        return 0
+    try:
+        if not (audit.audit_dir(config_dir) / "pki" / "ca.crt").is_file():
+            audit.prepare(config_dir)  # an install before the first `start`
+        result = audit.ensure_source_certificates(
+            config_dir, [], known_profiles=(), addons=[name]
+        )
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: addon '{name}': audit certificate: {exc}", file=sys.stderr)
+        return 2
+    for entry in result.issued:
+        print(f"  issued the audit certificate of {entry.source} ({entry.reason})", flush=True)
+    for warning in result.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
+    return 0
+
+
 def cmd_addon_install(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -640,6 +681,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         return 2
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
+    # The add-on is registered; `addon start` tries again after a failure here.
+    if _ensure_audit_certificate(config_dir, name, manifest):
+        return 2
 
     reporting.print_keycloak_checklist(
         name, manifest, addon_path, config_dir,
@@ -716,6 +760,9 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
     if _ensure_model_key(config_dir, repo_root, name, manifest):
+        return 2
+    # Before `up` (bash, after this command): the add-on's audit client certificate.
+    if _ensure_audit_certificate(config_dir, name, manifest):
         return 2
     addons.materialize_addon_env(config_dir, addon_path, name)
     if state_before != catalog.RUNNING:

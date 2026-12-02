@@ -1358,7 +1358,7 @@ git-pristine; the source of truth lives in the config directory.
 | `PAPAIA_CONFIG_DIR` | the configuration directory the add-ons mount from |
 | `PAPAIA_PKI_DIR` | the platform PKI, always `<PAPAIA_CONFIG_DIR>/pki` ([pki.md](pki.md)) |
 | `PAPAIA_SECURITY_PROFILE` | `standard` or `kritis` ([configuration.md](configuration.md#security-profile-and-realm-hardening-variables)); empty means `standard` |
-| `PAPAIA_MODE` | what the root `.env` says; the core writes none, so it is empty unless the operator sets it there |
+| `PAPAIA_MODE` | `suite`: every add-on of the core's installation runs in the suite (with it, a module of the platform kit refuses to start without what the suite gives it, such as the halt folder); a value the operator sets in the root `.env` replaces it |
 
 A module's `.env.example` may name them for its own operation without the core. In the
 core's installation they always come from the root `.env`:
@@ -1368,7 +1368,8 @@ core's installation they always come from the root `.env`:
 - every `docker compose` of an add-on (`addon start`, `stop`, the image check, a node of a
   distributed installation) passes a third env file after the root `.env` and the bundle
   `.env`, with these five keys alone and the core's values. A key the root `.env` lacks is
-  passed empty, so an add-on's `.env` can neither shadow nor blank any of them; where the
+  passed empty (`PAPAIA_MODE` as `suite`), so an add-on's `.env` can neither shadow nor
+  blank any of them; where the
   core resolves an add-on's compose file itself (the bind directories of a backup, the
   subnet pool, the data directories on a node) it takes them the same way;
 - the copy of the bundle `.env` in the add-on checkout carries the core's value for each of

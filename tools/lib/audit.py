@@ -516,6 +516,14 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-connect": 10001,
     "litellm": 0,
 }
+# Module add-ons that deliver audit rows as the source of their own name. `addon install`,
+# `addon start` and `start` issue the certificate of an active one into its client folder
+# before its containers start (ensure_source_certificates with `addons`). The module's
+# own init reads the folder as root and copies the files for its service user, so the
+# core hands nothing over: such a source has no entry in SOURCE_READERS. Only these
+# names: an add-on is installed under a name the operator chooses, and the certificate of
+# a core source would let it write rows in that source's name.
+ADDON_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
 _PROFILE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
@@ -648,6 +656,12 @@ def _held_by(folder: Path, uid: int) -> bool:
     return all(_uid_of(folder / name) == uid for name in _CLIENT_FILES)
 
 
+def _kept_by_root(folder: Path) -> bool:
+    """Issued by a run as root for an add-on source, which keeps the folder (root, 0700);
+    the module's init reads it as root. Docker creates a missing folder with mode 0755."""
+    return _uid_of(folder) == 0 and stat.S_IMODE(os.lstat(folder).st_mode) == 0o700
+
+
 def _handed_over(folder: Path, uid: int) -> bool:
     """Seen by another account: the folder root's and its key `uid`'s (the folder can be
     passed through, not listed)."""
@@ -772,9 +786,12 @@ def _certificate_problem(base: Path, source: str, listed: Sequence[str]) -> str 
     return None
 
 
-def _wanted_sources(profiles: Sequence[str], known_profiles: Collection[str]) -> list[str]:
-    """The sources of the enabled profiles, in the order of PROFILE_SOURCES. A malformed or
-    unknown profile and a table entry for an unknown source are refused."""
+def _wanted_sources(
+    profiles: Sequence[str], known_profiles: Collection[str], addons: Sequence[str] = ()
+) -> list[str]:
+    """The sources of the enabled profiles, in the order of PROFILE_SOURCES, then the
+    add-on sources `addons`. A malformed or unknown profile, a table entry for an unknown
+    source and an add-on that is no add-on source (ADDON_SOURCES) are refused."""
     known = set(known_profiles)
     enabled = set()
     for profile in profiles:
@@ -792,11 +809,20 @@ def _wanted_sources(profiles: Sequence[str], known_profiles: Collection[str]) ->
                 raise AuditError(f"'{source}' (profile '{profile}') is not an audit source.")
             if source not in wanted:
                 wanted.append(source)
+    for name in addons:
+        if name not in ADDON_SOURCES or name not in SOURCES:
+            raise AuditError(f"'{name}' is not an add-on that is an audit source.")
+        if name not in wanted:
+            wanted.append(name)
     return wanted
 
 
 def ensure_source_certificates(
-    config_dir: Path, profiles: Sequence[str], *, known_profiles: Collection[str]
+    config_dir: Path,
+    profiles: Sequence[str],
+    *,
+    known_profiles: Collection[str],
+    addons: Sequence[str] = (),
 ) -> SourceCertificates:
     """Issue the client certificate of each source of an enabled core profile
     (PROFILE_SOURCES) whose folder holds no usable one: a file missing, `ca.crt` not the
@@ -814,10 +840,15 @@ def ensure_source_certificates(
     a folder the services cannot read gives a warning on every run. A client folder that
     is not a folder (a link) is refused in either case.
 
+    `addons` names active module add-ons that are audit sources (ADDON_SOURCES), checked
+    the same way. Nothing is handed over for them: the module's init reads the folder as
+    root and copies the files for its service user. Run as another account, a folder of
+    such a source that a run as root issued (root, 0700) is left alone.
+
     Each issue or hand-over writes one `papaia.audit/1` row (source, reason, fingerprint)
     to the outbox of papaia-ctl; the outbox is opened at the first one, so a run with
     nothing to do writes nothing. Runs after `prepare`: without the ingest CA it refuses."""
-    wanted = _wanted_sources(profiles, known_profiles)
+    wanted = _wanted_sources(profiles, known_profiles, addons)
     if not wanted:
         return SourceCertificates([], [])
     base = audit_dir(config_dir)
@@ -829,14 +860,17 @@ def ensure_source_certificates(
     due: list[tuple[str, str]] = []
     for source in wanted:
         folder = base / "clients" / source
-        reader = SOURCE_READERS[source]
+        reader = SOURCE_READERS.get(source)  # None: an add-on source, never handed over
         exists = _folder_exists(folder, source)
         if root and exists:
             _claim(folder)
         elif not root and euid is not None and exists:
             owner = _uid_of(folder)
-            if owner != euid and _handed_over(folder, reader):
+            if owner != euid and reader is not None and _handed_over(folder, reader):
                 # Handed over by a start as root; this account cannot look into it.
+                continue
+            if owner != euid and reader is None and _kept_by_root(folder):
+                # An add-on source issued by a run as root; this account cannot look into it.
                 continue
             if owner != euid:
                 raise AuditError(
@@ -846,7 +880,7 @@ def ensure_source_certificates(
                     "as root."
                 )
         reason = _certificate_problem(base, source, listed.get(source, []))
-        if reason is None and root and not _held_by(folder, reader):
+        if reason is None and root and reader is not None and not _held_by(folder, reader):
             reason = "wrong_owner"
         if reason:
             due.append((source, reason))
@@ -901,6 +935,8 @@ def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
         return []
     warnings = []
     for source in sources:
+        if source not in SOURCE_READERS:
+            continue  # an add-on source: the module's init reads it as root
         folder, reader = base / "clients" / source, SOURCE_READERS[source]
         # Root in the container (the gateway) reads the files of any owner.
         if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:

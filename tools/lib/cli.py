@@ -3282,8 +3282,9 @@ def cmd_audit_prepare(args: argparse.Namespace) -> int:
 
 def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     """Issue the missing or unusable client certificates of the audit sources of the
-    enabled core profiles (`--profiles`, else the installation's). Silent with nothing to
-    do; exit 2 with the source and the cause when one cannot be issued.
+    enabled core profiles (`--profiles`, else the installation's) and of the active module
+    add-ons that are audit sources (audit.ADDON_SOURCES). Silent with nothing to do; exit 2
+    with the source and the cause when one cannot be issued.
 
     A profile given with `--profiles` that no core compose file declares is refused. One
     of the installation's `.env` (misspelt, or dropped by a later release; Compose ignores
@@ -3312,7 +3313,10 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
                       "the core and is left out here; remove it or run setup again.",
                       file=sys.stderr)  # fmt: skip
     try:
-        result = audit.ensure_source_certificates(config_dir, profiles, known_profiles=known)
+        result = audit.ensure_source_certificates(
+            config_dir, profiles, known_profiles=known,
+            addons=cli_addon.audit_addon_sources(config_dir, repo_root),
+        )
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
         return 2
