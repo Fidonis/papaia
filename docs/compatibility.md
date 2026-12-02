@@ -122,14 +122,14 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 5 modules (2 render kit UI), kit 0.1.0 may be combined
+# bom: 5 modules (2 render kit UI), kit 0.1.0, 0.1.1 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
 sha256 of the kit wheel), and the kit's entry names its commit: one kit version may have
 been built from more than one commit, so only commit and checksum tell two builds apart.
 Every such entry names the build the repo vendors at its release tag, the release build
-record for every repo of suite 1.10.0 except papaia-addons 1.4.0: its CI jobs use an
+record of its kit version for every repo except papaia-addons 1.4.0: its CI jobs use an
 earlier build of kit 0.1.0 (commit `849e344`), and no add-on image carries the kit. Its
 next release vendors the release build. The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
@@ -137,7 +137,7 @@ dependency. Their entries carry neither `kit` nor `kit_build`, so the check abov
 them out (5 of the 7 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
+itself vendors kit 0.1.1, the release build of kit commit `996d48c`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
