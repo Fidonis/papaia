@@ -92,7 +92,12 @@ module and no add-on file ever receives it. The calls need LiteLLM on the host w
 `papaia-ctl` runs; in a distributed installation with LiteLLM on another node, `start`
 reports that the keys could not be checked.
 
-LibreChat still calls with the master key; a key of its own is planned.
+Besides these calls the master key has a fixed list of uses: the chat (LibreChat; a key
+of its own is planned), the reranker of its web search, the embeddings of `rag` and the
+knowledge map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
+[ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
+amendment 1, gives each with its reason, and a test fails on a new one. papaia-work calls
+with a module key of its own.
 
 ## Data class of a route
 
