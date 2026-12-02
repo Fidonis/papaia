@@ -1,5 +1,5 @@
-"""The optional modules (LocalAI, web search, RAG, the mail relay, voice, the knowledge map):
-what each owns.
+"""The optional modules (LocalAI, web search, RAG, the mail relay, voice, the knowledge map,
+Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -22,8 +22,12 @@ content.
 A module's settings and its data can be bound to each other. The RAG system encrypts the
 ingester's stored credentials with `QI_CONNECTIONS_SECRET` and keeps the grants of its
 collections in the Qdrant volume; settings reset with the data kept would leave data nobody can
-read. `ModuleSpec.settings_need_data` marks such a module, and `purge` refuses its settings
-without its data.
+read. The connection registry is bound the same way: its two database logins carry the
+generated passwords, and its credentials open only with the keys in its own volume.
+`ModuleSpec.settings_need_data` marks such a module, and `purge` refuses its settings
+without its data. Mein Bereich is not bound: the settings reset keeps the generated password
+its database was created with (the module regenerates no secret), and nothing else in its
+settings decides how the stored preferences are read.
 
 A module can also have **questions**: the ones `setup` asks when the module is switched on
 (the public URL of LocalAI, of Qdrant). `info` lists them with the value that would be
@@ -50,7 +54,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import backup, common, envtree, knowledge_map, localai_native, resolve, secrets
+from . import (
+    backup,
+    common,
+    direct_ports,
+    envtree,
+    knowledge_map,
+    localai_native,
+    me_profile,
+    resolve,
+    secrets,
+)
 
 
 class ModuleError(Exception):
@@ -67,6 +81,7 @@ class Question:
     derive: Callable[[str, str], str]  # (app host, port) -> the default
     port_key: str
     default_port: str
+    edge_label: str = ""  # the service's name on the bundled edge (resolve.EDGE_LABELS)
 
 
 @dataclass(frozen=True)
@@ -109,6 +124,7 @@ MODULES: dict[str, ModuleSpec] = {
                 derive=resolve.derive_localai_url_default,
                 port_key="LOCALAI_EXT_PORT",
                 default_port="8080",
+                edge_label="localai",
             ),
         ),
     ),
@@ -133,6 +149,7 @@ MODULES: dict[str, ModuleSpec] = {
                 derive=resolve.derive_qdrant_url_default,
                 port_key="QDRANT_EXT_PORT",
                 default_port="6333",
+                edge_label="qdrant",
             ),
         ),
     ),
@@ -166,6 +183,33 @@ MODULES: dict[str, ModuleSpec] = {
             knowledge_map.GOLDSET_REL_PATH,
         ),
         operator_derived=(f"{knowledge_map.MAP_DIR}/**",),
+    ),
+    "me": ModuleSpec(
+        name="me",
+        profile="me",
+        env_dirs=("infra/me",),
+        # Derived by `setup` (me.<domain>), never asked: a reset brings back the derivation.
+        root_keys=("ME_PUBLIC_URL",),
+        # The module list and the module CAs (lib/me_area.py), which the render writes again
+        # while the profile is on, and the file of the database password, which every start
+        # writes again from the kept value.
+        files=(
+            "personal-settings/**",
+            *(rel.as_posix() for rel in me_profile.FILE_SECRETS.values()),
+        ),
+        # No secret is regenerated: the database was created with PREFS_DB_PASSWORD, and
+        # the module's secrets are regenerated together or not at all. Kept, the password
+        # leaves the preferences readable after a settings reset, so the settings do not
+        # need the data.
+    ),
+    "connect": ModuleSpec(
+        name="connect",
+        profile="connect",
+        env_dirs=("infra/connect",),
+        # Both database logins were created with the generated passwords, and the
+        # credentials in the database open only with the keys in its key volume: new
+        # settings with the data kept would lock the registry out of its own data.
+        settings_need_data=True,
     ),
 }
 
@@ -231,6 +275,26 @@ def _native_localai_home(config_dir: Path, name: str) -> Path | None:
         raise ModuleError(f"the native LocalAI has no directory: {exc}") from exc
 
 
+def _default(question: Question, root: dict[str, str], app_host: str, port: str) -> str:
+    """What `setup` derives: the name on the bundled edge where that applies (no service
+    publishes a port there), else the app host with the service's port."""
+    if question.edge_label:
+        try:
+            edge = resolve.edge_url_default(
+                question.edge_label,
+                app_host,
+                root.get("COMPOSE_PROJECT_NAME", ""),
+                root,
+                provider=root.get("REVERSE_PROXY_PROVIDER") or None,
+                allow_direct=direct_ports.direct_mode(root) == direct_ports.ALLOW_FLAG,
+            )
+        except resolve.SetupError:
+            edge = None
+        if edge:
+            return edge
+    return question.derive(app_host, port)
+
+
 def questions(config_dir: Path, name: str) -> list[dict]:
     """What `setup` asks for the module, with the default and whether it is still open.
 
@@ -252,7 +316,7 @@ def questions(config_dir: Path, name: str) -> list[dict]:
                 "key": question.key,
                 "option": question.option,
                 "label": question.label,
-                "default": question.derive(app_host, port),
+                "default": _default(question, root, app_host, port),
                 "value": kept,
                 "ask": not kept,
             }

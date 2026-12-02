@@ -3,6 +3,8 @@ the per-node bundles a render projects out of the config tree."""
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import shutil
 import subprocess
@@ -308,6 +310,8 @@ def test_one_node_is_not_distributed():
         (Node("edge", address="10.0.1.10", ssh_host="-oProxyCommand=x"), "ssh host"),
         (Node("edge", address="10.0.1.10", ssh_host="a b"), "ssh host"),
         (Node("edge", address="10.0.1.10", gpu="tpu"), "gpu must be one of"),
+        (Node("edge", address="10.0.1.10", ingress_ip="edge.example.org"), "ingress_ip"),
+        (Node("edge", address="10.0.1.10", ingress_ip="10.0.1.10;x"), "ingress_ip"),
     ],
 )
 def test_node_fields_are_checked(node: Node, fragment: str):
@@ -366,12 +370,14 @@ def test_voice_tts_on_the_cpu_needs_no_hardware():
 
 
 def test_the_link_port_must_not_collide_with_a_published_port():
-    env = {"LIBRECHAT_EXT_PORT": "7443", "HOST_IP": "0.0.0.0"}
+    # Only the edge proxy publishes ports (CORE-007b): its NPM API port on the edge node.
+    env = {"NPM_API_LOCAL_PORT": "7443", "HOST_IP": "0.0.0.0"}
     topo = two_nodes(**topology.preset_placement("dmz-split", "edge"))
     found = errors(topo, env=env, repo_root=REPO)
     assert any(
-        "collides with the port 'librechat' publishes on node 'internal'" in e for e in found
-    )
+        "collides with the port 'nginx-proxy-manager' publishes on node 'edge'" in e
+        for e in found
+    ), found
 
 
 PUBLISHED_MANAGER = {"MANAGER_PUBLIC_URL": "https://manager.example.org"}
@@ -504,6 +510,11 @@ def test_each_node_starts_only_its_own_profiles(full: Installation):
         "localai",
         "manager",
         "rag",
+        # The single exit, the audit store and Mein Bereich (on by default) stay on the
+        # controller (CONTROLLER_ONLY).
+        "egress",
+        "audit",
+        "me",
         "link-gateway",
     }
     # In the installation's own order, so a bundle diff only shows real changes.
@@ -524,6 +535,73 @@ def test_a_remote_node_gets_its_own_directories_and_a_local_bind_address(full: I
     # The controller keeps the paths of the full tree: the manager mounts it.
     internal = bundle_env(full, "internal")
     assert internal["PAPAIA_CONFIG_DIR"] == str(full.config)
+
+
+def test_the_edge_of_a_remote_node_listens_on_the_node_address(full: Installation):
+    """HOST_IP of a node behind the bundled proxy is loopback, which keeps the legacy
+    ports off the network. The edge proxy itself must stay reachable, so the node that
+    runs it binds the edge ports to its own address; no other node gets one."""
+    project(full, dmz_split())
+    edge = bundle_env(full, "edge")
+    assert edge["HOST_IP"] == "127.0.0.1"
+    assert edge["INGRESS_HOST_IP"] == "10.0.1.10"
+    internal = bundle_env(full, "internal")
+    assert internal.get("INGRESS_HOST_IP", "") == ""
+
+
+def test_an_explicit_bind_ip_also_binds_the_edge(full: Installation):
+    topo = dmz_split()
+    topo.nodes["edge"] = dataclasses.replace(topo.nodes["edge"], bind_ip="10.0.1.20")
+    project(full, topo)
+    edge = bundle_env(full, "edge")
+    assert edge["HOST_IP"] == "10.0.1.20"
+    assert edge.get("INGRESS_HOST_IP", "") == ""
+
+
+def test_an_ingress_ip_binds_the_edge_alone(full: Installation):
+    """A dual-homed edge node takes user traffic on another interface than the one the
+    peers use: ingress_ip moves the edge there and leaves HOST_IP on loopback."""
+    topo = dmz_split()
+    topo.nodes["edge"] = dataclasses.replace(topo.nodes["edge"], ingress_ip="192.0.2.10")
+    project(full, topo)
+    edge = bundle_env(full, "edge")
+    assert edge["HOST_IP"] == "127.0.0.1"
+    assert edge["INGRESS_HOST_IP"] == "192.0.2.10"
+
+
+def test_an_ingress_ip_wins_over_bind_ip_for_the_edge(full: Installation):
+    topo = dmz_split()
+    topo.nodes["edge"] = dataclasses.replace(
+        topo.nodes["edge"], bind_ip="10.0.1.20", ingress_ip="192.0.2.10"
+    )
+    project(full, topo)
+    edge = bundle_env(full, "edge")
+    assert edge["HOST_IP"] == "10.0.1.20"
+    assert edge["INGRESS_HOST_IP"] == "192.0.2.10"
+
+
+def test_an_ingress_ip_round_trips_and_is_read_from_a_node_spec():
+    topo = dmz_split()
+    topo.nodes["edge"] = dataclasses.replace(topo.nodes["edge"], ingress_ip="192.0.2.10")
+    assert topology.parse(topo.to_dict()) == topo
+    name, values = topology.parse_node_spec("edge=10.0.1.10,ingress_ip=192.0.2.10")
+    assert (name, values["ingress_ip"]) == ("edge", "192.0.2.10")
+
+
+def test_an_ingress_ip_on_a_node_without_the_proxy_is_a_warning():
+    topo = dmz_split()
+    topo.nodes["internal"] = dataclasses.replace(
+        topo.nodes["internal"], ingress_ip="192.0.2.20"
+    )
+    assert any("ingress_ip" in w and "internal" in w for w in warnings(topo))
+
+
+def test_an_edge_node_known_by_name_listens_everywhere(full: Installation):
+    topo = dmz_split()
+    topo.nodes["edge"] = dataclasses.replace(topo.nodes["edge"], address="edge.example.org")
+    project(full, topo)
+    edge = bundle_env(full, "edge")
+    assert edge["INGRESS_HOST_IP"] == "0.0.0.0"
 
 
 def test_a_node_gets_only_the_env_files_of_its_services(full: Installation):
@@ -559,6 +637,15 @@ def test_a_remote_node_gets_the_rendered_configuration_of_its_services(full: Ins
     assert "librechat" not in manifest["compose_services"]
 
 
+def test_a_remote_node_gets_the_label_of_its_litellm_configuration(full: Installation):
+    project(full, dmz_split())
+    edge = topology.bundle_dir(full.config, "edge")
+    path = edge / "overrides/docker-compose.litellm-config.override.yml"
+    labels = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["litellm"]["labels"]
+    content = (edge / "ai/litellm/config.yaml").read_bytes()
+    assert labels["org.papaia.config-hash"] == hashlib.sha256(content).hexdigest()[:16]
+
+
 def test_no_bundle_contains_the_ca_key(full: Installation):
     certs = full.config / "certs"
     certs.mkdir(exist_ok=True)
@@ -571,6 +658,22 @@ def test_no_bundle_contains_the_ca_key(full: Installation):
         assert "local-ca.crt" in names
     assert (topology.bundle_dir(full.config, "edge") / "certs/keycloak.key").is_file()
     assert not (topology.bundle_dir(full.config, "internal") / "certs/keycloak.key").exists()
+
+
+def test_the_audit_key_of_the_gateway_never_leaves_the_controller(full: Installation):
+    # `start` issues the gateway's certificate of the audit source litellm on the
+    # controller. A gateway on another node gets an empty folder of its own instead: it
+    # reaches no papaia-audit there, and its rows wait in that node's outbox.
+    folder = full.config / "infra/audit/clients/litellm"
+    folder.mkdir(parents=True)
+    for name in ("client.key", "client.crt", "ca.crt"):
+        (folder / name).write_text(f"{name}\n", encoding="utf-8")
+    project(full, dmz_split())
+    edge = topology.bundle_dir(full.config, "edge")
+    assert not (edge / "infra/audit/clients/litellm").exists()
+    assert "client.key" not in {p.name for p in bundle_files(full, "edge")}
+    manifest = json.loads((edge / "node.json").read_text(encoding="utf-8"))
+    assert "infra/audit/clients/litellm" in manifest["state_dirs"]
 
 
 def _secrets_by_dir(inst: Installation) -> dict[str, set[str]]:
@@ -888,5 +991,14 @@ def test_a_native_localai_is_refused_in_a_distributed_installation():
     assert not any("LOCALAI_RUNTIME" in e for e in container)
 
 
+def test_the_models_override_belongs_to_the_core():
+    assert "docker-compose.localai-models.override.yml" in topology.CORE_OVERRIDES
+
+
 def test_the_runtime_override_belongs_to_the_core():
     assert "docker-compose.localai-runtime.override.yml" in topology.CORE_OVERRIDES
+
+
+def test_the_litellm_config_override_belongs_to_the_core():
+    """LiteLLM may run on another node; its label must travel with its configuration."""
+    assert "docker-compose.litellm-config.override.yml" in topology.CORE_OVERRIDES

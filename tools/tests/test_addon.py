@@ -26,6 +26,9 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 ADDON_PAPERLESS = FIXTURES_DIR / "addon-paperless"
 ADDON_INCOMPATIBLE = FIXTURES_DIR / "addon-incompatible"
 REPO_NEXT = FIXTURES_DIR / "repo-next"
+REPO_V1_8_0 = FIXTURES_DIR / "repo-v1.8.0"
+ADDON_GENERATION_12 = FIXTURES_DIR / "addon-generation-12"
+REAL_REPO = Path(__file__).resolve().parents[2]
 
 
 def _install_args(
@@ -120,8 +123,10 @@ def test_install_seeds_env_into_config_bundle(repo_root, config_dir):
     assert parsed["PAPERLESS_EXT_PORT"] == "8010"
     assert parsed["PAPERLESS_DBUSER"] == "paperless"
     # Keys with default_from_core are auto-filled from the core .env in non-interactive mode
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/srv/papaia/config"
     assert parsed["OIDC_ISSUER"] == "http://host.docker.internal:8110/realms/papaia"
+    # A key the core owns is not seeded: every compose of the add-on gets it from the core
+    # (lib/addon_core_env.py)
+    assert "PAPAIA_CONFIG_DIR" not in parsed
     # Keys without default_from_core stay as CHANGE_ME until set manually
     assert parsed["PAPERLESS_PUBLIC_URL"] == "CHANGE_ME"
     # Section banner is present
@@ -292,7 +297,8 @@ def test_start_fills_a_managed_secret_before_it_materializes_the_env(
         calls.append(names)
         return False  # Keycloak not reachable
 
-    monkeypatch.setattr(cli_addon.keycloak_role_sync, "sync_addon_clients", _sync)
+    # The step itself, here or in the one-shot container on the stack network.
+    monkeypatch.setattr(cli_addon, "_sync_addon_clients", _sync)
     capsys.readouterr()
 
     assert cmd_addon_start(_name_args(config_dir, repo_root, no_keycloak=no_keycloak)) == 0
@@ -383,6 +389,18 @@ def test_uninstall_removes_override(repo_root, config_dir):
 
     cmd_addon_uninstall(_name_args(config_dir, repo_root))
     assert not override.exists()
+
+
+def test_uninstall_removes_the_egress_attachment(repo_root, config_dir):
+    _setup(repo_root, config_dir)
+    cmd_addon_install(_install_args(config_dir, repo_root))
+    # Written by an earlier render for an add-on that declared an egress network.
+    attachment = config_dir / "overrides" / "docker-compose.paperless.egress.override.yml"
+    attachment.write_text("services: {}\n", encoding="utf-8")
+
+    cmd_addon_uninstall(_name_args(config_dir, repo_root))
+
+    assert not attachment.exists()
 
 
 def test_uninstall_unknown_addon_returns_2(repo_root, config_dir):
@@ -661,7 +679,7 @@ def test_install_warns_about_change_me_in_noninteractive_mode(repo_root, config_
 
     bundle_env = config_dir / "addons" / "paperless" / ".env"
     parsed = common.parse_env_file(bundle_env)
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/srv/papaia/config"
+    assert "PAPAIA_CONFIG_DIR" not in parsed  # the core's (lib/addon_core_env.py)
     assert parsed["OIDC_ISSUER"] == "http://host.docker.internal:8110/realms/papaia"
     assert parsed["PAPERLESS_PUBLIC_URL"] == "CHANGE_ME"
 
@@ -669,8 +687,9 @@ def test_install_warns_about_change_me_in_noninteractive_mode(repo_root, config_
 def test_install_applies_prompted_values(repo_root, config_dir, monkeypatch):
     _setup(repo_root, config_dir)
 
-    # Three CHANGE_ME keys in fixture order: PAPAIA_CONFIG_DIR, OIDC_ISSUER, PAPERLESS_PUBLIC_URL
-    answers = iter(["/opt/papaia-config", "https://kc.example.com/realms/papaia", "http://localhost:8010"])
+    # Two CHANGE_ME keys in fixture order: OIDC_ISSUER, PAPERLESS_PUBLIC_URL. PAPAIA_CONFIG_DIR,
+    # the third of the fixture, is the core's (lib/addon_core_env.py): not seeded, not asked.
+    answers = iter(["https://kc.example.com/realms/papaia", "http://localhost:8010"])
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
 
@@ -678,7 +697,7 @@ def test_install_applies_prompted_values(repo_root, config_dir, monkeypatch):
 
     bundle_env = config_dir / "addons" / "paperless" / ".env"
     parsed = common.parse_env_file(bundle_env)
-    assert parsed["PAPAIA_CONFIG_DIR"] == "/opt/papaia-config"
+    assert "PAPAIA_CONFIG_DIR" not in parsed
     assert parsed["OIDC_ISSUER"] == "https://kc.example.com/realms/papaia"
     assert parsed["PAPERLESS_PUBLIC_URL"] == "http://localhost:8010"
 
@@ -778,6 +797,26 @@ def test_addon_check_target_core_detects_service_rename(repo_root, config_dir, c
     assert result == 2
     out = capsys.readouterr().out
     assert "core has no service 'nginx-proxy-manager'" in out
+
+
+def test_addon_check_target_core_v1_8_0_names_missing_generation_12(
+    repo_root, config_dir, capsys
+):
+    # The core under test serves the real window of this checkout.
+    shutil.copy(REAL_REPO / "ADDON_API", repo_root / "ADDON_API")
+    _setup(repo_root, config_dir)
+    install = _install_args(config_dir, repo_root, name="gen12", path=str(ADDON_GENERATION_12))
+    assert cmd_addon_install(install) == 0
+    assert cmd_addon_check(_check_args(config_dir, repo_root)) == 0
+    capsys.readouterr()
+
+    result = cmd_addon_check(_check_args(config_dir, repo_root, target_core=str(REPO_V1_8_0)))
+    assert result == 2
+    out = capsys.readouterr().out
+    assert "INCOMPATIBLE" in out
+    assert "[1..3]" in out
+    assert "missing generations 4, 5, 6, 7, 8, 9, 10, 11, 12" in out
+    assert "`integration.nginx`" in out
 
 
 def test_addon_check_json_shape(repo_root, config_dir, capsys):
@@ -1049,7 +1088,7 @@ def test_install_force_leaves_an_unresolvable_prompt_unset(
 # ── actions ───────────────────────────────────────────────────────────────────
 
 
-def _action_addon(tmp_path: Path) -> Path:
+def _action_addon(tmp_path: Path, extra_actions: dict | None = None) -> Path:
     path = tmp_path / "addon-actions"
     path.mkdir()
     manifest = {
@@ -1063,6 +1102,7 @@ def _action_addon(tmp_path: Path) -> Path:
                 "description": "Reset",
                 "destructive": True,
             },
+            **(extra_actions or {}),
         },
     }
     (path / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
@@ -1117,8 +1157,156 @@ def test_addon_actions_lists_as_json(repo_root, config_dir, tmp_path, capsys):
     )
     assert cmd_addon_actions(args) == 0
     assert yaml.safe_load(capsys.readouterr().out) == [
-        {"name": "reset", "service": "job", "description": "Reset", "destructive": True}
+        {
+            "name": "reset",
+            "service": "job",
+            "description": "Reset",
+            "destructive": True,
+            "on_uninstall": False,
+        }
     ]
+
+
+_PURGE = {"purge": {"service": "job", "args": ["purge", "--all"], "on_uninstall": True}}
+
+
+def _install_acting(config_dir: Path, repo_root: Path, addon: Path) -> None:
+    # An action marked on_uninstall needs a core that serves addon_api 19.
+    shutil.copy(REAL_REPO / "ADDON_API", repo_root / "ADDON_API")
+    args = _install_args(config_dir, repo_root, name="acting", path=str(addon))
+    assert cmd_addon_install(args) == 0
+
+
+def _uninstall_action_args(config_dir: Path, repo_root: Path) -> argparse.Namespace:
+    return argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), name="acting")
+
+
+def test_uninstall_action_prints_name_service_and_arguments(
+    repo_root, config_dir, tmp_path, capsys
+):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    addon = _action_addon(tmp_path, _PURGE)
+    _install_acting(config_dir, repo_root, addon)
+    bundle = config_dir / "addons" / "acting"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / ".env").write_text("A=1\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 0
+    assert capsys.readouterr().out == "purge\0job\0purge\0--all\0"
+    # The action runs with the add-on's own env, like `addon run`.
+    assert (addon / ".env").read_text(encoding="utf-8") == "A=1\n"
+
+
+def test_uninstall_action_also_resolves_for_a_removed_addon(
+    repo_root, config_dir, tmp_path, capsys
+):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    addon = _action_addon(tmp_path, _PURGE)
+    _install_acting(config_dir, repo_root, addon)
+    _deactivate(config_dir, "acting")
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 0
+    assert capsys.readouterr().out.startswith("purge\0")
+
+
+def test_uninstall_action_of_a_removed_addon_gets_its_join_override_back(
+    repo_root, config_dir, tmp_path, capsys
+):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "papaia-app.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "wiki",
+                "version": "1.0.0",
+                "papaia_compat": ">=0.8.0",
+                "networks": {"app_network": "papaia-wiki-net"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    wiki_args = _install_args(config_dir, repo_root, name="wiki", path=str(wiki))
+    assert cmd_addon_install(wiki_args) == 0
+    acting = _action_addon(tmp_path, _PURGE)
+    manifest = yaml.safe_load((acting / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["requires"] = {"addons": ["wiki"]}
+    manifest["networks"] = {"join_addons": [{"addon": "wiki", "services": ["job"]}]}
+    (acting / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (acting / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"job": {"image": "busybox"}}}), encoding="utf-8"
+    )
+    _install_acting(config_dir, repo_root, acting)
+    join = config_dir / "overrides" / "addons" / "docker-compose.acting-join.override.yml"
+    assert join.is_file()
+    assert cmd_addon_remove(_name_args(config_dir, repo_root, name="acting")) == 0
+    assert not join.exists()
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 0
+    assert capsys.readouterr().out.startswith("purge\0")
+    # The action reaches wiki over the joined network, as it would while active.
+    override = yaml.safe_load(join.read_text(encoding="utf-8"))
+    assert "papaia-wiki-net" in override["services"]["job"]["networks"]
+    # The add-on stays removed; only its overrides are back for the run.
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    assert [a["active"] for a in deployed["addons"] if a["name"] == "acting"] == [False]
+
+
+def test_uninstall_action_prints_nothing_without_a_marked_action(
+    repo_root, config_dir, tmp_path, capsys
+):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    addon = _action_addon(tmp_path)
+    _install_acting(config_dir, repo_root, addon)
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_uninstall_action_of_an_addon_without_manifest_warns(
+    repo_root, config_dir, tmp_path, capsys
+):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    addon = _action_addon(tmp_path, _PURGE)
+    _install_acting(config_dir, repo_root, addon)
+    (addon / "papaia-app.yaml").unlink()
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no clean-up action" in captured.err
+
+
+def test_uninstall_action_refuses_two_marked_actions(repo_root, config_dir, tmp_path, capsys):
+    from lib.cli_addon import cmd_addon_uninstall_action
+
+    _setup(repo_root, config_dir)
+    addon = _action_addon(tmp_path, _PURGE)
+    _install_acting(config_dir, repo_root, addon)
+    manifest = yaml.safe_load((addon / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["actions"]["reset"]["on_uninstall"] = True
+    (addon / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    capsys.readouterr()
+
+    assert cmd_addon_uninstall_action(_uninstall_action_args(config_dir, repo_root)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "only one action may set on_uninstall" in captured.err
 
 
 def _install_dependent(repo_root, config_dir, tmp_path, requires: list) -> None:

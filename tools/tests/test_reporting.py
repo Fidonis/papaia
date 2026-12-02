@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from lib import envtree, reporting
+from pathlib import Path
+
+from lib import envtree, reporting, secrets
+
+REAL_REPO = Path(__file__).resolve().parents[2]
 
 
 def test_external_oidc_checklist_lists_clients_and_placeholders(repo_root, config_dir, capsys):
@@ -229,3 +233,63 @@ def test_keycloak_checklist_without_manual_steps_for_a_managed_placeholder(tmp_p
     reporting.print_keycloak_checklist("wiki", manifest, addon_path, config_dir)
 
     assert "manual steps required" not in capsys.readouterr().out
+
+
+def test_external_oidc_checklist_names_the_oauth2_proxy_callback(repo_root, config_dir, capsys):
+    # oauth2-proxy's --redirect-url comes from OAUTH2_PROXY_PUBLIC_URL; the provider must
+    # know exactly that callback.
+    tree = envtree.load_seed_tree(repo_root)
+    tree[""]["OIDC_ISSUER"] = "https://idp.customer.com/realms/foo"
+    tree[""]["PAPAIA_HOST"] = "https://papaia.example.com"
+    tree[""]["OAUTH2_PROXY_PUBLIC_URL"] = "https://oauth2.papaia.example.com"
+
+    reporting.print_external_oidc_checklist(config_dir, tree)
+
+    out = capsys.readouterr().out
+    assert "https://oauth2.papaia.example.com/oauth2/callback" in out
+    assert "https://papaia.example.com/oauth2/callback" not in out
+
+
+def _external_tree(profiles: str) -> dict:
+    tree = envtree.load_seed_tree(REAL_REPO)
+    root = tree[""]
+    root["OIDC_ISSUER"] = "https://idp.customer.com/realms/foo"
+    root["PAPAIA_HOST"] = "https://papaia.example.com"
+    root["ME_PUBLIC_URL"] = "https://me.papaia.example.com"
+    root["COMPOSE_PROFILES"] = profiles
+    secrets.generate_missing_secrets(tree, envtree.load_seed_tree(REAL_REPO),
+                                     auth_provider="external_oidc")  # fmt: skip
+    return tree
+
+
+def test_external_oidc_checklist_lists_the_me_client_while_the_profile_is_on(config_dir, capsys):
+    reporting.print_external_oidc_checklist(
+        config_dir, _external_tree("oauth2-proxy,librechat,litellm,egress,audit,me")
+    )
+
+    out = capsys.readouterr().out
+    clients = out.split("Register these OIDC clients", 1)[1].split("\n\n", 2)[1]
+    assert "papaia-me" in clients
+    assert "https://me.papaia.example.com/auth/callback" in clients
+    assert "Mein Bereich (profile me)" in out
+    assert "PKCE" in out and "https://me.papaia.example.com," in out
+    assert "'openid profile'" in out
+    assert "'papaia-prefs'" in out and "'prefs-read'" in out
+    # Its secret is one of the placeholders to replace.
+    steps = out.split("Replace REPLACE_WITH_VALID_SECRET in:", 1)[1]
+    assert "infra/me/.env" in steps and "ME_OIDC_CLIENT_SECRET" in steps
+
+
+def test_external_oidc_checklist_leaves_the_me_client_out_while_the_profile_is_off(
+    config_dir, capsys
+):
+    reporting.print_external_oidc_checklist(
+        config_dir, _external_tree("oauth2-proxy,librechat,litellm,egress,audit")
+    )
+
+    out = capsys.readouterr().out
+    assert "papaia-me" not in out
+    assert "Mein Bereich" not in out
+    assert "ME_OIDC_CLIENT_SECRET" not in out
+    # The other placeholders are still listed.
+    assert "OPENID_CLIENT_SECRET" in out

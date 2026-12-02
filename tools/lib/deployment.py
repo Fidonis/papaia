@@ -12,6 +12,7 @@ addon's checkout path and loading its papaia-app.yaml manifest.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -44,6 +45,73 @@ def resolve_addon_path(addon: dict, repo_root: Path) -> Path:
     if not p.is_absolute():
         p = repo_root / p
     return p.resolve()
+
+
+# The Compose project of an add-on, recorded in its deployment entry by `addon install`.
+PROJECT_KEY = "project"
+# Docker Compose's rule for a project name.
+_PROJECT_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,62}\Z")
+
+
+def addon_project(addon: dict, repo_root: Path) -> str:
+    """The Compose project of an installed add-on: its containers, networks and volumes
+    carry this name. `addon install` records it in the entry (`project`): the add-on's own
+    name. An entry without it was installed by an earlier core, which used the name of the
+    add-on's directory; that name stays its project, so its volumes stay where they are.
+    Several module bundles share one directory name (`deploy/papaia-addon`), which is why a
+    new add-on no longer gets it."""
+    recorded = addon.get(PROJECT_KEY)
+    if isinstance(recorded, str) and _PROJECT_RE.match(recorded):
+        return recorded
+    return resolve_addon_path(addon, repo_root).name
+
+
+def is_project_name(value: object) -> bool:
+    return isinstance(value, str) and bool(_PROJECT_RE.match(value))
+
+
+def addon_project_of(config_dir: Path, repo_root: Path, name: str) -> str | None:
+    """The Compose project of the registered add-on `name`, or None."""
+    for entry in load(config_dir).get("addons") or []:
+        if entry.get("name") == name and entry.get("path"):
+            return addon_project(entry, repo_root)
+    return None
+
+
+ADDON_OVERRIDES = Path("overrides") / "addons"
+
+
+def addon_override_files(config_dir: Path, name: str, deployed: dict | None = None) -> list[Path]:
+    """The overrides/addons/ compose files of one add-on, the files `addon start` hands
+    docker compose after its own docker-compose.yml.
+
+    Files there are named docker-compose.<segment>.override.yml, where <segment> is the
+    add-on name, optionally followed by a "-<suffix>" tag (the generated "-ssl-cert", or
+    an operator's own e.g. "-ports"). Add-on names contain hyphens themselves, so a bare
+    "<name>-*" glob cannot tell add-on "qdrant" apart from "qdrant-ingest". Each file is
+    attributed to the longest registered add-on name that equals <segment> or is a
+    prefix of it before a "-"; only the files owned by `name` are returned."""
+    folder = config_dir / ADDON_OVERRIDES
+    if not folder.is_dir():
+        return []
+    if deployed is None:
+        deployed = load(config_dir) or {}
+    names = {a.get("name") for a in (deployed.get("addons") or []) if a.get("name")}
+    # The add-on being started is registered by then, but tolerate a caller that races
+    # an install.
+    names.add(name)
+    prefix, suffix = "docker-compose.", ".override.yml"
+    owned = []
+    for path in sorted(folder.glob(f"{prefix}*{suffix}")):
+        segment = path.name[len(prefix) : -len(suffix)]
+        owner = max(
+            (n for n in names if segment == n or segment.startswith(f"{n}-")),
+            key=len,
+            default=None,
+        )
+        if owner == name:
+            owned.append(path)
+    return owned
 
 
 def load_addon_manifest(addon_path: Path) -> tuple[dict | None, str | None]:

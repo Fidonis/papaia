@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 from stack_helpers import (
     NOW,
@@ -23,6 +24,7 @@ from stack_helpers import (
     FakeDocker,
     healthy_addon,
     healthy_core,
+    lifecycle_container,
     localai_container,
     not_found,
     ps_line,
@@ -60,6 +62,8 @@ def probes(**overrides) -> Probes:
         "dev_root": Path("/papaia-test-has-no-devices"),
         # Not a Mac unless a test says so, wherever the suite runs.
         "launchd_host": lambda: False,
+        # No request leaves the test: every platform host answers without a cookie.
+        "http_get": lambda address, url, ca_file: (200, [], None),
     }
     values.update(overrides)
     return Probes(**values)
@@ -188,6 +192,9 @@ def gpu_in_a_container(stack, docker: FakeDocker, variant: str = "nvidia-cuda-13
 
 def test_healthy_installation_passes_and_validates(stack):
     add_certs(stack, "local-ca.crt")
+    overlay = stack["config"] / "overlay" / "platform"
+    overlay.mkdir(parents=True)
+    (overlay / "branding.yaml").write_text("contact: {name: IT-Service}\n", encoding="utf-8")
     report = run_doctor(stack)
 
     assert [c.status for c in report.checks] == [
@@ -196,15 +203,43 @@ def test_healthy_installation_passes_and_validates(stack):
         PASS,  # docker_usage
         PASS,  # memory
         PASS,  # cpu
+        SKIP,  # profile_size: an installation without a size profile
         SKIP,  # gpu: LocalAI is not enabled
         SKIP,  # localai_native: LocalAI runs in its container
         PASS,  # ports
+        PASS,  # direct_ports: only the edge publishes ports
+        PASS,  # addon_ports: no protected service publishes one
         SKIP,  # dns: only local hostnames configured
         PASS,  # time_sync
         PASS,  # certs
         SKIP,  # smtp: the mail relay is not enabled
+        SKIP,  # mail_answer_file: no question round record
         PASS,  # addon_compat
         PASS,  # container_health
+        SKIP,  # model_gateway: the fixture has no litellm profile
+        SKIP,  # model_ready: idem
+        SKIP,  # model_gateway_content: idem
+        SKIP,  # model_gateway_classes: idem
+        PASS,  # modules: the add-on attaches nothing, no catalog to probe
+        SKIP,  # revocations_age: no platform catalog
+        PASS,  # image_signatures: nothing runs in the fake
+        SKIP,  # lifecycle: the lifecycle profile is off
+        SKIP,  # startgate: the lifecycle profile is off
+        SKIP,  # state_epoch: no backup target in the fixture
+        SKIP,  # siem: the audit profile is off
+        PASS,  # approvals: four eyes off by default
+        SKIP,  # halt: no halt folder before the first start
+        PASS,  # contact_point
+        SKIP,  # network: no SQL source, no direct route
+        WARN,  # egress: the fixture's profiles predate the always-on egress profile
+        SKIP,  # source_protection: no SQL Server source
+        SKIP,  # identity: no federation
+        SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # rollback_window: no rollback key on this host
+        PASS,  # person_export: no archive of an information request
+        SKIP,  # erasure_journal: the lifecycle profile is off
+        SKIP,  # edge_app_origin: the bundled proxy is not enabled
+        SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -218,15 +253,43 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "docker_usage",
         "memory",
         "cpu",
+        "profile_size",
         "gpu",
         "localai_native",
         "ports",
+        "direct_ports",
+        "addon_ports",
         "dns",
         "time_sync",
         "certs",
         "smtp",
+        "mail_answer_file",
         "addon_compat",
         "container_health",
+        "model_gateway",
+        "model_ready",
+        "model_gateway_content",
+        "model_gateway_classes",
+        "modules",
+        "revocations_age",
+        "image_signatures",
+        "lifecycle",
+        "startgate",
+        "state_epoch",
+        "siem",
+        "approvals",
+        "halt",
+        "contact_point",
+        "network",
+        "egress",
+        "source_protection",
+        "identity",
+        "realm",
+        "rollback_window",
+        "person_export",
+        "erasure_journal",
+        "edge_app_origin",
+        "ctl_runtime",
     )
 
 
@@ -1628,10 +1691,16 @@ def test_unresolvable_port_variables_are_ignored(stack):
         ("8080", None),  # ephemeral host port
         ("8000-8002:8000-8002", None),  # range
         ("${UNSET}:3080", None),
+        # The edge: its own bind address falls back to HOST_IP.
+        (
+            "${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}:${INGRESS_HTTPS_EXT_PORT:-443}:443",
+            ("0.0.0.0", 443),
+        ),
+        ("${INGRESS_HOST_IP:-${H:-0.0.0.0}}:${P}:80", ("10.0.0.1", 8000)),
     ],
 )
 def test_published_host_port_parsing(entry, expected):
-    assert doctor._published_host_port(entry, {"P": "8000"}) == expected
+    assert doctor._published_host_port(entry, {"P": "8000", "H": "10.0.0.1"}) == expected
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1772,6 +1841,49 @@ def test_lets_encrypt_certificates_on_disk_are_included(stack):
 
     assert check.status == WARN
     assert check.details["certificates"][0]["path"].endswith("live/npm-1/fullchain.pem")
+
+
+def add_pki_certs(stack) -> None:
+    """Files of the platform PKI (docs/pki.md) and the trust bundle, as `pki-issue` and
+    `pki-import-bundle` leave them."""
+    root = stack["config"] / "pki"
+    for rel in (
+        "ca/ca.crt",
+        "core/papaia-lifecycle/tls.crt",
+        "core/papaia-lifecycle/client.crt",
+        "core/papaia-lifecycle/ca.crt",
+    ):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    trust = stack["config"] / "certs" / "trust"
+    trust.mkdir(parents=True)
+    (trust / "ca-bundle.pem").write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+
+
+def test_certificates_of_the_platform_pki_are_checked(stack):
+    add_pki_certs(stack)
+    check = result(run_doctor(stack), "certs")
+
+    paths = sorted(c["path"] for c in check.details["certificates"])
+    assert paths == [
+        "certs/trust/ca-bundle.pem",
+        "pki/ca/ca.crt",
+        "pki/core/papaia-lifecycle/client.crt",
+        "pki/core/papaia-lifecycle/tls.crt",
+    ]
+
+
+def test_an_expired_service_certificate_of_the_platform_pki_fails_the_check(stack):
+    add_pki_certs(stack)
+
+    def enddate(path, run):
+        days = -2 if path.name == "client.crt" else 300
+        return NOW + timedelta(days=days, hours=1)
+
+    check = result(run_doctor(stack, cert_enddate=enddate), "certs")
+
+    assert check.status == FAIL
+    assert "pki/core/papaia-lifecycle/client.crt expired 2 day(s) ago" in check.summary
 
 
 def test_no_certificates_means_skip(stack):
@@ -1935,9 +2047,9 @@ def test_container_health_reuses_one_status_reading(stack):
 
 def test_doctor_works_before_setup(tmp_path, stack):
     nowhere = tmp_path / "never-set-up"
-    report = doctor.run_checks(
-        nowhere, stack["repo"], run=healthy_docker(), probes=probes(), now=NOW
-    )
+    # A host of the smallest size profile (8 cores, 32 GB): the size check passes.
+    docker = healthy_docker(totals=CommandResult(0, f"8 {32 * GIB}\n", ""))
+    report = doctor.run_checks(nowhere, stack["repo"], run=docker, probes=probes(), now=NOW)
 
     by_name = {c.name: c.status for c in report.checks}
     assert by_name["docker_version"] == PASS
@@ -1946,6 +2058,7 @@ def test_doctor_works_before_setup(tmp_path, stack):
     # the GPU one, which needs to know the configured LocalAI variant.
     assert by_name["memory"] == PASS
     assert by_name["cpu"] == PASS
+    assert by_name["profile_size"] == PASS
     assert by_name["time_sync"] == PASS
     assert by_name["gpu"] == SKIP
     assert by_name["ports"] == SKIP
@@ -2162,18 +2275,18 @@ def test_smtp_unreachable_names_the_stage_and_the_reason(stack):
 
     check = result(run_doctor(stack, docker=smtp_docker(), smtp_probe=spy), "smtp")
 
-    assert check.status == WARN
+    assert check.status == FAIL
     assert check.summary.startswith("unreachable (connect: [Errno 111] Connection refused)")
     assert "relay running" in check.summary
 
 
-def test_smtp_warns_about_a_login_the_server_refuses(stack):
+def test_smtp_fails_for_a_login_the_server_refuses(stack):
     enable_smtp(stack)
     spy = ProbeSpy(smtp.ProbeResult(False, "auth", "login refused: (535, b'bad credentials')"))
 
     check = result(run_doctor(stack, docker=smtp_docker(), smtp_probe=spy), "smtp")
 
-    assert check.status == WARN
+    assert check.status == FAIL
     assert check.summary.startswith("unreachable (auth:")
 
 
@@ -2224,15 +2337,20 @@ def test_smtp_does_not_contact_the_upstream_from_inside_a_container(stack):
     assert "relay running" in check.summary and "queue empty" in check.summary
 
 
-def test_smtp_never_fails_the_run(stack):
+def test_an_unreachable_mail_server_fails_the_run_other_mail_trouble_does_not(stack):
+    # BE-29 no. 9: notices and warning mails stop while the mail server does not answer.
     enable_smtp(stack)
     spy = ProbeSpy(smtp.ProbeResult(False, "resolve", "cannot resolve smtp.example.org"))
 
     report = run_doctor(stack, docker=smtp_docker(QUEUE_TWO), smtp_probe=spy)
 
-    assert result(report, "smtp").status == WARN
+    assert result(report, "smtp").status == FAIL
     assert "unreachable" in result(report, "smtp").summary
-    assert report.exit_code == 0, "mail trouble does not stop the run"
+    assert report.exit_code == 2
+
+    queued_only = run_doctor(stack, docker=smtp_docker(QUEUE_TWO))
+    assert result(queued_only, "smtp").status == WARN
+    assert queued_only.exit_code == 0
 
 
 def test_smtp_report_validates_and_holds_no_secret(stack):
@@ -2442,4 +2560,525 @@ def test_the_doctor_json_with_a_launchd_job_matches_the_schema(stack, tmp_path):
         localai_ready=lambda url: True,
         launchd_host=lambda: True,
     )
+    assert not list(VALIDATOR.iter_errors(json.loads(doctor.to_json(report))))
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# lifecycle
+# ─────────────────────────────────────────────────────────────────────────
+
+LIFECYCLE_OK = {
+    "status": "ok",
+    "revocations_age_seconds": 3,
+    "last_poll_age_seconds": 4,
+    "last_reconcile_age_seconds": 1200,
+    "disabled_with_consent": 0,
+    "gap_revoke_age_seconds": None,
+    "parked_revocations": 0,
+    "skipped_revocations": 0,
+    "seq": 812,
+}
+
+
+def lifecycle_docker(
+    report: dict | str | None = None, *, state: str | None = "running", code: int = 0
+) -> FakeDocker:
+    """A stack with papaia-lifecycle whose `lifecycle.py health` prints `report`."""
+    body = LIFECYCLE_OK if report is None else report
+    text = body if isinstance(body, str) else json.dumps(body)
+    containers = lifecycle_container(state) if state else []
+    return FakeDocker(
+        healthy_core() + healthy_addon() + containers,
+        tools={"python3": CommandResult(code, text + "\n", "")},
+    )
+
+
+def lifecycle_result(stack, docker: FakeDocker) -> doctor.CheckResult:
+    set_env(stack, COMPOSE_PROFILES=f"{PROFILES},lifecycle")
+    return result(run_doctor(stack, docker=docker), "lifecycle")
+
+
+def test_lifecycle_is_skipped_before_setup(tmp_path, stack):
+    report = doctor.run_checks(
+        tmp_path / "never-set-up", stack["repo"], run=healthy_docker(), probes=probes(), now=NOW
+    )
+    assert result(report, "lifecycle").status == SKIP
+
+
+def test_lifecycle_is_skipped_while_the_profile_is_off(stack):
+    found = result(run_doctor(stack, docker=lifecycle_docker()), "lifecycle")
+    assert found.status == SKIP
+    assert "profile" in found.summary
+
+
+def test_lifecycle_passes_with_a_recent_reconciliation(stack):
+    docker = lifecycle_docker()
+    found = lifecycle_result(stack, docker)
+    assert found.status == PASS, found.summary
+    assert "20 min ago" in found.summary
+    assert found.details["last_reconcile_age_seconds"] == 1200
+    execs = [c for c in docker.calls if c[:2] == ["docker", "exec"]]
+    assert execs == [
+        [
+            "docker",
+            "exec",
+            "papaia-papaia-lifecycle-1",
+            "python3",
+            "-I",
+            "/opt/papaia-lifecycle/lifecycle.py",
+            "health",
+            "--key-dir=/var/lib/papaia-lifecycle",
+            "--state-dir=/var/lib/papaia-security-state",
+            "--journal-dir=/var/lib/papaia-backup/erasure-journal",
+            "--journal-local-dir=/var/lib/papaia-lifecycle/erasure-journal",
+        ]
+    ]
+
+
+def test_lifecycle_fails_when_the_last_reconciliation_is_older_than_two_hours(stack):
+    report = dict(LIFECYCLE_OK, last_reconcile_age_seconds=2 * 3600 + 1, status="fail")
+    found = lifecycle_result(stack, lifecycle_docker(report, code=1))
+    assert found.status == FAIL
+    assert "reconciliation" in found.summary
+
+
+def test_lifecycle_fails_without_any_reconciliation(stack):
+    report = dict(LIFECYCLE_OK, last_reconcile_age_seconds=None)
+    assert lifecycle_result(stack, lifecycle_docker(report)).status == FAIL
+
+
+def test_lifecycle_fails_while_a_deactivated_account_holds_a_consent(stack):
+    report = dict(LIFECYCLE_OK, disabled_with_consent=2, status="fail")
+    found = lifecycle_result(stack, lifecycle_docker(report, code=1))
+    assert found.status == FAIL
+    assert "2 deactivated account(s)" in found.summary
+
+
+def test_lifecycle_warns_after_a_gap_revoke(stack):
+    report = dict(LIFECYCLE_OK, gap_revoke_age_seconds=3600)
+    found = lifecycle_result(stack, lifecycle_docker(report))
+    assert found.status == WARN
+    assert "lifecycle_gap_revoke" in found.summary
+
+
+def test_lifecycle_no_longer_warns_a_week_after_a_gap_revoke(stack):
+    report = dict(LIFECYCLE_OK, gap_revoke_age_seconds=8 * 24 * 3600)
+    assert lifecycle_result(stack, lifecycle_docker(report)).status == PASS
+
+
+@pytest.mark.parametrize("field", ["parked_revocations", "skipped_revocations"])
+def test_lifecycle_warns_about_accounts_it_could_not_revoke(stack, field):
+    report = dict(LIFECYCLE_OK, **{field: 1})
+    assert lifecycle_result(stack, lifecycle_docker(report)).status == WARN
+
+
+@pytest.mark.parametrize(
+    "fields", [{"journal_pending": 2}, {"journal_target": "unreachable", "journal_pending": 1}]
+)
+def test_lifecycle_warns_while_the_erasure_journal_is_not_at_the_target(stack, fields):
+    report = {**LIFECYCLE_OK, "status": "warn", "journal_target": "ok", "journal_pending": 0}
+    report.update(fields)
+    found = lifecycle_result(stack, lifecycle_docker(report, code=1))
+    assert found.status == WARN
+    assert "erasure journal" in found.summary
+
+
+def test_lifecycle_fails_for_an_old_revocation_list(stack):
+    report = dict(LIFECYCLE_OK, revocations_age_seconds=400, status="fail")
+    assert lifecycle_result(stack, lifecycle_docker(report, code=1)).status == FAIL
+
+
+def test_lifecycle_fails_when_the_service_does_not_run(stack):
+    found = lifecycle_result(stack, lifecycle_docker(state="exited"))
+    assert found.status == FAIL
+    assert "exited" in found.summary
+
+
+def test_lifecycle_fails_when_the_health_report_cannot_be_read(stack):
+    found = lifecycle_result(stack, lifecycle_docker("Traceback (most recent call last):"))
+    assert found.status == FAIL
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        dict(LIFECYCLE_OK, last_reconcile_age_seconds="soon"),
+        dict(LIFECYCLE_OK, disabled_with_consent=True),
+        dict(LIFECYCLE_OK, journal_target="somewhere"),
+        dict(LIFECYCLE_OK, journal_pending=-1),
+        ["not", "an", "object"],
+    ],
+)
+def test_lifecycle_refuses_a_malformed_health_report(stack, report):
+    assert lifecycle_result(stack, lifecycle_docker(report)).status == FAIL
+
+
+def test_lifecycle_is_skipped_where_the_service_is_not_declared(stack):
+    found = lifecycle_result(stack, lifecycle_docker(state=None))
+    assert found.status == SKIP
+
+
+def test_cli_doctor_lifecycle_runs_only_that_check(stack, monkeypatch, capsys):
+    set_env(stack, COMPOSE_PROFILES=f"{PROFILES},lifecycle")
+    code = _run_cli(stack, monkeypatch, lifecycle_docker(), "lifecycle", "--json")
+    document = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert [c["name"] for c in document["checks"]] == ["lifecycle"]
+    assert document["checks"][0]["status"] == PASS
+    assert not list(VALIDATOR.iter_errors(document))
+
+
+def test_cli_doctor_lifecycle_exits_2_on_fail(stack, monkeypatch, capsys):
+    set_env(stack, COMPOSE_PROFILES=f"{PROFILES},lifecycle")
+    report = dict(LIFECYCLE_OK, disabled_with_consent=1, status="fail")
+    code = _run_cli(stack, monkeypatch, lifecycle_docker(report, code=1), "lifecycle")
+    assert code == 2
+    assert "lifecycle" in capsys.readouterr().out
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# identity (federation, docs/federation.md)
+# ─────────────────────────────────────────────────────────────────────────
+
+FEDERATED_OK = dict(LIFECYCLE_OK, status_sync_age_seconds=20, status_sync_failing_seconds=0)
+
+
+def federate(stack) -> None:
+    for name, doc in (
+        (
+            "idp.yaml",
+            {
+                "format": "papaia.idp/1",
+                "issuer": "https://login.firma.example/realms/firma",
+                "authorization_url": "https://login.firma.example/auth",
+                "token_url": "https://login.firma.example/token",
+                "jwks_url": "https://login.firma.example/certs",
+                "client_id": "papaia-broker",
+                "acr_values": ["1"],
+                "contact": "IT-Service",
+                "status_sync": {
+                    "kind": "keycloak",
+                    "url": "https://login.firma.example",
+                    "realm": "firma",
+                    "client_id": "papaia-status-sync",
+                },
+            },
+        ),
+        (
+            "idp-group-map.yaml",
+            {"format": "papaia.idp-group-map/1", "groups": []},
+        ),
+    ):
+        path = stack["config"] / "security" / name
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.parent.chmod(0o700)
+        path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        path.chmod(0o600)
+
+
+def identity_result(stack, docker: FakeDocker, *, profile: bool = True) -> doctor.CheckResult:
+    federate(stack)
+    if profile:
+        set_env(stack, COMPOSE_PROFILES=f"{PROFILES},lifecycle")
+    return result(run_doctor(stack, docker=docker), "identity")
+
+
+def test_identity_is_skipped_without_federation(stack):
+    found = result(run_doctor(stack, docker=lifecycle_docker()), "identity")
+    assert found.status == SKIP
+    assert "idp.yaml" in found.summary
+
+
+def test_identity_passes_with_a_recent_status_sync(stack):
+    found = identity_result(stack, lifecycle_docker(FEDERATED_OK))
+    assert found.status == PASS, found.summary
+    assert found.details["status_sync_age_seconds"] == 20
+
+
+def test_identity_fails_when_the_status_sync_fails_for_longer_than_300_seconds(stack):
+    report = dict(FEDERATED_OK, status="fail", status_sync_failing_seconds=301,
+                  status_sync_age_seconds=361)
+    found = identity_result(stack, lifecycle_docker(report, code=1))
+    assert found.status == FAIL
+    assert "federation disturbed" in found.summary
+
+
+def test_identity_fails_without_a_successful_round_in_300_seconds(stack):
+    report = dict(FEDERATED_OK, status_sync_age_seconds=301)
+    assert identity_result(stack, lifecycle_docker(report)).status == FAIL
+
+
+def test_identity_fails_when_the_status_sync_never_ran(stack):
+    found = identity_result(stack, lifecycle_docker(LIFECYCLE_OK))
+    assert found.status == FAIL
+    assert "has not run" in found.summary
+
+
+def test_identity_fails_without_the_lifecycle_profile(stack):
+    found = identity_result(stack, lifecycle_docker(FEDERATED_OK), profile=False)
+    assert found.status == FAIL
+    assert "lifecycle profile" in found.summary
+
+
+def test_identity_fails_when_the_service_does_not_run(stack):
+    assert identity_result(stack, lifecycle_docker(state="exited")).status == FAIL
+
+
+def test_identity_fails_for_an_unusable_idp_yaml(stack):
+    federate(stack)
+    (stack["config"] / "security" / "idp.yaml").write_text("format: nope\n", encoding="utf-8")
+    found = result(run_doctor(stack, docker=lifecycle_docker(FEDERATED_OK)), "identity")
+    assert found.status == FAIL
+    assert "not usable" in found.summary
+
+
+@pytest.mark.parametrize("value", ["soon", -1, True])
+def test_identity_refuses_a_malformed_health_report(stack, value):
+    report = dict(FEDERATED_OK, status_sync_failing_seconds=value)
+    assert identity_result(stack, lifecycle_docker(report)).status == FAIL
+
+
+def test_cli_doctor_with_an_unknown_check_name_exits_2(stack, monkeypatch, capsys):
+    code = _run_cli(stack, monkeypatch, healthy_docker(), "nope")
+    assert code == 2
+    assert "nope" in capsys.readouterr().err
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# siem
+# ─────────────────────────────────────────────────────────────────────────
+
+SIEM_TARGET = "syslog-tls://siem.example.org:6514"
+
+
+def siem_report(*targets: dict, verify: dict | None = None,
+                verify_age: int | None = 600) -> dict:
+    return {
+        "targets": list(targets),
+        "metrics": {
+            "papaia_audit_export_lag_seconds": {t["target"]: t["lag_seconds"] for t in targets},
+            "papaia_audit_export_backlog": {t["target"]: t["backlog"] for t in targets},
+            "papaia_audit_oldest_event_age_days": 12,
+            "papaia_audit_verify_ok": verify if verify is not None else {"papaia-flow": 1},
+            "papaia_audit_verify_age_seconds": verify_age,
+        },
+    }
+
+
+def siem_target(status: str = "ok", *, active: bool = True, lag: int = 0, backlog: int = 0,
+                failing: int = 0, text: str = "") -> dict:
+    return {"target": SIEM_TARGET, "active": active, "status": status, "text": text,
+            "backlog": backlog, "lag_seconds": lag, "failing_seconds": failing}
+
+
+def df_text(percent: int) -> str:
+    return (
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        f"/dev/vda1 10000000 {percent * 100000} {(100 - percent) * 100000} {percent}% "
+        "/var/lib/postgresql/data\n"
+    )
+
+
+def audit_containers() -> list[str]:
+    return [
+        ps_line("papaia-papaia-audit-1", "running", "Up 2 hours (healthy)", "papaia-audit",
+                "papaia-audit", "audit"),
+        ps_line("papaia-papaia-audit-db-1", "running", "Up 2 hours (healthy)", "papaia-audit-db",
+                "papaia-audit", "database"),
+    ]
+
+
+def siem_docker(report: dict | str, percent: int = 40, *, code: int = 0) -> FakeDocker:
+    text = report if isinstance(report, str) else json.dumps(report)
+    return FakeDocker(
+        healthy_core() + healthy_addon() + audit_containers(),
+        tools={"python3": CommandResult(code, text + "\n", ""),
+               "df": CommandResult(0, df_text(percent), "")},
+    )
+
+
+def siem_result(stack, docker: FakeDocker, **env: str) -> doctor.CheckResult:
+    set_env(stack, COMPOSE_PROFILES=f"{PROFILES},audit", **env)
+    return result(run_doctor(stack, docker=docker), "siem")
+
+
+def test_siem_is_skipped_while_the_audit_profile_is_off(stack):
+    assert result(run_doctor(stack, docker=siem_docker(siem_report())), "siem").status == SKIP
+
+
+def test_siem_warns_without_a_target(stack):
+    found = siem_result(stack, siem_docker(siem_report()))
+    assert found.status == WARN
+    assert "no SIEM target" in found.summary
+
+
+def test_siem_passes_while_the_target_takes_the_events(stack):
+    docker = siem_docker(siem_report(siem_target()))
+    found = siem_result(stack, docker, PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == PASS, found.summary
+    assert found.details["disk_percent"] == 40
+    assert found.details["metrics"]["papaia_audit_oldest_event_age_days"] == 12
+    execs = [c for c in docker.calls if c[:2] == ["docker", "exec"]]
+    assert ["docker", "exec", "papaia-papaia-audit-1", "python3", "-I", "-m", "papaia_audit",
+            "siem-status"] in execs
+    assert ["docker", "exec", "papaia-papaia-audit-db-1", "df", "-P",
+            "/var/lib/postgresql/data"] in execs
+
+
+def test_siem_fails_when_the_target_has_not_taken_events_for_more_than_10_minutes(stack):
+    target = siem_target("fail", lag=660, backlog=40, failing=660,
+                         text="takes no events for 11 min")
+    found = siem_result(stack, siem_docker(siem_report(target)),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == FAIL
+    assert SIEM_TARGET in found.summary and "11 min" in found.summary
+
+
+def test_siem_names_an_inactive_target_that_holds_events_back(stack):
+    old = dict(siem_target("warn", active=False, backlog=9, lag=4000,
+                           text="no longer configured, holds back 9 event(s)"),
+               target="https://old.example.org:443/in")
+    found = siem_result(stack, siem_docker(siem_report(siem_target(), old)),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == WARN
+    assert "https://old.example.org:443/in" in found.summary
+
+
+@pytest.mark.parametrize("percent, expected", [(79, PASS), (80, WARN), (95, FAIL)])
+def test_siem_judges_the_volume_of_the_audit_database(stack, percent, expected):
+    found = siem_result(stack, siem_docker(siem_report(siem_target()), percent),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == expected
+    if expected != PASS:
+        assert f"{percent} %" in found.summary
+
+
+def test_siem_fails_when_a_chain_does_not_verify(stack):
+    report = siem_report(siem_target(), verify={"papaia-flow": 0, "papaia-studio": 1})
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == FAIL
+    assert "papaia-flow" in found.summary
+
+
+@pytest.mark.parametrize("age", [None, 2 * 3600 + 1])
+def test_siem_warns_while_the_hourly_verification_is_missing_or_old(stack, age):
+    found = siem_result(stack, siem_docker(siem_report(siem_target(), verify_age=age)),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == WARN
+    assert "verification" in found.summary and "papaia-ctl audit verify" in found.summary
+
+
+def test_siem_warns_when_the_operations_address_has_no_mail_relay(stack):
+    found = siem_result(stack, siem_docker(siem_report(siem_target())),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org",
+                        PAPAIA_OPERATIONS_MAIL="ops@example.org")
+    assert found.status == WARN
+    assert "PAPAIA_OPERATIONS_MAIL" in found.summary and "smtp" in found.summary
+
+
+def test_siem_fails_when_its_report_cannot_be_read(stack):
+    found = siem_result(stack, siem_docker("not json", code=1),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+    assert found.status == FAIL
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# person_export: archives of information requests (14 days at most)
+# ─────────────────────────────────────────────────────────────────────────
+
+_REQUEST = "5414c612-b79d-4c6c-b2f2-ededf8aee356"
+
+
+def _person_archive(stack, written: datetime) -> Path:
+    from lib import person_request
+
+    folder = person_request.archive_dir(stack["config"], create=True)
+    (folder / f"{_REQUEST}{person_request.ARCHIVE_SUFFIX}").write_bytes(b"age")
+    person_request.record_archive(stack["config"], _REQUEST, written)
+    return folder
+
+
+def test_person_export_warns_while_an_archive_waits_and_fails_after_14_days(stack):
+    _person_archive(stack, NOW - timedelta(days=3))
+    waiting = result(run_doctor(stack), "person_export")
+    assert waiting.status == WARN
+    assert waiting.details["archives"] == [{"request": _REQUEST, "age_days": 3}]
+    assert "handover" in waiting.summary
+
+    overdue = doctor.run_checks(stack["config"], stack["repo"], run=healthy_docker(),
+                                probes=probes(), now=NOW + timedelta(days=12))
+    check = result(overdue, "person_export")
+    assert check.status == FAIL
+    assert "papaia-ctl person sweep" in check.summary
+
+
+def test_person_export_fails_for_a_folder_others_can_open(stack):
+    folder = _person_archive(stack, NOW)
+    folder.chmod(0o755)
+    check = result(run_doctor(stack), "person_export")
+    assert check.status == FAIL
+    assert "0700" in check.summary
+
+
+# A job left loaded after LocalAI was switched off or back to its container where launchd
+# was out of reach (papaia-manager's container).
+LEFTOVER = "of the native LocalAI is still loaded although"
+
+
+def leftover_result(stack, job: CommandResult, *, in_container=False, launchd=True):
+    docker = launchd_docker(job)
+    report = run_doctor(
+        stack,
+        docker=docker,
+        in_container=lambda: in_container,
+        launchd_host=lambda: launchd,
+    )
+    return result(report, "localai_native"), [c for c in docker.calls if c[0] == "launchctl"]
+
+
+@pytest.mark.parametrize("job", [JOB_RUNNING, JOB_CRASHED])
+def test_a_job_still_loaded_for_the_container_runtime_is_a_warning(stack, job):
+    enable_localai(stack)
+    set_env(stack, LOCALAI_RUNTIME="container", LOCALAI_EXT_PORT="8200")
+    found, _ = leftover_result(stack, job)
+    assert found.status == WARN
+    assert f"de.fidonis.papaia.papaia.localai {LEFTOVER} LocalAI runs in its container" in (
+        found.summary
+    )
+    assert "port 8200" in found.summary and "'papaia-ctl stop'" in found.summary
+    assert found.details["launchd"]["loaded"] is True
+
+
+def test_a_job_still_loaded_while_localai_is_off_is_a_warning(stack, tmp_path):
+    # Switched off with the runtime still stored as native.
+    native_localai(stack, tmp_path)
+    set_env(stack, COMPOSE_PROFILES=PROFILES)
+    found, _ = leftover_result(stack, JOB_RUNNING)
+    assert found.status == WARN
+    assert f"{LEFTOVER} LocalAI is not enabled" in found.summary
+
+
+def test_no_loaded_job_while_localai_is_off_or_in_its_container_stays_skipped(stack, tmp_path):
+    found, printed = leftover_result(stack, JOB_NOT_LOADED)
+    assert (found.status, found.summary) == (SKIP, "LocalAI runs in its container")
+    assert printed, "on the Mac the job is looked up"
+    native_localai(stack, tmp_path)
+    set_env(stack, COMPOSE_PROFILES=PROFILES)
+    found, _ = leftover_result(stack, JOB_NOT_LOADED)
+    assert (found.status, found.summary) == (SKIP, "LocalAI is not enabled")
+
+
+@pytest.mark.parametrize("where", [{"in_container": True}, {"launchd": False}])
+def test_off_the_mac_a_leftover_job_is_not_looked_up(stack, where):
+    enable_localai(stack)
+    found, printed = leftover_result(stack, JOB_RUNNING, **where)
+    assert (found.status, found.summary) == (SKIP, "LocalAI runs in its container")
+    assert printed == []
+
+
+def test_the_doctor_json_with_a_leftover_job_matches_the_schema(stack):
+    enable_localai(stack)
+    report = run_doctor(stack, docker=launchd_docker(JOB_RUNNING), launchd_host=lambda: True)
+    assert result(report, "localai_native").status == WARN
     assert not list(VALIDATOR.iter_errors(json.loads(doctor.to_json(report))))

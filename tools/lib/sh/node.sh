@@ -8,7 +8,7 @@
 # script runs after it, so a checkout replaced by `checkout-put` cannot be misread.
 cmd_node_shell() {
     PYTHONPATH="$REPO_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-        exec "$PYTHON_BIN" -m lib.node_shell --repo-root "$REPO_ROOT" "$@"
+        exec "$PYTHON_BIN" -P -m lib.node_shell --repo-root "$REPO_ROOT" "$@"
 }
 
 cmd_node() {
@@ -90,6 +90,7 @@ _node_pin_host_key() {
 
 _node_add() {
     local config_dir="$DEFAULT_CONFIG_DIR" name="" address="" ssh_spec="" root="" gpu="" bind_ip=""
+    local ingress_ip=""
     local bootstrap="join" admin="" output="" fingerprint="" assume_yes=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -99,6 +100,7 @@ _node_add() {
             --root=*) root="${1#*=}" ;;
             --gpu=*) gpu="${1#*=}" ;;
             --bind-ip=*) bind_ip="${1#*=}" ;;
+            --ingress-ip=*) ingress_ip="${1#*=}" ;;
             --bootstrap=*) bootstrap="${1#*=}" ;;
             --admin=*) admin="${1#*=}" ;;
             --output=*) output="${1#*=}" ;;
@@ -135,6 +137,7 @@ _node_add() {
     [ -n "$root" ] && register+=(--root="$root")
     [ -n "$gpu" ] && register+=(--gpu="$gpu")
     [ -n "$bind_ip" ] && register+=(--bind-ip="$bind_ip")
+    [ -n "$ingress_ip" ] && register+=(--ingress-ip="$ingress_ip")
     py_cli node-register ${register[@]+"${register[@]}"}
 
     if [ "$bootstrap" = "join" ]; then
@@ -232,7 +235,7 @@ _node_check() {
     CONFIG_DIR="$config_dir"
     _node_require_distributed
     local controller
-    controller="$(py_cli topology-show --json | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["controller"])')"
+    controller="$(py_cli topology-show --json | "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["controller"])')"
     if [ "$name" != "${controller%$'\r'}" ]; then
         _node_pin_host_key "$name" "$fingerprint" "$assume_yes"
     fi

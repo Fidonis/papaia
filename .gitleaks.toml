@@ -1,0 +1,55 @@
+# Secret scan of this repository (CI job "Secret scan", gitleaks over the full history).
+# The default rules apply; .gitleaksignore lists the reviewed findings of the history,
+# one fingerprint each with its reason.
+
+title = "papAIa secret scan"
+
+[extend]
+useDefault = true
+
+# The golden snapshots record the SHA-256 digest of every rendered file. A digest is a
+# hash of a file, never a secret: the snapshot replaces every generated secret with a
+# marker before it hashes. Only a bare 64-digit hex value in those files is allowed.
+[[allowlists]]
+description = "file digests in the golden snapshots"
+condition = "AND"
+paths = ['''^tools/tests/golden/[^/]+\.json$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+# An unsigned token (header {"alg":"none"}) with empty claims grants nothing; test fixtures
+# use it to prove that token values are refused. Only this exact value is allowed.
+[[allowlists]]
+description = "unsigned test token with empty claims"
+regexTarget = "secret"
+regexes = ['''^eyJhbGciOiJub25lIn0\.e30\.$''']
+
+# Backup and restore tests write labelled canary values into fake volumes and check that
+# they come back. A canary is a readable label with a number (for example
+# "canary-key-journal-93"), never a credential. Only that shape, only in Python test files.
+[[allowlists]]
+description = "canary labels in the tests"
+condition = "AND"
+paths = ['''^tools/tests/[^/]+\.py$''']
+regexTarget = "secret"
+regexes = ['''^canary-[a-z]+(-[a-z]+)*-[0-9]{1,6}$''']
+
+[[allowlists]]
+description = "fixed test values: a rollback key id (a UUID) and a fake JWT whose signature part is the word signature"
+condition = "AND"
+paths = ['''^tools/tests/test_rollback_key\.py$''', '''^tools/tests/test_access_report\.py$''']
+regexTarget = "line"
+regexes = [
+  '''"--rollback-key=0b0c64c1-6f39-4f33-9d0f-0c3c8a7d1c11"''',
+  '''TOKEN = "eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ4In0\.c2lnbmF0dXJl"''',
+]
+
+# The doctor's cookie test sends a cookie whose value is the base64 of the readable marker
+# "session-value-never-shown" and checks that no finding repeats it. It is not a credential.
+# Only this exact value, only in that test file.
+[[allowlists]]
+description = "cookie value marker in the edge doctor test"
+condition = "AND"
+paths = ['''^tools/tests/test_doctor_edge\.py$''']
+regexTarget = "secret"
+regexes = ['''^c2Vzc2lvbi12YWx1ZS1uZXZlci1zaG93bg$''']

@@ -55,6 +55,20 @@ def _on(config_dir, **kwargs) -> resolve.SetupArgs:
     return _args(config_dir, **values)
 
 
+def _brand(config_dir, name: str) -> None:
+    """The installation's name in the operator's brand overlay."""
+    branding = config_dir / "overlay" / "platform" / "branding.yaml"
+    branding.parent.mkdir(parents=True, exist_ok=True)
+    branding.write_text(f"name: {name}\n", encoding="utf-8")
+
+
+def _resolve_smtp(tree, args):
+    """resolve_smtp and, as setup does once everything is checked, the write it prepared."""
+    tree = resolve.resolve_smtp(tree, args)
+    resolve.store_smtp_password(args)
+    return tree
+
+
 def _profiles(tree) -> list[str]:
     return [p for p in tree[""]["COMPOSE_PROFILES"].split(",") if p]
 
@@ -67,8 +81,8 @@ def _profiles(tree) -> list[str]:
 def test_enabling_stores_the_settings_the_derived_keys_and_the_profile_once(repo_root, config_dir):
     tree = _tree(repo_root)
 
-    tree = resolve.resolve_smtp(tree, _on(config_dir))
-    tree = resolve.resolve_smtp(tree, _on(config_dir))
+    tree = _resolve_smtp(tree, _on(config_dir))
+    tree = _resolve_smtp(tree, _on(config_dir))
 
     module = tree[smtp.MODULE_DIR]
     assert module[smtp.KEY_HOST] == "smtp.example.org"
@@ -83,26 +97,38 @@ def test_enabling_stores_the_settings_the_derived_keys_and_the_profile_once(repo
 
 
 def test_the_password_goes_to_the_file_and_into_no_env_value(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
 
     assert smtp.read_password(config_dir) == PASSWORD
     assert not any(PASSWORD in str(value) for values in tree.values() for value in values.values())
+
+
+def test_resolving_writes_nothing_until_the_password_is_stored(repo_root, config_dir):
+    args = _on(config_dir)
+    tree = resolve.resolve_smtp(_tree(repo_root), args)
+
+    assert tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV] == "1"
+    assert not config_dir.exists() or not smtp.password_path(config_dir).exists()
+    assert PASSWORD not in repr(args)
+
+    resolve.store_smtp_password(args)
+    assert smtp.read_password(config_dir) == PASSWORD
 
 
 def test_without_a_flag_or_a_value_nothing_changes(repo_root, config_dir):
     tree = _tree(repo_root, "keycloak,smtp")
     before = {k: dict(v) for k, v in tree.items()}
 
-    resolve.resolve_smtp(tree, _args(config_dir))
+    _resolve_smtp(tree, _args(config_dir))
 
     assert tree == before
     assert not smtp.password_path(config_dir).exists()
 
 
 def test_disabling_removes_only_the_profile_and_keeps_the_settings(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, enable_smtp=False))
+    tree = _resolve_smtp(tree, _args(config_dir, enable_smtp=False))
 
     assert _profiles(tree) == ["keycloak", "librechat"]
     assert tree[smtp.MODULE_DIR][smtp.KEY_HOST] == "smtp.example.org"
@@ -110,10 +136,10 @@ def test_disabling_removes_only_the_profile_and_keeps_the_settings(repo_root, co
 
 
 def test_enabling_again_reuses_what_was_stored(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
-    tree = resolve.resolve_smtp(tree, _args(config_dir, enable_smtp=False))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(tree, _args(config_dir, enable_smtp=False))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, enable_smtp=True))
+    tree = _resolve_smtp(tree, _args(config_dir, enable_smtp=True))
 
     assert "smtp" in _profiles(tree)
     assert tree[smtp.MODULE_DIR][smtp.KEY_USER] == "mailer"
@@ -123,21 +149,21 @@ def test_enabling_again_reuses_what_was_stored(repo_root, config_dir):
 def test_a_changed_password_raises_the_revision_and_an_unchanged_one_does_not(
     repo_root, config_dir
 ):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
     first = tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV]
 
-    tree = resolve.resolve_smtp(tree, _on(config_dir))  # the same password again
+    tree = _resolve_smtp(tree, _on(config_dir))  # the same password again
     assert tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV] == first
 
-    tree = resolve.resolve_smtp(tree, _on(config_dir, smtp_password="another"))
+    tree = _resolve_smtp(tree, _on(config_dir, smtp_password="another"))
     assert int(tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV]) == int(first) + 1
 
 
 def test_changing_only_the_server_keeps_the_stored_password(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
     revision = tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV]
 
-    tree = resolve.resolve_smtp(
+    tree = _resolve_smtp(
         tree, _args(config_dir, smtp_host="smtp2.example.org", smtp_password=None)
     )
 
@@ -147,30 +173,30 @@ def test_changing_only_the_server_keeps_the_stored_password(repo_root, config_di
 
 
 def test_a_new_security_mode_without_a_port_takes_that_modes_default_port(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
     assert tree[smtp.MODULE_DIR][smtp.KEY_PORT] == "587"
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_security="tls"))
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_security="tls"))
     assert tree[smtp.MODULE_DIR][smtp.KEY_PORT] == "465"
     assert tree[smtp.MODULE_DIR][smtp.KEY_TLS_WRAPPER] == "yes"
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_security="tls", smtp_port="2465"))
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_security="tls", smtp_port="2465"))
     assert tree[smtp.MODULE_DIR][smtp.KEY_PORT] == "2465"
 
 
 def test_a_stored_port_is_kept_while_the_mode_stays(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir, smtp_port="2525"))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir, smtp_port="2525"))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_from="other@example.org"))
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_from="other@example.org"))
 
     assert tree[smtp.MODULE_DIR][smtp.KEY_PORT] == "2525"
     assert tree[smtp.MODULE_DIR][smtp.KEY_FROM] == "other@example.org"
 
 
 def test_no_login_drops_the_user_and_the_stored_password(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_no_auth=True))
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_no_auth=True))
 
     assert tree[smtp.MODULE_DIR][smtp.KEY_USER] == ""
     assert smtp.read_password(config_dir) == ""
@@ -178,16 +204,16 @@ def test_no_login_drops_the_user_and_the_stored_password(repo_root, config_dir):
 
 
 def test_an_emptied_user_drops_the_stored_password_too(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_user=""))
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_user=""))
 
     assert tree[smtp.MODULE_DIR][smtp.KEY_USER] == ""
     assert smtp.read_password(config_dir) == ""
 
 
 def test_a_server_without_encryption_takes_no_login(repo_root, config_dir):
-    tree = resolve.resolve_smtp(
+    tree = _resolve_smtp(
         _tree(repo_root),
         _args(
             config_dir,
@@ -234,7 +260,7 @@ def test_an_unusable_value_is_refused_and_nothing_is_written(
     before = {k: dict(v) for k, v in tree.items()}
 
     with pytest.raises(resolve.SetupError, match=message):
-        resolve.resolve_smtp(tree, _on(config_dir, **overrides))
+        _resolve_smtp(tree, _on(config_dir, **overrides))
 
     assert tree == before
     assert not smtp.password_path(config_dir).exists()
@@ -243,7 +269,7 @@ def test_an_unusable_value_is_refused_and_nothing_is_written(
 def test_values_are_stored_while_the_relay_is_off_without_switching_it_on(repo_root, config_dir):
     tree = _tree(repo_root)
 
-    tree = resolve.resolve_smtp(tree, _on(config_dir, enable_smtp=None))
+    tree = _resolve_smtp(tree, _on(config_dir, enable_smtp=None))
 
     assert "smtp" not in _profiles(tree)
     module = tree[smtp.MODULE_DIR]
@@ -254,9 +280,9 @@ def test_values_are_stored_while_the_relay_is_off_without_switching_it_on(repo_r
 
 
 def test_values_stored_while_off_are_what_a_later_switch_on_uses(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir, enable_smtp=None))
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir, enable_smtp=None))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, enable_smtp=True))
+    tree = _resolve_smtp(tree, _args(config_dir, enable_smtp=True))
 
     assert "smtp" in _profiles(tree)
     assert tree[smtp.MODULE_DIR][smtp.KEY_USER] == "mailer"
@@ -265,14 +291,14 @@ def test_values_stored_while_off_are_what_a_later_switch_on_uses(repo_root, conf
 
 
 def test_values_with_a_switch_off_are_stored_and_the_profile_stays_off(repo_root, config_dir):
-    tree = resolve.resolve_smtp(_tree(repo_root, "keycloak,librechat,smtp"), _on(config_dir))
+    tree = _resolve_smtp(_tree(repo_root, "keycloak,librechat,smtp"), _on(config_dir))
 
-    tree = resolve.resolve_smtp(
-        tree, _args(config_dir, enable_smtp=False, smtp_from_name="Example Mail")
+    tree = _resolve_smtp(
+        tree, _args(config_dir, enable_smtp=False, smtp_from="info@example.org")
     )
 
     assert "smtp" not in _profiles(tree)
-    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_NAME] == "Example Mail"
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM] == "info@example.org"
     assert smtp.read_password(config_dir) == PASSWORD
 
 
@@ -281,18 +307,80 @@ def test_an_unusable_value_is_refused_while_the_relay_is_off_too(repo_root, conf
     before = {k: dict(v) for k, v in tree.items()}
 
     with pytest.raises(resolve.SetupError, match="--smtp-host is required"):
-        resolve.resolve_smtp(tree, _args(config_dir, smtp_from="noreply@example.org"))
+        _resolve_smtp(tree, _args(config_dir, smtp_from="noreply@example.org"))
 
     assert tree == before
     assert not smtp.password_path(config_dir).exists()
 
 
 def test_an_option_is_accepted_once_the_relay_is_on(repo_root, config_dir):
+    tree = _resolve_smtp(_tree(repo_root), _on(config_dir))
+
+    tree = _resolve_smtp(tree, _args(config_dir, smtp_from="info@example.org"))
+
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM] == "info@example.org"
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the sender name is the installation name (PLT-78 with Ä-32, ASS-42-A6)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_the_sender_name_and_header_follow_the_installation_name(repo_root, config_dir):
+    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir, installation_name="Café Müller"))
+
+    module = tree[smtp.MODULE_DIR]
+    assert module[smtp.KEY_FROM_NAME] == "Café Müller"
+    assert module[smtp.KEY_FROM_HEADER] == smtp.sender_header("Café Müller", "noreply@example.org")
+
+
+def test_a_renamed_installation_reaches_the_relay_on_the_next_run_without_a_flag(
+    repo_root, config_dir
+):
     tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
 
-    tree = resolve.resolve_smtp(tree, _args(config_dir, smtp_from_name="Example Mail"))
+    tree = resolve.resolve_smtp(tree, _args(config_dir, installation_name="Rathaus Musterstadt"))
 
-    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_NAME] == "Example Mail"
+    module = tree[smtp.MODULE_DIR]
+    assert module[smtp.KEY_FROM_NAME] == "Rathaus Musterstadt"
+    assert module[smtp.KEY_FROM_HEADER] == "Rathaus Musterstadt <noreply@example.org>"
+    assert _profiles(tree) == ["keycloak", "librechat", "smtp"]
+    assert tree[smtp.MODULE_DIR][smtp.KEY_PASSWORD_REV] == "1", "nothing else changes"
+
+
+def test_a_relay_stored_before_the_header_existed_gets_it_on_the_next_run(repo_root, config_dir):
+    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir))
+    del tree[smtp.MODULE_DIR][smtp.KEY_FROM_HEADER]
+
+    tree = resolve.resolve_smtp(tree, _args(config_dir))
+
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_HEADER] == "papAIa <noreply@example.org>"
+
+
+def test_a_different_sender_name_is_refused(repo_root, config_dir):
+    tree = _tree(repo_root)
+    before = {k: dict(v) for k, v in tree.items()}
+
+    with pytest.raises(resolve.SetupError, match="name of the installation"):
+        resolve.resolve_smtp(tree, _on(config_dir, smtp_from_name="papAIa – Flow"))
+
+    assert tree == before
+
+
+def test_the_installation_name_given_as_sender_name_is_accepted(repo_root, config_dir):
+    tree = resolve.resolve_smtp(
+        _tree(repo_root),
+        _on(config_dir, installation_name="Muster GmbH", smtp_from_name="Muster GmbH"),
+    )
+
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_NAME] == "Muster GmbH"
+
+
+def test_an_installation_name_the_env_file_cannot_hold_is_refused_with_its_source(
+    repo_root, config_dir
+):
+    with pytest.raises(resolve.SetupError, match="branding.yaml"):
+        resolve.resolve_smtp(_tree(repo_root), _on(config_dir, installation_name="O'Neil $Mail"))
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -377,6 +465,8 @@ def test_setup_flags_and_the_environment_reach_the_stored_configuration(
 ):
     monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)
 
+    _brand(config_dir, "Example Mail")
+
     assert _setup(repo_root, config_dir, *FLAGS, "--smtp-from-name=Example Mail") == 0
 
     stored = common.parse_env_file(config_dir / ".env")
@@ -384,6 +474,7 @@ def test_setup_flags_and_the_environment_reach_the_stored_configuration(
     module = _module_env(config_dir)
     assert module[smtp.KEY_HOST] == "smtp.example.org"
     assert module[smtp.KEY_FROM_NAME] == "Example Mail"
+    assert module[smtp.KEY_FROM_HEADER] == "Example Mail <noreply@example.org>"
     assert smtp.read_password(config_dir) == PASSWORD
     assert "PAPAIA_SMTP_PASSWORD" not in os.environ, "taken out so nothing inherits it"
     out = capsys.readouterr()
@@ -452,7 +543,8 @@ def test_setup_refuses_with_exit_code_3_and_changes_nothing(repo_root, config_di
     assert code == 3
     assert "--smtp-host is required" in capsys.readouterr().err
     assert not smtp.password_path(config_dir).exists()
-    assert "smtp" not in common.parse_env_file(config_dir / ".env")["COMPOSE_PROFILES"]
+    # A first setup: refused before the config directory is created.
+    assert not config_dir.exists()
 
 
 def test_a_login_without_a_password_is_refused_with_a_hint(repo_root, config_dir, capsys):
@@ -514,7 +606,8 @@ def test_a_setup_without_the_relay_renders_a_realm_without_a_mail_server(repo_ro
 
 def test_setup_renders_the_relay_block_into_the_realm(repo_root, config_dir, monkeypatch):
     monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)
-    assert _setup(repo_root, config_dir, *FLAGS, "--smtp-from-name=Café Mail") == 0
+    _brand(config_dir, "Café Mail")
+    assert _setup(repo_root, config_dir, *FLAGS) == 0
 
     realm = _realm(config_dir)
     assert realm["smtpServer"] == {
@@ -539,3 +632,20 @@ def test_turning_the_relay_off_removes_the_block_from_the_next_render(
     assert _setup(repo_root, config_dir, "--enable-smtp=false") == 0
 
     assert "smtpServer" not in _realm(config_dir)
+
+
+def test_setup_takes_the_sender_name_from_the_brand_and_refuses_another(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)
+    _brand(config_dir, "Rathaus Musterstadt")
+
+    assert _setup(repo_root, config_dir, *FLAGS, "--smtp-from-name=Rathaus – Flow") == 3
+    assert "name of the installation" in capsys.readouterr().err
+
+    monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)  # setup takes it out each run
+    assert _setup(repo_root, config_dir, *FLAGS) == 0
+    assert _module_env(config_dir)[smtp.KEY_FROM_HEADER] == (
+        "Rathaus Musterstadt <noreply@example.org>"
+    )
+    assert _realm(config_dir)["smtpServer"]["fromDisplayName"] == "Rathaus Musterstadt"

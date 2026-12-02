@@ -1,0 +1,50 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — published host ports outside the edge proxy (legacy list)
+# ═══════════════════════════════════════════════════════════════════════════
+# Only the edge proxy (nginx-proxy-manager) publishes ports: HTTP and HTTPS,
+# bound to HOST_IP through INGRESS_HTTP_EXT_PORT / INGRESS_HTTPS_EXT_PORT.
+#
+# This file is a frozen inventory, not a permission. It lists the ports that
+# were published before that rule existed and are still there. Entries are
+# only ever removed — when a service moves behind the edge, its port and its
+# entry go in the same change. The core services moved behind the edge; what
+# is left is the loopback API of the bundled proxy. Direct port access
+# (no_proxy, --allow-direct-port-access) publishes ports only through the
+# generated overrides/docker-compose.direct-ports.override.yml
+# (tools/lib/direct_ports.py), never through these compose files. The test suite (tools/tests/test_published_ports.py) fails on
+#   - a ports: entry of any core compose fragment that is neither the edge
+#     nor listed here,
+#   - an entry here whose port no longer exists (remove it), and
+#   - any difference between this list and FROZEN_INVENTORY in
+#     tools/lib/published_ports.py: removing a port removes it from both in
+#     the same change, so it cannot come back without growing the code.
+# The one documented exception that is not a compose entry is the link
+# gateway of a distributed installation.
+#
+# Fields: service, source (compose | generated), file, variable (host port),
+# target (container port), bind (HOST_IP | 127.0.0.1 | node-address),
+# reason, removed_by (the change that takes the port away).
+
+version: 1
+entries:
+  - service: nginx-proxy-manager
+    source: compose
+    file: src/infra/nginx/docker-compose.yml
+    variable: NPM_API_LOCAL_PORT
+    target: 81
+    bind: 127.0.0.1
+    reason: >-
+      Nginx Proxy Manager API, used by papaia-ctl to provision proxy hosts.
+      Loopback only; stays while Nginx Proxy Manager is the edge.
+    removed_by: replacement of Nginx Proxy Manager as the edge
+
+  - service: link-gateway
+    source: generated
+    file: tools/lib/link.py
+    variable: topology.link.port
+    bind: node-address
+    reason: >-
+      Documented exception: the link port of a distributed installation,
+      written into the node's generated override and published on the node's
+      address only. It accepts mutual TLS from the other nodes and nothing else.
+    removed_by: none (permanent exception for distributed installations)

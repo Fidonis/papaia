@@ -17,6 +17,7 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[1]
 BACKUP_SH = TOOLS / "lib" / "sh" / "backup.sh"
 ADDON_SH = TOOLS / "lib" / "sh" / "addon.sh"
+LIFECYCLE_SH = TOOLS / "lib" / "sh" / "lifecycle.sh"
 BASH = shutil.which("bash")
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash is not available")
@@ -31,14 +32,15 @@ info() { echo "INFO: $*"; }
 warn() { echo "WARN: $*" >&2; }
 error() { echo "ERROR: $*" >&2; }
 success() { echo "OK: $*"; }
-_require_setup_done() { :; }
-_topology_mode() { echo single; }
 py_cli() {
     echo "py_cli $*" >> "@LOG@"
     case "$1" in
         backup-dir) echo "@BACKUPS@" ;;
         addon-path) echo "@ADDON_PATH@" ;;
+        # The keys the core owns (lib/addon_core_env.py): an empty env file here.
+        addon-core-env) ;;
         addon-override-files) ;;
+        addon-project) echo "${2#--name=}" ;;
         *) @PY_CLI@ ;;
     esac
 }
@@ -48,8 +50,12 @@ docker() {
         volume|ps|inspect) ;;
     esac
 }
+source "@LIFECYCLE@"
 source "@ADDON@"
 source "@BACKUP@"
+# After the libraries: these replace their own definitions.
+_require_setup_done() { :; }
+_topology_mode() { echo single; }
 """
 
 
@@ -66,6 +72,7 @@ def _run(tmp_path: Path, body: str, *, py_cli: str = "return 1") -> tuple[
         .replace("@LOG@", log.as_posix())
         .replace("@BACKUPS@", (tmp_path / "backups").as_posix())
         .replace("@ADDON_PATH@", (tmp_path / "addons" / "paperless").as_posix())
+        .replace("@LIFECYCLE@", LIFECYCLE_SH.as_posix())
         .replace("@ADDON@", ADDON_SH.as_posix())
         .replace("@BACKUP@", BACKUP_SH.as_posix())
         .replace("@PY_CLI@", py_cli)
@@ -193,10 +200,13 @@ def test_the_scoped_teardown_goes_through_the_addon_compose_wrapper(tmp_path: Pa
     assert done.returncode == 0, done.stderr
     downs = [c for c in calls if c.startswith("docker compose")]
     root = (tmp_path / "root").as_posix()
-    assert downs == [
+    # The last env file holds the keys the core owns (lib/addon_core_env.py).
+    assert len(downs) == 1
+    assert downs[0].startswith(
         f"docker compose -p paperless -f {addon.as_posix()}/docker-compose.yml"
-        f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env down"
-    ]
+        f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env --env-file "
+    )
+    assert downs[0].endswith(" down")
     assert "RESTORE-STEP\tteardown\taddon:paperless\tok" in done.stdout
 
 

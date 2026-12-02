@@ -1,0 +1,170 @@
+# Betriebshandbuch
+
+Dieses Handbuch richtet sich an die Personen, die papAIa auf einem eigenen Server betreiben:
+installieren, Module wählen, das Netz freigeben, Störungen beheben, sichern und Anfragen
+betroffener Personen bearbeiten. Es fasst die Betriebsteile auf Deutsch zusammen; die
+vollständige Befehlsreferenz steht englisch in der [README](../../../README.md).
+
+Alle Befehle laufen auf dem Host im Verzeichnis des Kern-Repos als `tools/papaia-ctl …`. Im
+Handbuch steht kurz `papaia-ctl …`.
+
+## Kapitel
+
+| Kapitel | Inhalt |
+|---|---|
+| [Größe und Profile](groesse.md) | Größenprofile, Vorgabemodell, Anteil je Kern-Profil und Modul, Messen der Belegung |
+| [Netz](netz.md) | Kommunikationsmatrix (eingehend, zwischen den Docker-Netzen, ausgehend), Ausgangsliste, Freigaben für die Firewall |
+| [Module](module.md) | Abhängigkeitsmatrix Modul × Modul, Module nachrüsten und entfernen |
+| [Neustart und Dauerlauf](neustart-und-dauerlauf.md) | Verhalten bei Neustart des Hosts, von Docker und einzelner Container; was im Dauerbetrieb wächst |
+| [Störungsleitfaden](stoerungen.md) | Abschnitte S-1 bis S-10 und Diagnose, auf die `papaia-ctl doctor` verweist |
+| [Sicherung](sicherung.md) | Sicherung durch den Hypervisor, Kopien außer Haus |
+| [Wiederherstellung](../wiederherstellung.md) | Wiederherstellung aus einer Sicherung, nach Verlust des Hosts, zurückgesetzter Server, Rückweg nach einem Upgrade |
+| [Auskunft und Löschung](auskunft-und-loeschung.md) | Betroffenenanfrage in sechs Schritten, auch ohne aktives Konto |
+| [Anmeldung und Einstieg](anmeldung-und-einstieg.md) | Einstiegsseite, gemeinsame Anmeldeseite, Abmeldung |
+| [Nachweis mit dem ausgelieferten Modell](modellnachweis.md) | Prüfung der Module mit dem kleinsten ausgelieferten Modell |
+| [Lizenz und Bezug](lizenz-und-bezug.md) | Lizenz, Kosten und Bezug je Bestandteil |
+| [Datenschutzunterlagen](../datenschutz/index.md) | Verzeichnis der Verarbeitungstätigkeiten, Protokollierung, TOM, Eckpunkte einer Betriebsvereinbarung |
+
+## Installation
+
+Die Installation eines Servers braucht sieben Befehle für den Kern und je Modul einen
+weiteren (Einzelheiten: README, Abschnitt „Fresh installation“):
+
+1. Kern-Repo in der freigegebenen Version holen (`git clone --branch v<Version> …`).
+2. `papaia-ctl hostnames` nennt die DNS-Namen, die vor der Installation angelegt werden.
+3. `papaia-ctl doctor` prüft den Host gegen das kleinste Größenprofil (Prüfpunkt
+   `profile_size`, siehe [Größe und Profile](groesse.md)). Liegt der Host darunter, bricht
+   `setup` vor jeder Änderung ab und nennt die fehlende Größe.
+4. `papaia-ctl setup` fragt höchstens fünfzehn Eingaben ab (Domain, Zertifikat, Anmeldedienst,
+   erste Verwaltungsperson, Module, Größenprofil, Modellquelle, Mail, Sicherungsziel,
+   Sicherungsschlüssel, Registry, Kopplungen). Statt am Terminal zu antworten, liest
+   `setup --answers=<Datei>` eine Antwortdatei.
+5. `papaia-ctl addon install <modul> --path=<verzeichnis>` je gewähltem Modul.
+6. `papaia-ctl start` startet Kern und alle installierten Module.
+7. `papaia-ctl doctor` endet mit Ausgang 0.
+8. `papaia-ctl backup` legt den ersten Wiederherstellungspunkt an.
+
+Vorher: Docker installieren, die DNS-Einträge anlegen, das Sicherungsziel einhängen und die
+Freigaben aus der [Kommunikationsmatrix](netz.md) in der Firewall eintragen.
+
+### Ersteinrichtung: Stammzertifikat verteilen
+
+Mit der Antwort `internal` auf Frage 3 (Zertifikat) und dem mitgelieferten Nginx Proxy
+Manager stellt die Installation die Zertifikate ihrer Hostnamen selbst aus; in der
+Oberfläche des Proxys ist nichts einzurichten. Zu verteilen ist nur das Stammzertifikat der
+Rand-CA, `$PAPAIA_CONFIG_DIR/certs/edge-ca.crt`, an die Browser und Hosts, die die
+Installation aufrufen (Unternehmensverteilung, Vertrauensspeicher des Betriebssystems).
+`setup` nennt den Pfad; auf macOS bietet es an, die CA im Schlüsselbund nur für
+TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
+
+## TLS am Rand
+
+- **Eigene Rand-CA.** Die Rand-CA (`certs/edge-ca.crt`, Schlüssel `pki/edge/ca.key` mit
+  Modus 0600) ist weder die Plattform-CA für TLS zwischen den Diensten
+  noch die CA des Anmeldedienstes. Kritische Namensbeschränkungen lassen nur die Basis- und
+  die App-Domain der Installation zu (lokal `<env>.papaia.localhost` und
+  `<env>.papaia-apps.localhost`). Für jeden anderen Namen lehnt jeder Client, der ihr
+  vertraut, ein Zertifikat ab, auch wenn es von Hand mit ihrem Schlüssel signiert wurde.
+- **Schlüssel bleiben auf dem Host.** `certs/` ist in viele Dienste eingebunden und enthält
+  nur das öffentliche Stammzertifikat. Der Schlüssel der Rand-CA und die Zertifikate mit
+  ihren Schlüsseln liegen in `pki/edge/` (Verzeichnis 0700), das kein Dienst einbindet;
+  nur der Manager, der `papaia-ctl` mit dem Docker-Socket ausführt, sieht wie bei der
+  Plattform-CA das ganze Konfigurationsverzeichnis. Ein Zertifikatsschlüssel gelangt nur
+  über die Schnittstelle des Proxys in den Proxy.
+- **Zertifikate je Hostname.** Je Proxy-Host, den `papaia-ctl` anlegt (Kern, Module,
+  Paperless, Hauptadresse), ein Zertifikat nur für `serverAuth` mit genau dessen Namen,
+  90 Tage gültig. `setup`, `start`, `addon start` und `certs renew` stellen fehlende aus,
+  erneuern bei 30 Tagen Restlaufzeit oder geänderten Namen und entfernen nicht mehr
+  genutzte; `start` lädt sie in den Proxy und setzt sie an den Hosts. Jeder dieser Schritte
+  ist eine Zeile `papaia.audit/1`; ein Lauf ohne Änderung schreibt nichts.
+- **Eigene Zertifikate bleiben.** Ein Zertifikat, das der Betrieb in Nginx Proxy Manager an
+  einen Host gesetzt hat, bleibt; „SSL erzwingen“ und HSTS bleiben, wie sie sind.
+- **Prüfen.** `papaia-ctl doctor` (Prüfpunkt `certs`) und `papaia-ctl certs status` nennen
+  die Rand-CA und ihre Zertifikate mit Ablaufdatum. Ein Hostname lässt sich mit
+  `openssl s_client -connect 127.0.0.1:<Randport> -servername <Hostname> -CAfile
+  "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt" -verify_return_error` prüfen.
+- **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
+  Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
+- **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
+  Wiederherstellung auf dieselben Namen bleibt das Vertrauen erhalten.
+
+## Start
+
+`papaia-ctl start` prüft zuerst jedes Image, das die Installation ausführt, gegen die
+Stückliste (Digest und Signatur, siehe [Lizenz und Bezug](lizenz-und-bezug.md#3-bezug-der-images)),
+startet dann die Container und richtet danach Proxy, Anmeldedienst, Chat-Rolle und
+Modellschlüssel ein.
+
+- **Hilfscontainer des Anmeldedienstes.** Veröffentlicht der mitgelieferte Keycloak keinen Port
+  (der Regelfall hinter dem Rand), laufen der Rollenabgleich und die übrigen Verwaltungsschritte
+  von Keycloak in einem kurzlebigen Container mit dem Image von papaia-manager
+  (`src/manager/docker-compose.yml`). Dieses Image gilt als Image der Installation: `start`,
+  `upgrade`, `restore` und die `addon`-Befehle prüfen es vor dem ersten Container mit, auch wenn
+  das Profil `manager` aus ist, und es steht in der Stückliste der Installation. Mit
+  `PAPAIA_IMAGE_MIRROR` kommt es über den Spiegel, mit demselben Digest. Mit direktem Portzugang
+  und Profil `keycloak` oder mit einem fremden Anmeldedienst läuft kein Hilfscontainer.
+- **Abbruch bei fehlgeschlagenem Rollenabgleich.** Schlägt der Rollenabgleich fehl, fehlen dem
+  Realm Clients, Rollen und Rechte. `start` lässt die Container laufen, führt die übrigen
+  Schritte aus und endet dann mit Ausgang 3, der Ursache und dem Befehl zum Wiederholen
+  (`papaia-ctl keycloak-role-sync`); die Zeile `start complete.` fehlt. Ebenso endet `start`,
+  wenn die Chat-Rolle von papaia-replay (Wiederholen: `papaia-ctl start`) oder die
+  Modellschlüssel der Module (Wiederholen: `papaia-ctl start --addons`) nicht eingerichtet
+  werden konnten oder ein Add-on mit neuem Modellschlüssel nicht neu gestartet werden konnte
+  (die Meldung nennt das Add-on; Wiederholen: `papaia-ctl start --addons`). Ein fehlgeschlagener Proxy-Abgleich bleibt eine Warnung. `upgrade` und
+  `restore` starten über `start` und schlagen dann mit fehl.
+
+## Upgrade und Rückweg
+
+`papaia-ctl upgrade` hebt den Kern auf eine neue Version; jedes Upgrade legt vorher einen
+Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg ist
+`papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
+Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
+
+## Vorabversionen testen (Test-Vertrauensanker)
+
+Nur für Testinstallationen einer Vorabversion, nie im Produktivbetrieb. Ein Kern, dessen
+`VERSION` eine Vorabversion ist (zum Beispiel `1.10.0-rc.1`), lässt sich gegen eine Stückliste
+mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signiert ist. Dafür nehmen
+`papaia-ctl setup`, `start`, `upgrade`, `restore`, `restore-scoped`, `pairing list`,
+`pairing confirm` und `suite verify` die Option `--test-trust-anchor=<öffentlicher Schlüssel>`
+an:
+
+- Bei `setup` wirkt sie nur auf die beiden Schritte, die die Stückliste lesen: die Anzeige und
+  Bestätigung der Paarungen und das anschließende Modulangebot. Alle anderen Schritte bleiben
+  unverändert. Ohne die Option endet `setup` auf einer Vorabversion mit Test-Stückliste wie
+  bisher mit Rückgabewert 3.
+- Bei `restore` und `restore-scoped` wirkt sie nur auf die Imageprüfungen der
+  Wiederherstellung: die Images des Profils `keycloak` samt Hilfscontainer des Anmeldedienstes
+  vor dem ausstehenden Schritt `post-restore`, die Images jedes wiederhergestellten Add-ons vor
+  seinem Start und bei einer vollständigen Wiederherstellung die Prüfung des abschließenden
+  `start`. Ohne die Option endet die Wiederherstellung einer Vorabversion mit Test-Stückliste
+  wie bisher mit Rückgabewert 3, bevor Keycloak startet. So lassen sich Sicherung und
+  Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
+
+- Sie gilt nur für diesen einen Befehl. Keine Umgebungsvariable, kein Eintrag in der `.env` und
+  kein gespeicherter Zustand schaltet sie ein.
+- Ein Kern mit Release-Version lehnt sie ab, bevor er irgendetwas anderes liest. Bei einem
+  Upgrade müssen installierter Kern und Ziel Vorabversionen sein.
+- Angenommen wird nur eine Stückliste mit Geltungsbereich `test`, signiert mit genau diesem
+  Schlüssel. Eine Lieferstückliste (`delivery`) braucht weiter den festgeschriebenen
+  Release-Schlüssel `compat/release-key.pub`; mit der Option wird sie abgelehnt.
+- Am Anfang und am Ende des Befehls steht ein Warnhinweis mit dem Fingerabdruck des Schlüssels
+  und „NOT FOR PRODUCTION“. Jede Prüfung mit dem Testschlüssel schreibt eine Zeile in das
+  Audit-Log `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` (Befehl, Fingerabdruck, Prüfsumme der
+  Stückliste, ausführende Person, Korrelationskennung).
+
+Beispiele:
+
+```bash
+papaia-ctl setup -y --app-host=https://papaia.example.org --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl start --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl restore -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl restore-scoped --only=addon:flow -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
+```
+
+Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.
+
+## Begriffe
+
+Das Handbuch schreibt die Begriffe wie die Oberflächen: „Upgrade“, „Löschjournal“,
+„Audit-Log“, „Assistant“, „Mein Bereich“ (kurz „Me“).

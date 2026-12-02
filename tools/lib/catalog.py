@@ -1,0 +1,1067 @@
+"""The platform catalog: `$PAPAIA_CONFIG_DIR/platform/services.json` and `groups.json`.
+
+`papaia-ctl catalog render` (and every `setup`, `start` and `addon` operation, which
+render the configuration) writes the catalog from the `exposes:` declarations of the
+installed add-ons and of the active core profiles (`exposes.yaml` next to the profile's
+compose file). Format and rules come from papaia-kit, whose schemas are vendored under
+tools/schemas/kit:
+
+- `services.json` (`papaia.platform-services/1`): one entry per declared surface with
+  `provider`, `version`, `state` (`running`/`stopped`, set by `addon start|stop`),
+  `trust`, the resolved internal `address`, the public address of each interface and a
+  `content_hash` (SHA-256 over the RFC 8785 form of the entry). Installed add-ons stay in
+  the catalog while stopped; add-ons that are not installed are absent. Fields that
+  serve the core alone (`service_accounts`, `storage`, `requires`, ...) stay out: the
+  catalog is mounted into every consuming module. On top: `identity`, `branding`,
+  `approvals` (the four-eyes rule), `platform_notices`, the model aliases with the data
+  class of their route (lib/model_routes.py) and
+  `delegations`, the delegation lifetime in effect (delegation_lifetime; holders compute
+  expiry dates from it).
+- `groups.json` (`papaia.platform-groups/1`): the realm's groups with `id`, `path`,
+  `display_name` and `technical` only, written by `realm sync` from the identity
+  provider; no member lists, no personal data.
+
+Both files are written atomically (temporary file, rename), mode 0644 in a 0755
+directory, because modules mount `platform/` read-only and read it under their own uid.
+The catalog is the only writer's view and is checked against the schema before it is
+written; a declaration or a result that does not pass leaves the files unchanged. A
+file is rewritten only when its content changed, and every write leaves one
+`papaia.audit/1` row. The catalog is an offer, not a permission.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import urllib.parse
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import yaml
+
+from . import (
+    common,
+    compat,
+    delegation_lifetime,
+    deployment,
+    exposes,
+    hosted_model,
+    model_routes,
+    module_tls,
+    schema_check,
+    security_profile,
+    semver,
+    suite,
+)
+
+logger = logging.getLogger(__name__)
+
+CATALOG_DIR = "platform"
+SERVICES_FILE = "services.json"
+GROUPS_FILE = "groups.json"
+LOGO_FILE = "brand-logo"
+SERVICES_FORMAT = "papaia.platform-services/1"
+GROUPS_FORMAT = "papaia.platform-groups/1"
+MAX_BYTES = 1024 * 1024
+
+# Core profiles that declare catalog entries: profile -> directory holding its
+# exposes.yaml and the docker-compose.yml its `address.service` names.
+CORE_PROFILES: dict[str, str] = {
+    "rag": "src/ai/rag",
+    "connect": "src/infra/connect",
+}
+
+BRANDING_OVERLAY = "overlay/platform/branding.yaml"
+LOGO_OVERLAY = "overlay/platform/brand-logo"
+DEFAULT_BRAND_NAME = "papAIa"
+# The four-eyes rule of the installation (E-18): `four_eyes: "on"|"off"`, written by
+# `papaia-ctl settings`. Without the file `off`; in profile kritis always `on`.
+APPROVALS_OVERLAY = "overlay/platform/approvals.yaml"
+FOUR_EYES_VALUES = ("on", "off")
+FOUR_EYES_DEFAULT = "off"
+FOUR_EYES_FIXED_PROFILE = "kritis"
+# Modules serve the logo from their own origin (/_kit/brand/logo), so only raster images:
+# an SVG could carry script that would run in that origin.
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+JPEG_SIGNATURE = b"\xff\xd8\xff"
+
+RUNNING = "running"
+STOPPED = "stopped"
+STATES = (RUNNING, STOPPED)
+
+TEST_MODE_NOTICE = {
+    "id": "test-mode",
+    "level": "warning",
+    "text": {
+        "de": "Testbetrieb mit externem Modell.",
+        "en": "Test mode with an external model.",
+    },
+}
+
+TEXT_LIMIT = 200  # characters per language of a catalog text
+WRITER = "papaia-ctl/catalog"
+GROUP_PAGE = 100
+
+
+class CatalogError(Exception):
+    """The catalog cannot be rendered; the files stay as they were."""
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# canonical form (RFC 8785) and content hash
+# ─────────────────────────────────────────────────────────────────────────
+
+_EXACT_INT = 2**53
+
+
+def canonical_json(value: object) -> bytes:
+    """The RFC 8785 (JSON Canonicalization Scheme) form of `value` as UTF-8."""
+    out: list[str] = []
+    _canonical(value, out)
+    try:
+        return "".join(out).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("a string with a lone surrogate has no canonical form") from exc
+
+
+def content_hash(entry: dict) -> str:
+    """`sha256:<hex>` over the canonical form of `entry` without `content_hash`."""
+    body = {key: value for key, value in entry.items() if key != "content_hash"}
+    return "sha256:" + hashlib.sha256(canonical_json(body)).hexdigest()
+
+
+def _canonical(value: object, out: list[str]) -> None:
+    if value is None or isinstance(value, bool):
+        out.append({None: "null", True: "true", False: "false"}[value])
+    elif isinstance(value, int):
+        if abs(value) > _EXACT_INT and int(float(value)) != value:
+            raise ValueError("an integer outside the exact range of a double")
+        out.append(str(value) if abs(value) <= _EXACT_INT else _double(float(value)))
+    elif isinstance(value, float):
+        out.append(_double(value))
+    elif isinstance(value, str):
+        # json.dumps escapes exactly what RFC 8785 escapes: quote, backslash and the
+        # control characters (\b \t \n \f \r short, the others as lower-case \u00xx).
+        out.append(json.dumps(value, ensure_ascii=False))
+    elif isinstance(value, dict):
+        keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))
+        out.append("{")
+        for index, key in enumerate(keys):
+            if not isinstance(key, str):
+                raise ValueError("object keys must be strings")
+            out.append(("," if index else "") + json.dumps(key, ensure_ascii=False) + ":")
+            _canonical(value[key], out)
+        out.append("}")
+    elif isinstance(value, list):
+        out.append("[")
+        for index, item in enumerate(value):
+            if index:
+                out.append(",")
+            _canonical(item, out)
+        out.append("]")
+    else:
+        raise ValueError(f"{type(value).__name__} has no JSON form")
+
+
+def _double(value: float) -> str:
+    """ECMAScript Number::toString (ECMA-262 7.1.12.1), as RFC 8785 prescribes."""
+    if not math.isfinite(value):
+        raise ValueError("NaN and infinities have no JSON form")
+    if value == 0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    # repr is the shortest digit string that round-trips, the digits ECMAScript uses.
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).as_tuple()
+    assert isinstance(exponent, int)
+    raw = "".join(str(d) for d in digit_tuple)
+    digits = raw.rstrip("0")
+    exponent += len(raw) - len(digits)
+    k, n = len(digits), exponent + len(digits)
+    if k <= n <= 21:
+        text = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        text = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + digits
+    else:
+        e = n - 1
+        mantissa = digits[0] + ("." + digits[1:] if k > 1 else "")
+        text = f"{mantissa}e{'+' if e >= 0 else '-'}{abs(e)}"
+    return sign + text
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# sources: core profiles and installed add-ons
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Source:
+    """One `exposes:` section and what the core adds to its entries."""
+
+    provider: str  # add-on name or core:<profile>
+    version: str
+    trust: str
+    state: str
+    section: list
+    compose: Path
+    host_env: dict  # where `<HOST_KEY>_HOST` is looked up, most specific first
+    pki: object = None  # the module's `pki:` block (lib/module_tls.py)
+
+
+def _profiles(env: dict[str, str]) -> set[str]:
+    return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+
+
+def _core_sources(repo_root: Path, env: dict[str, str], version: str) -> list[Source]:
+    sources = []
+    active = _profiles(env)
+    for profile, directory in CORE_PROFILES.items():
+        path = repo_root / directory / "exposes.yaml"
+        if profile not in active or not path.is_file():
+            continue
+        where = f"core:{profile}"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
+        if not isinstance(doc, dict) or set(doc) != {"exposes"}:
+            raise CatalogError(f"{where}: {path} must hold exactly the key exposes")
+        sources.append(
+            Source(where, version, "platform", RUNNING, doc["exposes"],
+                   repo_root / directory / "docker-compose.yml", env,
+                   _core_pki(repo_root / directory / "pki.yaml", where))
+        )
+    return sources
+
+
+def _core_pki(path: Path, where: str) -> object:
+    """The `pki:` block of a core profile's pki.yaml, None without the file."""
+    if not path.is_file():
+        return None
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
+    return doc.get("pki") if isinstance(doc, dict) else None
+
+
+def _trust(name: str, version: str, matrix: dict | None, core_version: str | None) -> str:
+    """`platform` only for a module of the suite: named in the compatibility matrix of
+    this core with a version in the cell of its suite (or the one before); every other
+    add-on is `addon`. Never declared by the add-on itself."""
+    if matrix is None or core_version is None or name not in matrix["components"]:
+        return "addon"
+    row, before = suite.matrix_rows(matrix, core_version)
+    for candidate in (row, before):
+        cell = (candidate or {}).get("versions", {}).get(name)
+        try:
+            if cell and semver.satisfies(version, cell):
+                return "platform"
+        except ValueError:
+            return "addon"
+    return "addon"
+
+
+def _addon_sources(
+    config_dir: Path,
+    repo_root: Path,
+    env: dict[str, str],
+    core_version: str | None,
+    deployed: dict | None,
+) -> list[Source]:
+    try:
+        matrix = suite.load_matrix(repo_root)
+    except suite.SuiteError as exc:
+        raise CatalogError(str(exc)) from None
+    sources = []
+    if deployed is None:
+        deployed = deployment.load(config_dir)
+    for entry in deployment.active_addons(deployed):
+        name = entry.get("name")
+        addon_path = deployment.resolve_addon_path(entry, repo_root)
+        manifest, error = deployment.load_addon_manifest(addon_path)
+        if manifest is None:
+            raise CatalogError(f"{name}: {error}")
+        if manifest.get("exposes") is None:
+            continue
+        version = str(manifest.get("version") or entry.get("version") or "unversioned")
+        bundle = common.parse_env_file(config_dir / "addons" / str(name) / ".env")
+        sources.append(
+            Source(
+                str(name),
+                version,
+                _trust(str(name), version, matrix, core_version),
+                RUNNING if entry.get("state") == RUNNING else STOPPED,
+                manifest["exposes"],
+                addon_path / "docker-compose.yml",
+                addon_host_env(manifest, env, bundle),
+                manifest.get("pki"),
+            )
+        )
+    return sources
+
+
+def _set(value: str) -> bool:
+    """A value someone set, not one of the templates' placeholders."""
+    return bool(value) and not (
+        common.marks_generated_secret(value) or value.startswith(("CHANGE_ME", "REPLACE_WITH_"))
+    )
+
+
+def addon_host_env(manifest: dict, root: dict[str, str], bundle: dict[str, str]) -> dict:
+    """Where an add-on's `<HOST_KEY>_HOST` is looked up: a value set in its own `.env`, then
+    one set in the root `.env`, then the address the core gives each of its web interfaces
+    (`<host key>.<domain>`, lib/ingress.py), so the hosts the core names itself need no key.
+    A placeholder such as CHANGE_ME counts as not set."""
+    from . import ingress  # ingress imports gen_override, which imports the render path
+
+    try:
+        derived = ingress.addon_host_env(manifest, root)
+    except ingress.IngressError:
+        derived = {}
+    root_set = {k: v for k, v in root.items() if _set(v)}
+    bundle_set = {k: v for k, v in bundle.items() if _set(v)}
+    return {**derived, **root_set, **bundle_set}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# entries
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _text(value: dict) -> dict:
+    """Both languages: a missing one falls back to the other (exposes.v1, plain text);
+    a text longer than the catalog allows is shortened with an ellipsis."""
+
+    def fit(text: str) -> str:
+        return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - 1] + "…"
+
+    de, en = value.get("de", value.get("en")), value.get("en", value.get("de"))
+    return {"de": fit(de), "en": fit(en)}
+
+
+def _compose_services(path: Path, where: str) -> dict:
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise CatalogError(f"{where}: {path} not found") from None
+    except yaml.YAMLError as exc:
+        raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
+    services = (doc or {}).get("services") if isinstance(doc, dict) else None
+    return services if isinstance(services, dict) else {}
+
+
+def _aliases(body: dict) -> tuple[str, ...]:
+    """The network aliases of one compose service, in file order."""
+    networks = body.get("networks")
+    found: list[str] = []
+    if isinstance(networks, dict):
+        for value in networks.values():
+            aliases = (value or {}).get("aliases") if isinstance(value, dict) else None
+            for alias in aliases if isinstance(aliases, list) else ():
+                if isinstance(alias, str) and "$" not in alias and alias not in found:
+                    found.append(alias)
+    return tuple(found)
+
+
+def _address(declared: dict, services: dict, where: str, tls: dict | None = None) -> str:
+    """The internal address of an entry. With `tls` (service -> server certificate
+    names, lib/module_tls.py) always https, under a name the certificate covers."""
+    service = declared["service"]
+    if service not in services:
+        raise CatalogError(
+            f"{where}/address/service: no service '{service}' in the module's docker-compose.yml"
+        )
+    body = services[service] or {}
+    container = body.get("container_name")
+    # The container name is the stable DNS name; a templated one is not known here, the
+    # service name resolves on every network the service joins.
+    host = container if isinstance(container, str) and "$" not in container else service
+    scheme = declared.get("scheme", "http")
+    if tls is not None:
+        candidates = (host, *(a for a in _aliases(body) if a != host))
+        try:
+            host = module_tls.tls_host(tls, service, candidates, f"{where}/address")
+        except module_tls.ModuleTlsError as exc:
+            raise CatalogError(str(exc)) from None
+        scheme = "https"
+    path = declared.get("path", "/")
+    return f"{scheme}://{host}:{declared['port']}{path}"
+
+
+def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
+    variable = host_key.upper().replace("-", "_") + "_HOST"
+    base = host_env.get(variable, "")
+    parts = urllib.parse.urlsplit(base)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise CatalogError(
+            f"{where}/host_key: no public https address for host key '{host_key}' "
+            f"(set {variable} in the root .env or the add-on's .env; the core names it "
+            "itself only for an integration.nginx entry served by https host name)"
+        )
+    return f"https://{parts.netloc}{parts.path.rstrip('/')}{path}"
+
+
+def _operation(operation: dict) -> dict:
+    result = {k: v for k, v in operation.items() if k != "description"}
+    result["title"] = _text(operation["title"])
+    return result
+
+
+def _ui(item: dict, host_env: dict, where: str) -> dict:
+    result: dict = {"id": item["id"], "title": _text(item["title"])}
+    for key in ("summary", "example"):
+        if key in item:
+            result[key] = _text(item[key])
+    for key in ("icon", "order", "host_key", "path"):
+        result[key] = item[key]
+    result["public_url"] = _public_url(item["host_key"], item["path"], host_env, where)
+    result["visible_for_roles"] = list(item["visible_for_roles"])
+    for key in ("targets", "admin_url"):
+        if key in item:
+            result[key] = item[key]
+    result["opens_in"] = item.get("opens_in", "same_tab")
+    return result
+
+
+def _entry(
+    source: Source, index: int, declared: dict, services: dict, tls: dict | None = None
+) -> dict:
+    where = f"{source.provider}: exposes/{index}"
+    entry: dict = {
+        "id": declared["id"],
+        "provider": source.provider,
+        "version": source.version,
+        "kind": declared["kind"],
+        "state": source.state,
+        "trust": source.trust,
+        "title": _text(declared["title"]),
+    }
+    if "description" in declared:
+        entry["description"] = _text(declared["description"])
+    if "address" in declared:
+        entry["address"] = _address(declared["address"], services, where, tls)
+    for key in ("audience", "identity"):
+        if key in declared:
+            entry[key] = declared[key]
+    if "operations" in declared:
+        entry["operations"] = [_operation(op) for op in declared["operations"]]
+    if "events" in declared:
+        entry["events"] = [dict(ev, title=_text(ev["title"])) for ev in declared["events"]]
+    if "ui" in declared:
+        entry["ui"] = [
+            _ui(item, source.host_env, f"{where}/ui/{number}")
+            for number, item in enumerate(declared["ui"])
+        ]
+    for key in ("downstream", "standard_operations"):
+        if key in declared:
+            entry[key] = declared[key]
+    if "roles" in declared:
+        entry["roles"] = [
+            {"name": r["name"], "title": _text(r["title"])}
+            | ({"description": _text(r["description"])} if "description" in r else {})
+            for r in declared["roles"]
+        ]
+    entry["content_hash"] = content_hash(entry)
+    return entry
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the document
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _stamp(now: datetime | None) -> str:
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def logo_problem(data: bytes) -> str | None:
+    """Why `data` cannot be the brand logo, or None: a PNG, JPEG or WebP image of at most
+    MAX_BYTES."""
+    if not data:
+        return "the logo file is empty"
+    if len(data) > MAX_BYTES:
+        return f"the logo is larger than {MAX_BYTES} bytes"
+    webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if webp or data.startswith((PNG_SIGNATURE, JPEG_SIGNATURE)):
+        return None
+    return "the logo must be a PNG, JPEG or WebP image"
+
+
+def profile_name(env: dict[str, str]) -> str:
+    """The security profile (security_profile.name_of). CatalogError for a value that is
+    no profile: the four-eyes rule depends on it, so a misspelt `kritis` is never read as
+    standard; the render stops and the previous catalog stays."""
+    try:
+        return security_profile.name_of(env)
+    except security_profile.ProfileError as exc:
+        raise CatalogError(str(exc)) from None
+
+
+def stored_four_eyes(config_dir: Path) -> str | None:
+    """The value of `approvals.yaml`, or None without the file. Raises CatalogError for a
+    file that is not exactly `four_eyes: "on"` or `"off"`; YAML reads an unquoted on/off
+    as a boolean, which is refused rather than guessed."""
+    path = config_dir / APPROVALS_OVERLAY
+    if not path.is_file():
+        return None
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise CatalogError(f"{APPROVALS_OVERLAY} cannot be read: {exc}") from None
+    if not isinstance(doc, dict) or set(doc) != {"four_eyes"}:
+        raise CatalogError(f"{APPROVALS_OVERLAY}: must hold exactly the key four_eyes")
+    value = doc["four_eyes"]
+    if type(value) is not str or value not in FOUR_EYES_VALUES:
+        raise CatalogError(
+            f'{APPROVALS_OVERLAY}: four_eyes must be the quoted text "on" or "off"'
+        )
+    return value
+
+
+def four_eyes_in_effect(profile: str, stored: str | None) -> str:
+    """The rule the catalog publishes: always `on` in profile kritis, else the stored
+    value or the default `off`."""
+    if profile == FOUR_EYES_FIXED_PROFILE:
+        return "on"
+    return stored or FOUR_EYES_DEFAULT
+
+
+def branding_overlay(config_dir: Path) -> dict:
+    """The operator overlay `overlay/platform/branding.yaml` as written (fields `name`,
+    `suffix`, `contact`), unchecked; an empty mapping without the file."""
+    path = config_dir / BRANDING_OVERLAY
+    if not path.is_file():
+        return {}
+    try:
+        overlay = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise CatalogError(f"{BRANDING_OVERLAY} is not valid YAML: {exc}") from None
+    if overlay is None:
+        return {}
+    if not isinstance(overlay, dict) or "logo_sha256" in overlay:
+        raise CatalogError(
+            f"{BRANDING_OVERLAY}: must be a mapping of name, suffix and contact "
+            "(the core sets logo_sha256 from the logo file)"
+        )
+    return overlay
+
+
+def current_branding(config_dir: Path) -> dict:
+    """The `branding` block of the catalog (see _branding)."""
+    return _branding(config_dir)[0]
+
+
+def installation_name(config_dir: Path) -> str:
+    """The name of the installation: `name` of the brand overlay, else the product
+    name. The mail relay sends every mail under it (PLT-78)."""
+    return current_branding(config_dir)["name"]
+
+
+def _branding(config_dir: Path) -> tuple[dict, bytes | None]:
+    """The brand from the operator overlay (`overlay/platform/branding.yaml`, fields
+    `name`, `suffix`, `contact`) and the logo file next to it; the core sets
+    `logo_sha256`. Without a name the product name."""
+    branding: dict = {"name": DEFAULT_BRAND_NAME}
+    overlay = branding_overlay(config_dir)
+    if overlay:
+        branding = {**branding, **overlay}
+        try:
+            schema_check.validate(
+                branding, exposes.load_schema(exposes.SERVICES_SCHEMA), "#/$defs/Branding"
+            )
+        except schema_check.SchemaError as exc:
+            raise CatalogError(f"{BRANDING_OVERLAY}: {exc}") from None
+    logo_path = config_dir / LOGO_OVERLAY
+    logo = None
+    if logo_path.is_file():
+        if logo_path.stat().st_size > MAX_BYTES:
+            raise CatalogError(f"{LOGO_OVERLAY} is larger than {MAX_BYTES} bytes")
+        logo = logo_path.read_bytes()
+        problem = logo_problem(logo)
+        if problem is not None:
+            raise CatalogError(f"{LOGO_OVERLAY}: {problem}")
+        branding = {**branding, "logo_sha256": hashlib.sha256(logo).hexdigest()}
+    return branding, logo
+
+
+def skip_reason(config_dir: Path, repo_root: Path) -> str | None:
+    """Why this installation has no catalog, or None when it has one: the core serves
+    no contract generation with `exposes:` (7), or no identity provider with a public
+    https issuer is configured yet (OIDC_ISSUER in the root .env); without one no
+    catalog is valid."""
+    window = compat.resolve_addon_api_window(repo_root)
+    if window is None or window[1] < compat.GENERATION_FEATURES["exposes"]:
+        return "the core serves no contract generation with exposes (7)"
+    issuer = common.parse_env_file(config_dir / ".env").get("OIDC_ISSUER", "")
+    if not issuer:
+        return "OIDC_ISSUER is not set in the root .env"
+    if not issuer.startswith("https://"):
+        # Modules check `iss` against the catalog, and the contract allows only an
+        # https issuer; an installation signing in over plain http gets no catalog.
+        return "OIDC_ISSUER is not an https address"
+    return None
+
+
+def repository_sources(repo_root: Path) -> list[Source]:
+    """The `exposes:` sections of every core profile of this checkout, active or not."""
+    env = {"COMPOSE_PROFILES": ",".join(CORE_PROFILES)}
+    return _core_sources(repo_root, env, "repository")
+
+
+def installation_sources(
+    config_dir: Path, repo_root: Path, *, deployed: dict | None = None
+) -> list[Source]:
+    """The `exposes:` sections of this installation: the active core profiles and the
+    installed add-ons, unchecked (callers run exposes.check). The data protection
+    package reads the same sections as the catalog."""
+    env = common.parse_env_file(config_dir / ".env")
+    core = compat.resolve_core_target(repo_root)
+    version = core.platform_version or "unversioned"
+    return _core_sources(repo_root, env, version) + _addon_sources(
+        config_dir, repo_root, env, core.platform_version, deployed
+    )
+
+
+def build(
+    config_dir: Path,
+    repo_root: Path,
+    now: datetime | None = None,
+    *,
+    deployed: dict | None = None,
+) -> dict | None:
+    """The catalog document, or None when the installation has none (skip_reason).
+    `deployed` stands in for deployment.yaml: the registration an add-on verb is about
+    to save, checked before it is saved (check)."""
+    if skip_reason(config_dir, repo_root) is not None:
+        return None
+    env = common.parse_env_file(config_dir / ".env")
+    for key in ("OIDC_TOKEN_URL", "OIDC_JWKS_URL"):
+        if not env.get(key):
+            raise CatalogError(f"{key} is not set in the root .env")
+    core = compat.resolve_core_target(repo_root)
+    sources = installation_sources(config_dir, repo_root, deployed=deployed)
+    # Fails closed: no catalog (and so no four-eyes value) from an unknown profile.
+    profile = profile_name(env)
+    module_tls_on = security_profile.PROFILES[profile].module_tls
+
+    entries: dict[str, dict] = {}
+    for source in sources:
+        try:
+            exposes.check(source.section, source.provider)
+        except exposes.ExposesError as exc:
+            raise CatalogError(str(exc)) from None
+        services = _compose_services(source.compose, source.provider)
+        tls = _tls_names(source) if module_tls_on else None
+        for index, declared in enumerate(source.section):
+            if declared["id"] in entries:
+                raise CatalogError(
+                    f"catalog id '{declared['id']}' is declared by "
+                    f"{entries[declared['id']]['provider']} and {source.provider}"
+                )
+            entries[declared["id"]] = _entry(source, index, declared, services, tls)
+
+    assert core.addon_api is not None  # skip_reason
+    branding, _ = _branding(config_dir)
+    four_eyes = four_eyes_in_effect(profile, stored_four_eyes(config_dir))
+    try:
+        # Both values always (kit platform-services 2.6): a partial block is filled per
+        # field by the reader and may then contradict itself.
+        delegations = delegation_lifetime.catalog_block(config_dir, env)
+    except delegation_lifetime.LifetimeError as exc:
+        raise CatalogError(f"delegation lifetime: {exc}") from None
+    try:
+        models = model_routes.catalog_models(config_dir, repo_root)
+    except model_routes.ModelRoutesError as exc:
+        raise CatalogError(f"model routes: {exc}") from None
+    return {
+        "format": SERVICES_FORMAT,
+        "generated_at": _stamp(now),
+        "addon_api": core.addon_api[1],
+        "security_profile": profile,
+        "identity": {
+            "issuer": env["OIDC_ISSUER"],
+            "token_endpoint_internal": env["OIDC_TOKEN_URL"],
+            "jwks_uri_internal": env["OIDC_JWKS_URL"],
+        },
+        "services": [entries[key] for key in sorted(entries)],
+        "models": models,
+        "branding": branding,
+        "approvals": {"four_eyes": four_eyes},
+        "platform_notices": [TEST_MODE_NOTICE] if hosted_model.enabled(env) else [],
+        "delegations": delegations,
+    }
+
+
+def _tls_names(source: Source) -> dict | None:
+    """Service -> server certificate names of a module service under `kritis`
+    (lib/module_tls.py); None for a provider it does not cover."""
+    if not module_tls.covers_provider(source.provider):
+        return None
+    core = source.provider.startswith("core:")
+    module = "core" if core else source.provider
+    try:
+        return module_tls.server_names(
+            source.pki, module, f"{source.provider}: pki", addon=not core
+        )
+    except module_tls.ModuleTlsError as exc:
+        raise CatalogError(str(exc)) from None
+
+
+def _check_document(doc: dict) -> None:
+    try:
+        schema_check.validate(doc, exposes.load_schema(exposes.SERVICES_SCHEMA))
+    except schema_check.SchemaError as exc:
+        parts = exc.path.split("/")
+        if len(parts) > 2 and parts[1] == "services":
+            entry = doc["services"][int(parts[2])]
+            where = "/".join(parts[3:])
+            raise CatalogError(
+                f"{entry['provider']}: entry '{entry['id']}' cannot be rendered: "
+                f"{where or '/'}: {exc.reason}"
+            ) from None
+        raise CatalogError(f"{SERVICES_FILE}: {exc}") from None
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# files
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def platform_dir(config_dir: Path, *, create: bool = True) -> Path:
+    path = config_dir / CATALOG_DIR
+    if create:
+        common.ensure_dir(path)
+        os.chmod(path, 0o755)  # modules read it under their own uid
+    return path
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Write beside the file and rename it into place, so a module reads the old or the
+    new file, never a part; modules mount the directory, so the new inode is seen."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o644)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _serialize(doc: dict) -> bytes:
+    data = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(data) > MAX_BYTES:
+        raise CatalogError(f"{SERVICES_FILE} would be larger than {MAX_BYTES} bytes")
+    return data
+
+
+def _without_stamp(doc: object) -> object:
+    if isinstance(doc, dict):
+        return {k: v for k, v in doc.items() if k != "generated_at"}
+    return doc
+
+
+def _change(name: str, action: str, operation: str, effect: str = "write"):
+    from . import realm_sync as rs  # it imports the render path
+
+    return rs.Change("file", f"{CATALOG_DIR}/{name}", action, operation, effect=effect)
+
+
+def _audit_log(config_dir: Path):
+    """An open audit log, before anything is written: an outbox that cannot be appended
+    to stops the render (realm_sync.AuditLog)."""
+    from . import realm_sync as rs  # it imports the render path
+
+    try:
+        return rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER)
+    except (rs.RealmSyncError, OSError) as exc:
+        raise CatalogError(f"the audit outbox cannot be written: {exc}") from None
+
+
+def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:
+    """Raise CatalogError if the installation `deployed` describes would have no valid
+    catalog; write nothing. Some declarations are only wrong next to the others (an id
+    another module declares, a UI surface whose public host is not set, an address
+    service missing from compose), so an add-on verb checks the whole prospective
+    installation before it saves deployment.yaml: once saved, every render would fail."""
+    doc = build(config_dir, repo_root, deployed=deployed)
+    if doc is not None:
+        _check_document(doc)
+        _serialize(doc)
+
+
+def _core_compose_names(repo_root: Path, profiles: set[str]) -> set[str]:
+    """Service and container names of the core services of the active profiles (a
+    service without profiles always runs)."""
+    names: set[str] = set()
+    root = repo_root / "src" / "docker-compose.yml"
+    if not root.is_file():
+        return names
+    for path in compat.compose_files(root):
+        if not path.is_file():
+            continue
+        for service, body in _compose_services(path, "core").items():
+            body = body or {}
+            wanted = set(body.get("profiles") or ())
+            if wanted and not wanted & profiles:
+                continue
+            names.add(str(service))
+            container = body.get("container_name")
+            if isinstance(container, str) and "$" not in container:
+                names.add(container)
+    return names
+
+
+def _addon_compose_names(path: Path, where: str) -> set[str]:
+    names: set[str] = set()
+    if not path.is_file():
+        return names  # an add-on without compose file runs no server
+    for service, body in _compose_services(path, where).items():
+        names.add(str(service))
+        container = (body or {}).get("container_name")
+        if isinstance(container, str) and "$" not in container:
+            names.add(container)
+    return names
+
+
+def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> list[str]:
+    """What add-on `name` would duplicate in the installation `deployed` describes: a
+    catalog `id` another provider declares, an audience another service serves, a
+    service or container name another provider (core profile or add-on) already uses.
+    Two servers under one address are never valid (PLT-54), so `addon install|start`
+    refuse them whatever the catalog's other preconditions (identity provider, contract
+    generation). Only conflicts that involve `name` are reported. Empty when there is
+    none."""
+    env = common.parse_env_file(config_dir / ".env")
+    profiles = _profiles(env) | {
+        str(p) for p in ((deployed.get("core") or {}).get("profiles") or [])
+    }
+    ids: dict[str, str] = {}
+    audiences: dict[str, tuple[str, str]] = {}
+    owners: dict[str, str] = {
+        service: "core" for service in _core_compose_names(repo_root, profiles)
+    }
+    found: list[str] = []
+
+    def claim_exposes(provider: str, section: object) -> None:
+        if not isinstance(section, list):
+            return
+        for declared in section:
+            if not isinstance(declared, dict):
+                continue
+            catalog_id = declared.get("id")
+            if isinstance(catalog_id, str):
+                other = ids.setdefault(catalog_id, provider)
+                if other != provider and name in (other, provider):
+                    found.append(f"catalog id '{catalog_id}' is declared by {other} and {provider}")
+            audience = declared.get("audience")
+            address = declared.get("address")
+            service = address.get("service") if isinstance(address, dict) else None
+            if isinstance(audience, str):
+                server = (provider, str(service or ""))
+                other_server = audiences.setdefault(audience, server)
+                if other_server != server and name in (other_server[0], provider):
+                    found.append(
+                        f"audience '{audience}' is served by {_server(other_server)} and "
+                        f"{_server(server)}"
+                    )
+
+    for profile, directory in CORE_PROFILES.items():
+        path = repo_root / directory / "exposes.yaml"
+        if profile in profiles and path.is_file():
+            try:
+                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            except yaml.YAMLError:
+                continue  # the render names it; the add-on is not the cause
+            if isinstance(doc, dict):
+                claim_exposes(f"core:{profile}", doc.get("exposes"))
+    for entry in deployment.active_addons(deployed):
+        provider = str(entry.get("name") or "")
+        addon_path = deployment.resolve_addon_path(entry, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        if not provider or manifest is None:
+            continue
+        claim_exposes(provider, manifest.get("exposes"))
+        for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
+            other = owners.setdefault(service, provider)
+            if other != provider and name in (other, provider):
+                label = "the core" if other == "core" else other
+                found.append(f"service name '{service}' is used by {label} and {provider}")
+    return found
+
+
+def _server(server: tuple[str, str]) -> str:
+    provider, service = server
+    return f"{provider}/{service}" if service else provider
+
+
+def render(config_dir: Path, repo_root: Path, now: datetime | None = None) -> bool:
+    """Render `platform/services.json` (and an empty `groups.json` until `realm sync`
+    writes the groups). Returns True when services.json was written. Raises
+    CatalogError, leaving every file unchanged, for a declaration or result that does
+    not pass the checks."""
+    doc = build(config_dir, repo_root, now)
+    if doc is None:
+        logger.warning("platform catalog not rendered: %s", skip_reason(config_dir, repo_root))
+        return False
+    _check_document(doc)
+    data = _serialize(doc)
+    _, logo = _branding(config_dir)
+
+    platform = platform_dir(config_dir)
+    # Every file written here is one audit row, made on the host without a token.
+    writes: list[tuple[object, Callable[[], object]]] = []
+    logo_path = platform / LOGO_FILE
+    if logo is None:
+        if logo_path.exists() or logo_path.is_symlink():
+            writes.append((
+                _change(LOGO_FILE, "brand logo removed", "brand_logo_delete", "delete"),
+                lambda: logo_path.unlink(missing_ok=True),
+            ))
+    elif not logo_path.is_file() or logo_path.read_bytes() != logo:
+        writes.append((
+            _change(LOGO_FILE, "brand logo written", "brand_logo_write"),
+            lambda: _write(logo_path, logo),
+        ))
+    if not (platform / GROUPS_FILE).is_file():
+        # Modules mount the file before the first realm sync writes the groups.
+        writes.append((
+            _change(GROUPS_FILE, "empty group list written", "platform_groups.write"),
+            lambda: write_groups(config_dir, [], now=now),
+        ))
+    path = platform / SERVICES_FILE
+    services_changed = _without_stamp(_read_json(path)) != _without_stamp(doc)
+    if services_changed:
+        writes.append((
+            _change(
+                SERVICES_FILE,
+                f"platform catalog written ({len(doc['services'])} entries)",
+                "services_write",
+            ),
+            lambda: _write(path, data),
+        ))
+    if not writes:
+        return False
+    with _audit_log(config_dir) as audit:
+        for change, write in writes:
+            try:
+                write()
+            except OSError:
+                audit.write(change, "error", "io", host=True)
+                raise
+            audit.write(change, "allowed", host=True)
+    return services_changed
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# groups.json
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _attribute(group: dict, name: str) -> str | None:
+    values = (group.get("attributes") or {}).get(name)
+    if isinstance(values, list) and values and isinstance(values[0], str) and values[0]:
+        return values[0]
+    return None
+
+
+def _group_row(group: dict) -> dict:
+    name = group.get("name") if isinstance(group.get("name"), str) else ""
+    de = _attribute(group, "papaia.display_name.de") or name
+    en = _attribute(group, "papaia.display_name.en") or name
+    return {
+        "id": group.get("id"),
+        "path": group.get("path"),
+        "display_name": _text({"de": de, "en": en}),
+        "technical": _attribute(group, "papaia.technical") == "true",
+    }
+
+
+def groups_from_realm(call, page: int = GROUP_PAGE) -> list[dict]:
+    """The realm's groups as rows of groups.json, sorted by path. `call` is the Admin
+    API of the realm (read with the rights papaia-ctl has on the host). Only `id`,
+    `path`, the display name and the `papaia.technical` attribute are taken; members,
+    other attributes and role mappings are never read into the rows. A group whose id
+    or path the format cannot carry is left out and noted."""
+    schema = exposes.load_schema(exposes.GROUPS_SCHEMA)
+    rows: list[dict] = []
+
+    def level(parent: str | None) -> None:
+        first = 0
+        while True:
+            query = f"briefRepresentation=false&first={first}&max={page}"
+            path = (
+                f"/groups?{query}"
+                if parent is None
+                else f"/groups/{urllib.parse.quote(parent, safe='')}/children?{query}"
+            )
+            batch = call("GET", path) or []
+            for group in batch:
+                if not isinstance(group, dict):
+                    continue
+                row = _group_row(group)
+                try:
+                    schema_check.validate(row, schema, "#/$defs/Group")
+                except schema_check.SchemaError as exc:
+                    print(f"  note: a group ({exc}) is not in the group list", flush=True)
+                    continue
+                rows.append(row)
+                if len(rows) > 5000:
+                    raise CatalogError("the realm has more than 5000 groups")
+                if group.get("subGroupCount", 1):
+                    level(row["id"])
+            if len(batch) < page:
+                return
+            first += page
+
+    level(None)
+    rows.sort(key=lambda r: r["path"])
+    ids = [r["id"] for r in rows]
+    if len(ids) != len(set(ids)):
+        raise CatalogError("the realm reports a group id twice")
+    return rows
+
+
+def current_groups(config_dir: Path) -> list | None:
+    doc = _read_json(platform_dir(config_dir, create=False) / GROUPS_FILE)
+    return doc.get("groups") if isinstance(doc, dict) else None
+
+
+def write_groups(config_dir: Path, groups: list[dict], now: datetime | None = None) -> bool:
+    """Write groups.json when the groups differ from the file; returns True if written."""
+    if current_groups(config_dir) == groups:
+        return False
+    doc = {"format": GROUPS_FORMAT, "generated_at": _stamp(now), "groups": groups}
+    try:
+        schema_check.validate(doc, exposes.load_schema(exposes.GROUPS_SCHEMA))
+    except schema_check.SchemaError as exc:
+        raise CatalogError(f"{GROUPS_FILE}: {exc}") from None
+    _write(platform_dir(config_dir) / GROUPS_FILE, _serialize(doc))
+    return True

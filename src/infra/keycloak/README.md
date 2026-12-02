@@ -14,22 +14,23 @@ without changing any application code.
 ## Architecture Overview
 
 ```
-Browser / Client
+Browser / Client ──▶ edge (Nginx Proxy Manager, HOST_IP:443)
       │
-      ├──▶  LibreChat (8000)      ─── native OIDC ──▶  Keycloak (8110)
-      │
-      ├──▶  LocalAI (8080)        ─── native OIDC ──▶  Keycloak (8110)
-      │
-      ├──▶  papaia-manager (8120) ─── native OIDC ──▶  Keycloak (8110)
-      │
-      ├──▶  LiteLLM UI (8200)     ── generic OIDC ──▶  Keycloak (8110)
-      │
-      ├──▶  Nginx Proxy Manager   ─── forward auth ──▶  oauth2-proxy (4180)
-      │         │                                              │
-      │         └──▶  NPM admin UI (8100)              Keycloak (8110)
-      │
-      └──▶  Keycloak Admin (8110)
+      ├──▶  chat.<domain>     LibreChat       ─── native OIDC ──▶  auth.<domain>  Keycloak
+      ├──▶  localai.<domain>  LocalAI         ─── native OIDC ──▶  auth.<domain>
+      ├──▶  manager.<domain>  papaia-manager  ─── native OIDC ──▶  auth.<domain>
+      ├──▶  litellm.<domain>  LiteLLM UI      ── generic OIDC ──▶  auth.<domain>
+      ├──▶  oauth2.<domain>   oauth2-proxy    ─── forward auth callback
+      └──▶  npm.<domain>      NPM admin UI behind its oauth2-proxy sidecar
+
+papaia-ctl (role sync, realm sync, service accounts) ──▶ keycloak:8443 on papaia-net
 ```
+
+Behind the bundled proxy Keycloak publishes no host port; `/admin` is answered with 403 at
+the edge, so its admin API and console are reachable only on the stack network. The admin
+steps of `papaia-ctl` run there (in a one-shot container when started on the host). With
+direct port access (`no_proxy`, development only) Keycloak is published on
+`KEYCLOAK_EXT_PORT` (default 8110) as before.
 
 Addon services attach to the same picture: each either speaks OIDC natively against
 the `papaia` realm or is routed through oauth2-proxy by an Nginx fragment.
@@ -88,7 +89,7 @@ about on a local install.
 
 | URL | Credentials |
 |-----|-------------|
-| `https://host.docker.internal:8110` | `admin` / see `KC_ADMIN_PASSWORD` |
+| `https://host.docker.internal:8110` (direct port access only) | `admin` / see `KC_ADMIN_PASSWORD` |
 
 > Read the current password with:
 > `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`
@@ -98,7 +99,7 @@ about on a local install.
 | Item | Value |
 |------|-------|
 | Realm | `papaia` |
-| OIDC Discovery | `http://host.docker.internal:8110/realms/papaia/.well-known/openid-configuration` |
+| OIDC Discovery | `${AUTH_HOST}/realms/papaia/.well-known/openid-configuration` |
 
 **Clients**
 
@@ -217,19 +218,67 @@ theme `papaia` (`src/infra/keycloak/themes/papaia`, rendered to
 assigned per client through the client attribute `login_theme`, never through the realm's
 login theme, which stays unset. The realm template sets the attribute on the core clients;
 on an existing installation the start-time sync adds it where it is missing and leaves a
-`login_theme` somebody set by hand alone. To rebrand, replace `resources/css/papaia.css`
-or `resources/img/papaia-logo.svg` through the overlay
+`login_theme` somebody set by hand alone. `papaia-ctl realm sync` gives the sign-in client
+of each module (Mein Bereich `papaia-me`, Flow `flow-console`, Studio
+`papaia-studio-gateway`, the assistant `assist-api`, Data `papaia-data-ui`) the same theme
+when it has none. The theme is the kit's login theme: `resources/css/tokens.css`,
+`resources/css/papaia-login.css` and `resources/fonts/` are copies of the vendored
+papaia-kit release (`tools/kit_snapshot.py write`; CI checks them with `check`), loaded in
+the kit's order. `resources/css/papaia.css` is the brand layer on top (logo, button and
+header), with values from the kit's tokens only. To rebrand, replace
+`resources/css/papaia.css` or `resources/img/papaia-logo.svg` through the overlay
 (`$PAPAIA_CONFIG_DIR/overlay/infra/keycloak/themes/papaia/login/…`); Keycloak caches themes,
 so restart the `keycloak` service afterwards. An add-on that registers its own client sets
 `login_theme: papaia` in that client's `attributes` to get the same page. With an external
 OIDC provider this does not apply.
 
-**Default Test Users** (local development only — do not use in production)
+**Sign-out in every module (PLT-29).** Signing out in one module ends the single sign-on
+session; Keycloak then calls the back-channel logout address (OpenID Connect Back-Channel
+Logout 1.0) of every other module's sign-in client, and that module ends its sessions at
+once. `papaia-ctl realm sync` sets the address at each sign-in client that exists, with
+`backchannel.logout.session.required=true`, offline sessions kept and the front channel off:
+
+| Client | Back-channel logout address |
+|---|---|
+| `papaia-me` | `http://me-web:8000/auth/backchannel-logout` (stack network, profile `me`) |
+| `flow-console` | `<Flow host>/auth/backchannel-logout` |
+| `papaia-studio-gateway` | `<Studio host>/gw/v1/auth/backchannel-logout` |
+| `assist-api` | `<assistant host>/signin/backchannel-logout` |
+
+The hosts are those of `papaia-ctl proxy list`; without a proxy (`no_proxy`) the add-ons'
+addresses are not set and stay a step in the admin console. When the add-on routes cannot
+be read (a scheme value, an unreadable or malformed `deployment.yaml` or manifest), the
+sync prints a note, sets only Mein Bereich's address and goes on. Data's interface has no
+back-channel route: its session ends when the next token refresh fails, at the latest when
+the access token runs out (240 s). After the sign-out the browser lands on the module's own
+`/_kit/signed-out` page from the kit.
+
+*Fallback when a call fails.* Keycloak calls the add-ons' addresses from inside its
+container, by their public host names. Where those names do not lead to the proxy from
+there, the call fails and that module is not told at once (how Keycloak reports the failed
+call to the browser is part of the joint test):
+
+- the local scheme (`<label>.<env>.papaia.localhost`): `.localhost` resolves to the
+  container's own loopback; `realm sync` prints a note naming the affected clients;
+- a server domain whose public address the host cannot reach from inside (no hairpin NAT,
+  split DNS).
+
+Such a module then learns of the sign-out at its next token refresh, which fails: within
+the 240 s access token lifetime, and so within 300 s, only if its session depends on that
+refresh. The joint sign-out test (PLT-29-A1) checks both schemes. Turning profile `me` off
+clears the address `realm sync` had set at `papaia-me`.
+
+**Realm account**
 
 | Username | Password | Roles |
 |----------|----------|-------|
-| `admin` | `admin` | papaia-admin, user, localai-access |
-| `testuser` | `testuser` | user, finance, librechat-user (no `localai-access` — cannot log in to LocalAI via SSO) |
+| `admin` | `KC_REALM_ADMIN_PASSWORD` (generated by setup; temporary, changed at the first sign-in) | papaia-admin, user, localai-access |
+
+The realm ships no test user. An installation from an earlier release still has the
+template accounts `admin` / `admin` and `testuser` / `testuser`; `papaia-ctl realm sync`
+(every `start`) gives `admin` the generated password as a temporary one and disables
+`testuser` while their passwords were never changed. Create accounts for people in the
+admin console.
 
 ### Host Note
 
@@ -324,6 +373,7 @@ settings mirror the bundled realm (`src/infra/keycloak/realm-import/papaia-realm
 | `litellm` | — | `*` | `GENERIC_CLIENT_SECRET` in `src/ai/litellm/.env` |
 | `oauth2-proxy` | — | `*` | `OAUTH2_PROXY_CLIENT_SECRET` in `src/infra/oauth2-proxy/.env` |
 | `localai` | — | `{LOCALAI_PUBLIC_URL}/api/auth/oidc/callback` | `LOCALAI_OIDC_CLIENT_SECRET` in `src/ai/localai/.env` |
+| `papaia-me` | required | `{ME_PUBLIC_URL}/auth/callback` | `ME_OIDC_CLIENT_SECRET` in `src/infra/me/.env` (profile `me`) |
 
 All clients need a **realm-roles protocol mapper** (type: User Realm Role, claim name `roles`,
 multivalued, included in ID token, Access token, and userinfo).
@@ -332,8 +382,13 @@ Active MCP profiles additionally need their **resource-server clients** (no
 login flows) plus an **audience mapper** for each on the `librechat` client's
 access tokens, mirroring the bundled realm: `mcp-qdrant` and
 `mcp-qdrant-ingest` for the `rag` profile, `mcp-knowledge-map` for the
-`knowledge-map` profile. `papaia-ctl setup` prints the profile-specific
-checklist.
+`knowledge-map` profile. The knowledge map also needs the `librechat` access
+tokens to name the client in `azp`, the realm roles in the flat `roles` claim
+and a session id (`sid`): it serves persons only and accepts the client
+`librechat` from its allow list. Mein Bereich (profile `me`) needs token exchange for
+`papaia-me` to the audience `papaia-prefs`: a resource-server client `papaia-prefs`
+(no login flows) with an audience mapper for it, and the realm role `prefs-read`.
+`papaia-ctl setup` prints the profile-specific checklist.
 
 The `oauth2-proxy` client additionally needs a **second** copy of that same
 mapper with claim name `groups` instead of `roles` — oauth2-proxy's generic
@@ -426,6 +481,7 @@ external Keycloak.
 |----------|-------------|
 | `KC_HOSTNAME` | Public URL written into tokens — must be reachable from browser and containers |
 | `KC_ADMIN_PASSWORD` | Bootstrap admin password (generated by setup) |
+| `KC_REALM_ADMIN_PASSWORD` | First password of the realm account `admin` (generated by setup; temporary) |
 | `KC_DB_PASSWORD` | Postgres password (generated by setup) |
 | `KC_LIBRECHAT_CLIENT_SECRET` | LibreChat OIDC secret |
 | `KC_LITELLM_CLIENT_SECRET` | LiteLLM OIDC secret |

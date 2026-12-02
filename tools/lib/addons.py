@@ -7,13 +7,14 @@ containers start, the bundle .env is copied back into the checkout.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
 
 import yaml
 
-from . import common
+from . import addon_core_env, common
 
 
 def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
@@ -25,6 +26,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 
     Rules:
     - Keys already present in the bundle .env are never touched (sticky).
+    - Keys the core owns (lib/addon_core_env.py) are not seeded: the core passes them.
     - Values marked GENERATE_* get a fresh random secret.
     - All other values (CHANGE_ME markers, literals) are copied verbatim.
     """
@@ -47,7 +49,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 
     new_pairs: list[tuple[str, str]] = []
     for key, template_value in example_values.items():
-        if key in existing_keys:
+        if key in existing_keys or addon_core_env.owned(key):
             continue
         if common.marks_generated_secret(template_value):
             new_pairs.append((key, common.generate_secret(key)))
@@ -69,6 +71,115 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
 
 
 _CHANGE_ME = "CHANGE_ME"
+
+
+def _set_later(key: str, value: str, filled_at_start: set[str]) -> bool:
+    """Whether install or start replaces `value` before `up`: a generated secret, an answer
+    to a CHANGE_ME prompt, a REPLACE_WITH_ placeholder, or an empty key the start fills
+    (the model key, the secret of a managed client)."""
+    if common.marks_generated_secret(value) or value.startswith((_CHANGE_ME, "REPLACE_WITH_")):
+        return True
+    return value == "" and key in filled_at_start
+
+
+def _filled_at_start(manifest: dict) -> set[str]:
+    """The keys `addon start` fills before `up` when they are empty: the model key of an
+    add-on with model needs and the secrets of the clients it names (lib/cli_addon.py)."""
+    from . import keycloak_role_sync, model_gateway  # both import the render path
+
+    keys = {c["secret_env"] for c in keycloak_role_sync.managed_clients(manifest)}
+    try:
+        if model_gateway.module_aliases(manifest):
+            keys.add(model_gateway.KEY_VAR)
+    except model_gateway.ModelGatewayError:
+        keys.add(model_gateway.KEY_VAR)  # refused at start; the listing need not decide
+    return keys
+
+
+def _from_core(
+    key: str, value: str, prompts: dict, core_env: dict[str, str], manifest: dict
+) -> str | None:
+    """The value a non-interactive install writes for a CHANGE_ME key it takes from the
+    core (prompt_change_me_vars: `default_from_core`, or the address of one of the
+    add-on's own interfaces, see core_default_key), when the core has one; else None."""
+    if value != _CHANGE_ME:
+        return None
+    core_key = core_default_key(key, prompts.get(key) or {}, manifest)
+    found = core_env.get(core_key, "") if core_key is not None else ""
+    return found if usable_value(found) else None
+
+
+def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
+    """The add-on `.env` that `up` interpolates with, as far as it is known before
+    `addon install`: the bundle `.env` of the configuration (sticky, kept as it is) and
+    the keys of the checkout's `.env.example` it lacks, as seed_addon_env writes them. A
+    CHANGE_ME key whose prompt takes its value from the core (`default_from_core`) gets
+    that value, as a non-interactive install writes it (often a path, which a stand-in
+    would turn into an undefined volume); every other value install or start sets later
+    (see _set_later) is `stand_in`.
+
+    `addon install` lists the images twice, with two stand-ins: equal lists show that no
+    image depends on a value set later, so the list is the one `up` starts with whatever
+    values the install and the start set (lib/sh/addon.sh)."""
+    from . import deployment  # deployment imports compat, which reaches back here
+
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    manifest = manifest or {}
+    filled = _filled_at_start(manifest)
+    prompts = manifest.get("env_prompts") or {}
+    core_env = core_values(config_dir, manifest)
+
+    def listed(key: str, value: str) -> str:
+        known = _from_core(key, value, prompts, core_env, manifest)
+        if known is not None:
+            return known
+        return stand_in if _set_later(key, value, filled) else value
+
+    bundle_path = config_dir / "addons" / name / ".env"
+    bundle = common.parse_env_file(bundle_path)
+    lines: list[str] = []
+    if bundle_path.is_file():
+        for raw in bundle_path.read_text(encoding="utf-8").splitlines():
+            key = raw.partition("=")[0].strip() if "=" in raw.strip() else ""
+            value = listed(key, bundle[key]) if key and not raw.strip().startswith("#") else None
+            lines.append(raw if value is None or value == bundle[key] else f"{key}={value}")
+    for key, value in common.parse_env_file(addon_path / ".env.example").items():
+        if key in bundle or addon_core_env.owned(key):
+            continue
+        lines.append(f"{key}={listed(key, value)}")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def core_values(config_dir: Path, manifest: dict) -> dict[str, str]:
+    """The core's values a prompt default reads (`default_from_core`): the root `.env`, and
+    `<HOST_KEY>_HOST` of each of the add-on's own web interfaces, the address the core gives
+    it (`<host key>.<domain>`, lib/ingress.py), where the root `.env` sets no value for it.
+    Without a proxy or a domain there is no such address."""
+    from . import ingress  # ingress imports gen_override, which reaches back here
+
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    try:
+        derived = ingress.addon_host_env(manifest, root)
+    except ingress.IngressError:
+        derived = {}
+    return {**root, **{k: v for k, v in derived.items() if not usable_value(root.get(k, ""))}}
+
+
+def usable_value(value: str) -> bool:
+    """A value someone set, not an empty one or a placeholder of the templates."""
+    return bool(value) and value != _CHANGE_ME and not common.marks_generated_secret(value)
+
+
+def core_default_key(key: str, cfg: dict, manifest: dict) -> str | None:
+    """The core value a CHANGE_ME key of the add-on falls back to: the one its
+    `default_from_core` names, else, for a key `<HOST_KEY>_HOST` of one of its own web
+    interfaces, that key (the address the core gives the interface, see core_values)."""
+    from . import ingress
+
+    if cfg.get("default_from_core"):
+        return str(cfg["default_from_core"])
+    own = {ingress.host_variable(k) for k in ingress.addon_host_keys(manifest)}
+    return key if key in own else None
 
 
 def resolve_addon_defaults(
@@ -128,14 +239,17 @@ def prompt_change_me_vars(
     """
     addon_defaults = addon_defaults or {}
     env_vals = common.parse_env_file(env_path)
-    change_me_keys = [k for k, v in env_vals.items() if v == _CHANGE_ME]
+    # A key the core owns wins nowhere, also when an earlier core seeded it as CHANGE_ME.
+    change_me_keys = [
+        k for k, v in env_vals.items() if v == _CHANGE_ME and not addon_core_env.owned(k)
+    ]
     if not change_me_keys:
         return {}
 
     prompts_cfg = manifest.get("env_prompts") or {}
 
     if not sys.stdin.isatty():
-        core_env = common.parse_env_file(config_dir / ".env")
+        core_env = core_values(config_dir, manifest)
         auto_filled: dict[str, str] = {}
         still_change_me: list[str] = []
 
@@ -144,9 +258,10 @@ def prompt_change_me_vars(
             if key in addon_defaults:
                 auto_filled[key] = addon_defaults[key]
                 continue
-            if "default_from_core" in cfg:
-                value = core_env.get(cfg["default_from_core"], "")
-                if value and value != _CHANGE_ME and not common.marks_generated_secret(value):
+            core_key = core_default_key(key, cfg, manifest)
+            if core_key is not None:
+                value = core_env.get(core_key, "")
+                if usable_value(value):
                     auto_filled[key] = value
                     continue
             still_change_me.append(key)
@@ -173,10 +288,12 @@ def prompt_change_me_vars(
         label = cfg.get("label") or key
         default = cfg.get("default", "")
 
-        if "default_from_core" in cfg:
+        core_key = core_default_key(key, cfg, manifest)
+        if core_key is not None:
             if core_env is None:
-                core_env = common.parse_env_file(config_dir / ".env")
-            default = core_env.get(cfg["default_from_core"], default)
+                core_env = core_values(config_dir, manifest)
+            value = core_env.get(core_key, "")
+            default = value if usable_value(value) else default
 
         if key in addon_defaults:
             source = str(cfg.get("default_from_addon", "")).split(":")[0]
@@ -192,13 +309,83 @@ def prompt_change_me_vars(
     return updates
 
 
+# What `up` gets for a key the core fills after `up` and that is still empty: the module key,
+# before LiteLLM runs. Not a key: the add-on's model calls fail until `start` has made the
+# key and started the add-on again (lib/sh/lifecycle.sh, _model_keys_sync).
+PENDING_STAND_IN = "papaia-pending"
+
+
+def filled_later(manifest: dict, env: dict[str, str]) -> set[str]:
+    """The keys of `env` that the core fills after the add-on's first `up` and that have no
+    value yet: the module key before LiteLLM runs, the secret of a managed client that is
+    still a placeholder."""
+    return {key for key in _filled_at_start(manifest) if _set_later(key, env.get(key, ""), {key})}
+
+
+def _with_stand_ins(text: str, keys: set[str], stand_in: str) -> str:
+    """`text` of an env file with the value of each key in `keys` replaced by `stand_in`,
+    every other line kept as it is; a key the file lacks is appended."""
+    lines, seen = [], set()
+    for raw in text.splitlines():
+        comment = raw.strip().startswith("#")
+        key = raw.partition("=")[0].strip() if "=" in raw and not comment else ""
+        if key in keys:
+            lines.append(f"{key}={stand_in}")
+            seen.add(key)
+        else:
+            lines.append(raw)
+    lines += [f"{key}={stand_in}" for key in sorted(keys - seen)]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def start_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
+    """The add-on `.env` the image check of a start lists with: the one `up` interpolates
+    with (the bundle `.env`, which materialize_addon_env copies over the checkout's, else
+    the checkout's),
+    each key the core fills after `up` and that is still empty (filled_later) given
+    `stand_in`. Listed with two stand-ins, equal lists show that no image depends on it,
+    so the images `up` starts now with PENDING_STAND_IN are the ones it starts later with
+    the real value."""
+    from . import deployment  # deployment imports compat, which reaches back here
+
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    bundle = config_dir / "addons" / name / ".env"
+    source = bundle if bundle.is_file() else addon_path / ".env"
+    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    keys = filled_later(manifest or {}, common.parse_env_file(source))
+    return _with_stand_ins(text, keys, stand_in)
+
+
 def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -> None:
     """Copy the canonical bundle .env into the addon checkout before compose up.
 
     The addon's docker-compose.yml uses `env_file: ./.env`. This function
-    ensures the checkout .env is always in sync with the config bundle.
+    ensures the checkout .env is always in sync with the config bundle. A key the core
+    fills after `up` and that is still empty (the module key before LiteLLM runs) gets
+    PENDING_STAND_IN in the copy, so a compose file that requires it (`${KEY:?}`) still
+    comes up; `start` makes the key after `up` and starts the add-on again with it. The
+    bundle keeps the empty value. A key the core owns that the bundle names (an earlier
+    core seeded it) gets the core's value in the copy (lib/addon_core_env.py); the bundle
+    keeps its line.
     """
+    from . import deployment  # deployment imports compat, which reaches back here
+
     bundle_env = config_dir / "addons" / addon_name / ".env"
     target_env = addon_path / ".env"
     if bundle_env.is_file():
+        # The bundle .env holds secrets (the module key among them): the copy the
+        # containers read keeps the owner-only mode of the bundle.
         shutil.copyfile(bundle_env, target_env)
+        os.chmod(target_env, 0o600)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        original = bundle_env.read_text(encoding="utf-8")
+        text = original
+        keys = filled_later(manifest or {}, common.parse_env_file(bundle_env))
+        if keys:
+            text = _with_stand_ins(text, keys, PENDING_STAND_IN)
+        if any(addon_core_env.owned(key) for key in common.parse_env_file(bundle_env)):
+            text = addon_core_env.with_core_values(
+                text, common.parse_env_file(config_dir / ".env")
+            )
+        if text != original:
+            common.atomic_write_private(target_env, text)

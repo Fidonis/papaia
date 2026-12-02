@@ -5,7 +5,8 @@ Renders the effective core configuration into $PAPAIA_CONFIG_DIR:
     repo base (src/<target>)
       + active-profile fragments (src/<module>/integration/<target>, PROFILE_FRAGMENTS)
       + active-addon fragments (addons/<name>/integration/<target>)
-      + generated fragments (the LocalAI models in LiteLLM's model_list)
+      + generated fragments (the LocalAI models in LiteLLM's model_list, the chat's
+        tool servers from the platform catalog)
       + customer overlay ($PAPAIA_CONFIG_DIR/overlay/<target>)
       --render--> $PAPAIA_CONFIG_DIR/<target>
 
@@ -14,7 +15,8 @@ the addon layer is a real loop that iterates zero times -- not a stub.
 
 Realm-secret baking supersedes Keycloak's native `${env.VAR}` import-time
 substitution (found unreliable in practice): secrets are substituted into
-the realm JSON before Keycloak ever sees the file.
+the realm JSON before Keycloak ever sees the file. The rendered realm also
+carries the realm hardening of the security profile (realm_hardening).
 """
 
 from __future__ import annotations
@@ -22,15 +24,43 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import secrets
 import shutil
+import stat
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, deployment, keycloak_role_sync, knowledge_map, localai_native, smtp
+from . import (
+    catalog,
+    chat_optin,
+    chat_relay,
+    chat_servers,
+    common,
+    delegation_lifetime,
+    deployment,
+    egress,
+    erasure_journal,
+    federation,
+    halt,
+    hosted_model,
+    keycloak_role_sync,
+    knowledge_map,
+    localai_native,
+    me_profile,
+    model_gateway,
+    model_routes,
+    realm_hardening,
+    replay_access,
+    service_account_keys,
+    smtp,
+    sql_uplink,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +95,19 @@ PROFILE_FRAGMENTS: dict[str, str] = {
 
 # LiteLLM's configuration, which takes the generated model_list of the LocalAI models.
 LITELLM_CONFIG = "ai/litellm/config.yaml"
+# LibreChat's configuration, which takes the tool servers of the catalog (chat_servers).
+LIBRECHAT_CONFIG = chat_servers.LIBRECHAT_FRAGMENT
 LOCALAI_PROFILE = "localai"
 LOCALAI_MODELS_FILE = "ai/localai/models.txt"
 LOCALAI_MODELS_DIR = "ai/localai/models"
+# The model YAMLs the last render wrote, next to their directory, which the init job mounts.
+# Only these are the render's to delete: until 1.8 the rendered directory was the only place
+# for a model YAML of one's own, so any other file there can be the only copy.
+LOCALAI_MODELS_RECORD = "ai/localai/.rendered-models"
+# LocalAI reads the model YAMLs when it starts and a reload forgets none. Each removal writes
+# a new label, so `start` recreates it. An addition writes none: LocalAI would be down while
+# the init job downloads the model.
+LOCALAI_MODELS_OVERRIDE = "overrides/docker-compose.localai-models.override.yml"
 # LiteLLM resolves `os.environ/...` itself, so the key is never written into the file.
 LOCALAI_API_KEY_REF = "os.environ/LOCALAI_API_KEY"
 
@@ -113,6 +153,13 @@ def _localai_model_files(directory: Path) -> list[Path]:
     )
 
 
+def _localai_model_names(repo_root: Path, config_dir: Path) -> set[str]:
+    """The names of the model YAMLs a render writes: shipped ones and overlay-only ones."""
+    shipped = repo_root / "src" / LOCALAI_MODELS_DIR
+    overlay = config_dir / "overlay" / LOCALAI_MODELS_DIR
+    return {p.name for d in (shipped, overlay) for p in _localai_model_files(d)}
+
+
 def _localai_model_configs(
     repo_root: Path, config_dir: Path, active_addons: list[dict]
 ) -> list[dict]:
@@ -120,11 +167,8 @@ def _localai_model_configs(
     exist only in the overlay. Only the top-level `*.yaml`, which is all the init job copies
     (`cp /models-config/configs/*.yaml`), so a `.yml` is never registered without reaching
     LocalAI."""
-    shipped = repo_root / "src" / LOCALAI_MODELS_DIR
-    overlay = config_dir / "overlay" / LOCALAI_MODELS_DIR
-    names = {p.name for d in (shipped, overlay) for p in _localai_model_files(d)}
     configs = []
-    for name in sorted(names):
+    for name in sorted(_localai_model_names(repo_root, config_dir)):
         rel_path = f"{LOCALAI_MODELS_DIR}/{name}"
         text = _effective_text(rel_path, repo_root, config_dir, active_addons)
         if text is None:
@@ -175,6 +219,26 @@ def _localai_models(
     return sorted(entries, key=lambda e: e["model_name"])
 
 
+def _chat_servers(config_dir: Path, repo_root: Path) -> list[chat_servers.ChatServer]:
+    try:
+        return chat_servers.servers(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform catalog: {exc}") from exc
+
+
+def _chat_layer(config_dir: Path, repo_root: Path) -> dict:
+    """The LibreChat entries of the catalog's tool servers whose module ships no fragment
+    of its own (V-10 step 13), and of the add-ons outside the suite the operator allowed,
+    which point to the chat relay (ADR 0029). Between the add-on layers and the overlay,
+    so the operator can still change or switch off an entry."""
+    shipped = chat_servers.shipping_fragments(config_dir, repo_root, PROFILE_FRAGMENTS)
+    try:
+        relayed = chat_optin.chat_entries(chat_optin.allowed(config_dir, repo_root))
+    except chat_optin.OptInError as exc:
+        raise RenderError(f"chat relay: {exc}") from exc
+    return chat_servers.fragment(_chat_servers(config_dir, repo_root), shipped, relayed)
+
+
 def _without_overridden(generated: list[dict], overlay) -> list[dict]:
     """The generated entries whose model_name the overlay does not list itself.
 
@@ -214,13 +278,80 @@ def render(config_dir: Path, repo_root: Path) -> None:
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
+    try:
+        model_gateway.check_gateway_env(
+            common.parse_env_file(config_dir / "ai" / "litellm" / ".env")
+        )
+    except model_gateway.ModelGatewayError as exc:
+        raise RenderError(str(exc)) from exc
+    # The route file the gateway reads (alias -> data class), before `up` mounts it.
+    try:
+        model_routes.render(config_dir)
+    except model_routes.ModelRoutesError as exc:
+        raise RenderError(f"model gateway: {exc}") from exc
+    except OSError as exc:
+        raise RenderError(f"model gateway: the route file cannot be written: {exc}") from exc
+    # The gateway's audit outbox (refusals of the class guard), before `up` mounts it.
+    try:
+        model_gateway.ensure_outbox(config_dir)
+    except model_gateway.ModelGatewayError as exc:
+        raise RenderError(f"model gateway: {exc}") from exc
+
+    render_litellm_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     bake_realm_secrets(repo_root, config_dir)
 
+    # The exit is always on (profile `egress`); its configuration follows every change
+    # of the active add-ons and of the protected hosts.
+    try:
+        egress.render(config_dir, repo_root)
+    except egress.EgressError as exc:
+        raise RenderError(str(exc)) from exc
+    # The one direct route, to the SQL source: its host rules, and one add-on with
+    # `mcp-mssql` at most (docs/network.md).
+    try:
+        sql_uplink.render_rules(config_dir)
+        sql_uplink.sql_addon(config_dir, repo_root)
+    except (sql_uplink.SqlUplinkError, egress.EgressError) as exc:
+        raise RenderError(str(exc)) from exc
+
+    ensure_lifecycle_key(config_dir)
+    ensure_lifecycle_journal(config_dir, repo_root)
+    # The logins of papaia-replay (chat role password, gateway key), in the folder its
+    # container mounts; Compose must not create it (docs/replay.md).
+    try:
+        replay_access.render(config_dir)
+    except (replay_access.ReplayAccessError, OSError) as exc:
+        raise RenderError(f"papaia-replay: {exc}") from exc
+    # The key of the chat relay and the folder of its list of allowed servers, both
+    # mounted by its container; Compose must not create them (docs/chat-relay.md).
+    try:
+        chat_relay.render(config_dir)
+        # The relay's list: the confirmed opt-ins of running add-ons (lib/chat_optin.py).
+        chat_optin.render_list(config_dir, repo_root)
+    except (chat_relay.ChatRelayError, chat_optin.OptInError, OSError) as exc:
+        raise RenderError(f"papaia-chat-relay: {exc}") from exc
+    # The folder of the platform halt, mounted read-only by the services that act;
+    # Compose must not create it (docs/halt.md).
+    try:
+        halt.ensure_dir(config_dir)
+    except (halt.HaltError, OSError) as exc:
+        raise RenderError(f"the folder of the platform halt: {exc}") from exc
+    # The status sync of the federation (security/idp.yaml): its key and the file
+    # papaia-lifecycle reads, both in the folder the container mounts.
+    try:
+        federation.render(config_dir)
+    except (federation.FederationError, service_account_keys.KeyFileError) as exc:
+        raise RenderError(str(exc)) from exc
+    ensure_people_key(config_dir)
+    ensure_audit_report_key(config_dir)
+    ensure_me_secrets(config_dir)
+    ensure_me_mail(config_dir, repo_root)
+
+    profiles = _active_profiles(config_dir)
     # The knowledge map is a generated artifact like the baked realm, not a
     # merge target; it is rendered only while its profile is active so a lean
     # installation's output stays byte-identical.
-    profiles = _active_profiles(config_dir)
     if "knowledge-map" in profiles:
         try:
             warnings = knowledge_map.render(
@@ -233,6 +364,322 @@ def render(config_dir: Path, repo_root: Path) -> None:
             raise RenderError(str(exc)) from exc
         for warning in warnings:
             logger.warning("%s", warning)
+
+    # The platform catalog follows every change of the add-ons, their state and the
+    # active profiles; it is written only when its content changed.
+    try:
+        catalog.render(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform catalog: {exc}") from exc
+    # Mein Bereich (profile `me`): its module list and the module CAs, and the folder of
+    # the azp allow-list of prefs, before `up` mounts them (Compose must not create them).
+    from . import me_area  # it imports realm_sync, which imports the render path
+
+    try:
+        me_area.render(config_dir, repo_root)
+    except (me_area.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"Mein Bereich: {exc}") from exc
+    # The knowledge map (profile `knowledge-map`): the folders of its azp allow list and
+    # of the catalog it mounts, and the list until the realm sync writes it (or removes
+    # it with the profile off).
+    from . import knowledge_map_access  # it imports realm_sync, like me_area
+
+    try:
+        knowledge_map_access.render(config_dir)
+    except (knowledge_map_access.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"knowledge map: {exc}") from exc
+
+
+LIFECYCLE_ACCOUNT = "svc-papaia-lifecycle"
+
+
+def ensure_lifecycle_key(config_dir: Path) -> None:
+    """With the `lifecycle` profile, the key pair of svc-papaia-lifecycle exists before
+    `up`: the container mounts its folder and Compose must not create it. The realm sync
+    registers the public key after the start."""
+    if "lifecycle" not in _active_profiles(config_dir):
+        return
+    keys = service_account_keys.KeyStore(config_dir / "security" / "service-accounts")
+    try:
+        if keys.public_jwk(LIFECYCLE_ACCOUNT) is None:
+            keys.generate(LIFECYCLE_ACCOUNT)
+    except service_account_keys.KeyFileError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+PEOPLE_ACCOUNT = "svc-papaia-people"
+
+
+def ensure_people_key(config_dir: Path) -> None:
+    """With the `people` profile, the key pair of svc-papaia-people exists before `up`:
+    the container mounts its folder and Compose must not create it. The realm sync
+    registers the public key after the start."""
+    if "people" not in _active_profiles(config_dir):
+        return
+    keys = service_account_keys.KeyStore(config_dir / "security" / "service-accounts")
+    try:
+        if keys.public_jwk(PEOPLE_ACCOUNT) is None:
+            keys.generate(PEOPLE_ACCOUNT)
+    except service_account_keys.KeyFileError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+AUDIT_REPORT_ACCOUNT = "svc-papaia-audit-report"
+
+
+def ensure_audit_report_key(config_dir: Path) -> None:
+    """With the `audit` profile, the key pair of svc-papaia-audit-report exists before
+    `up`: papaia-audit mounts its folder and Compose must not create it. The realm sync
+    registers the public key after the start."""
+    if "audit" not in _active_profiles(config_dir):
+        return
+    keys = service_account_keys.KeyStore(config_dir / "security" / "service-accounts")
+    try:
+        if keys.public_jwk(AUDIT_REPORT_ACCOUNT) is None:
+            keys.generate(AUDIT_REPORT_ACCOUNT)
+    except service_account_keys.KeyFileError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+def ensure_me_secrets(config_dir: Path) -> None:
+    """With the `me` profile, the file secrets of the profile exist before `up`, written
+    from their generated values in infra/me/.env (src/infra/me/docker-compose.yml). The
+    folder is the owner's alone; the file is readable inside the containers that mount
+    it (prefs as 10001, prefs-db as postgres), like the 0444 file of a Docker secret."""
+    if "me" not in _active_profiles(config_dir):
+        return
+    values = common.parse_env_file(config_dir / "infra" / "me" / ".env")
+    for name, rel in me_profile.FILE_SECRETS.items():
+        value = values.get(name, "")
+        if not value or value.startswith("GENERATE_"):
+            raise RenderError(
+                f"infra/me/.env: {name} is not generated yet; run 'papaia-ctl setup'"
+            )
+        path = config_dir / rel
+        common.ensure_dir(path.parent)
+        os.chmod(path.parent, 0o700)
+        common.atomic_write_private(path, value)
+        os.chmod(path, 0o644)
+
+
+ME_MAIL_WRITER = "papaia-ctl/me-mail"
+ME_ENV_REF = "infra/me/.env"
+
+
+def ensure_me_mail(
+    config_dir: Path, repo_root: Path, *, installation_name: str | None = None
+) -> list[str]:
+    """The settings of prefs for the test message by mail (me_profile.mail_env), written
+    into infra/me/.env of the configuration and, where it exists, of the checkout, before
+    `up`: the relay's name while the profiles `me` and `smtp` are on, its sender address,
+    the name of the installation (the catalog's, the one the relay writes into From) and
+    the https link to the page "Benachrichtigungen". A value prefs would refuse stops the
+    render with the variable named; nothing is written then. A change is one
+    `papaia.audit/1` row naming the variables, never their values. Returns the names that
+    changed."""
+    from . import realm_sync as rs  # the realm sync imports the render path
+
+    root = common.parse_env_file(config_dir / ".env")
+    relay = common.parse_env_file(config_dir / smtp.MODULE_DIR / ".env")
+    path = config_dir / ME_ENV_REF
+    try:
+        if installation_name is None:
+            installation_name = catalog.installation_name(config_dir)
+        wanted = me_profile.mail_env(
+            profiles=common.cluster_profiles(root),
+            public_url=root.get("ME_PUBLIC_URL", ""),
+            relay=relay,
+            installation_name=installation_name,
+        )
+    except (catalog.CatalogError, me_profile.MeProfileError) as exc:
+        raise RenderError(f"{ME_ENV_REF}: {exc}") from exc
+    if not path.is_file():
+        return []
+    current = common.parse_env_file(path)
+    changed = [name for name in me_profile.MAIL_DERIVED if current.get(name, "") != wanted[name]]
+    if changed:
+        change = rs.Change("env_file", ME_ENV_REF, "mail settings of prefs written", "env.write")
+        with rs.AuditLog(
+            rs.audit_path(config_dir), rs.new_correlation_id(), writer=ME_MAIL_WRITER
+        ) as audit:
+            try:
+                # Only these lines change; every other line of the file stays as it is.
+                common.write_env_file(path, wanted)
+            except OSError:
+                audit.write(change, "error", "io", host=True)
+                raise
+            audit.write(
+                change, "allowed", host=True, detail={"objects": changed, "count": len(changed)}
+            )
+    # The checkout's copy (materialised before the render of `start`) follows at once, so
+    # this start already runs with the values. It is a mirror of the audited configuration
+    # file, written from it, so it gets no row of its own; the same holds for setup, which
+    # writes these values with every other derived value of the tree (resolve_me_mail).
+    checkout = repo_root / "src" / ME_ENV_REF
+    if checkout.is_file():
+        copy = common.parse_env_file(checkout)
+        if any(copy.get(name, "") != value for name, value in wanted.items()):
+            common.write_env_file(checkout, wanted)
+    return changed
+
+
+ERASURE_KEY_FILE = Path("security") / "erasure-hmac"
+JOURNAL_FOLDER = "erasure-journal"
+# The backup target the journal folder was set up on; its folder must exist from then on.
+JOURNAL_TARGET_FILE = Path("security") / "erasure-journal-target"
+_ERASURE_KEY_TEXT = re.compile(rb"[0-9A-Fa-f]{64,2048}\r?\n?")
+
+
+def ensure_lifecycle_journal(config_dir: Path, repo_root: Path | None = None) -> None:
+    """With the `lifecycle` profile, the installation key `erasure-hmac` and the journal
+    folder `$PAPAIA_BACKUP_DIR/erasure-journal` exist before `up`; the container mounts
+    both and Compose must not create them (sicherheit §4.9). The key is made once and
+    kept: a new key would cut every journal entry off from its person. It lives in the
+    configuration directory, so it is part of the backup, never next to the journal.
+
+    The backup target itself is never created, and the journal folder only once per
+    target (recorded in `security/erasure-journal-target`): a missing folder after that
+    is an unmounted target, whose empty mount point must not become an empty journal on
+    the host's own disk (RE-06, betrieb BE-16a Nr. 2a (e)).
+
+    Without the profile the key is still made when an active add-on of `repo_root` has
+    erasure writers (lib/erasure_journal.py, `writer_addons`): such an add-on mounts the
+    key in any case and keeps its journal as a local copy until the profile is on. The
+    journal folder and the backup target stay untouched then."""
+    if "lifecycle" not in _active_profiles(config_dir):
+        if repo_root is not None and _erasure_writers(config_dir, repo_root):
+            ensure_erasure_key(config_dir)
+        return
+    backup_dir = common.parse_env_file(config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if not backup_dir:
+        raise RenderError("the lifecycle profile needs PAPAIA_BACKUP_DIR (the erasure journal)")
+    if not Path(backup_dir).is_absolute():
+        raise RenderError(f"PAPAIA_BACKUP_DIR must be an absolute path, not {backup_dir!r}")
+    ensure_erasure_key(config_dir)
+    _ensure_journal_folder(config_dir, Path(backup_dir))
+
+
+def _erasure_writers(config_dir: Path, repo_root: Path) -> list[str]:
+    try:
+        return erasure_journal.writer_addons(config_dir, repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+def ensure_erasure_key(config_dir: Path) -> None:
+    """Make the installation key `security/erasure-hmac` once (mode 0600), or check the one
+    there. An empty directory in its place is what Docker leaves when a container mounted
+    the key before it existed: it holds nothing and is replaced by the key. Any other
+    directory stops the render, since it is not the core's."""
+    key = config_dir / ERASURE_KEY_FILE
+    key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        st = os.lstat(key)
+    except FileNotFoundError:
+        st = None
+    if st is not None and stat.S_ISDIR(st.st_mode):
+        try:
+            key.rmdir()
+        except OSError as exc:
+            raise RenderError(
+                f"{key} (erasure-hmac) is a directory that is not empty; the key belongs "
+                "there. Check what it holds, move it away and run again."
+            ) from exc
+        print(
+            f"WARNING: removed the empty directory {key} that Docker had created in place "
+            "of the installation key erasure-hmac; the key is made now.",
+            file=sys.stderr,
+        )
+    try:
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        _check_erasure_key(key)
+    else:
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(secrets.token_hex(32) + "\n")
+
+
+def _ensure_journal_folder(config_dir: Path, backup_dir: Path) -> None:
+    folder = backup_dir / JOURNAL_FOLDER
+    marker = config_dir / JOURNAL_TARGET_FILE
+    try:
+        recorded = marker.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        recorded = None
+    if folder.is_dir():
+        if recorded != str(backup_dir):
+            _write_journal_target(marker, backup_dir)
+        return
+    if recorded == str(backup_dir):
+        raise RenderError(
+            f"the erasure journal {folder} is missing: the backup target is not mounted. "
+            "Mount it and run again. Only if the target was replaced by a new, empty one, "
+            "create the folder (mode 0700): papaia-lifecycle then writes its local copy "
+            "of the journal into it."
+        )
+    if not backup_dir.is_dir():
+        raise RenderError(
+            f"the backup target PAPAIA_BACKUP_DIR={backup_dir} does not exist: create or "
+            "mount it before the lifecycle profile is switched on (the erasure journal "
+            "lives there)"
+        )
+    folder.mkdir(mode=0o700)
+    _write_journal_target(marker, backup_dir)
+
+
+def _write_journal_target(marker: Path, backup_dir: Path) -> None:
+    common.atomic_write_private(marker, f"{backup_dir}\n")
+
+
+def _check_erasure_key(key: Path) -> None:
+    st = os.lstat(key)
+    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
+        raise RenderError(f"{key} (erasure-hmac) must be a regular file with mode 0600")
+    if not _ERASURE_KEY_TEXT.fullmatch(key.read_bytes()) or len(key.read_bytes().strip()) % 2:
+        raise RenderError(f"{key} (erasure-hmac) must hold the key as 64 to 2048 hex digits")
+
+
+class _QuotedStrings(yaml.SafeDumper):
+    """Writes every string double-quoted and leaves booleans and numbers alone. safe_dump
+    leaves some number-like hashes plain, and Compose reads those as floats (`0e17...`
+    becomes "0"), which would let two different labels compare equal."""
+
+
+_QuotedStrings.add_representer(
+    str, lambda dumper, value: dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"')
+)
+
+
+def _dump_override(override: dict) -> str:
+    """A generated Compose override whose labels carry a hash or a random value."""
+    return yaml.dump(override, Dumper=_QuotedStrings, sort_keys=False, default_flow_style=False)
+
+
+# LiteLLM reads its configuration, a bind mount, only when it starts, and a changed file
+# leaves the service's Compose hash as it was. The override labels the service with a hash
+# of the rendered file, so `start` recreates LiteLLM when the configuration changes (a
+# LocalAI model line activated, an edit of the LiteLLM overlay) and leaves it running
+# otherwise.
+LITELLM_CONFIG_OVERRIDE = "overrides/docker-compose.litellm-config.override.yml"
+
+
+def render_litellm_config_label(config_dir: Path) -> None:
+    """Write the override that labels `litellm` with a hash of its rendered configuration,
+    or remove it while there is no rendered configuration."""
+    override_path = config_dir / LITELLM_CONFIG_OVERRIDE
+    try:
+        content = (config_dir / LITELLM_CONFIG).read_bytes()
+    except FileNotFoundError:
+        override_path.unlink(missing_ok=True)
+        return
+    override = {
+        "services": {
+            "litellm": {
+                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
+            }
+        }
+    }
+    common.atomic_write(override_path, _dump_override(override))
 
 
 # Agents and prompts an add-on contributes to LibreChat (addon_api 4): files under
@@ -342,9 +789,7 @@ def render_librechat_addon_content(config_dir: Path, repo_root: Path) -> list[st
             }
         }
     }
-    common.atomic_write(
-        override_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
-    )
+    common.atomic_write(override_path, _dump_override(override))
     return warnings
 
 
@@ -453,6 +898,10 @@ def _effective_text(
                 layer = _load_structured(overlay_path, overlay_label)
         elif overlay_text is not None:
             layer = _parse_structured(base_path.suffix, overlay_text, overlay_label)
+        if rel_path == LIBRECHAT_CONFIG:
+            generated_chat = _chat_layer(config_dir, repo_root)
+            if generated_chat:
+                merged = _merge_layer(merged, generated_chat, "platform catalog (generated)")
         if rel_path == LITELLM_CONFIG:
             generated = _localai_models(repo_root, config_dir, active_addons)
             if generated is not None:
@@ -460,8 +909,40 @@ def _effective_text(
                 merged = _merge_layer(
                     merged, {"model_list": generated}, f"{LOCALAI_MODELS_FILE} (generated)"
                 )
+        if rel_path == LITELLM_CONFIG:
+            # Only the overlay sets the data class of a route: an add-on or a profile
+            # cannot raise it (ADR 0031).
+            for report in model_routes.drop_layer_classes(merged):
+                logger.warning("%s", report)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
+        if rel_path == LITELLM_CONFIG:
+            # The aliases map onto the named default models of every layer; the settings
+            # that keep contents out of the gateway hold whichever layer touched them.
+            try:
+                merged, warnings = model_gateway.apply(
+                    merged, common.parse_env_file(config_dir / ".env")
+                )
+            except model_gateway.ModelGatewayError as exc:
+                raise RenderError(str(exc)) from exc
+            for warning in warnings:
+                logger.warning("%s", warning)
+            # Every layer is in: a route outside the stack is refused here whichever
+            # layer brought it, unless the test stack switched the hosted model on.
+            try:
+                names = hosted_model.stack_names(repo_root, config_dir, active_addons)
+                merged = hosted_model.guard(merged, config_dir, names)
+            except hosted_model.HostedModelError as exc:
+                raise RenderError(str(exc)) from exc
+            # The data class of every route, after the aliases and the hosted marks.
+            try:
+                merged, reports = model_routes.apply(
+                    merged, common.parse_env_file(config_dir / ".env")
+                )
+            except model_routes.ModelRoutesError as exc:
+                raise RenderError(f"model gateway: {exc}") from exc
+            for report in reports:
+                logger.warning("%s", report)
         return _dump_structured(base_path.suffix, merged)
 
     # Non-structured file: the highest layer present replaces the base
@@ -474,9 +955,40 @@ def _effective_text(
     if overlay_text is _ON_DISK:
         if overlay_path.is_file():
             content_path = overlay_path
+        text = content_path.read_text(encoding="utf-8")
     elif overlay_text is not None:
-        return overlay_text
-    return content_path.read_text(encoding="utf-8")
+        text = overlay_text
+    else:
+        text = content_path.read_text(encoding="utf-8")
+    if rel_path == LOCALAI_MODELS_FILE:
+        # The default model `setup --local-ai` names is downloaded without a hand-made line.
+        text = model_gateway.with_default_download(
+            text, common.parse_env_file(config_dir / ".env")
+        )
+    return text
+
+
+# Binary files of a rendered directory (the fonts of the login theme): the highest layer
+# present (add-on fragment, then overlay) is copied byte for byte, never read as text.
+BINARY_SUFFIXES = frozenset({".woff2", ".woff", ".png", ".ico"})
+
+
+def _render_binary(
+    rel_path: str, repo_root: Path, config_dir: Path, active_addons: list[dict]
+) -> None:
+    content_path = repo_root / "src" / rel_path
+    for addon in active_addons:
+        frag_path = repo_root / addon["path"] / "integration" / rel_path
+        if frag_path.is_file():
+            content_path = frag_path
+    overlay_path = config_dir / "overlay" / rel_path
+    if overlay_path.is_file():
+        content_path = overlay_path
+    target = config_dir / rel_path
+    common.ensure_dir(target.parent)
+    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    tmp_path.write_bytes(content_path.read_bytes())
+    os.replace(tmp_path, target)
 
 
 def _render_file(
@@ -534,11 +1046,18 @@ def _render_dir(
     base_dir = repo_root / "src" / rel_path
     if not base_dir.is_dir():
         return
+    if rel_path == LOCALAI_MODELS_DIR:
+        # Before writing: where file names ignore case, a YAML renamed only in case is
+        # written into the file of the old name, which would then be deleted as stale.
+        _remove_stale_model_files(repo_root, config_dir)
     src_root = repo_root / "src"
     for file_path in sorted(base_dir.rglob("*")):
         if file_path.is_file():
             sub_rel = file_path.relative_to(src_root).as_posix()
-            _render_file(sub_rel, repo_root, config_dir, active_addons)
+            if file_path.suffix in BINARY_SUFFIXES:
+                _render_binary(sub_rel, repo_root, config_dir, active_addons)
+            else:
+                _render_file(sub_rel, repo_root, config_dir, active_addons)
     # Files only the overlay has are rendered for the LocalAI models alone, and there only the
     # model YAMLs the init job copies: an operator's own model. Every other overlay-only file
     # (a Finder `.DS_Store`, a theme `logo.png`, ...) stays ignored, as it always was.
@@ -550,6 +1069,34 @@ def _render_dir(
         if not (src_root / sub_rel).is_file():
             text = _overlay_only_text(sub_rel, config_dir)
             common.atomic_write(config_dir / sub_rel, text)
+    names = sorted(_localai_model_names(repo_root, config_dir))
+    common.atomic_write(config_dir / LOCALAI_MODELS_RECORD, "".join(f"{n}\n" for n in names))
+
+
+def _remove_stale_model_files(repo_root: Path, config_dir: Path) -> None:
+    """Delete the model YAMLs an earlier render wrote that neither the repository nor the
+    overlay has any longer, and label LocalAI anew. The init job copies every YAML of the
+    rendered directory, so a leftover would keep the model in LocalAI."""
+    try:
+        record = (config_dir / LOCALAI_MODELS_RECORD).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    recorded = set(record.splitlines())
+    names = _localai_model_names(repo_root, config_dir)
+    stale = [
+        path
+        for path in _localai_model_files(config_dir / LOCALAI_MODELS_DIR)
+        if path.name in recorded and path.name not in names
+    ]
+    if not stale:
+        return
+    override = {
+        "services": {"localai": {"labels": {"org.papaia.models-removed": uuid.uuid4().hex[:16]}}}
+    }
+    common.atomic_write(config_dir / LOCALAI_MODELS_OVERRIDE, _dump_override(override))
+    for path in stale:
+        path.unlink()
+        logger.info("removed %s/%s: no longer in the overlay", LOCALAI_MODELS_DIR, path.name)
 
 
 # Browser-facing URLs in the root .env. A stored URL counts even while its service is off:
@@ -604,7 +1151,22 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     resolved = re.sub(r"\$\{env\.([^}]+)\}", replace, template)
     realm = json.loads(resolved)  # validate the substitution didn't break the JSON
 
-    changed = False
+    # The audience of every tool server the chat reaches from the catalog: the core is
+    # the one writer of these mappers (V-10 step 13), the add-ons ship none.
+    chat_servers.add_audience_mappers(realm, _chat_servers(config_dir, repo_root))
+
+    # Realm settings of the security profile and the redirect URIs of the template's
+    # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies
+    # the same target to a realm that exists already.
+    librechat = common.parse_env_file(config_dir / "ai/librechat/.env")
+    try:
+        lifetime = delegation_lifetime.stored(config_dir)
+        realm_hardening.apply_to_realm(
+            realm, realm_hardening.load(env, librechat, lifetime=lifetime)
+        )
+    except (realm_hardening.HardeningError, delegation_lifetime.LifetimeError) as exc:
+        raise RenderError(f"Realm hardening: {exc}") from exc
+
     # The mail relay is optional, so its block cannot sit in the template: a
     # placeholder substitution cannot leave an object out. The relay needs no
     # login, which is also why no secret is baked in here. While the profile is off
@@ -614,7 +1176,6 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
         realm["smtpServer"] = smtp.realm_smtp_server(relay)
         # A reset link is only worth offering where it can be delivered.
         realm["resetPasswordAllowed"] = True
-        changed = True
 
     # On a hostname shared with plain-http services, the papaia realm must not send
     # Keycloak's default HSTS header (see _auth_host_shares_a_plain_http_hostname).
@@ -622,17 +1183,13 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # an entry the browser learned before. Only this header is set; Keycloak keeps its
     # defaults for every browser header the realm does not name. An existing realm
     # gets the value from keycloak_role_sync, since --import-realm skips it.
-    domain_server = common.parse_env_file(config_dir / "ai/librechat/.env").get(
-        "DOMAIN_SERVER", ""
-    )
+    domain_server = librechat.get("DOMAIN_SERVER", "")
     if _auth_host_shares_a_plain_http_hostname(env, domain_server):
         realm["browserSecurityHeaders"] = {
             "strictTransportSecurity": keycloak_role_sync.NO_HSTS
         }
-        changed = True
 
-    if changed:
-        resolved = json.dumps(realm, indent=2, ensure_ascii=False) + "\n"
+    resolved = json.dumps(realm, indent=2, ensure_ascii=False) + "\n"
 
     out_dir = config_dir / "infra/keycloak/realm-import"
     common.ensure_dir(out_dir)

@@ -1,0 +1,13 @@
+{
+  "format": "papaia.kit-schema-snapshot/1",
+  "source": {
+    "package": "papaia-kit",
+    "version": "0.1.0",
+    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc"
+  },
+  "files": {
+    "exposes.v1.schema.json": "521b2ff266877f50600cea6d8cac6ddf0a2fc08548a5b5b8b63e5f2e464f7291",
+    "platform-groups.v1.schema.json": "6d32c907d9a0d3761372f1526a2f9da05e04f09d979260473e36487df4dc733e",
+    "platform-services.v1.schema.json": "4d58da63ca86b3052b94d8cab3527d7462eb3a89bbc0b5bb74622fac50b839a8"
+  }
+}

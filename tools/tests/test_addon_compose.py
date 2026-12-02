@@ -9,6 +9,7 @@ logs its arguments and the `COMPOSE_*` variables it sees, so what is checked is 
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,7 +29,8 @@ REPO_ROOT="@REPO@"
 info() { :; }
 warn() { echo "WARN: $*" >&2; }
 error() { echo "ERROR: $*" >&2; }
-py_cli() { :; }
+# The add-on's Compose project, as `addon install` recorded it (lib/deployment.py).
+py_cli() { [ "$1" = addon-project ] && { @PROJECT@; }; return 0; }
 docker() {
     echo "docker $* | project=${COMPOSE_PROJECT_NAME:-} file=${COMPOSE_FILE:-}" \\
         "profiles=${COMPOSE_PROFILES:-}" >> "@LOG@"
@@ -40,7 +42,9 @@ export COMPOSE_PROJECT_NAME=papaia COMPOSE_FILE=/core/docker-compose.yml COMPOSE
 """
 
 
-def _run(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def _run(
+    tmp_path: Path, *args: str, project: str = "echo n8n"
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     assert BASH is not None
     log = tmp_path / "docker.log"
     log.write_text("", encoding="utf-8")
@@ -49,6 +53,7 @@ def _run(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], 
         .replace("@REPO@", tmp_path.as_posix())
         .replace("@LOG@", log.as_posix())
         .replace("@ADDON@", ADDON_SH.as_posix())
+        .replace("@PROJECT@", project)
     )
     quoted = " ".join(f"'{a}'" for a in args)
     done = subprocess.run(
@@ -80,10 +85,15 @@ def test_with_the_compose_file_the_call_stays_pinned_to_the_addon_project(
 
     assert done.returncode == 0, done.stderr
     assert len(calls) == 1
-    assert calls[0].startswith(
-        f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
-        f" --env-file {tmp_path.as_posix()}/src/.env down -v |"
-    )
+    # The last env file holds the keys the core owns (lib/addon_core_env.py).
+    assert re.match(
+        re.escape(
+            f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
+            f" --env-file {tmp_path.as_posix()}/src/.env --env-file "
+        )
+        + r"\S+ down -v \|",
+        calls[0],
+    ), calls[0]
 
 
 @pytest.mark.parametrize("verb", ["stop", "down"])
@@ -124,11 +134,24 @@ def test_a_verb_that_needs_the_compose_file_is_refused_without_it(
 
 
 @pytest.mark.parametrize("path", ["", "/", "."])
-def test_no_project_name_can_be_made_of_an_unusable_path(tmp_path: Path, path: str) -> None:
+def test_the_project_comes_from_the_entry_not_from_the_path(tmp_path: Path, path: str) -> None:
+    """The add-on's Compose project is the one `addon install` recorded (py_cli
+    addon-project); even an unusable directory name addresses the right containers."""
     _addon(tmp_path, compose=False)
 
     done, calls = _run(tmp_path, "down", "n8n", path)
 
+    assert done.returncode == 0, done.stderr
+    assert calls == ["docker compose -p n8n down | project= file= profiles="]
+
+
+@pytest.mark.parametrize(
+    "project", ["echo", "echo .", "return 2"], ids=["empty", "dot", "unknown"]
+)
+def test_no_compose_call_without_a_usable_project(tmp_path: Path, project: str) -> None:
+    addon = _addon(tmp_path, compose=False)
+
+    done, calls = _run(tmp_path, "down", "n8n", addon.as_posix(), project=project)
+
     assert done.returncode == 1
     assert calls == []
-    assert "Cannot tell which containers belong to addon n8n" in done.stderr

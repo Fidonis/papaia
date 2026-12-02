@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,8 +33,20 @@ import yaml
 from install_helpers import Installation, run_cli
 from stack_helpers import FakeDocker, ps_line
 
-from lib import backup, common, defaults, deployment, doctor, envtree, smtp, status
+from lib import (
+    backup,
+    common,
+    defaults,
+    deployment,
+    doctor,
+    envtree,
+    module_health,
+    realm_sync,
+    smtp,
+    status,
+)
 from lib.doctor import MemInfo, Probes
+from lib.status import CommandResult
 
 REPO = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).parent / "golden" / "single-node.json"
@@ -74,6 +87,19 @@ FIXTURES: dict[str, list[str]] = {
         "--smtp-from=noreply@example.org",
         "--smtp-from-name=papAIa",
     ],
+    # The default install with the connection registry on; `default` is the same install
+    # with it off (ADR 0021). Mein Bereich is on in both, by default.
+    "connect": [
+        "--app-host=https://papaia.example.org",
+        "--enable-connect=true",
+    ],
+    # The registry without Mein Bereich: no override puts me-web on the registry's network,
+    # and papaia-me is no person client of it.
+    "connect-without-me": [
+        "--app-host=https://papaia.example.org",
+        "--enable-me=false",
+        "--enable-connect=true",
+    ],
     "external-oidc": [
         "--app-host=https://papaia.example.org",
         "--auth-provider=external_oidc",
@@ -93,9 +119,15 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_PRIVATE_KEY = re.compile(
+    r"(-----BEGIN ([A-Z ]*)PRIVATE KEY-----\n)[A-Za-z0-9+/=\n]+(-----END \2PRIVATE KEY-----)"
+)
+
+
 def _tree_digests(inst: Installation) -> dict[str, str]:
     """sha256 of every file under the config directory, normalised."""
     digests: dict[str, str] = {}
+    host_account = realm_sync._host_account()
     for path in sorted(p for p in inst.config.rglob("*") if p.is_file()):
         rel = path.relative_to(inst.config).as_posix()
         raw = path.read_bytes()
@@ -108,6 +140,23 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
             summary = json.loads(text)
             summary["deployed_at"] = "<TIME>"
             text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+        if rel in ("platform/services.json", "platform/groups.json",
+                   "ai/litellm/model-routes.json"):
+            doc = json.loads(text)
+            doc["generated_at"] = "<TIME>"
+            text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        if rel in ("audit/papaia-ctl.jsonl", "audit/outbox/papaia-ctl.jsonl"):
+            rows = [json.loads(line) for line in text.splitlines() if line]
+            for row in rows:
+                row["time"], row["correlation_id"] = "<TIME>", "<ID>"
+                # The subject names the host account that ran the setup: a developer's
+                # login locally, the runner's in CI. Any other subject stays as it is.
+                if row.get("sub") == host_account:
+                    row["sub"] = "host:<ACCOUNT>"
+            text = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
+        # A generated key pair (service accounts) differs on every run; its place and
+        # its PEM type are compared, not the key.
+        text = _PRIVATE_KEY.sub(r"\1<GENERATED KEY>\3", text)
         digests[rel] = _digest(inst.normalise(text))
     return digests
 
@@ -146,6 +195,9 @@ def _probes() -> Probes:
         kernel_clock_synchronized=lambda: True,
         smtp_probe=lambda *args: smtp.ProbeResult(True, "ok", login="ok"),
         dev_root=Path("/papaia-test-has-no-devices"),
+        realm_check=lambda config_dir, repo_root: (0, "Realm check: ok (0 deviation(s)).\n"),
+        # Every platform host answers without a cookie; no request leaves the test.
+        http_get=lambda address, url, ca_file: (200, [], None),
     )
 
 
@@ -160,11 +212,37 @@ def _status_json(inst: Installation) -> str:
     return inst.normalise(status.to_json(report))
 
 
+class _HealthyDocker(FakeDocker):
+    """FakeDocker plus the `doctor modules` probe container, answered as a healthy
+    installation answers it: every module in the kit /healthz form `ok` and a revocation
+    list 5 s old. LiteLLM's probe answers ready, and the default model in 0.5 s."""
+
+    def __call__(self, cmd, timeout):
+        cmd = list(cmd)
+        if cmd[:2] == ["docker", "exec"] and cmd[3:6] == ["python", "-I", "-c"]:
+            self.calls.append(cmd)
+            answer = {"ready": 200, "model": 200, "seconds": 0.5} if len(cmd) > 7 else {
+                "ready": 200}
+            return CommandResult(0, json.dumps(answer) + "\n", "")
+        if cmd[:2] == ["docker", "run"] and (
+            f"de.fidonis.role={module_health.PROBE_LABEL_ROLE}" in cmd
+        ):
+            self.calls.append(cmd)
+            answer = [
+                {"origin": origin,
+                 "healthz": {"code": 200, "error": None, "body": '{"status": "ok"}'},
+                 "metrics": {"code": 200, "error": None, "values": ["5"]}}
+                for origin in json.loads(cmd[-1])
+            ]
+            return CommandResult(0, json.dumps(answer) + "\n", "")
+        return super().__call__(cmd, timeout)
+
+
 def _doctor_json(inst: Installation) -> str:
     report = doctor.run_checks(
         inst.config,
         inst.repo,
-        run=FakeDocker(_ps_lines(inst)),
+        run=_HealthyDocker(_ps_lines(inst)),
         probes=_probes(),
         now=NOW,
     )

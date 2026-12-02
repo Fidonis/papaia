@@ -39,6 +39,38 @@ See [`0000-template.md`](./0000-template.md).
 | [0014](./0014-knowledge-manifest-key-and-map-format.md) | Declare knowledge sources through a `knowledge:` manifest key | Proposed | 2026-11-13 |
 | [0015](./0015-knowledge-map-inventory-kinds-and-access-paths.md) | Inventory every reachable server and agent, and give sources several access paths | Proposed | 2026-11-14 |
 | [0016](./0016-knowledge-map-governance-metadata.md) | Keep governance metadata in a separate operator file and report model policy findings | Proposed | 2026-11-14 |
+| [0019](./0019-issue-internal-tls-from-one-platform-ca.md) | Issue the certificates for internal TLS from one platform CA | Proposed | 2026-11-21 |
+| [0020](./0020-mein-bereich-and-the-preference-store-as-core-profile.md) | Ship Mein Bereich and the preference store as the core profile me from one pinned image | Proposed | 2026-11-22 |
+| [0021](./0021-connection-registry-as-a-core-profile.md) | Ship the connection registry as the optional core profile connect | Proposed | 2026-11-23 |
+| [0022](./0022-one-security-profile-for-the-whole-installation.md) | Define one security profile for the whole installation in one place | Proposed | 2026-11-21 |
+| [0025](./0025-build-the-permission-report-in-papaia-audit.md) | Build the permission report in papaia-audit with an account that holds view-users only | Proposed | 2026-11-23 |
+| [0026](./0026-isolated-add-on-networks-that-reach-only-the-model-gateway.md) | Let an add-on declare isolated networks that the core joins with the model gateway only | Proposed | 2026-11-23 |
+| [0027](./0027-join-the-network-an-add-on-offers-instead-of-its-app-network.md) | Join the network an add-on offers through an exposes entry instead of its app network | Proposed | 2026-11-23 |
+| [0028](./0028-set-the-sign-in-addresses-of-add-on-clients-from-the-manifest.md) | Set the sign-in addresses of add-on clients from the manifest | Proposed | 2026-11-24 |
+| [0029](./0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md) | Reach a tool server outside the suite through a core chat relay | Accepted | 2026-11-24 |
+| [0030](./0030-accept-a-test-trust-anchor-for-pre-release-cores.md) | Accept a test trust anchor for pre-release cores | Accepted | 2026-11-25 |
+| [0031](./0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md) | Give every model route a data class and refuse requests above it at the gateway | Accepted | 2026-11-25 |
+| [0032](./0032-place-every-network-in-one-operator-given-address-pool.md) | Place every network of the installation in one operator-given address pool | Proposed | 2026-11-26 |
+| [0033](./0033-check-and-mirror-the-runner-of-the-admin-steps-and-fail-start-on-a-failed-role-sync.md) | Check and mirror the runner of the admin steps like an installed image and fail start on a failed role sync | Proposed | 2026-11-26 |
+| [0034](./0034-let-a-second-account-approve-a-pairing-as-root.md) | Let a second host account approve a pairing as root in the configuration directory of another account | Proposed | 2026-11-26 |
+| [0035](./0035-serve-the-edge-host-names-from-a-name-constrained-edge-ca.md) | Serve the edge host names with certificates of a name-constrained edge CA | Proposed | 2026-11-26 |
+| [0036](./0036-platform-services-catalogue.md) | Render the platform catalog from `exposes` declarations | Proposed | 2026-11-22 |
+| [0037](./0037-internal-tls-from-a-core-pki.md) | Issue internal TLS certificates from one core CA in an optional pki profile (superseded by [0019](./0019-issue-internal-tls-from-one-platform-ca.md)) | Superseded | 2026-11-20 |
+
+## Reserved numbers
+
+These numbers are reserved for the decisions behind the add-on contract generations 7 to 12
+(see the generation table in [`ADDON_API`](../../ADDON_API)). Each number is used once, for
+the topic below. When a record is written, its row moves from this table to the index.
+Records in other repositories cite these decisions with the repository name, for example
+`papaia ADR 0020`.
+
+| # | Topic | Generation |
+|---|---|---|
+| 0017 | Add-on contract generations 7 to 12 | 7, 10 (addendum) |
+| 0018 | Identity: roles, exchange scopes and service accounts | 7 |
+| 0023 | Add-on ingress and delivery | 12 |
+| 0024 | Design source | – |
 
 ## References
 

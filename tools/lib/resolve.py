@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, smtp
+from . import common, ingress, me_profile, smtp
 from .envtree import EnvTree
 
 _HOSTLIKE_NO_FQDN = {"localhost", "127.0.0.1", "host.docker.internal"}
@@ -23,6 +23,10 @@ _IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 class SetupError(Exception):
     """A user-facing, non-traceback-worthy setup failure."""
+
+
+class NoEdgeDomain(SetupError):
+    """The bundled edge needs host names, and the app host names no domain."""
 
 
 @dataclass
@@ -53,6 +57,9 @@ class SetupArgs:
     enable_rag: bool | None = None  # None = sticky / no change
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
+    # None = on for a first setup (fresh_init), sticky / no change afterwards
+    enable_me: bool | None = None
+    enable_connect: bool | None = None  # None = sticky / no change
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
     # Outbound mail relay (profile smtp). Every field None = sticky / no change.
@@ -63,14 +70,24 @@ class SetupArgs:
     smtp_user: str | None = None
     smtp_no_auth: bool = False  # drop the stored login and password
     smtp_from: str | None = None  # sender address
+    # Only accepted when it equals installation_name: one sender name for every mail.
     smtp_from_name: str | None = None
+    # Name of the installation (catalog brand, overlay/platform/branding.yaml); the
+    # relay's sender name. The caller reads it; the default is the product name.
+    installation_name: str = smtp.DEFAULT_FROM_NAME
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
+    # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
+    smtp_password_to_store: str | None = field(default=None, repr=False)
+    # Set by resolve_me: why a first setup without a choice left Mein Bereich off ("" when
+    # it did not), for the warning of `setup`.
+    me_left_off: str = ""
     reranker_model: str | None = None  # None = sticky / no change
     allow_direct_port_access: bool = False
     non_interactive: bool = False
     force: bool = False
-    # Whether $PAPAIA_CONFIG_DIR/.env existed before this invocation. A
-    # *fresh* config dir's tree is seeded straight from .env.example, whose
+    # Whether this is a first setup, as envtree.load_setup_tree decides: the
+    # config dir holds no configuration to keep. The tree of such a *fresh*
+    # config dir comes straight from .env.example, whose
     # PAPAIA_HOST already holds a real-looking illustrative default
     # (http://host.docker.internal) rather than a GENERATE_*-style
     # placeholder -- so it must NOT be treated as a genuine sticky value
@@ -194,6 +211,174 @@ def derive_npm_admin_host_default(app_host: str, npm_admin_ext_port: str) -> str
     return f"{host}:{npm_admin_ext_port}"
 
 
+# The core interfaces whose default moves onto the edge (E-35, BE-06): the bundled proxy
+# serves each one under `<label>.<domain>`; none of them publishes a host port any more.
+EDGE_LABELS = ("auth", "chat", "manager", "litellm", "localai", "qdrant", "npm", "oauth2")
+
+
+def _effective_proxy_provider(root: dict[str, str], args: SetupArgs) -> str:
+    """The provider resolve_reverse_proxy will settle on, known before it runs (the
+    host names come first). Same order: flag, legacy flag, stored, the profile of an
+    older installation, then the app host's scheme."""
+    if args.reverse_proxy_provider:
+        return args.reverse_proxy_provider
+    if args.external_reverse_proxy is not None:
+        return "external_proxy" if args.external_reverse_proxy else "internal_nginx"
+    # Like resolve_reverse_proxy, the stored value counts on a fresh run too: there it is
+    # the shipped default (internal_nginx), which that function settles on as well.
+    stored = root.get("REVERSE_PROXY_PROVIDER", "")
+    if stored:
+        return stored
+    if "nginx" in root.get("COMPOSE_PROFILES", "").split(","):
+        return "internal_nginx"
+    return "external_proxy" if _is_https(root.get("PAPAIA_HOST", "")) else "internal_nginx"
+
+
+def local_edge(
+    app_host: str,
+    project: str,
+    root: dict[str, str],
+    *,
+    provider: str | None,
+    allow_direct: bool,
+) -> ingress.HostScheme | None:
+    """The edge scheme when it applies: the bundled proxy without direct port access.
+    A local app host gets `.localhost` names (E-35), a server domain (or INGRESS_DOMAIN)
+    `<label>.<domain>`. None for an external proxy, no proxy and direct port access:
+    there the earlier derivation stays. SetupError for an unusable edge port or project
+    name, and for an app host without a domain (a LAN address or a bare host name): no
+    service publishes a port of its own, so its interfaces need host names."""
+    if allow_direct or (provider or "internal_nginx") != "internal_nginx":
+        return None
+    hostname = (urlsplit(app_host).hostname or "").lower()
+    if not hostname:
+        return None
+    view = {
+        **root,
+        "PAPAIA_HOST": app_host,
+        "REVERSE_PROXY_PROVIDER": "internal_nginx",
+        "COMPOSE_PROJECT_NAME": project,
+    }
+    try:
+        scheme = ingress.host_scheme(view)
+    except ingress.IngressError as exc:
+        raise SetupError(str(exc)) from exc
+    if scheme.domain is None:
+        raise NoEdgeDomain(
+            f"PAPAIA_HOST={app_host} names no domain, and only the edge proxy publishes"
+            f" ports: set {ingress.DOMAIN_KEY} in the root .env to a domain whose names"
+            " resolve to this host, or choose --reverse-proxy-provider=no_proxy or"
+            " --allow-direct-port-access for direct ports"
+        )
+    return scheme
+
+
+def edge_url_default(
+    label: str,
+    app_host: str,
+    project: str,
+    root: dict[str, str],
+    *,
+    provider: str | None,
+    allow_direct: bool,
+) -> str | None:
+    """The default URL of a core interface on the local edge,
+    `https://<label>.<env>.papaia.localhost` with the edge port, or None."""
+    edge = local_edge(app_host, project, root, provider=provider, allow_direct=allow_direct)
+    return edge.url(label) if edge else None
+
+
+def is_edge_derivation(value: str, label: str) -> bool:
+    """A stored value that is only an earlier edge derivation (any env, any port), so
+    a run follows a changed edge port instead of keeping the old one."""
+    suffix = re.escape(ingress.LOCAL_SUFFIX)
+    pattern = rf"https://{label}\.(?:[a-z0-9-]+\.)?{suffix}(?::\d{{1,5}})?"
+    return bool(re.fullmatch(pattern, value or ""))
+
+
+def _edge_default(
+    edge: ingress.HostScheme | None, label: str, stored: str, legacy: tuple[str, ...] = ()
+) -> str | None:
+    """The edge derivation for `label` when `stored` is no choice of the operator's:
+    empty, a placeholder, an earlier edge derivation, or the port address an earlier
+    release derived (`legacy`): that port is no longer published. Any other stored
+    address is kept."""
+    if edge is None:
+        return None
+    if (
+        not stored
+        or common.is_placeholder(stored)
+        or is_edge_derivation(stored, label)
+        or stored.rstrip("/") in legacy
+    ):
+        return edge.url(label)
+    return None
+
+
+def _legacy(derive, port: str, *hosts: str) -> tuple[str, ...]:
+    """The port addresses earlier releases derived for these app hosts."""
+    return tuple(derive(h, port) for h in dict.fromkeys(hosts) if h)
+
+
+def _external_proxy_url(root: dict[str, str], label: str, *app_hosts: str) -> list[str]:
+    """`<label>.<domain>` under an external proxy for each of these app hosts (the
+    CORE-021 host scheme, no port of its own): what `papaia-ctl proxy list` names. An app
+    host without a domain gives nothing."""
+    urls = []
+    for host in dict.fromkeys(h for h in app_hosts if h):
+        view = {**root, "PAPAIA_HOST": host, "REVERSE_PROXY_PROVIDER": "external_proxy"}
+        try:
+            scheme = ingress.host_scheme(view)
+        except ingress.IngressError as exc:
+            raise SetupError(str(exc)) from exc
+        if scheme.domain is not None:
+            urls.append(scheme.url(label))
+    return urls
+
+
+def _oauth2_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """OAUTH2_PROXY_PUBLIC_URL, the browser-facing base of oauth2-proxy's callback
+    (src/infra/oauth2-proxy/docker-compose.yml: --redirect-url).
+
+    A value the operator chose is kept in every mode. A derived one follows the mode:
+    `oauth2.<domain>` on the edge and behind an external proxy (no port of its own, since
+    oauth2-proxy publishes none there), the app host with OAUTH2_PROXY_EXT_PORT only with
+    direct port access. Derived means empty, a placeholder, an edge derivation or one of
+    the addresses an earlier run derived for this or the previous app host."""
+    port = root.get("OAUTH2_PROXY_EXT_PORT", "4180")
+    hosts = (app_host, sticky_app_host)
+    legacy = _legacy(lambda h, p: f"{h.rstrip('/')}:{p}", port, *hosts)
+    stored = "" if args.fresh_init else root.get("OAUTH2_PROXY_PUBLIC_URL", "")
+    if edge is not None:
+        return _edge_default(edge, "oauth2", stored, legacy) or stored
+    external = _external_proxy_url(root, "oauth2", *hosts)
+    derived = (
+        not stored
+        or common.is_placeholder(stored)
+        or is_edge_derivation(stored, "oauth2")
+        or stored.rstrip("/") in (*legacy, *external)
+    )
+    if not derived:
+        return stored
+    provider = _effective_proxy_provider(root, args)
+    if args.allow_direct_port_access or provider == "no_proxy":
+        return legacy[0] if legacy else ""
+    current = _external_proxy_url(root, "oauth2", app_host)
+    if current:
+        return current[0]
+    raise SetupError(
+        f"PAPAIA_HOST={app_host} names no domain for the forward-auth proxy behind the"
+        f" external proxy: set {ingress.DOMAIN_KEY} in the root .env, or set"
+        " OAUTH2_PROXY_PUBLIC_URL there to the URL your proxy serves oauth2-proxy:4180 at"
+    )
+
+
 def _resolve_external_oidc_issuer(args: SetupArgs) -> str:
     """Resolve the real external issuer URL on a first-time transition into
     external_oidc. Never falls back to the bundled-Keycloak-shaped seed
@@ -212,6 +397,32 @@ def _resolve_external_oidc_issuer(args: SetupArgs) -> str:
         "time: no real issuer URL was provided and there is no interactive "
         "terminal to prompt in."
     )
+
+
+def _me_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """ME_PUBLIC_URL, the browser-facing address of me-web (src/infra/me/docker-compose.yml).
+
+    me-web publishes no port of its own, also not with direct port access (architecture
+    A-02), so the only derivation is a host name: `me.<domain>` on the edge and behind an
+    external proxy. A value the operator chose is kept; without a proxy nothing is derived
+    and the stored value (empty by default) stays."""
+    stored = "" if args.fresh_init else root.get("ME_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "me", stored) or stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return stored
+    external = _external_proxy_url(root, "me", app_host, sticky_app_host)
+    derived = not stored or is_edge_derivation(stored, "me") or stored.rstrip("/") in external
+    current = _external_proxy_url(root, "me", app_host)
+    return current[0] if derived and current else stored
 
 
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
@@ -251,6 +462,15 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
             )
     root["PAPAIA_HOST"] = app_host
 
+    # --- Local edge scheme (E-35): `<label>.<env>.papaia.localhost` with the edge port ---
+    edge = local_edge(
+        app_host,
+        root.get("COMPOSE_PROJECT_NAME", ""),
+        root,
+        provider=_effective_proxy_provider(root, args),
+        allow_direct=args.allow_direct_port_access,
+    )
+
     # --- LITELLM_PUBLIC_URL (provider-independent) ---
     # Resolved before the auth-provider branch so both branches can reference
     # litellm_url for their OIDC redirect / logout URIs without duplication.
@@ -259,6 +479,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_litellm = "" if args.fresh_init else root.get("LITELLM_PUBLIC_URL", "")
     if sticky_litellm and common.is_placeholder(sticky_litellm):
         sticky_litellm = ""
+    edge_litellm = _edge_default(
+        edge,
+        "litellm",
+        sticky_litellm,
+        _legacy(derive_litellm_url_default, litellm_port, app_host, sticky_app_host),
+    )
+    if edge_litellm:
+        derived_litellm, sticky_litellm = edge_litellm, ""
     litellm_url = args.litellm_host or sticky_litellm or derived_litellm
     if not args.litellm_host and not args.non_interactive and args.prompt is not None:
         litellm_url = args.prompt(
@@ -310,6 +538,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
             stored_app_host=sticky_app_host,
             keycloak_ext_port=keycloak_port,
         )
+        edge_auth = _edge_default(
+            edge,
+            "auth",
+            stored_auth_host,
+            _legacy(derive_auth_host_default, keycloak_port, app_host, sticky_app_host),
+        )
+        if edge_auth:
+            derived_auth_host, sticky_auth = edge_auth, ""
         auth_host = args.auth_host or sticky_auth or derived_auth_host
         if not args.auth_host and not args.non_interactive and args.prompt is not None:
             auth_host = args.prompt(
@@ -361,6 +597,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_librechat = "" if args.fresh_init else librechat.get("DOMAIN_SERVER", "")
     if sticky_librechat and common.is_placeholder(sticky_librechat):
         sticky_librechat = ""
+    edge_chat = _edge_default(
+        edge,
+        "chat",
+        sticky_librechat,
+        _legacy(derive_librechat_url_default, librechat_port, app_host, sticky_app_host),
+    )
+    if edge_chat:
+        derived_librechat, sticky_librechat = edge_chat, ""
     librechat_url = args.librechat_host or sticky_librechat or derived_librechat
     if not args.librechat_host and not args.non_interactive and args.prompt is not None:
         librechat_url = args.prompt(
@@ -383,6 +627,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_localai = "" if args.fresh_init else root.get("LOCALAI_PUBLIC_URL", "")
     if sticky_localai and common.is_placeholder(sticky_localai):
         sticky_localai = ""
+    edge_localai = _edge_default(
+        edge,
+        "localai",
+        sticky_localai,
+        _legacy(derive_localai_url_default, localai_port, app_host, sticky_app_host),
+    )
+    if edge_localai:
+        derived_localai, sticky_localai = edge_localai, ""
     localai_url = args.localai_host or sticky_localai or derived_localai
     if not args.localai_host and not args.non_interactive and args.prompt is not None:
         localai_url = args.prompt(
@@ -402,6 +654,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_manager = "" if args.fresh_init else root.get("MANAGER_PUBLIC_URL", "")
     if sticky_manager and common.is_placeholder(sticky_manager):
         sticky_manager = ""
+    edge_manager = _edge_default(
+        edge,
+        "manager",
+        sticky_manager,
+        _legacy(derive_manager_url_default, manager_port, app_host, sticky_app_host),
+    )
+    if edge_manager:
+        derived_manager, sticky_manager = edge_manager, ""
     manager_url = args.manager_host or sticky_manager or derived_manager
     if not args.manager_host and not args.non_interactive and args.prompt is not None:
         manager_url = args.prompt(
@@ -409,6 +669,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
             sticky_manager or derived_manager,
         )
     root["MANAGER_PUBLIC_URL"] = manager_url
+
+    # --- Mein Bereich public URL (host name only, see _me_public_url) ---
+    root["ME_PUBLIC_URL"] = _me_public_url(root, args, edge, app_host, sticky_app_host)
 
     # --- NPM admin public URL ---
     # Always derived regardless of REVERSE_PROXY_PROVIDER: resolve_reverse_proxy
@@ -420,6 +683,14 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_npm_admin = "" if args.fresh_init else root.get("NPM_ADMIN_HOST", "")
     if sticky_npm_admin and common.is_placeholder(sticky_npm_admin):
         sticky_npm_admin = ""
+    edge_npm = _edge_default(
+        edge,
+        "npm",
+        sticky_npm_admin,
+        _legacy(derive_npm_admin_host_default, npm_admin_port, app_host, sticky_app_host),
+    )
+    if edge_npm:
+        derived_npm_admin, sticky_npm_admin = edge_npm, ""
     npm_admin_url = args.npm_admin_host or sticky_npm_admin or derived_npm_admin
     if not args.npm_admin_host and not args.non_interactive and args.prompt is not None:
         npm_admin_url = args.prompt(
@@ -427,6 +698,11 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
             sticky_npm_admin or derived_npm_admin,
         )
     root["NPM_ADMIN_HOST"] = npm_admin_url
+
+    # --- oauth2-proxy public URL (its callback) ---
+    root["OAUTH2_PROXY_PUBLIC_URL"] = _oauth2_public_url(
+        root, args, edge, app_host, sticky_app_host
+    )
 
     # --- Cookie-secure: always re-derived, never sticky ---
     root["OAUTH2_PROXY_COOKIE_SECURE"] = "true" if _is_https(app_host) else "false"
@@ -573,7 +849,65 @@ _REMOVED_KEYS: set[tuple[str, str]] = {
     # The image tag is pinned directly in manager/docker-compose.yml; no
     # ${MANAGER_IMAGE_TAG} interpolation is left to read it.
     ("", "MANAGER_IMAGE_TAG"),
+    # papaia-knowledge-map 0.3.0 takes exactly one audience and its callers from the azp
+    # allow list the core writes (lib/knowledge_map_access.py); a caller holding a token
+    # of another audience exchanges it. `dropped_knowledge_map_settings` names a value
+    # that was set before the keys go.
+    ("ai/knowledge-map", "KM_EXTRA_AUDIENCES"),
+    ("ai/knowledge-map", "KM_ALLOWED_AZP"),
 }
+
+KNOWLEDGE_MAP_PROFILE = "knowledge-map"
+# The key cache time papaia-knowledge-map 0.3.0 accepts (OIDC_JWKS_CACHE_TTL); outside
+# it the server refuses to start.
+KM_JWKS_CACHE_TTL_RANGE = (30, 3600)
+_KM_DROPPED = {
+    "KM_EXTRA_AUDIENCES": (
+        "the knowledge map accepts only tokens of the audience mcp-knowledge-map; a "
+        "caller that forwarded a token of another audience exchanges it for "
+        "mcp-knowledge-map instead (a confirmed pairing, docs/knowledge-map.md)"
+    ),
+    "KM_ALLOWED_AZP": (
+        "the clients the knowledge map accepts come from its azp allow list, which "
+        "papaia-ctl writes (security/knowledge-map/azp-allowlist.json)"
+    ),
+}
+
+
+def dropped_knowledge_map_settings(tree: EnvTree) -> list[str]:
+    """The settings of ai/knowledge-map/.env that `migrate_env_keys` drops and that held
+    a value, each with what replaces it. Call it before `migrate_env_keys`."""
+    values = tree.get("ai/knowledge-map") or {}
+    return [
+        f"{key}={values[key]} in ai/knowledge-map/.env is dropped: {why}."
+        for key, why in _KM_DROPPED.items()
+        if (values.get(key) or "").strip()
+    ]
+
+
+def knowledge_map_problems(tree: EnvTree) -> list[str]:
+    """What keeps the knowledge map server from starting while its profile is on: an
+    issuer that is not https (the check chain takes the exact https issuer) and a key
+    cache time outside KM_JWKS_CACHE_TTL_RANGE."""
+    root = tree.get("") or {}
+    if KNOWLEDGE_MAP_PROFILE not in common.cluster_profiles(root):
+        return []
+    problems = []
+    issuer = (root.get("OIDC_ISSUER") or "").strip()
+    if not issuer.startswith("https://"):
+        problems.append(
+            f"the knowledge map needs an https issuer, OIDC_ISSUER is {issuer or 'empty'!r}: "
+            "knowledge-map-mcp does not start until the identity provider is reached "
+            "over https (an https AUTH_HOST, --auth-host)"
+        )
+    raw = ((tree.get("ai/knowledge-map") or {}).get("KM_OIDC_JWKS_CACHE_TTL") or "").strip()
+    low, high = KM_JWKS_CACHE_TTL_RANGE
+    if raw and not (raw.isdigit() and low <= int(raw) <= high):
+        problems.append(
+            f"KM_OIDC_JWKS_CACHE_TTL={raw} in ai/knowledge-map/.env is outside {low} to "
+            f"{high} seconds: knowledge-map-mcp does not start with it"
+        )
+    return problems
 
 
 def migrate_env_keys(tree: EnvTree) -> EnvTree:
@@ -648,6 +982,28 @@ def resolve_local_ai(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_local_ai:
         profiles.append("localai")
     root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+def resolve_default_model(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Name the shipped default model with `--local-ai` (E-32), unless one is named.
+
+    The variant decides: Q8_0 with an accelerator image, Q4_K_M otherwise. Runs after
+    resolve_localai_variant. `--no-local-ai` drops a shipped default (its model is gone
+    with LocalAI), never a model the operator named. Without either flag nothing
+    changes, so an existing installation does not start a download on its own."""
+    from . import model_gateway
+
+    if args.enable_local_ai is None:
+        return tree
+    root = tree.setdefault("", {})
+    current = root.get(model_gateway.DEFAULT_MODEL_VAR, "").strip()
+    if args.enable_local_ai:
+        if not current:
+            variant = root.get("LOCALAI_IMAGE_VARIANT", "")
+            root[model_gateway.DEFAULT_MODEL_VAR] = model_gateway.default_model_for(variant)
+    elif current in model_gateway.LOCAL_DEFAULTS:
+        root[model_gateway.DEFAULT_MODEL_VAR] = ""
     return tree
 
 
@@ -752,6 +1108,20 @@ def resolve_rag_hosts(tree: EnvTree, args: SetupArgs) -> EnvTree:
             root.get("QDRANT_PUBLIC_URL", ""), derive_qdrant_url_default, port
         )
     )
+    edge = local_edge(
+        app_host,
+        root.get("COMPOSE_PROJECT_NAME", ""),
+        root,
+        provider=root.get("REVERSE_PROXY_PROVIDER") or None,
+        allow_direct=args.allow_direct_port_access,
+    )
+    # The sticky value, not the raw one: what sticky_service_url drops (the value
+    # .env.example ships) is no choice of the operator's either.
+    edge_qdrant = _edge_default(
+        edge, "qdrant", sticky, _legacy(derive_qdrant_url_default, port, app_host)
+    )
+    if edge_qdrant:
+        derived, sticky = edge_qdrant, ""
     url = args.qdrant_host or sticky or derived
     if not args.qdrant_host and not args.non_interactive and args.prompt is not None:
         url = args.prompt("Public URL of Qdrant (QDRANT_PUBLIC_URL)", sticky or derived)
@@ -789,6 +1159,40 @@ def _toggle_profile(tree: EnvTree, name: str, enabled: bool) -> EnvTree:
     return tree
 
 
+# Core profiles that are always active and cannot be switched off: the single exit and
+# the audit store.
+ALWAYS_ON_PROFILES = ("egress", "audit")
+
+
+def resolve_core_profiles(tree: EnvTree) -> EnvTree:
+    """Add every always-on core profile that COMPOSE_PROFILES lacks, after the other
+    profiles, so an existing installation picks it up on its next setup or upgrade."""
+    profiles = tree.setdefault("", {}).get("COMPOSE_PROFILES", "").split(",")
+    for name in ALWAYS_ON_PROFILES:
+        if name not in profiles:
+            tree = _toggle_profile(tree, name, True)
+    return tree
+
+
+def resolve_me_mail(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """The settings of prefs for the test message by mail (me_profile.mail_env) in
+    infra/me/.env, after the profiles, the relay and ME_PUBLIC_URL are resolved: never
+    asked for, never sticky. A value prefs would refuse stops setup before anything is
+    written, with the variable named."""
+    root = tree.setdefault("", {})
+    try:
+        values = me_profile.mail_env(
+            profiles=common.cluster_profiles(root),
+            public_url=root.get("ME_PUBLIC_URL", ""),
+            relay=tree.get(smtp.MODULE_DIR, {}),
+            installation_name=args.installation_name,
+        )
+    except me_profile.MeProfileError as exc:
+        raise SetupError(f"Mein Bereich: {exc}") from None
+    tree.setdefault("infra/me", {}).update(values)
+    return tree
+
+
 def resolve_rag(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `rag` Compose profile based on the operator's choice.
 
@@ -821,6 +1225,83 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_knowledge_map is None:
         return tree
     return _toggle_profile(tree, "knowledge-map", args.enable_knowledge_map)
+
+
+# The settings of the profile `me` (src/infra/me/.env.example).
+ME_ENV_DIR = "infra/me"
+
+
+def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
+    """Whether a first setup without a choice switches Mein Bereich on.
+
+    Yes, unless the checkout ships no settings of the profile, the installation signs in
+    with an external identity provider, or the mail relay is on and the settings of Me's
+    mail test cannot be derived (me_profile.mail_env): no https address of Mein Bereich, as
+    with `no_proxy`, a sender outside the relay's domains, a name of the installation the
+    relay cannot send under. With an external provider nothing writes the allow-list of
+    `prefs` yet (only the realm sync of the bundled Keycloak does), so Mein Bereich could
+    neither read nor write a preference (Fidonis/papaia#448); an explicit
+    `--enable-me=true` still switches it on. For the mail test it stops setup there with
+    the variable named. The default leaves the module off instead, and says why in
+    `args.me_left_off`."""
+    if ME_ENV_DIR not in tree:
+        return False
+    root = tree.get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") == "external_oidc":
+        args.me_left_off = (
+            "with an external identity provider the preference service has no allow-list "
+            "yet, so it could neither read nor write a preference (Fidonis/papaia#448); "
+            "'papaia-ctl setup --me' switches it on anyway"
+        )
+        return False
+    try:
+        me_profile.mail_env(
+            profiles=common.cluster_profiles(root) | {me_profile.PROFILE},
+            public_url=root.get("ME_PUBLIC_URL", ""),
+            relay=tree.get(smtp.MODULE_DIR, {}),
+            installation_name=args.installation_name,
+        )
+    except me_profile.MeProfileError as exc:
+        variable = str(exc).split(":", 1)[0]
+        args.me_left_off = (
+            f"with the mail relay on, its mail test cannot be set up ({variable}); "
+            "'papaia-ctl setup --me' names what is missing"
+        )
+        return False
+    return True
+
+
+def resolve_me(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `me` Compose profile (Mein Bereich, ADR 0020) based on the
+    operator's choice. On by default: a first setup without a choice switches it on where it
+    can work (`_me_by_default`); a later one without a choice keeps what a prior run wrote
+    (sticky), so an installation set up without it keeps it off until it is asked for. Runs
+    after the profiles, the relay and the addresses are resolved. Its secrets are generated
+    with every module's secrets before, and `ME_PUBLIC_URL` is derived with the other
+    addresses whether the profile is on or not."""
+    enabled = args.enable_me
+    if enabled is None:
+        if not args.fresh_init:
+            return tree
+        enabled = _me_by_default(tree, args)
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p and p != "me"]
+    if enabled:
+        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+        # profile a first setup switches on by default would move on every later run.
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, "me")
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+def resolve_connect(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `connect` Compose profile (the connection registry, ADR 0021)
+    based on the operator's choice; None keeps what a prior run wrote (sticky). Its two
+    database passwords are generated with every module's secrets before this runs."""
+    if args.enable_connect is None:
+        return tree
+    return _toggle_profile(tree, "connect", args.enable_connect)
 
 
 def resolve_voice_variant(tree: EnvTree, args: SetupArgs) -> EnvTree:
@@ -883,11 +1364,7 @@ def _resolve_smtp_settings(module: dict[str, str], args: SetupArgs) -> tuple[dic
     if not from_value.strip():
         raise SetupError("--smtp-from is required: the sender address of the mails.")
     from_address = smtp.validate_address(from_value)
-    from_name = smtp.validate_display_name(
-        args.smtp_from_name
-        if args.smtp_from_name is not None
-        else module.get(smtp.KEY_FROM_NAME, "") or smtp.DEFAULT_FROM_NAME
-    )
+    from_name = _sender_name(args)
 
     if args.smtp_no_auth:
         user, password = "", ""
@@ -924,17 +1401,57 @@ def _resolve_smtp_settings(module: dict[str, str], args: SetupArgs) -> tuple[dic
         smtp.KEY_USER: user,
         smtp.KEY_FROM: from_address,
         smtp.KEY_FROM_NAME: from_name,
-        **smtp.derived_keys(security, from_address),
+        **smtp.derived_keys(security, from_address, from_name),
     }
     return values, password
+
+
+def _sender_name(args: SetupArgs) -> str:
+    """The relay's sender name: the name of the installation, for every mail (PLT-78
+    with Ä-32, ASS-42-A6). `--smtp-from-name` may only repeat it."""
+    try:
+        name = smtp.validate_display_name(args.installation_name)
+    except smtp.SmtpConfigError as exc:
+        raise SetupError(
+            f"The name of the installation ('{args.installation_name}') is the sender name"
+            f" of every mail and cannot be used as it is: {exc} Change `name` in"
+            " overlay/platform/branding.yaml."
+        ) from None
+    if args.smtp_from_name is not None and smtp.validate_display_name(args.smtp_from_name) != name:
+        raise SetupError(
+            f"Every mail is sent with the name of the installation ('{name}'), not"
+            f" '{args.smtp_from_name.strip()}'. Drop --smtp-from-name, or change `name` in"
+            " overlay/platform/branding.yaml."
+        )
+    return name
+
+
+def _follow_installation_name(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """A stored relay takes over a renamed installation, and one stored before the From
+    header existed gets it, on any setup run; nothing else of it changes."""
+    module = tree.get(smtp.MODULE_DIR, {})
+    from_address = module.get(smtp.KEY_FROM, "").strip()
+    if not from_address:
+        return tree
+    try:
+        from_address = smtp.validate_address(from_address)
+    except smtp.SmtpConfigError as exc:
+        raise SetupError(str(exc)) from exc
+    name = _sender_name(args)
+    header = smtp.sender_header(name, from_address)
+    if (module.get(smtp.KEY_FROM_NAME), module.get(smtp.KEY_FROM_HEADER)) != (name, header):
+        module[smtp.KEY_FROM_NAME] = name
+        module[smtp.KEY_FROM_HEADER] = header
+    return tree
 
 
 def resolve_smtp(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `smtp` Compose profile and store the relay's configuration.
 
-    Without a flag and without a value the call is a no-op -- whatever a prior run
-    stored is kept (sticky). Values are stored whether the relay is on or off, so the
-    settings can be prepared first and switched on later; they change the profile only
+    Without a flag and without a value whatever a prior run stored is kept (sticky);
+    only the sender name and the From header follow the name of the installation.
+    Values are stored whether the relay is on or off, so the settings can be prepared
+    first and switched on later; they change the profile only
     together with a flag: `enable_smtp=True` adds it, `enable_smtp=False` removes it.
     `enable_smtp=False` on its own only removes the profile: the settings and the
     password stay, so a later opt-in finds them.
@@ -942,16 +1459,17 @@ def resolve_smtp(tree: EnvTree, args: SetupArgs) -> EnvTree:
     The password is not an env value. It goes to a file the relay mounts, and every
     change of it raises SMTP_RELAY_PASSWORD_REV so that Compose recreates the relay
     (the file is read once, at start, and a changed file does not alter the config
-    hash). Everything is validated before the first write."""
+    hash). Nothing is written here: a later check may still refuse the setup, so the
+    password waits in `args` for store_smtp_password."""
     if args.enable_smtp is None and not _smtp_fields_given(args):
-        return tree
+        return _follow_installation_name(tree, args)
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
     others = [p for p in profiles if p != smtp.PROFILE]
 
     if args.enable_smtp is False and not _smtp_fields_given(args):
         root["COMPOSE_PROFILES"] = ",".join(others)
-        return tree
+        return _follow_installation_name(tree, args)
 
     module = tree.setdefault(smtp.MODULE_DIR, {})
     try:
@@ -960,13 +1478,20 @@ def resolve_smtp(tree: EnvTree, args: SetupArgs) -> EnvTree:
         raise SetupError(str(exc)) from exc
 
     module.update(values)
-    if smtp.write_password(args.config_dir, password):
+    args.smtp_password_to_store = password
+    if smtp.read_password(args.config_dir) != password:
         module[smtp.KEY_PASSWORD_REV] = _next_revision(module.get(smtp.KEY_PASSWORD_REV, ""))
     if args.enable_smtp is True:
         root["COMPOSE_PROFILES"] = ",".join([*others, smtp.PROFILE])
     elif args.enable_smtp is False:
         root["COMPOSE_PROFILES"] = ",".join(others)
     return tree
+
+
+def store_smtp_password(args: SetupArgs) -> None:
+    """Write the password resolve_smtp settled on. Only for a setup that passed its checks."""
+    if args.smtp_password_to_store is not None:
+        smtp.write_password(args.config_dir, args.smtp_password_to_store)
 
 
 def resolve_reranker_model(tree: EnvTree, args: SetupArgs) -> EnvTree:

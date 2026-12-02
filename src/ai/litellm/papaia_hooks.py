@@ -6,15 +6,88 @@
 # litellm_settings.callbacks (LiteLLM resolves `papaia_hooks.<name>` against
 # the config file's directory).
 #
-# One hook: a deployment marked `model_info: {discoverable: false}` disappears
+# Three hooks. The first: a deployment marked `model_info: {discoverable: false}` disappears
 # from the model listings (`/v1/models`, `/model/info`, ...) for EVERY key.
 # LiteLLM's own `discoverable` flag spares keys with an admin view, and the
 # one key this stack hands out to LibreChat aliases the master key — without
 # this hook the non-chat routes (the voice profile's voice-stt/voice-tts)
 # would appear as selectable chat models in every user's model menu and fail
 # on first use. Hiding is presentation-only: a hidden route stays callable.
+#
+# The second: while the platform halt is active (docs/halt.md), every request of
+# every key is refused before it reaches a model, chat included. The halt file
+# lives in the folder mounted read-only at /run/papaia-halt; it is checked with
+# one stat call per request and parsed again only when it changed. A file that
+# cannot be read or does not match the format counts as an active halt; no file
+# is no halt. A missing folder (the mount is gone) counts as active too.
+#
+# The third, the class guard (ADR 0031, docs/model-gateway.md): every model call made with
+# a key other than the master key is judged before LiteLLM routes it. The request class
+# is the header x-papaia-data-class (one value of the kit scale), otherwise the class the
+# module declared for the alias (key metadata papaia_need_classes), otherwise the highest
+# class; the route class is the alias's class in the route file the core renders
+# (/app/model-routes.json, read again when its file identity changes). A request above
+# either is refused (403 class_exceeded), a malformed header too (400
+# invalid_data_class), and every module call while the route data is missing or does not
+# name the alias (503 route_class_unknown). The pinned LiteLLM hands the request headers
+# to the hook as data["proxy_server_request"]["headers"], a dict with lower-case names
+# that it builds from the HTTP request itself (fields of the body cannot set it). The
+# guard reads the alias, that one header and the key's alias and metadata; it never
+# reads, logs or stores message content. Each refusal is one papaia.audit/1 row in the
+# gateway's own outbox (/run/papaia-audit/litellm.jsonl, source_seq counted in
+# litellm.seq next to it); a row that cannot be written leaves the request refused.
+#
+# The outbox is delivered to papaia-audit (docs/audit.md) by one thread of the gateway,
+# started when this module is loaded inside the gateway (PAPAIA_AUDIT_URL is set): the
+# gateway is the audit source `litellm`, with the client certificate of the ingest CA
+# mounted read-only at /run/papaia/audit. Rows go in source_seq order, at most 500 per
+# call, over mutual TLS, and leave the outbox only after papaia-audit acknowledged them,
+# as the platform kit's audit writer does. The thread holds a lock on the outbox, so a
+# second worker process delivers nothing twice; it logs reason codes and counts only.
+
+import fcntl
+import http.client
+import json
+import os
+import random
+import re
+import ssl
+import stat
+import sys
+import threading
+import time
+import uuid
+from urllib.parse import urlsplit
 
 from litellm.integrations.custom_logger import CustomLogger
+
+HALT_FILE = "/run/papaia-halt/halt.json"
+HALT_MESSAGE = (
+    "Die Plattform ist durch einen Not-Halt angehalten. "
+    "The platform is stopped by an emergency halt."
+)
+_HALT_FIELDS = {"active", "since", "reason", "by"}
+_HALT_MAX_BYTES = 4096
+
+
+def halt_active(data):
+    """Whether the bytes of a halt file mean an active halt (fails closed)."""
+    if len(data) > _HALT_MAX_BYTES:
+        return True
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return True
+    if not isinstance(doc, dict) or set(doc) != _HALT_FIELDS:
+        return True
+    since, reason, by = doc["since"], doc["reason"], doc["by"]
+    if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+        return True
+    if not isinstance(reason, str) or len(reason) > 500:
+        return True
+    if not isinstance(by, str) or not 0 < len(by) <= 255:
+        return True
+    return doc["active"] is not False
 
 
 class _HideUndiscoverableModels(CustomLogger):
@@ -39,3 +112,669 @@ class _HideUndiscoverableModels(CustomLogger):
 
 
 papaia_listing_filter = _HideUndiscoverableModels()
+
+
+class _PlatformHalt(CustomLogger):
+    def __init__(self, path=HALT_FILE):
+        super().__init__()
+        self._path = path
+        self._key = None
+        self._active = True
+
+    def halted(self):
+        try:
+            st = os.stat(self._path, follow_symlinks=False)
+        except FileNotFoundError:
+            self._key = None
+            return not os.path.isdir(os.path.dirname(self._path))
+        except OSError:
+            self._key = None
+            return True
+        key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if key != self._key:
+            try:
+                fd = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as fh:
+                    regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
+                    self._active = not regular or halt_active(fh.read(_HALT_MAX_BYTES + 1))
+            except OSError:
+                self._active = True
+            self._key = key
+        return self._active
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        if self.halted():
+            _refuse_halted()
+        return data
+
+
+def _refuse_halted():
+    from fastapi import HTTPException
+
+    raise HTTPException(
+        status_code=503,
+        detail={"error": {"code": "platform_halt", "message": HALT_MESSAGE}},
+    )
+
+
+papaia_platform_halt = _PlatformHalt()
+
+
+# ── the class guard ─────────────────────────────────────────────────────────
+
+ROUTES_FILE = "/app/model-routes.json"
+OUTBOX_FILE = "/run/papaia-audit/litellm.jsonl"
+ROUTES_FORMAT = "papaia.model-routes/1"
+ROUTES_MAX_BYTES = 256 * 1024
+# The data classes of the platform kit, lowest first (PLT-06).
+DATA_CLASSES = (
+    "public",
+    "internal",
+    "partner_contact",
+    "personal",
+    "employee",
+    "confidential",
+    "special",
+    "professional_secret",
+)
+_RANK = {name: rank for rank, name in enumerate(DATA_CLASSES)}
+HIGHEST_CLASS = DATA_CLASSES[-1]
+CLASS_HEADER = "x-papaia-data-class"
+CORRELATION_HEADER = "x-papaia-correlation-id"
+ERROR_HEADER = "x-papaia-error-code"
+NEED_CLASSES_KEY = "papaia_need_classes"
+_CLASS_MAX = 32
+_ROUTE_FIELDS = {"format", "generated_at", "routes"}
+_ALIAS_RE = re.compile(r"papaia-[a-z0-9-]{1,40}")
+_STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_TOKEN_HASH_RE = re.compile(r"[0-9a-f]{64}")
+# The actor of an audit row (papaia.audit/1 client_id, which also fits subject).
+_ACTOR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+# A correlation id shaped like a prefixed key is replaced (papaia.audit/1, token_free).
+_KEY_SHAPED_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|glpat-[A-Za-z0-9_-]{20}|"
+    r"xox[abeprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16})"
+)
+AUDIT_WRITER = "litellm/class-guard"
+CLASS_MESSAGES = {
+    "class_exceeded": (
+        "Die Datenklasse der Anfrage liegt über der Klasse der Modell-Route. "
+        "The data class of the request is above the class of the model route."
+    ),
+    "invalid_data_class": (
+        "Der Kopf x-papaia-data-class ist ungültig. "
+        "The header x-papaia-data-class is invalid."
+    ),
+    "route_class_unknown": (
+        "Die Datenklasse der Modell-Route ist unbekannt. "
+        "The data class of the model route is unknown."
+    ),
+}
+_STATUS = {"class_exceeded": 403, "invalid_data_class": 400, "route_class_unknown": 503}
+
+
+def parse_routes(data):
+    """Alias -> class of the bytes of a route file, or None when they are not one."""
+    if len(data) > ROUTES_MAX_BYTES:
+        return None
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or set(doc) != _ROUTE_FIELDS:
+        return None
+    if doc["format"] != ROUTES_FORMAT:
+        return None
+    stamp = doc["generated_at"]
+    if not isinstance(stamp, str) or not _STAMP_RE.fullmatch(stamp):
+        return None
+    routes = doc["routes"]
+    if not isinstance(routes, dict):
+        return None
+    for alias, value in routes.items():
+        if not _ALIAS_RE.fullmatch(alias) or not isinstance(value, str) or value not in _RANK:
+            return None
+    return dict(routes)
+
+
+def _header_class(headers):
+    """(present, class): the class the header names; ValueError when it is malformed."""
+    found = [name for name in headers if isinstance(name, str) and name.lower() == CLASS_HEADER]
+    if not found:
+        return False, None
+    if len(found) > 1:
+        raise ValueError("repeated")
+    value = headers[found[0]]
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= _CLASS_MAX
+        or not value.isascii()
+        or value not in _RANK
+    ):
+        raise ValueError("malformed")
+    return True, value
+
+
+def _declared_class(metadata, alias):
+    """The class the module declared for the alias; the highest class without one."""
+    needs = metadata.get(NEED_CLASSES_KEY) if isinstance(metadata, dict) else None
+    value = needs.get(alias) if isinstance(needs, dict) and isinstance(alias, str) else None
+    return value if isinstance(value, str) and value in _RANK else HIGHEST_CLASS
+
+
+def _is_master(user_api_key_dict):
+    """The gateway's master key. The pinned LiteLLM shows it with the role proxy_admin,
+    no key alias and a fixed marker instead of a key hash; every virtual key carries the
+    SHA-256 of the key, so a virtual key of an admin user is judged like any other."""
+    role = getattr(user_api_key_dict, "user_role", None)
+    role = getattr(role, "value", role)
+    api_key = getattr(user_api_key_dict, "api_key", None)
+    return (
+        role == "proxy_admin"
+        and getattr(user_api_key_dict, "key_alias", None) is None
+        and isinstance(api_key, str)
+        and not _TOKEN_HASH_RE.fullmatch(api_key)
+    )
+
+
+def _correlation(headers):
+    value = headers.get(CORRELATION_HEADER)
+    if (
+        isinstance(value, str)
+        and _CORRELATION_RE.fullmatch(value)
+        and not _KEY_SHAPED_RE.search(value)
+    ):
+        return value
+    return _new_correlation()
+
+
+def _new_correlation():
+    """A UUIDv7 (RFC 9562)."""
+    millis = time.time_ns() // 1_000_000 & ((1 << 48) - 1)
+    rand = int.from_bytes(os.urandom(10), "big")
+    value = (
+        millis << 80 | 0x7 << 76 | (rand >> 68 & 0xFFF) << 64 | 0b10 << 62 | rand & ((1 << 62) - 1)
+    )
+    return str(uuid.UUID(int=value))
+
+
+def _log(reason):
+    print(f"papaia_class_guard: {reason}", file=sys.stderr, flush=True)
+
+
+class _Outbox:
+    """papaia.audit/1 rows of the gateway, one JSON line each (submission form). The
+    counter of source_seq lives in a file of its own next to the outbox, so it outlives an
+    outbox that was delivered and emptied; both are locked (flock on the counter) while a
+    row is appended, so two workers never reuse a number."""
+
+    def __init__(self, path):
+        self.path = path
+        self.seq_path = os.path.join(os.path.dirname(path), "litellm.seq")
+
+    def _last_seq(self):
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            fh.seek(max(0, size - 65536))
+            lines = [line for line in fh.read().splitlines() if line.strip()]
+        if not lines:
+            return 0
+        seq = json.loads(lines[-1])["source_seq"]
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+            raise ValueError("source_seq")
+        return seq
+
+    def append(self, row):
+        fd = os.open(self.seq_path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            raw = os.pread(fd, 32, 0).decode("ascii").strip()
+            if raw and not raw.isdigit():
+                raise ValueError("counter")
+            seq = max(int(raw or 0), self._last_seq()) + 1
+            line = json.dumps({**row, "source_seq": seq}, sort_keys=True) + "\n"
+            out = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            try:
+                os.write(out, line.encode("utf-8"))
+                os.fsync(out)
+            finally:
+                os.close(out)
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"{seq}\n".encode("ascii"), 0)
+            os.fsync(fd)
+        finally:
+            os.close(fd)  # releases the lock
+
+
+class _ClassGuard(CustomLogger):
+    def __init__(self, routes=ROUTES_FILE, outbox=OUTBOX_FILE, halt=None):
+        super().__init__()
+        self._routes = routes
+        self._outbox = outbox
+        self._halt = halt if halt is not None else papaia_platform_halt
+        self._key = None
+        self._classes = None
+
+    def route_classes(self):
+        """Alias -> class of the route file; None while it is missing, unreadable or
+        malformed. Parsed again only when its file identity changes."""
+        try:
+            st = os.stat(self._routes, follow_symlinks=False)
+        except OSError:
+            self._key, self._classes = None, None
+            return None
+        key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if key != self._key:
+            classes = None
+            if stat.S_ISREG(st.st_mode):
+                try:
+                    fd = os.open(self._routes, os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(fd, "rb") as fh:
+                        classes = parse_routes(fh.read(ROUTES_MAX_BYTES + 1))
+                except OSError:
+                    classes = None
+            self._key, self._classes = key, classes
+        return self._classes
+
+    def judge(self, user_api_key_dict, data):
+        """None when the request passes, else (code, request class or None)."""
+        request = data.get("proxy_server_request") if isinstance(data, dict) else None
+        headers = request.get("headers") if isinstance(request, dict) else None
+        headers = headers if isinstance(headers, dict) else {}
+        alias = data.get("model") if isinstance(data, dict) else None
+        try:
+            named, header = _header_class(headers)
+        except ValueError:
+            return "invalid_data_class", None
+        declared = _declared_class(getattr(user_api_key_dict, "metadata", None), alias)
+        requested = header if named else declared
+        routes = self.route_classes()
+        route = routes.get(alias) if routes is not None and isinstance(alias, str) else None
+        if route is None:
+            return "route_class_unknown", requested
+        if _RANK[requested] > _RANK[declared] or _RANK[requested] > _RANK[route]:
+            return "class_exceeded", requested
+        return None
+
+    def _row(self, user_api_key_dict, alias, data_class, code, correlation):
+        actor = getattr(user_api_key_dict, "key_alias", None)
+        if not isinstance(actor, str) or not _ACTOR_RE.fullmatch(actor):
+            actor = None
+        if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+            alias = "unknown"
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+        return {
+            "format": "papaia.audit/1",
+            "time": f"{stamp}.{int(now % 1 * 1000):03d}Z",
+            "correlation_id": correlation,
+            "writer": AUDIT_WRITER,
+            "role": "server",
+            "sub": actor,
+            "identity_kind": "service",
+            "service_account": actor,
+            "azp": actor,
+            "aud": None,
+            "catalog_id": "litellm.model_request",
+            "operation": "model.request",
+            "effect": "check",
+            "object_ref": {"type": "model_alias", "id": alias},
+            "data_class": data_class,
+            "result": "denied",
+            "error_code": code,
+            "detail": None,
+            "event": "operation",
+        }
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        if self._halt.halted():
+            _refuse_halted()
+        if _is_master(user_api_key_dict):
+            return data
+        verdict = self.judge(user_api_key_dict, data)
+        if verdict is None:
+            return data
+        code, data_class = verdict
+        request = data.get("proxy_server_request") if isinstance(data, dict) else None
+        headers = request.get("headers") if isinstance(request, dict) else None
+        correlation = _correlation(headers if isinstance(headers, dict) else {})
+        alias = data.get("model") if isinstance(data, dict) else None
+        try:
+            _Outbox(self._outbox).append(
+                self._row(user_api_key_dict, alias, data_class, code, correlation)
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            _log(f"audit_unavailable ({code})")
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=_STATUS[code],
+            detail={"error": {"code": code, "message": CLASS_MESSAGES[code]}},
+            headers={CORRELATION_HEADER: correlation, ERROR_HEADER: code},
+        )
+
+
+papaia_class_guard = _ClassGuard()
+
+
+# ── delivery of the outbox to papaia-audit ──────────────────────────────────
+
+AUDIT_URL_ENV = "PAPAIA_AUDIT_URL"
+# The client folder of the audit source litellm (client.crt, client.key, ca.crt), mounted
+# read-only; `papaia-ctl audit cert litellm` replaces the files in it.
+AUDIT_CLIENT_DIR = "/run/papaia/audit"
+INGEST_CONTENT_TYPE = "application/x-ndjson"
+# Rows per ingest call and the largest acknowledgement, as in the platform kit's writer.
+MAX_BATCH = 500
+MAX_ACK_BYTES = 256 * 1024
+# Far above any row papaia-audit stores (16 KiB): a longer line is no row of this writer.
+_ROW_MAX_BYTES = 64 * 1024
+_READ_BYTES = 64 * 1024
+DELIVERY_THREAD = "papaia-audit-delivery"
+_INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
+
+
+def _delivery_log(reason):
+    print(f"papaia_audit_delivery: {reason}", file=sys.stderr, flush=True)
+
+
+class DeliveryError(Exception):
+    """A batch was not acknowledged. `reason` is a code; `detail` a status or an
+    exception name, never a body."""
+
+    def __init__(self, reason, detail=""):
+        super().__init__(reason)
+        self.reason, self.detail = reason, detail
+
+    def text(self):
+        return f"{self.reason} ({self.detail})" if self.detail else self.reason
+
+
+def _no_constant(name):
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
+def _positive(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def parse_ack(raw, sent):
+    """source_seq -> seq of the rows papaia-audit stored. They must be the leading rows of
+    `sent`, in that order, with rising seq (the rule of the platform kit's writer); anything
+    else is `bad_ack` and nothing leaves the outbox, so no later row overtakes an earlier."""
+    if len(raw) > MAX_ACK_BYTES:
+        raise DeliveryError("bad_ack")
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        raise DeliveryError("bad_ack") from None
+    if not isinstance(data, dict) or set(data) != {"acknowledged"}:
+        raise DeliveryError("bad_ack")
+    entries = data["acknowledged"]
+    if not isinstance(entries, list) or len(entries) > len(sent):
+        raise DeliveryError("bad_ack")
+    acknowledged, last = {}, 0
+    for expected, entry in zip(sent, entries, strict=False):
+        if not isinstance(entry, dict) or set(entry) != {"source_seq", "seq"}:
+            raise DeliveryError("bad_ack")
+        source_seq, seq = entry["source_seq"], entry["seq"]
+        if not (_positive(source_seq) and _positive(seq)):
+            raise DeliveryError("bad_ack")
+        if source_seq != expected or seq <= last:
+            raise DeliveryError("bad_ack")
+        acknowledged[source_seq] = seq
+        last = seq
+    return acknowledged
+
+
+class HttpsIngest:
+    """POST of one batch to papaia-audit over TLS with the client certificate of the source
+    litellm. Only https: the server must chain to the ingest CA of the client folder and
+    carry the host name of the URL. The files are read for every call, so a certificate
+    `papaia-ctl audit cert litellm` replaced counts at the next batch."""
+
+    def __init__(self, url, client_dir=AUDIT_CLIENT_DIR, timeout=10.0):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("the ingest URL must be https://host[:port]/path")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("the ingest URL takes no user, query or fragment")
+        self.host, self.port = parts.hostname, parts.port or 443
+        self.path = parts.path or "/"
+        self.client_dir = client_dir
+        self.timeout = timeout
+
+    def context(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            context.load_verify_locations(cafile=os.path.join(self.client_dir, "ca.crt"))
+            context.load_cert_chain(
+                certfile=os.path.join(self.client_dir, "client.crt"),
+                keyfile=os.path.join(self.client_dir, "client.key"),
+            )
+        except (OSError, ssl.SSLError) as error:
+            raise DeliveryError("certificate", type(error).__name__) from None
+        return context
+
+    def __call__(self, body):
+        conn = http.client.HTTPSConnection(
+            self.host, self.port, context=self.context(), timeout=self.timeout
+        )
+        try:
+            conn.request(
+                "POST",
+                self.path,
+                body=body,
+                headers={"Content-Type": INGEST_CONTENT_TYPE, "Accept": "application/json"},
+            )
+            response = conn.getresponse()
+            payload = response.read(MAX_ACK_BYTES + 1)
+        except ssl.SSLError as error:
+            raise DeliveryError("tls", type(error).__name__) from None
+        except (OSError, http.client.HTTPException) as error:
+            raise DeliveryError("unreachable", type(error).__name__) from None
+        finally:
+            conn.close()
+        if response.status != 200:
+            # papaia-audit answers a refusal with its reason code alone (docs/audit.md).
+            code = ""
+            try:
+                found = json.loads(payload.decode("utf-8")).get("error_code")
+                if isinstance(found, str) and _INGEST_CODE_RE.fullmatch(found):
+                    code = f" {found}"
+            except (UnicodeDecodeError, ValueError, AttributeError):
+                pass
+            raise DeliveryError("rejected", f"status {response.status}{code}")
+        return payload
+
+
+def _row_seq(line):
+    """The source_seq of one outbox line, or None when the line is no row."""
+    if len(line) > _ROW_MAX_BYTES:
+        return None
+    try:
+        row = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    seq = row.get("source_seq") if isinstance(row, dict) else None
+    return seq if _positive(seq) else None
+
+
+class _Delivery:
+    """Delivers the gateway's outbox to papaia-audit. A row leaves the outbox only after
+    papaia-audit acknowledged it: once every row in the file is acknowledged, the file is
+    emptied in place (it is a single-file mount and cannot be replaced) under the writer's
+    lock, the flock on the counter next to it. Until then the acknowledged rows are passed
+    over by their offset; after a restart they are sent again, and papaia-audit
+    acknowledges a repeat with the seq it already has. A row that is no row of this writer
+    holds the delivery at that row (papaia-audit would refuse every later one as a gap)."""
+
+    def __init__(self, outbox=OUTBOX_FILE, send=None, *, url=None, idle=1.0, base=1.0,
+                 cap=60.0, rng=None):
+        self.outbox = outbox
+        self.seq_path = os.path.join(os.path.dirname(outbox), "litellm.seq")
+        self._send = send if send is not None else HttpsIngest(url)
+        self.idle, self.base, self.cap = idle, base, cap
+        self._rng = rng or random.Random()  # noqa: S311 - jitter, not a secret
+        self._fd = None
+        # The bytes at the start of the outbox papaia-audit acknowledged, and the highest
+        # source_seq it acknowledged.
+        self.offset = 0
+        self.acknowledged = 0
+
+    def claim(self):
+        """Open the outbox and lock it for this delivery: False while another delivery
+        (a second worker process) holds it."""
+        if self._fd is not None:
+            return True
+        fd = os.open(self.outbox, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("the outbox is not a file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd, self.offset = fd, 0
+        return True
+
+    def close(self):
+        if self._fd is not None:
+            os.close(self._fd)  # releases the lock
+            self._fd = None
+
+    def _pending(self):
+        """Up to MAX_BATCH complete rows after the acknowledged ones, each as (source_seq,
+        line, offset after it), and `corrupt_row` when a line that is no row stops them.
+        A last line without its newline is still being written and waits. A row must be
+        numbered above every acknowledged one: papaia-audit would take it for a repeat."""
+        size = os.fstat(self._fd).st_size
+        if size < self.offset:
+            # Shortened by someone else: read it from the start, as after a restart.
+            self.offset, self.acknowledged = 0, 0
+        rows, last = [], self.acknowledged
+        position, end, buffer = self.offset, self.offset, b""
+        while len(rows) < MAX_BATCH:
+            newline = buffer.find(b"\n")
+            if newline < 0:
+                if len(buffer) > _ROW_MAX_BYTES:
+                    return rows, "corrupt_row"
+                if position >= size:
+                    break
+                chunk = os.pread(self._fd, min(_READ_BYTES, size - position), position)
+                if not chunk:
+                    break
+                position += len(chunk)
+                buffer += chunk
+                continue
+            line, buffer = buffer[:newline], buffer[newline + 1 :]
+            end += newline + 1
+            seq = _row_seq(line)
+            if seq is None or seq <= last:
+                return rows, "corrupt_row"
+            rows.append((seq, line, end))
+            last = seq
+        return rows, None
+
+    def _compact(self):
+        """Empty the outbox in place when every row in it is acknowledged. Under the
+        writer's lock, so no row is appended meanwhile; the counter is raised to the last
+        acknowledged row first, so the writer never numbers a row with a source_seq that
+        papaia-audit already holds (it would take it for a repeat)."""
+        fd = os.open(self.seq_path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if os.fstat(self._fd).st_size != self.offset:
+                return
+            raw = os.pread(fd, 32, 0).decode("ascii").strip()
+            if raw and not raw.isdigit():
+                raise ValueError("counter")
+            if int(raw or 0) < self.acknowledged:
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, f"{self.acknowledged}\n".encode("ascii"), 0)
+                os.fsync(fd)
+            os.ftruncate(self._fd, 0)
+            os.fsync(self._fd)
+            self.offset = 0
+        finally:
+            os.close(fd)  # releases the lock
+
+    def deliver_once(self):
+        """Send the oldest batch: (rows sent, rows acknowledged, error text or None)."""
+        rows, problem = self._pending()
+        if not rows:
+            if problem is None and self.offset:
+                self._compact()
+            return 0, 0, problem
+        seqs = [seq for seq, _, _ in rows]
+        body = b"".join(line + b"\n" for _, line, _ in rows)
+        try:
+            acknowledged = parse_ack(self._send(body), seqs)
+        except DeliveryError as error:
+            return len(rows), 0, error.text()
+        if not acknowledged:
+            return len(rows), 0, "not_acknowledged"
+        count = len(acknowledged)
+        self.offset = rows[count - 1][2]
+        self.acknowledged = max(self.acknowledged, seqs[count - 1])
+        self._compact()
+        return len(rows), count, problem if count == len(rows) else None
+
+    def delay(self, attempt):
+        """Exponential backoff with equal jitter, as the platform kit's writer."""
+        ceiling = min(self.cap, self.base * 2.0 ** min(attempt, 62))
+        return ceiling / 2 + self._rng.random() * ceiling / 2
+
+    def run(self, stop):
+        """Deliver until `stop` is set; meant for a thread of its own."""
+        attempt = 0
+        while not stop.is_set():
+            sent, error = 0, None
+            try:
+                if not self.claim():
+                    stop.wait(self.idle)  # another delivery holds the outbox
+                    continue
+                sent, _, error = self.deliver_once()
+            except Exception as exc:  # noqa: BLE001 - the loop outlives a broken outbox
+                self.close()
+                error = f"outbox_unavailable ({type(exc).__name__})"
+            if error:
+                kept = "rows held" if error == "corrupt_row" else f"{sent} rows kept"
+                _delivery_log(f"failed {error}, {kept}")
+                wait, attempt = self.delay(attempt), attempt + 1
+            else:
+                wait, attempt = (0 if sent == MAX_BATCH else self.idle), 0
+            if wait:
+                stop.wait(wait)
+        self.close()
+
+
+def start_delivery(environ=None, outbox=OUTBOX_FILE, stop=None):
+    """Start the delivery thread when the gateway's compose file names the ingest
+    (PAPAIA_AUDIT_URL) and none runs in this process yet: LiteLLM executes this module once
+    for every callback it registers. Returns the thread, or None."""
+    url = (os.environ if environ is None else environ).get(AUDIT_URL_ENV, "")
+    if not url:
+        return None
+    if any(t.name == DELIVERY_THREAD and t.is_alive() for t in threading.enumerate()):
+        return None
+    try:
+        delivery = _Delivery(outbox, url=url)
+    except ValueError:
+        _delivery_log(f"not started: {AUDIT_URL_ENV} is not https://host[:port]/path")
+        return None
+    thread = threading.Thread(
+        target=delivery.run, args=(stop or threading.Event(),), name=DELIVERY_THREAD,
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+start_delivery()

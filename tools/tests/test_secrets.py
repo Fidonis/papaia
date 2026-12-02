@@ -289,3 +289,58 @@ def test_sync_env_gives_an_existing_installation_the_localai_key_on_both_sides(t
     litellm = common.parse_env_file(tmp_path / "ai/litellm/.env")["LOCALAI_API_KEY"]
     assert localai and not common.is_placeholder(localai)
     assert litellm == localai
+
+
+# -- the sign-in client of Mein Bereich (profile me) ----------------------------------------
+
+ME_SECRET = ("infra/me", "ME_OIDC_CLIENT_SECRET")
+
+
+def test_the_sign_in_secrets_are_the_core_profiles_sign_in_clients():
+    from lib import keycloak_role_sync
+
+    assert secrets._SIGN_IN_SECRETS == {
+        (node, key) for _, node, key in keycloak_role_sync.CORE_PROFILE_SIGN_IN.values()
+    }
+    assert ME_SECRET in secrets._SIGN_IN_SECRETS
+
+
+def test_an_external_provider_gives_the_me_client_secret_the_placeholder():
+    # The operator creates papaia-me in the provider and copies its secret; a generated
+    # value would silently break the sign-in like a KC_* alias would.
+    tree = envtree.load_seed_tree(REAL_REPO)
+    seed = envtree.load_seed_tree(REAL_REPO)
+
+    secrets.generate_missing_secrets(tree, seed, auth_provider="external_oidc")
+
+    me = tree["infra/me"]
+    assert me["ME_OIDC_CLIENT_SECRET"] == secrets._EXTERNAL_SECRET_PLACEHOLDER
+    # The secrets that never leave the installation are still generated.
+    assert not common.is_placeholder(me["ME_SESSION_SECRET"])
+    assert not common.is_placeholder(me["PREFS_DB_PASSWORD"])
+
+
+def test_an_external_provider_keeps_the_me_client_secret_the_operator_pasted():
+    tree = envtree.load_seed_tree(REAL_REPO)
+    seed = envtree.load_seed_tree(REAL_REPO)
+    tree["infra/me"]["ME_OIDC_CLIENT_SECRET"] = "from-the-provider"
+
+    secrets.generate_missing_secrets(tree, seed, auth_provider="external_oidc")
+    assert tree["infra/me"]["ME_OIDC_CLIENT_SECRET"] == "from-the-provider"
+
+    secrets.generate_missing_secrets(tree, seed, auth_provider="external_oidc", force=True)
+    assert tree["infra/me"]["ME_OIDC_CLIENT_SECRET"] == secrets._EXTERNAL_SECRET_PLACEHOLDER
+
+
+def test_the_bundled_keycloak_generates_the_me_client_secret_again_after_the_placeholder():
+    # Back from an external provider: papaia-ctl creates papaia-me itself again and needs
+    # a real secret for it (keycloak_role_sync skips a client whose secret is unset).
+    tree = envtree.load_seed_tree(REAL_REPO)
+    seed = envtree.load_seed_tree(REAL_REPO)
+    secrets.generate_missing_secrets(tree, seed, auth_provider="external_oidc")
+
+    secrets.generate_missing_secrets(tree, seed, auth_provider="internal_keycloak")
+
+    value = tree["infra/me"]["ME_OIDC_CLIENT_SECRET"]
+    assert value != secrets._EXTERNAL_SECRET_PLACEHOLDER
+    assert not common.is_placeholder(value) and len(value) >= 32

@@ -41,6 +41,7 @@ py_cli() {
             printf 'job\\0--reset-existing\\0two words\\0'
             ;;
         addon-actions) echo "LIST $*" ;;
+        addon-project) echo "${2#--name=}" ;;
         addon-override-files) : ;;
     esac
 }

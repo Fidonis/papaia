@@ -2,15 +2,31 @@
 # papAIa — LiteLLM · AI Proxy
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   litellm:
-    image: ghcr.io/berriai/litellm:1.110.2
+    logging: *papaia-logging
+    image: ghcr.io/berriai/litellm:1.110.2@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035
     restart: unless-stopped
     env_file:
       - ./.env
     environment:
       DATABASE_URL: "postgresql://llmproxy:${LITELLM_PG_PASSWORD}@litellm-db:5432/litellm"
       SSL_CERT_FILE: /tmp/ca-bundle.crt
+      # Use the model cost map bundled in the image; without it LiteLLM fetches
+      # the map from the internet at every start (docs/hosted-test-model.md).
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      # The gateway delivers its outbox (below) to papaia-audit as the audit source
+      # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
+      # (docs/audit.md). Without the certificate the rows wait in the outbox.
+      PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
     volumes:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/ai/litellm/config.yaml
@@ -26,23 +42,61 @@ services:
         source: ${PAPAIA_CONFIG_DIR}/certs
         target: /certs
         read_only: true
+      # The data class of every route (docs/model-gateway.md), alias -> class, written by
+      # the render with the configuration above; no key, no endpoint. `render` makes it.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/litellm/model-routes.json
+        target: /app/model-routes.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # The gateway's audit outbox: one papaia.audit/1 row per request the class guard
+      # refuses, and its source_seq counter (docs/model-gateway.md). The only files the
+      # gateway writes outside its database; `render` makes them.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.jsonl
+        target: /run/papaia-audit/litellm.jsonl
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.seq
+        target: /run/papaia-audit/litellm.seq
+        bind:
+          create_host_path: false
+      # The client certificate of the audit source litellm, which `start` issues: the
+      # folder, not the files, because `papaia-ctl audit cert litellm` replaces them.
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro
+      # The platform halt (docs/halt.md): the folder, never the file, which is replaced
+      # by a rename. `render` makes it; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state
+        target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
     entrypoint: ["/bin/sh", "-c"]
+    # SSL_CERT_FILE replaces Python's trust store, so the bundle starts from the
+    # public roots. The local CA is generated only for the bundled Keycloak.
     command:
-      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && cat /certs/local-ca.crt >> /tmp/ca-bundle.crt && exec litellm --config=/app/config.yaml"
+      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
     depends_on:
       litellm-db:
         condition: service_healthy
-    ports:
-      - "${HOST_IP:-0.0.0.0}:${LITELLM_EXT_PORT}:4000"
+    # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     networks:
       - papaia-net
+      # papaia-replay: usage per end user and keys, for the core start gate (docs/replay.md).
+      - papaia-replay-gw-net
+      # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.
+      - papaia-audit-ingest-net
     labels:
       de.fidonis.module: papaia-litellm
       de.fidonis.role:   llm-proxy
     profiles: [litellm]
 
   litellm-db:
-    image: postgres:16
+    logging: *papaia-logging
+    image: postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
@@ -64,7 +118,8 @@ services:
     profiles: [litellm]
 
   litellm-prometheus:
-    image: prom/prometheus:v3.16.0
+    logging: *papaia-logging
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     restart: unless-stopped
     env_file:
       - ./.env

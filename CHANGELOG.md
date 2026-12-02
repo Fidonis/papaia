@@ -12,6 +12,965 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.10.0] - 2026-12-02
+
+Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.1), the
+connection registry (papaia-connect 0.1.0), the add-ons of papaia-addons 1.4.0 with the MCP
+servers qdrant-mcp-rbac and paperless-mcp-rbac, and papaia-knowledge-map 0.3.0. Studio, Data,
+Flow and the assistant follow with 1.10.1.
+
+- `VERSION` is `1.10.0`. A version tag is refused unless `VERSION` is exactly the tag's
+  version, and the core no longer accepts a test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)).
+- The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
+  papaia-lifecycle, papaia-people and papaia-replay are built reproducibly with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.10.0@sha256:<digest>`; the tag run publishes them to `ghcr.io/fidonis/` and
+  signs them.
+- The release key is pinned in `compat/release-key.pub`. The signed bill of materials
+  `compat/suite-1.10.0.yaml` lists every image of the delivery, and each digest is signed
+  with the release key in `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade`
+  check every image without `--insecure-images`.
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+
+### Changes of the 1.10.0 milestone merged into this release
+
+- feat(knowledge-map): the profile runs the published papaia-knowledge-map 0.3.0, pinned by
+  its published index digest (linux/amd64, linux/arm64), with the list of the variables the
+  image reads generated from the release tag (`src/ai/knowledge-map/service-env.json`,
+  `python -m lib.knowledge_map_env generate|check`). Every request passes the platform kit's
+  check chain: exactly the audience `mcp-knowledge-map`, a client of the map's azp allow
+  list, persons only, roles from the flat `roles` claim, an https issuer. The core writes
+  the list into `security/knowledge-map/azp-allowlist.json` (`setup` and `start` before the
+  server starts, the realm sync once the realm is in line; removed with the profile):
+  `librechat`, which reaches the map directly with the person's token like every tool
+  server of the suite (`AUTHZ_TRUST=platform`, ADR 0029), and the clients of assigned
+  pairings with `mcp-knowledge-map`. The server inventories the connected MCP servers from
+  the platform catalog, mounted read-only; the rendered manifests name a server by its
+  catalog id wherever the declared chat server name identifies one catalog entry, and
+  `lints.yaml` reports `target_not_in_catalog` and `key_tools_not_in_catalog`.
+  An installation of `1.10.0-rc.1` with the profile on is carried over by `setup`:
+  `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` are dropped from `ai/knowledge-map/.env` (a
+  value that was set is named; a caller that forwarded a token of another audience
+  exchanges it for `mcp-knowledge-map` instead), and a non-https `OIDC_ISSUER` or a
+  `KM_OIDC_JWKS_CACHE_TTL` outside 30 to 3600 seconds is named, since the server does not
+  start with either.
+- refactor(connect): the connection registry is the profile `connect` of papaia-connect 0.1.0
+  (formerly `connections`, papaia-connections): `setup --connect`/`--no-connect` and
+  `--enable-connect=true|false`, variables `CONNECT_*` in `infra/connect/.env` and
+  `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE`, `ME_CONNECT_KEY_FILE`, role `connect-admin`,
+  audience `papaia-connect`, `secrets rotate connect/credentials`.
+  An installation of `1.10.0-rc.1` with `connections` switched on is not migrated: on rc.1,
+  `setup --no-connections` and `stop --clean-up --profiles=connections --volumes` remove the
+  profile and its data before the upgrade; `setup --connect` switches the registry on again.
+- chore(images): `me-web` and `prefs` run the published papaia-me 0.1.0, `connect` and
+  `connect-migrate` the published papaia-connect 0.1.0, each pinned by its published
+  index digest (linux/amd64, linux/arm64), with the lists of the variables each image
+  reads regenerated from the release tag. Both leave `compat/release-day-images.yaml`.
+- chore(images): the manager runs the published papaia-manager 1.8.1, pinned by its
+  published index digest (linux/amd64, linux/arm64). It leaves
+  `compat/release-day-images.yaml`, which now lists no image, so the release mode of
+  `tools/check-image-pins` no longer stops at the list. 1.8.1 reads an add-on's compose
+  project from its deployment entry, as the core records it.
+- fix(images): `me-web` and `prefs` run the published papaia-me 0.1.1, pinned by its
+  published index digest (linux/amd64, linux/arm64), with the list of the variables the
+  image reads regenerated from the release tag. 0.1.1 takes the fixed zlib package of
+  Debian bookworm into the image (CVE-2026-85091); the variables it reads are unchanged.
+- fix(images): `tools/check-image-pins` reads the bill of materials as the start check
+  does. An image whose digest `compat/image-exceptions.yaml` releases from the tag rule
+  is resolved by its digest alone, as its compose pin is. For an image the core does not
+  pin itself (an add-on or MCP image, pinned by the repository that lists it), a tag
+  that moved upstream since that repository pinned it is a notice instead of a finding;
+  its digest must still be served.
+- fix(compat): `compat/suite-kit.yaml` names the kit build papaia-addons 1.4.0 vendors at
+  its tag, an earlier build of kit 0.1.0 (commit `849e344`) that only its CI jobs use,
+  instead of the release build; no add-on image carries the kit.
+- docs(licenses): `THIRD_PARTY_LICENSES.md` lists the image of the connection registry,
+  `ghcr.io/fidonis/papaia-connect` 0.1.0 (MIT), and its database `connect-db`.
+- chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
+  published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
+  `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
+  input outside their schemas instead of converting it.
+- fix(addon): `addon install` lists the add-on's images with the `.env` install and start
+  will leave for `up`: the bundle `.env` of the configuration, if any, completed with the
+  keys of the add-on's `.env.example`, each value set later (generated secret, prompt answer,
+  model key, client secret) replaced by a stand-in and a `default_from_core` key given the
+  core's value, listed twice with two stand-ins that must give the same images. Before, the listing used a bundle `.env` that does not exist
+  before the install and a checkout `.env` a source checkout does not have, so every module
+  with a required variable stopped with "Could not list the images". An image that depends
+  on a value set later is refused before anything is written. A cold `start` with an
+  add-on whose compose file requires the module key (papaia-assist) stopped at the image
+  check and at `up`, since `start` makes the key only once LiteLLM runs: until then the
+  add-on's containers get the stand-in `papaia-pending` (the bundle `.env` keeps the empty
+  value), the image check lists it with two stand-ins there, and `start` starts the add-on
+  again with the key it made.
+- fix(audit): the model gateway delivers the rows of its class guard to `papaia-audit` as
+  the audit source `litellm`, as ADR 0031 describes; until now they stayed in
+  `audit/outbox/litellm.jsonl`. `start` issues the source's client certificate for the
+  profile `litellm` (`audit cert litellm` rotates it), the gateway mounts it read-only and
+  joins `papaia-audit-ingest-net`, and a thread of the gateway sends the outbox over mutual
+  TLS, at most 500 rows per request; a row leaves the outbox only once acknowledged. A
+  gateway on another node than the controller keeps its rows in that node's outbox.
+- fix(catalog): an add-on's user interface gets the public address the core gives its
+  `integration.nginx` entry (`<host key>.<domain>`, locally
+  `<host key>.<env>.papaia.localhost` on the edge port) when neither `.env` sets
+  `<HOST_KEY>_HOST`; a placeholder such as `CHANGE_ME` counts as unset. `addon install`
+  refused every module with a user interface ("no public https address for host key"),
+  since `setup` writes no such key. A prompt's `default_from_core: <HOST_KEY>_HOST` and a
+  `CHANGE_ME` key `<HOST_KEY>_HOST` of the add-on's own interface take the same address,
+  at install (also in the image listing before it) and in the upgrade plan.
+- feat(me): Mein Bereich is an optional module like the connection registry: `setup --me` /
+  `--no-me` and `--enable-me=true|false`, prompted with the default on; a first setup without
+  a choice switches it on, a later one keeps the stored choice, so an installation set up
+  without it stays without it. `module-info` and `module-purge --module=me` (data:
+  `prefs-pgdata`; settings: `infra/me/.env`, `ME_PUBLIC_URL`, the module list and the file of
+  the database password, the generated values kept, so the settings need no data) and
+  `stop --clean-up --volumes --profiles=me`. The connection registry runs without it:
+  `papaia-me` leaves its person clients and the pairing `papaia-me` -> `papaia-connect`
+  stays inactive. Where Me's mail test cannot be set up (the mail relay on and no https
+  address of Mein Bereich, as with `no_proxy`), a first setup without a choice leaves it off
+  with a warning; `--me` stops there at the variable named. With an external identity
+  provider a first setup without a choice leaves it off with a warning as well: nothing
+  writes the allow-list of `prefs` there yet (#448); `--me` switches it on anyway. There
+  `ME_OIDC_CLIENT_SECRET` is `REPLACE_WITH_VALID_SECRET` like the other client
+  secrets, and the manual steps of `setup` list the client `papaia-me` with its callback
+  while the profile is on.
+- fix(realm): under the client policy `papaia-hardening`, Keycloak 26.7 refuses an update of
+  a managed client that names only some of its fields (400) or fails on it (500). So
+  `papaia-ctl service-account rotate` failed on every installation after its first start, the
+  role sync could not align the secret of `papaia-me`, and the realm sync could not remove
+  the chain holder or chat relay mark from a managed client. Every client update now carries
+  the client's switches and attributes. The realm sync also stays free of changes on its
+  second run: the `groups` mapper of `papaia-person` names `multivalued` as Keycloak stores
+  it after the first sign-in, and an update that names sign-in addresses names the web
+  origins as well. The Keycloak live tests follow the hardened realm.
+- fix(lifecycle): `render` makes the installation key `security/erasure-hmac` also without
+  the profile `lifecycle` while an active add-on has erasure writers (the services of its
+  actions `erasure-replay` and `person-erase` and of its personal-area entry). Such an
+  add-on mounts the key in any case; without it Docker made a directory in its place, the
+  add-on's key copy failed, and the directory then stopped the render once the profile was
+  switched on. An empty directory there is now replaced by the key, one with content stops
+  the render. The journal file and its mount still come with the profile only.
+- fix(addon): the keys of an add-on's environment the core owns (`PAPAIA_PROJECT`,
+  `PAPAIA_CONFIG_DIR`, `PAPAIA_PKI_DIR`, `PAPAIA_SECURITY_PROFILE`, `PAPAIA_MODE`;
+  `tools/lib/addon_core_env.py`) always come from the root `.env`. A module's
+  `.env.example` that named one shadowed or blanked the core's value: papaia-assist's
+  `PAPAIA_PKI_DIR=` made Compose bind `./pki` next to the bundle, so the assistant ran
+  without the certificates the core issued for it, and papaia-flow seeded its own project,
+  security profile, PKI directory and mode. `addon install` and `addon upgrade` no longer
+  seed these keys or ask for them, every `docker compose` of an add-on (on a node as well)
+  gets them last in an env file of their own with the core's values (empty when the root
+  `.env` lacks one; the core writes no `PAPAIA_MODE`), and the copy of the bundle `.env` in
+  the add-on checkout carries the core's values. A bundle `.env` an earlier core seeded
+  keeps its lines, which win nowhere.
+- fix(compat): `compat/suite-kit.yaml` records that the MCP servers vendor no kit. Neither
+  `qdrant-mcp-rbac` nor `paperless-mcp-rbac` has a `kit.lock` or a `papaia-kit`
+  dependency, yet their entries named kit builds (a build of 0.1.1, and the release 0.1.0
+  with a `kit` field). Both entries now carry neither `kit` nor `kit_build`, so
+  `pk-check bom` counts 9 repos with a kit.
+- fix(addon): each add-on runs in a Compose project of its own name, recorded in its entry
+  of `deployment.yaml` (`project`) by `addon install`. The project was the name of the
+  add-on's directory, and the suite modules all ship `deploy/papaia-addon`, so they shared
+  one project and its volumes (`papaia-addon_<key>`): `up` of one reported the others'
+  containers as orphans, `addon upgrade` and `addon rollback` of one (`up --remove-orphans`)
+  removed them, and the backup of one add-on took every volume of the project. An add-on
+  an earlier core installed keeps the directory name, under which its containers and volumes
+  exist, also after a re-install from another directory; two of them that shared a project,
+  and an add-on named like the core's project, are refused at install. Backups, status,
+  doctor, the subnet pool and the nodes of a distributed installation use the same project;
+  `addon upgrade` to a directory of another name is allowed once the project is recorded.
+- fix(render): quote the hash labels of the generated overrides (#438)
+- chore(compat): suite 1.10.0 is the core, papaia-manager, Me, the first-party add-ons and
+  the connection registry. The candidate row of `compat/suite.yaml` and
+  `compat/suite-kit.yaml` no longer name papaia-studio, papaia-data, papaia-flow and
+  papaia-assist: the four modules follow with 1.10.1, together with what the core adds for
+  them. Until then `addon check` judges them by the add-on contract alone and notes that the
+  matrix lists no version of them, and the platform catalog lists them as add-ons outside the
+  suite (`trust: addon`); Me is the module of the delivery bill of materials, and
+  `pk-check bom` counts 5 repos with a kit.
+- ci(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#437); every workflow uses the
+  same pinned release
+- chore(deps): bump the compose-patch group: LibreChat v0.8.9, its RAG API v0.9.1 and
+  Firecrawl 2.11.807 (#428)
+- fix(localai): pull the metal backend under launchd and purge the v4.12 state (#419)
+- fix(librechat): generate conversation titles in the user's language (#418)
+- fix(addon): run the add-on's clean-up action and drop its chat content on uninstall
+  (#416). The action marked `on_uninstall: true` runs on `addon uninstall --purge-data`
+  (formerly `--clean-up`). The key is add-on contract generation 19: `ADDON_API`
+  `current=19` (`min` stays 1); a core below 19 reports an add-on that sets it
+  `INCOMPATIBLE` (`actions.<name>.on_uninstall`).
+- fix(localai): name the reason and warn from a container when a native job is retired
+  (#414)
+- fix(setup): leave no template configuration behind when a first setup is refused (#413).
+  A root `.env` that no setup wrote takes the keys it lacks from the template, so the
+  addresses it derives are those of a first setup.
+- docs(localai): point the intel mmap hint at the overlay (#432)
+- fix(litellm): start without a local ca under external oidc (#434)
+- feat(litellm): recreate litellm when its rendered configuration changes (#412)
+- fix(localai): remove model configs that left the overlay (#411)
+- chore(deps): Apache Tika 4.2.0-1 (#408), qdrant-ingest 1.1.0 (#430), Qdrant v1.20.2 (#407),
+  firecrawl-mcp-server `92feb48` (#406), LiteLLM 1.110.2 (#405). These and the three images
+  of #428 are pinned as `<name>:<tag>@sha256:<digest>` like every other core image; the
+  firecrawl-mcp-server tag exception moves to the new digest.
+- The optional `pki` profile (#423) and the second renderer of the platform services
+  catalogue (#436) are not part of this release line: the platform PKI (ADR 0019) and the
+  platform catalog stay the ones described in `docs/pki.md` and `docs/architecture.md`. Their
+  decision records were renumbered (0017 and 0019 are taken): ADR 0036 now describes the
+  platform catalog that ships and stays proposed, with the entries of Firecrawl and the
+  knowledge map to follow with papaia-work (#435); ADR 0037 is superseded by ADR 0019, and
+  its operator functions (renewal, CA rotation, company CA, external mode) continue in #442.
+
+### Mein Bereich runs the image with the fixed pam packages of its base
+
+- `me-web` and `prefs` run the image built from papaia-me `releases/0.1.0` (2ac8fa8) in
+  place of the candidate 3e5f490 named below. The image of 3e5f490 carried the pam packages
+  of its Debian base at 1.5.2-6+deb12u2 (CVE-2025-6020, high, fix available); the new one
+  carries 1.5.2-6+deb12u3. The other changes since 3e5f490 are documentation, tests and checks of
+  papaia-me; the variables `me-web` and `prefs` read are unchanged.
+- Pinned by the index digest of the reproducible build of that commit (linux/amd64,
+  linux/arm64) in both compose pins and `src/infra/me/service-env.json`, with the source
+  commit and the entry in `compat/release-day-images.yaml`. No other pin moves.
+
+### The test message by mail of Mein Bereich goes through the platform's mail relay
+
+- `me-web` and `prefs` run the image built from papaia-me `releases/0.1.0` (3e5f490), the
+  release candidate with the test message per channel on the page "Benachrichtigungen";
+  pinned by its index digest (linux/amd64, linux/arm64), with the regenerated list of the
+  variables it reads and its entry in `compat/release-day-images.yaml`.
+- `prefs` gets `PREFS_SMTP_HOST`, `PREFS_SMTP_PORT` (587), `PREFS_MAIL_FROM`,
+  `PREFS_INSTALLATION_NAME` and `PREFS_NOTIFICATIONS_URL`. Setup and every `start` derive
+  them into `infra/me/.env`: with the profiles `me` and `smtp` on, the relay `smtp-relay`,
+  the relay's sender address, the name of the installation (the one the relay writes into
+  `From`) and the https link to the page "Benachrichtigungen" (`<ME_PUBLIC_URL>/notifications`).
+  Without `smtp` they are empty and the mail test answers that the mail exit is not set up.
+  A change at `start` is one `papaia.audit/1` row naming the variables, never their values.
+- Behaviour change of `setup` and `start`: with the profiles `me` and `smtp` on, a sender
+  address outside `SMTP_RELAY_SENDER_DOMAINS`, an `ME_PUBLIC_URL` without https or an
+  installation name of more than 60 characters stops them before anything starts, with the
+  variable named. `prefs` holds no credential of a mail server; the relay is unchanged.
+- Distributed installations: where the relay runs on another node than the controller
+  (preset `dmz-split`), the link carries `smtp-relay:587` from the controller to the relay's
+  node for `prefs`, as it does for Keycloak; `topology firewall` lists it.
+
+### `start` issues the audit source certificates of Mein Bereich and the connection registry
+
+- `start` (one host and distributed) issues the client certificate of the audit sources
+  `papaia-me` (profile `me`) and `papaia-connect` (profile `connect`) after the audit
+  store's own material and before the first container, when the folder
+  `infra/audit/clients/<source>` holds no usable one (a file missing, another CA, not signed,
+  expired, wrong name or purpose, key not matching, fingerprint not listed). Before, only
+  `papaia-ctl audit cert` wrote them, a step no guide named, and `me-web`, `prefs` and
+  `connect` of a new installation restarted in a loop. A usable certificate is never
+  replaced (`audit cert` stays the rotation); profiles that are off and add-on sources get
+  nothing. Each issue is one `papaia.audit/1` row without key material; a failure stops
+  `start` with exit 2 before anything starts. `docs/audit.md` now lists `papaia-connect`
+  among the sources.
+- Run as root, `start` and `audit cert` hand the files of these two client folders to
+  uid 10001, the user of `me-web`, `prefs` and `connect` (key 0600); the folder stays
+  root's with mode 0711, so that user cannot change its entries. A usable certificate that
+  is not handed over yet is handed over without being replaced. Run as root, nothing in a
+  client folder is followed: a symbolic link, hard link or special file at one of the three
+  names is replaced by a new file, `ca.crt` included, and a client folder that is a link
+  stops `start`. Run
+  as another account on Linux, `start` warns that the services cannot read the folder.
+- Behaviour change of `start`: a profile given with `--profiles` or an exported
+  `COMPOSE_PROFILES` that no compose file of the core declares stops `start` with exit 2 at
+  this step; one in the installation's `.env` is named with the way out and left out.
+
+### `uninstall --clean-up` removes the volumes of switched-off profiles
+
+- `uninstall --clean-up` takes the core down with every profile the Compose files declare
+  (from `docker compose config --profiles`, so Compose 2.20.0 is enough) and the core
+  overrides, then removes every volume and network left with the label
+  `com.docker.compose.project=<project>` of the installation and lists them. Before, the
+  volumes of a profile switched off earlier stayed, among them the keys of the connection
+  registry. Nothing without the label is touched and nothing is pruned. A resource that cannot
+  be removed fails the command (exit 1) with its name and the command that removes it, and the
+  config directory is kept. `uninstall` without `--clean-up` and `stop --clean-up [--volumes]`
+  are unchanged.
+
+### Edge certificates from a name-constrained edge CA
+
+- With the bundled Nginx Proxy Manager and `tls: internal`, every host name papaia-ctl
+  creates is served over https with a certificate of the installation's edge CA
+  (`certs/edge-ca.crt`, ADR 0035). A fresh installation no longer answers https requests at
+  the edge with TLS alert 112, and no certificate is set up in the proxy's admin UI.
+- The edge CA is separate from the platform CA and the Keycloak CA. Only its public root
+  is in `certs/`; its key and the leaves with their keys stay on the host in `pki/edge/`
+  (mode `0600`, a directory no service mounts); critical name constraints limit it to the base
+  domain and the app domain (locally `<env>.papaia.localhost` and
+  `<env>.papaia-apps.localhost`), so it cannot sign any other name. Its leaves carry
+  `serverAuth` only and exactly the names of one proxy host, for 90 days. A host name or base
+  domain longer than the 64 characters of an X.509 common name is served all the same.
+- `setup`, `start`, `addon start` and `certs renew` issue, renew (30 days or less left, or
+  other names) and remove the leaves under one lock; `npm-provision` uploads them as custom
+  certificates and sets them on the hosts papaia-ctl creates. A certificate the operator set
+  stays, also on a host for which no leaf applies; forcing https and HSTS are unchanged. Each issue, renewal, removal, upload and
+  deletion is one `papaia.audit/1` row without key material; a run with nothing to do
+  writes nothing and makes no write to the proxy.
+- `doctor certs` and `certs status` include the edge CA and its leaves. On macOS `setup`
+  offers to trust the edge CA in the login keychain for TLS server certificates only.
+- With a PEM bundle as answer to row 3 nothing changes.
+- `edge` is a reserved module name of the platform PKI (`<config>/pki/edge/` belongs to the
+  edge CA).
+
+### Keycloak alone after a restore with the core overrides
+
+- The step of a restore that starts Keycloak alone before the pending post-restore step
+  now hands Compose the core project as `start` does: the compose file, the core overrides
+  (among them the subnet-pool override of `PAPAIA_SUBNET_POOL`) and the env file. Before,
+  it passed neither override, so with a subnet pool Compose saw another definition of a
+  core network and tried to recreate it under the services still using it; a scoped
+  restore (`--only=module:me`, `--only=module:connect`) into a running stack then
+  ended with exit code 3 and `Keycloak could not be started on its own`. Its service list
+  and the image list of the Keycloak profile use the same arguments. The order is
+  unchanged: images checked, Keycloak started alone, the post-restore step, then the
+  modules; a failure still starts no module.
+
+### Pairing approval by a second account through sudo
+
+- `sudo tools/papaia-ctl pairing approve` by a second host account works in the
+  configuration directory of the account that set the installation up. As root, the
+  `pairing` commands also trust `security/pairings.yaml` and `security/` when they belong to
+  the owner of the configuration directory; that directory must not be a symbolic link or
+  writable by group or others. A third owner, a group- or other-writable file or folder and
+  a symbolic link are refused. Before, every such approval stopped with "owned by uid ...,
+  not by the user running papaia-ctl" (exit 2).
+- As root, the pairing commands write only through directory descriptors without following
+  a link and hand everything they create (the new `pairings.yaml`, the lock file, the audit
+  outbox) to the owner of the configuration directory with mode `0600`; nothing below it
+  belongs to root afterwards, and the owner's next `start` assigns the pairing. Without root
+  nothing changes; the realm sync, the federation file and the Paperless name list keep
+  their rule. The audit row of the approval names the second account.
+- README, `docs/architecture.md` and the operator handbook state what the second approval
+  guarantees and what it does not: it is an organisational control with audit evidence, not
+  a barrier against the account that owns the configuration directory and holds the
+  identity provider's admin credentials. ADR 0034.
+
+### Test trust anchor in restore
+
+- `restore` and `restore-scoped` take `--test-trust-anchor=FILE` on a pre-release core, with
+  the rules of ADR 0030 (amendment 2). It reaches only the image checks of the restore: the
+  images of the Keycloak profile with the runner of the admin steps before the pending
+  post-restore step, the images of each restored add-on before it starts and, for a whole
+  restore, the check of the `start` it ends with. A release core refuses the option before
+  reading anything else; a banner opens and closes the command and each check writes one
+  `papaia.audit/1` row (event `test_trust_anchor_used`, operation `restore`). Without the
+  option a candidate with a `test` bill of materials still stops the restore with exit code
+  3 before Keycloak starts; the `delivery` path is unchanged.
+
+### Runner of the Keycloak admin steps checked and mirrored; failed role sync fails start
+
+- On a host where the bundled Keycloak publishes no port, the image of the one-shot
+  container the admin steps run in (the `papaia-manager` pin) counts as an image of the
+  installation (ADR 0033): the image check of `start`, `upgrade`, `restore` and the add-on
+  commands checks it with digest and signature against the bill of materials before the
+  first container, also with the `manager` profile off, and `installation-images` lists
+  it for the bill of materials. It is pulled through `PAPAIA_IMAGE_MIRROR` with the same
+  digest. With a published Keycloak port or another identity provider nothing changes.
+- `start` (and `upgrade` and `restore`, which start through it) ends with exit code 3, the
+  cause and the retry command, and without `start complete.`, when `keycloak-role-sync`,
+  the chat role of papaia-replay or the module keys of the model gateway could not be set
+  up, or when an add-on with a new model key could not be started again (it is named);
+  the containers keep running and the other steps still run. A distributed `start`
+  fails the same way when the role sync fails on Keycloak's node. A failed
+  `npm-provision` stays a warning.
+
+### Address range of the networks
+
+- `setup --subnet-pool=CIDR` (`PAPAIA_SUBNET_POOL`, with `--subnet-block=24..28` and
+  `--no-subnet-pool`) places every network of the core and of the active add-ons in an
+  operator-given private IPv4 range, in blocks of a fixed order that stay the same from
+  start to start (ADR 0032). `setup` and `start` refuse a pool that overlaps a Docker
+  network of another stack and name it; `doctor network` reports a network of the
+  installation outside the pool as `fail`. An add-on network that declares its own range
+  keeps it and is not reported; the render refuses such a range when it overlaps a block
+  of the pool. With a pool the mail relay accepts mail from the pool only, unless
+  `SMTP_RELAY_ALLOWED_CLIENTS` is set (in `infra/smtp-relay/.env` or the root `.env`), and
+  an internal egress target inside the pool is refused. Without the option nothing
+  changes.
+
+### Image check covers the images the installation runs
+
+- `start` with `PAPAIA_IMAGE_MIRROR` on a single host no longer checks or starts the
+  link gateway: the mirror override names only the services of the core's Compose
+  project (`src/docker-compose.yml` and the files it includes). On a node of a
+  distributed installation the gateway gets its mirrored image through the node's
+  gateway override.
+- Stage 0 of `upgrade` on a single host checks the images the installation runs after
+  the upgrade (installed `COMPOSE_PROFILES`, accelerator variants, mirror, active
+  add-ons) against the target's bill of materials, instead of every image the target
+  pins (`image-verify --as-installed`). A distributed installation still checks every
+  pin of the target; the second phase still checks before its first container.
+
+### Test trust anchor in the pairing step of setup
+
+- `setup` takes `--test-trust-anchor=FILE` on a pre-release core, with the rules of ADR 0030
+  (amendment 1). It reaches only the pairing step (`pairing list --digest`, `pairing list`,
+  `pairing confirm`) and the module offer after it, the two steps of setup that read the
+  bill of materials. A release core refuses the option before reading anything else; a
+  banner opens and closes the command and each check writes one `papaia.audit/1` row (event
+  `test_trust_anchor_used`). Without the option a candidate with a `test` bill of materials
+  still stops setup with exit code 3; the `delivery` path is unchanged.
+
+### Module images published on the release day
+
+- `compat/release-day-images.yaml` lists the module images that are published only
+  on the release day (papaia-me, papaia-connect, papaia-manager) with the
+  candidate digest the pins name, the module and the source commit of the module
+  milestone. The list accepts module images under `ghcr.io/fidonis/` only; own
+  images of the core and third-party images cannot be listed.
+- `tools/check-image-pins check --mode=candidate` reports a listed image that the
+  candidate registry does not serve as a notice (`published only on release day`)
+  instead of asking the published registry, and fails when a pin differs from its
+  entry or an entry is used by no pin. `--candidate-digests` compares the entries
+  with the builds of the module milestones.
+- Release mode is unchanged for resolving and fails while the list has an entry,
+  so a release is tagged only after every module image is published and re-pinned
+  (release gate item 8 in `docs/compatibility.md`).
+- The manager candidate is rebuilt from the head of its milestone and re-pinned;
+  it is listed until the manager release publishes its image.
+- `papaia-lifecycle-init` runs from the core's own image `papaia-lifecycle` (same
+  command, user and capabilities) instead of the stock `python:3.12.16-slim-trixie`
+  image, whose tag had moved to a build with an open fixable finding in libzstd1; the
+  own image carries the fixed package. The profile `lifecycle` needs one image less.
+- `postgres:16.16` (`litellm-db`) and `postgres:17.12-alpine3.24` (`papaia-audit-db`)
+  are re-pinned to the digests their tags name today (linux/amd64 and linux/arm64).
+- `postgres:16.16` (`litellm-db`) is re-pinned again: upstream re-published the tag
+  with a rebuilt linux/riscv64 image; the linux/amd64 and linux/arm64 images are unchanged.
+  `check-image-pins repin` moves only the pins of the tag it is given when an image is
+  pinned with several tags (PostgreSQL 16.16, 17.12 and 18.3), and refuses another tag.
+
+### Mein Bereich and the connection registry on their release candidates
+
+- `me-web` and `prefs` run the image built from papaia-me `releases/0.1.0` (47ebc9e),
+  `connect` and `connect-migrate` the one built from papaia-connect
+  `releases/0.1.0` (120b4e7); both pinned by the index digest (linux/amd64, linux/arm64)
+  and regenerated lists of the variables each image reads, with the source commit.
+- `me-web` gets every setting the core owns: `ME_AUDIT_URL` and `ME_AUDIT_CLIENT_DIR`
+  (the source certificate of `papaia-me`: `me-web` signs its `papaia.audit/1` rows with
+  its key and hands them to `prefs`, which delivers them to `papaia-audit` from the one
+  outbox of the source; page "Aktivität" reads from `papaia-audit` over mutual TLS with
+  it; `me-web` joins `papaia-audit-ingest-net`), `ME_PREFS_URL`,
+  `ME_DEFAULT_TIME_ZONE` (the same setting as `PREFS_DEFAULT_TIME_ZONE`) and `LOG_LEVEL`
+  (new `ME_LOG_LEVEL`, default `INFO`). `prefs` gets `PREFS_DISABLED_CHANNELS` (new,
+  default empty); `me_profile check` refuses a channel name the store does not know.
+- Profile `me` starts again on current Compose releases: the password of `prefs-db` is a
+  file secret (`infra/me/secrets/prefs-db-password`, written by `papaia-ctl` from
+  `infra/me/.env` before every start) instead of an `environment:` secret, which Compose
+  refuses for the read-only service `prefs`.
+- New `python -m lib.connect_env generate|check`: `src/infra/connect/service-env.json`
+  lists every variable the registry image reads; each is set or kept at the image's
+  default with a recorded reason, and `CONNECT_DEV_OWNER_LOGIN` is set nowhere.
+- `src/infra/connect/exposes.yaml` takes the storage statement of 120b4e7 (journal
+  kept 180 days, categories "Personen" and "Vollmachten"); the data protection package
+  (`docs/de/datenschutz/vvt/kern.md`) is regenerated from it.
+
+### Core test suite in parallel shards
+
+- The CI job "Ruff and pytest" ran the whole core suite in one job and hit its 20-minute
+  limit on every run since 24 November 2026. The suite now runs as parallel shards
+  (`tools/tests/shards.toml`, one job `pytest (<shard>)` each, with a timeout of about
+  twice its measured duration and at most 30 minutes); ruff runs once in the job "Ruff".
+  "Ruff and pytest" is now the aggregate check and passes only when ruff, the shard check
+  and every shard passed, so the branch protection keeps its required check.
+- New job "Test shards cover the suite": collects the whole suite and fails when a test is
+  in no shard or in two or a shard names a missing file (`tools/tests/shard_check.py`).
+- The install steps for Compose, HAProxy and gitleaks moved into the shared action
+  `.github/actions/test-tools`, with their checksum checks; each shard installs only what
+  its files need.
+- Docker live tests take their Compose project names and subnets per session
+  (`tools/tests/live_names.py`) instead of fixed defaults, so two runs on one Docker host
+  no longer collide; the per-test overrides still apply.
+- The secret scan tests planted random values that gitleaks drops about once in 60 runs
+  (stop words inside the value, low entropy); the values stay random but are now always
+  found.
+
+### Fixed krb5 in the audit image
+
+- `papaia-audit` carries `krb5-libs` `1.22.3-r0` on linux/amd64 and linux/arm64
+  (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323, CVE-2026-118380,
+  CVE-2026-119079, CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200).
+  A stage on the build platform fetches exactly this version from the Alpine
+  repositories of the base and the final stage only copies the result; the base
+  digest is unchanged. The image is rebuilt and re-pinned.
+- A registry that refuses a request, including the token request of an anonymous
+  pull, is reported with the refused URL at the pin's file and line by
+  `tools/check-image-pins` instead of stopping the check with a bare HTTP error.
+
+### Fixed OpenSSL in the audit image
+
+- `papaia-audit` carries `libcrypto3` and `libssl3` `3.5.10-r0` on linux/amd64 and
+  linux/arm64. The pinned `python:3.12.16-alpine3.24` base still has `3.5.9-r0` with
+  CVE-2026-124709 (HIGH: a denial of service in the QUIC server of OpenSSL), fixed from
+  `3.5.9-r2` on. The `alpine-fixes` stage installs `3.5.10-r0`, the version the Alpine
+  repositories of the base serve, next to `krb5-libs` `1.22.3-r0`, the same way; the base
+  digest is unchanged. The image is rebuilt and re-pinned.
+
+### Image scan: findings with a fix block, findings without a fix are reported
+
+- The gate of the core's own images (`tools/scan-images`, workflow "Core images") now
+  decides from the fix state of each finding: a CRITICAL or HIGH finding with a fix
+  fails, one without a fix passes and is listed in `no-fix.txt` of the `images-report`
+  artefact (90 days) and counted per image in the step summary. Before, every CRITICAL
+  finding and every HIGH finding without an entry failed, also when no fix existed.
+- `security/exceptions.yaml` keeps the rules for the own images (HIGH only, at most 90
+  days, countersigned). A third-party image may carry an entry for a finding with a
+  fix only when it names the pinned digest and ends at most 14 days after `added`. An
+  entry that only covers findings without a fix, an expired entry and a pending
+  countersignature fail or waive nothing.
+- New self test "Seeded finding without a fix passes"; the seeded fixable fixture now
+  holds a critical and a high finding. `docs/compatibility.md` documents the rule, the
+  report and the monthly review ("Image scan rule").
+
+### papaia-ctl runs from its own runtime environment
+
+- `papaia-ctl` failed on a host with exactly the documented prerequisites: every `lib.cli`
+  command imports the kit (`papaia_kit.erasure`, the erasure journal mirror), which was a
+  development dependency only and needs Python 3.12. The kit is now a runtime dependency
+  (`tools/pyproject.toml`: `requires-python = ">=3.12"`), and `tools/runtime.lock` pins the
+  runtime set (PyYAML, the kit and the kit's dependencies) by hash, exported from
+  `tools/uv.lock`; a test keeps it in step with `uv.lock` and `kit.lock`.
+- `setup`, `upgrade` and `rollback` build the environment `tools/.runtime/<sha256 of
+  runtime.lock>/` with the base interpreter (`python -m venv`, then `pip install
+  --require-hashes --no-deps --only-binary=:all:`), after checking the kit wheel against
+  `kit.lock`, and switch the link `tools/.runtime/current` only once it imports. Every
+  other command runs `tools/.runtime/current/bin/python` by absolute path and stops with
+  one line naming `papaia-ctl setup` when the environment, or the base interpreter,
+  standard library and shared Python library it runs on, is missing, stale, group- or world-writable, or owned by
+  another account than root or the owner of `tools/`. On a checkout without an
+  environment, `hostnames`, `doctor` and `restore` build it as `setup` does, so the
+  documented fresh installation and the restore after the loss of the host need no
+  `setup` first. Every Python step runs isolated (`-I`, `-P`), so a module in the caller's
+  working directory never runs instead of the hash-checked code. PATH
+  and sudo's `secure_path` no longer decide which Python runs, so `sudo tools/papaia-ctl
+  pairing approve` from a second account works without a change to its sudoers rule.
+- The upgrade builds the target's environment before the plan runs on it; environments
+  are kept by lock, so `rollback` returns to the previous one, and `upgrade --finalize`
+  removes those no restore point needs; when the release tag of a restore point is not in
+  the checkout, it removes none and warns. New `doctor` check `ctl_runtime`.
+- The documented floor is Python 3.12 with the `venv` module (README, `find_python`,
+  `pyproject.toml`, nodes); PyYAML is no longer installed by hand. `PAPAIA_PYTHON=/absolute/path`
+  names the base interpreter; a name or a relative path is refused. pip reads a mirror
+  (`PIP_INDEX_URL`) or a wheel directory (`PIP_FIND_LINKS`) from the environment; hashes
+  are required in every case.
+### Release version check of a version tag
+
+- A tag `vX.Y.Z` fails before anything is built, signed or published unless `VERSION` is
+  exactly `X.Y.Z` (no pre-release part, no build metadata) and the tag is `v` + `VERSION`:
+  new job `release-version` of the "Core images" workflow
+  (`python -m lib.release_version check --tag <ref>`); every later job needs it. A core
+  with a pre-release `VERSION` accepts the test trust anchor, so a tagged release must
+  never carry one. The check is item 7 of the release gate in `docs/compatibility.md`.
+- ADR 0030 (test trust anchor for pre-release cores) is accepted.
+
+### Fixed zstd and zlib in the Debian-based core images
+
+- `papaia-egress`, `papaia-lifecycle`, `papaia-replay`, `papaia-people`,
+  `papaia-chat-relay` and `papaia-docker-gate` carry `libzstd1` `1.5.7+dfsg-1+deb13u1`
+  (CVE-2026-124851) and `zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091) on
+  linux/amd64 and linux/arm64. A stage on the build platform fetches exactly these
+  versions from the Debian archive of the base and the final stage only copies the
+  result; the base digest is unchanged. The six images are rebuilt and re-pinned.
+
+### Final kit 0.1.0
+
+- The core vendors the final kit 0.1.0, the release build of kit commit `b0d9d81`
+  (`tools/vendor/papaia-kit/0.1.0/`, `tools/kit.lock`, `tools/pyproject.toml`,
+  `tools/uv.lock`); the kit folded its earlier local cuts into this release. The register
+  and schema snapshots name the final commit; the login theme resources are unchanged.
+- `compat/suite-kit.yaml` names the kit build of every repo with a kit (`kit_build`:
+  version, commit, wheel sha256) and the kit's commit, since the version alone does not
+  tell two builds of 0.1.0 apart. The MCP servers vendor no kit; their entries carry
+  neither `kit` nor `kit_build`.
+
+### Data class of every model route
+
+- Every alias of the model gateway carries the highest data class its route may receive
+  (`model_info.papaia_max_class` from the overlay, else `PAPAIA_MODEL_MAX_CLASS` in the root
+  `.env`, else `internal`). A value outside the kit scale stops the render; a value from a
+  repository, profile or add-on layer is dropped and reported; a hosted test model is capped
+  at `internal`; an alias with several deployments or fallbacks gets the lowest class it can
+  reach.
+- The render writes `ai/litellm/model-routes.json` (alias to class, no key), mounted
+  read-only into the gateway; each changed class is one `config_changed` audit row.
+- The platform catalog fills its `models` block with every alias (`alias`, `features`,
+  `context`, `max_class`, `test_backend`).
+- A module need's `max_class` must be a class of the kit scale; module keys store the
+  declared classes (`metadata.papaia_need_classes`) and are replaced when they change.
+- `papaia-ctl addon start` and the new check `doctor model_gateway_classes` report a need
+  above the class of its route; `doctor` fails when the route file is missing or differs.
+
+### Refusal above the route class at the model gateway
+
+- New pre-call hook `papaia_class_guard`, registered right after the halt hook: every model
+  call made with a module key is judged before any backend call. The request class is the
+  header `x-papaia-data-class`, else the module's declared class for the alias, else the
+  highest class; a request above the route class or above the declared class is refused
+  with `403 class_exceeded`, a malformed header with `400 invalid_data_class`, and every
+  module call with `503 route_class_unknown` while the route file is missing, unreadable or
+  lacks the alias. The platform halt still refuses first; the master key is not judged.
+- Refusals carry `x-papaia-error-code` and `x-papaia-correlation-id`, and each is one
+  `papaia.audit/1` row (writer `litellm/class-guard`, no content, no key) in the gateway's
+  own outbox `audit/outbox/litellm.jsonl` (counter `litellm.seq`), made by the render and
+  mounted read-write into the gateway alone.
+- Module keys are made with a route list (`allowed_routes`): chat completions, embeddings
+  and the model listing; every other gateway route answers `403`. Keys made without it are
+  replaced at the next start.
+
+### Decision: data class of a model route
+
+- ADR 0031 decides that every model route carries the highest data class it may receive
+  (from the overlay, else `PAPAIA_MODEL_MAX_CLASS`, else `internal`; a hosted test model
+  never above `internal`), that the platform catalog publishes it in its `models` block, and
+  that the model gateway refuses a module request above the route or above the module's
+  declared class before any backend call (`403 class_exceeded`, `400 invalid_data_class`,
+  `503 route_class_unknown` when route data is missing), with one audit row per refusal.
+  Module keys reach only the model call routes the gateway judges; keys made before the
+  check are replaced at the next start. Route classes and the gateway check are not
+  implemented yet.
+
+### Decision: tool servers outside the suite in the chat
+
+- ADR 0029 decides how a tool server outside the suite (`trust: addon`) reaches the chat:
+  only through a core relay, `papaia-chat-relay`, that exchanges the chat token for a token
+  with exactly the add-on's audience, after a per-add-on opt-in of the operator (off by
+  default, a second host account for writes and under the four-eyes setting). The add-on
+  never receives the shared chat token; opt-in, revoke and every relayed call are audited.
+
+### Opt-in of a tool server outside the suite for the chat
+
+- `papaia-ctl addon chat allow|revoke|list`: the operator allows an installed add-on outside
+  the suite (one tool server for persons, at least one tool) for the chat. A module of the
+  suite, an unknown name, an add-on that attaches `librechat` and an audience that exchanges
+  tokens are refused. `allow` shows audience, tools, effects and the data class cap and asks;
+  without a terminal `--approve=<audience>` names what was shown, `-y` is refused. A write
+  opt-in, and every opt-in under the four-eyes setting, waits for a second host account.
+  The opt-in is the pairing `papaia-chat-relay` → `<audience>` in `security/pairings.yaml`;
+  `pairing approve`, `pairing revoke` and the bill of materials refuse that client.
+- A confirmed opt-in of a running add-on whose declared effects still match is written to
+  the relay's list `chat-relay/servers.json` and gets a chat entry named after its audience
+  that points to `http://papaia-chat-relay:8080/servers/<audience>/mcp`, its description
+  ending with the data class cap. No audience mapper of the add-on goes on `librechat`; the
+  catalog entry keeps `trust: addon`. Revoke, uninstall and stop take it off the list at
+  once.
+- One `papaia.audit/1` row of `papaia-ctl/chat-relay` per decision and refusal
+  (`chat_relay.allow`, `chat_relay.approve`, `chat_relay.revoke`) and per write of the list
+  (`chat_relay.list_write`).
+
+### Chat relay for tool servers outside the suite
+
+- New core service `papaia-chat-relay` (profile `librechat`, own image
+  `ghcr.io/fidonis/papaia-chat-relay`): the chat calls a tool server outside the suite at
+  `/servers/<audience>/mcp`; the relay checks the person's chat token, checks the tool and
+  its arguments against its list of allowed servers, exchanges the token at the identity
+  provider for a token with exactly the add-on's audience (RFC 8693, `private_key_jwt`) and
+  forwards the call with it. The add-on never receives the chat token. `tools/list` is
+  answered from the list; every method other than the tool methods is refused. Limits:
+  1 MiB request, 8 MiB answer, 60 s for the whole call however slowly the add-on sends,
+  60 calls per minute per person and add-on, 128 requests at a time (503 `busy`); no retry,
+  no fallback. One `papaia.audit/1` row per request on the container's stdout.
+- `papaia-ctl realm sync` manages the client `papaia-chat-relay` while at least one opt-in
+  pairing is confirmed: token exchange only, no refresh token, `fullScopeAllowed: false`,
+  the client policy `chat-relay` (subject token from `librechat` only), the audience mapper
+  on `librechat`; the client is deleted when the last opt-in goes. A pairing of the relay
+  with a suite server, a core audience or an add-on that attaches the chat stops the sync.
+- `papaia-ctl start` makes the relay's key under `security/chat-relay/` and the folder of
+  its list `chat-relay/`.
+- The core vendors papaia-kit 0.1.2, which registers the relay's audience, client and
+  scope.
+
+### Mein Bereich at the connection registry
+
+- With the profiles `me` and `connect` both on, `me-web` gets a client certificate of
+  the platform PKI next to its server certificate. A core `pki.yaml` may tie a client
+  certificate to further profiles (`client.with_profiles`).
+- New generated override `docker-compose.me-connect.override.yml`: `me-web` joins
+  `papaia-connect-net` only while both profiles run on the host, with its certificate
+  directory read-only and the paths `ME_CONNECT_CA_FILE`, `ME_CONNECT_CERT_FILE` and
+  `ME_CONNECT_KEY_FILE` (listed under `with_profiles` in `src/infra/me/service-env.json`).
+  The registry's `CONNECT_PERSON_CLIENTS` gets `papaia-me` while `me` is on, and keeps
+  the operator's value. Each change of the override is one `papaia.audit/1` row.
+- `me-web` is no longer on `papaia-connect-net` in the base compose file.
+- The pairing `papaia-me` -> `papaia-connect` may hold the effects `r` and `d` only;
+  the realm sync refuses any other effect for it. It is approved by a second host account.
+
+### Test trust anchor for pre-release cores
+
+- `start`, `upgrade`, `pairing list`, `pairing confirm` and `suite verify` take
+  `--test-trust-anchor=FILE` on a pre-release core: for that one command a bill of materials
+  of scope `test` signed with the key in FILE is accepted, and images are checked against
+  that key. A release core refuses the option before reading anything else; the `delivery`
+  path and the pinned `compat/release-key.pub` are unchanged. A banner opens and closes the
+  command, and every use writes one `papaia.audit/1` row (event `test_trust_anchor_used`).
+  No environment variable or configuration entry enables it (ADR 0030).
+
+### Information and erasure in chat, model gateway and identity provider
+
+- `papaia-ctl person run` now covers the core services: the chat by the person's `sub`
+  (a login of the chat database made for the one call and dropped after it), the model
+  gateway's usage by `sub`, chat account or mail, and the identity provider's account,
+  groups, roles, consents and sign-in events through `svc-papaia-lifecycle`, whose purpose
+  now names this; no further account gets `manage-users`.
+- An erasure disables the account and ends its sessions first and deletes it last; when a
+  step fails the account stays disabled and the request ends `partial`. The core writes the
+  journal entries `core-chat` and `model-gateway`, and reconciles afterwards: every place
+  that still names the person by `sub`, chat account or mail is listed with its count and
+  makes the request `partial`; every core row without a path is named `not checked`. A
+  failed deactivation erases nothing; without the `lifecycle` profile the output notes
+  that the account was not disabled first.
+- The gateway's erase removes the end-user records only. Its per-request usage rows and
+  daily sums under the chat account id, and the container logs of chat and gateway, are
+  listed as not included with their retention; the proof says `not erased
+  model-gateway/usage_rows`.
+- New `doctor model_gateway_content`: `fail` when the model gateway would keep request or
+  response content.
+
+### German operator handbook
+
+- `docs/de/betrieb/handbuch.md` is the entry of the German operator handbook. New chapters:
+  size profiles with the default model and the share of each core profile and module
+  (`groesse.md`), the communication matrix and the egress list (`netz.md`), the module
+  dependency matrix with adding and removing modules (`module.md`), restart and long-run
+  behaviour (`neustart-und-dauerlauf.md`), the troubleshooting guide S-1 to S-10 that
+  `doctor` and the start gate cite (`stoerungen.md`), hypervisor snapshots and copies outside
+  the house (`sicherung.md`). The data subject request names the identity check, the deadline
+  and the list of erasure proofs.
+- `tools/tests/test_operator_handbook_de.py` holds the handbook to the repository: profile
+  values, counts per core profile, the rows of `security/comm-matrix.yaml`, the cited guide
+  sections and every `papaia-ctl` command and `doctor` check it names (read from
+  `papaia-ctl help`). With `PAPAIA_HANDBOOK_ADDONS` it also compares the module rows with the
+  add-on manifests and Compose files.
+
+### Sign-in addresses of add-on clients (add-on contract generation 18)
+
+- New optional manifest key `client_addresses`: for a confidential client it owns in the
+  names register, an add-on names the redirect paths, post-logout paths, back-channel logout
+  path and web origin on one of its own interfaces (`integration.nginx`). The realm sync sets
+  exactly these addresses on the host the installation gives that interface (scheme and port
+  of the edge) and removes the ones the manifest no longer declares; the hardening step keeps
+  them. An add-on such as Flow no longer needs an administrator to enter its addresses by
+  hand (ADR 0028, `docs/client-addresses.md`).
+- A client without the key keeps what it has; the realm sync output for manifests without it
+  is unchanged. When the declaration goes, or the add-on is removed or disabled, the
+  client's addresses go; `addon uninstall` deletes the client with them.
+- `compat` refuses, naming the entry: a client of another add-on, a core client, a public,
+  bearer-only or exchange-only client, an unknown host key, a path with a wildcard, query,
+  fragment, `..`, `//` or percent-encoding, more than 8 redirects. `ADDON_API` `current=18`
+  (`min` stays 1); a core below 18 reports the add-on `INCOMPATIBLE` (`client_addresses`).
+- Realm hardening now removes a post-logout redirect list by sending it empty, as Keycloak
+  keeps an attribute an update leaves out.
+
+### Signing in to Mein Bereich (profile `me`)
+
+- `src/infra/me/exposes.yaml` declares the profile for the realm sync: while `me` is on, it
+  plans the sign-in client `papaia-me`, the bearer client of the audience `papaia-prefs` and
+  the role `prefs-read` (`realm_sync.CORE_PROFILE_MODULES`); with the profile off, none of them.
+- `start` creates `papaia-me` with the generated `ME_OIDC_CLIENT_SECRET` and aligns its secret
+  (`keycloak_role_sync.CORE_PROFILE_SIGN_IN`); the client redirects only to
+  `<ME_PUBLIC_URL>/auth/callback`.
+- The realm sync writes the `azp` allow-list of `prefs`, `security/azp/azp-allowlist.json`,
+  from the confirmed and assigned pairings with `papaia-prefs` only (a write pairing after the
+  second person's approval), replaced in one step and removed with the profile. It pairs
+  `papaia-me` with `papaia-audit` (effect `x`) itself while `audit` is on.
+- `setup`, `start` and the add-on commands write the module list of Mein Bereich,
+  `personal-settings/registry.yaml`, from the `personal_settings:` sections of the active
+  add-ons, and `personal-settings/module-ca/<module>.pem` from the platform PKI. Every write
+  is one `papaia.audit/1` row (writer `papaia-ctl/me-area`).
+- The README no longer lists the known limit of the profile.
+
+### TLS to the module services under `kritis`
+
+- Under `PAPAIA_SECURITY_PROFILE=kritis` the proxy forwards to Flow, the assistant and
+  Me (`me-web`) with https. It checks the certificate against the platform CA under the
+  service's name and presents its own client certificate (`src/infra/nginx/pki.yaml`).
+  `npm-provision` corrects a host that still forwards in plain HTTP. The host of the main
+  address names `me-web` with the same upstream.
+- Keycloak calls Me's back-channel logout at `ME_PUBLIC_URL` through the proxy instead of
+  `http://me-web:8000`, which listens with TLS of the platform CA only under `kritis`.
+- The catalog gives Flow, the assistant and the connection registry https addresses under
+  a name their server certificate covers, so Me calls the assistant over TLS.
+- `me-web` gets a server certificate (`src/infra/me/pki.yaml`). Under `kritis` the
+  override `docker-compose.module-tls.override.yml` lets it listen with TLS and check the
+  modules it calls against the platform CA.
+- A module service without a server certificate for its name stops the render instead of
+  being forwarded in plain text. `standard` is unchanged.
+
+### Restore after the loss of the host
+
+- Every restore point carries an unencrypted `RELEASE` file (core tag, suite, installation
+  id); `<target>/latest/` names the newest good point of the whole installation, and
+  `restore --restore-point=latest` restores it.
+- `restore --from=<target>` names the source; on a host without a setup it restores the whole
+  point, checks `.papaia-target` and brings the configuration back. A whole restore stops
+  before any change when the checkout is another release and names `git checkout <tag>`.
+  `backup key-check` takes `--from` as well; `restore --backup-dir` still works.
+- Erasure probe after every restore that starts the modules: each module with deletions
+  journaled since the point must have applied its journal in this restore, otherwise the
+  restore exits with code 3. One audit row `erasure_probe` and `erasure_probe=` in
+  `backup.log`.
+
+### Offered add-on networks (add-on contract generation 17)
+
+- New optional key `network` in a `networks.join_addons` entry: the listed services join the
+  internal network the required add-on offers through an `exposes` entry (its
+  `address.service` is on it) and never that add-on's `app_network` (ADR 0027,
+  `docs/offered-networks.md`). Written to
+  `overrides/addons/docker-compose.<name>-offer-<target>.override.yml`.
+- `ADDON_API` `current=17` (`min` stays 1); the generation table, `GENERATION_FEATURES`
+  (`networks.join_addons.network`), the contract snapshot and the suite matrix carry it.
+- The compatibility check refuses, naming the entry, an unknown field, a network not scoped
+  to the target, a core network, a network the target does not create with
+  `internal: true` or has no `exposes` address on, the target's app, egress or isolated
+  network, and a manifest whose `requires.addon_api` names a generation below 17 (an older
+  core would otherwise join the app network). `--force` does not let these through.
+- An optional target that is not installed or not active is skipped with a warning naming
+  target and network; the consumer starts. A missing offered network at `addon start` is
+  left out with a warning instead of a failed start; `doctor addon_compat` reports it.
+- Entries without the key render byte-identical to before.
+
+### Isolated add-on networks (add-on contract generation 16)
+
+- New manifest key `networks.isolated: [{network, attach: [litellm]}]`: internal networks of
+  an add-on that the core joins with LiteLLM and nothing else, so a service that reads
+  foreign content shares a network with the model gateway alone (ADR 0026,
+  `docs/isolated-networks.md`).
+- `ADDON_API` `current=16` (`min` stays 1); the generation table, `GENERATION_FEATURES`,
+  the contract snapshot and the suite matrix (`compat/suite.yaml`) carry it.
+- The compatibility check and the override render refuse, naming the entry, a service other
+  than `litellm` (`ISOLATED_ATTACHABLE`), an empty `attach`, a network that the add-on's
+  compose file does not create with `internal: true`, the add-on's own `app_network` or
+  egress network, a duplicate entry, a core or Docker network, and a name not scoped to the
+  add-on; the render also refuses a network another add-on declares. A core below
+  generation 16 reports such an add-on `INCOMPATIBLE`.
+- `addon install`, `start`, `upgrade`, `rollback`, `check` and `list` pass the add-on's
+  directory to the check, so its compose file is read. Overrides of add-ons without the key
+  are byte-identical.
+
+### Diagnostics: causes, logs, support bundle and metrics
+
+- `papaia-ctl doctor` names the cause of every failing check in one German sentence with the
+  section of the troubleshooting guide (`siehe Handbuch §S-n`), also as `causes` in `--json`.
+  New checks `model_gateway`, `model_ready`, `halt` and `realm`; an unreachable mail server is
+  now `fail`.
+- New commands `papaia-ctl logs`, `papaia-ctl support-bundle` and `papaia-ctl metrics`.
+- Every core service rotates its log (json-file, 5 x 10 MiB); active add-ons get the same
+  through a generated override.
+### Edge refuses platform writes from Studio app hosts
+
+- Every proxy host of the bundled proxy refuses a request other than `GET`, `HEAD` or
+  `OPTIONS` whose `Origin` is a Studio app host (`apps.<domain>`, `INGRESS_APP_DOMAIN`, or a
+  host below one of them) with `403` and `X-Papaia-Error: app_origin_refused`, and writes one
+  `papaia.audit/1` line (`protected_host_denied`, writer `papaia-edge`) to
+  `infra/nginx/nginx-data/logs/papaia-audit.log`. `npm-provision` installs the rule into the
+  proxy manager's `http_top.conf` and `server_proxy.conf`, tests the configuration and rolls
+  it back when the proxy refuses it.
+- New `doctor edge_app_origin`: the refusal is in place, and no platform cookie (identity
+  provider, forward-auth proxies, modules, read as an anonymous browser) carries a `Domain`
+  that covers an app host.
+
+### Kit 0.1.0 in the core tools
+
+- The core tools vendor papaia-kit 0.1.0, the kit's first public release (MIT): wheel and
+  source tarball under `tools/vendor/papaia-kit/0.1.0/`, pinned in `tools/kit.lock` and
+  `tools/uv.lock`. The contract schemas are byte-identical to those of the previous kit;
+  the schema snapshot and the naming register snapshot now name kit 0.1.0.
+- `tools/kit_snapshot.py` writes and checks the schema and naming register snapshots from
+  the vendored kit; CI fails when they differ.
+- Suite bill of materials: optional per-repo field `kit` (`version`, `renders_ui`) in the
+  kit's own shape; `papaia-ctl suite verify` validates it. `compat/suite-kit.yaml` holds
+  the kit versions of the candidate suite, and CI runs the kit's `pk-check bom` over it.
+- License document (`docs/de/betrieb/lizenz-und-bezug.md`): Studio and the kit are listed
+  under MIT without a NOTICE remark; the Studio row names the license files in its images.
+  A test checks that the kit row, the kit entry of `THIRD_PARTY_LICENSES.md` and the
+  vendored wheel agree on license and version.
+
+### Permission report built by papaia-audit
+
+- papaia-audit builds the permission report: `POST /v1/access-reports/build` with
+  `{"by", "format"}` for a person with `papaia-auditor` (token exchange by
+  `papaia-manager`). `papaia-ctl report permissions` calls it and no longer signs in as the
+  Keycloak administrator.
+- **Removed:** `POST /v1/access-reports` (release of a report built on the host). A client
+  that still calls it gets `404`.
+- New core account `svc-papaia-audit-report` (profile `audit`) with `realm-management`
+  `view-users` only, the internal network `papaia-audit-idp-net` between papaia-audit and
+  Keycloak (row K-21), and the inputs file `infra/audit/service/access-report-inputs.json`
+  written by `papaia-ctl realm sync`. Run `papaia-ctl realm sync` after the upgrade before
+  the first report.
+
+### Upgrade notice: installations with Paperless
+
+This is the first release that puts the gate `paperless-gate` in front of Paperless.
+Copy this notice into the release notes of the release.
+
+- **Who is affected.** Installations up to 1.9.x that run the Paperless add-on.
+- **Effect.** In those installations, Paperless could accept a request that did not come
+  through the platform's sign-in as a request of a signed-in person. Documents could then
+  be read or changed under another person's name.
+- **Remedy.** Install this upgrade soon: the core release and the Paperless add-on from
+  papaia-addons 1.4.0 or later, both together. The add-on releases before papaia-addons
+  1.4.0 do not have the gate, and that includes Paperless add-on version 2.0.0: an
+  installation on 2.0.0 is affected. After the upgrade, Paperless answers only requests
+  that come through the platform's proxy or its MCP server, and the person's name is
+  accepted only for accounts the platform knows.
+  1. `tools/papaia-ctl upgrade --identity=<file>` moves the core; its setup step
+     creates the proxy's own secret for the gate.
+  2. `tools/papaia-ctl addon upgrade paperless --path=<directory of the add-on from
+     papaia-addons 1.4.0 or later>` moves the add-on. `addon install`, `addon upgrade`
+     and `addon rollback` refuse a Paperless add-on whose `docker-compose.yml` has no
+     service `paperless-gate`.
+  3. Check that the gate runs: `docker ps --filter name=paperless-gate --format
+     '{{.Names}} {{.Status}}'` must list one running container. If it lists none, the
+     installation is still affected.
+  4. `tools/papaia-ctl doctor` must end with exit 0.
+- **Until the upgrade is installed**, keep the Paperless add-on stopped
+  (`tools/papaia-ctl addon stop paperless`) if it can be reached from anywhere but the
+  platform's proxy.
+- **Release check.** `setup` offers Paperless only when the signed bill of materials of
+  the release lists the gate (`component: paperless-gate`); a release without it does
+  not offer Paperless at all.
+
+### Changed
+
+- Mail relay: every mail leaves `smtp-relay` with one sender, the name of the
+  installation (`name` in `overlay/platform/branding.yaml`) and the configured address;
+  a `Sender` header is dropped. `--smtp-from-name` is accepted only when it repeats that
+  name, and setup no longer asks for a sender name. A mail with an attachment or a part
+  that is not text, HTML or an image is refused with `550 5.7.1`.
+
+### Removed
+
+Descriptions replaced by `exposes:` in this release (no parallel operation):
+
+- The hand-written LibreChat fragment and the `librechat` audience mapper of a tool
+  server declared in `exposes:` with `kind: mcp` and `trust: platform`: the core
+  generates both from the platform catalog. A `client_mappers.librechat` export for
+  such an audience is no longer a manual step with the bundled Keycloak. A fragment an
+  add-on still ships is kept for that add-on until the add-on drops it.
+- Free tool names in `knowledge.sources[].access[].key_tools` of a module that declares
+  `exposes`: they must be operation names of its `exposes`; `addon check` refuses others.
+
+### Fixed
+
+- `papaia-chat-relay` is pinned again to the digest its source builds to
+  (`sha256:28cc8410…`, two clean builds give the same digest); the compose file still
+  pinned a build from before the last change to `src/infra/chat-relay/`, so an
+  installation ran an image that did not match its source and the own-images check
+  failed. No other pin changes.
+- `papaia-ctl rollback` is no longer refused on a busy host with "has no 'rollback'
+  command" for a release that has the command: the check read the release's
+  `tools/lib/sh/upgrade.sh` through a pipe into `grep -q`, and under `pipefail` the early
+  end of `grep` could fail the check. The output is now read first, then matched. A
+  release whose upgrade script cannot be read gets its own error with git's message; a
+  release without the command is refused as before.
+- The Keycloak certificate check reads the output of `openssl x509 -text` before it
+  matches, so a current certificate is no longer issued again on a busy host. An
+  unreadable certificate is still issued again.
+- A static test fails when a pipeline in `tools/papaia-ctl` or `tools/lib` ends in a
+  reader that stops early (`grep -q`, `grep -m`, `grep -l`, `head`, `sed -n '…q'`).
+
 ## [1.9.0] - 2026-11-20
 
 ### 🚀 Features

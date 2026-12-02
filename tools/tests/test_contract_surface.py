@@ -69,11 +69,156 @@ _SURFACE_CHANGED = (
 # semantics: an add-on listing [2, 6] still installs on a gen-2..5 core (the 2
 # matches), which is wanted here because the key is additive — a core below
 # gen 6 simply renders no map entry for it.
-ADDON_API_WINDOW = (1, 6)
+#
+# Gen 7 to 12 (additive) are fixed together as one binding table (ADDON_API_GENERATIONS
+# below, mirrored in the comment table of the ADDON_API file). Each one adds a manifest
+# key or an attachable seam and nothing existing changes, so `min` stays 1. Unlike
+# gen 6, a manifest that uses a key of gen 7 or later is never silently accepted by a
+# core below that generation: `addon check` reports it INCOMPATIBLE and names the
+# missing generation, whatever `requires.addon_api` lists (GENERATION_FEATURES).
+#
+# Gen 7 (additive): `exposes:` (also `exposes.yaml` of core profiles), rendering of
+# `services.json` and `groups.json`, declared roles, exchange scopes `aud-<addon>`,
+# service accounts and `models.needs` inside `exposes`; `keycloak`, `litellm`,
+# `papaia-audit` and `papaia-egress` attachable. ADR 0017 (contract), 0018 (identity).
+#
+# Gen 8 (additive): `personal_settings:`; `me-web` and `prefs` attachable. ADR 0020.
+#
+# Gen 9 (additive): `connect` attachable with a registry client. ADR 0021.
+#
+# Gen 10 (additive): install-time approval hook -- approval at install up to the
+# highest declared class. ADR 0017 (addendum).
+#
+# Gen 11 (additive): `pki:` -- internal TLS under the `kritis` security profile.
+# ADR 0019 (PKI), 0022 (security profile).
+#
+# Gen 12 (additive): add-on ingress `integration.nginx` as a list of entries
+# `{host_key, service, port, websocket, max_body}`. The fragment path form of
+# `integration.nginx` stays generation 1. ADR 0023 (ingress and delivery).
+#
+# Gen 13 (additive): `volumes[]` `{name, backup: include|exclude, reason}`; `backup` leaves
+# an excluded volume out of every archive (BE-14, RE-05).
+#
+# Gen 14 (additive): the reserved `actions` `erasure-replay` and `post-restore`; `restore`
+# runs them before the add-on starts, never `addon run` (RE-06, BE-16, BE-17).
+#
+# Gen 15 (additive): the reserved `actions` `person-export`, `person-erase` and
+# `transfer-ownership`; `papaia-ctl person export|erase` runs them for a person whose
+# account is gone, never `addon run` and never `restore` (OPS-08, OPS-03).
+#
+# Gen 16 (additive): `networks.isolated` -- internal networks of an add-on that the core
+# joins with `litellm` and nothing else (ISOLATED_ATTACHABLE), so a service that reads
+# foreign content shares a network with the model gateway alone. ADR 0026.
+#
+# Gen 17 (additive): `networks.join_addons[].network` -- the listed services join the
+# internal network the required add-on offers through an `exposes` entry (its
+# `address.service` is on it) and never that add-on's `app_network`. An entry without the
+# key renders as before. A manifest that uses it must name no generation below 17 in
+# `requires.addon_api`, so an older core refuses it instead of joining the app network.
+# ADR 0027.
+#
+# Gen 18 (additive): `client_addresses` -- the realm sync sets the redirect URIs, web origin,
+# post-logout redirects and back-channel logout URL of a confidential client the add-on owns
+# in the names register, as exact paths on one of the add-on's own interfaces
+# (`integration.nginx`), and removes those the manifest no longer declares. A client
+# without the key keeps what it has. ADR 0028.
+#
+# Gen 19 (additive): `actions.<name>.on_uninstall` -- the one action `addon uninstall
+# --purge-data` runs before the add-on's containers and volumes are removed, for what the
+# add-on wrote outside its own volumes. A core below 19 would skip it, so a manifest that
+# sets it must name no generation below 19.
+ADDON_API_WINDOW = (1, 19)
+
+# The binding meaning of every generation the core serves. Changing a line here is a
+# contract change, not a wording fix.
+ADDON_API_GENERATIONS = {
+    1: (
+        "base contract: `networks.app_network`, `networks.attach`, `integration.<service>`"
+        " fragments, Keycloak clients, `env_prompts`, `requires.addon_api`"
+    ),
+    2: "`networks.app_network` may be the `${PAPAIA_PROJECT:-papaia}-<name>-net` template",
+    3: "`smtp-relay` (profile `smtp`) attachable",
+    4: (
+        "`requires.addons`, `networks.join_addons`, `exports`,"
+        " `env_prompts.<key>.default_from_addon`, `actions`, LibreChat agents and prompts,"
+        " managed Keycloak clients"
+    ),
+    5: (
+        "`speaches` and `chatterbox` (profile `voice`) attachable, render target"
+        " `ai/voice/chatterbox.yaml`"
+    ),
+    6: "`knowledge:` (ADR 0014)",
+    7: (
+        "`exposes:` (also `exposes.yaml` of core profiles), rendering of `services.json` and"
+        " `groups.json`, declared roles, exchange scopes `aud-<addon>`, service accounts,"
+        " `models.needs`; `keycloak`, `litellm`, `papaia-audit`, `papaia-egress` attachable"
+        " (ADR 0017, 0018)"
+    ),
+    8: "`personal_settings:`; `me-web` and `prefs` attachable (ADR 0020)",
+    9: "`connect` attachable, registry client (ADR 0021)",
+    10: (
+        "install-time approval hook: approval at install up to the highest declared class"
+        " (ADR 0017 addendum)"
+    ),
+    11: "`pki:`, internal TLS under the `kritis` security profile (ADR 0019, 0022)",
+    12: "add-on ingress `integration.nginx` (ADR 0023)",
+    13: "`volumes[]` with `backup: include|exclude` and a reason, read by `backup`",
+    14: (
+        "reserved `actions` `erasure-replay` and `post-restore`, run by `restore` before the"
+        " add-on starts"
+    ),
+    15: (
+        "reserved `actions` `person-export`, `person-erase` and `transfer-ownership`, run by"
+        " `papaia-ctl person export|erase`"
+    ),
+    16: "`networks.isolated`: internal add-on networks only `litellm` joins (ADR 0026)",
+    17: (
+        "`networks.join_addons[].network`: join the internal network a required add-on offers"
+        " through an `exposes` entry instead of its `app_network` (ADR 0027)"
+    ),
+    18: (
+        "`client_addresses`: the realm sync sets the sign-in addresses of a client the add-on"
+        " owns as exact paths on its own interface (ADR 0028)"
+    ),
+    19: (
+        "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
+        " before the add-on's containers and volumes are removed"
+    ),
+}
+
+# Manifest keys whose use requires a core of at least this generation.
+# `integration.nginx` counts only in its list form (ingress entries).
+GENERATION_FEATURES = {
+    "exposes": 7,
+    "networks.egress": 7,
+    "personal_settings": 8,
+    "pki": 11,
+    "integration.nginx": 12,
+    "volumes": 13,
+    "actions.erasure-replay": 14,
+    "actions.post-restore": 14,
+    "actions.person-export": 15,
+    "actions.person-erase": 15,
+    "actions.transfer-ownership": 15,
+    "networks.isolated": 16,
+    "networks.join_addons.network": 17,
+    "client_addresses": 18,
+    "actions.on_uninstall": 19,
+}
+
+# The core services an add-on may put on one of its isolated networks (addon_api 16).
+# Closed: widening it is a new generation and a new ADR (ADR 0026).
+ISOLATED_ATTACHABLE = frozenset({"litellm"})
 
 # Seam 1: core services an addon may attach to (and their profiles).
 ATTACHABLE_SERVICES = {
     "chatterbox": ["voice"],
+    # The connection registry (addon_api 9, ADR 0021). Add-ons attach `connect`; the
+    # database and the one-shot migration are on papaia-connect-db-net with the
+    # registry alone (compat.NEVER_ATTACHABLE).
+    "connect": ["connect"],
+    "connect-db": ["connect"],
+    "connect-migrate": ["connect"],
     "firecrawl": ["librechat-websearch"],
     "firecrawl-nuq-postgres": ["librechat-websearch"],
     "firecrawl-playwright-service": ["librechat-websearch"],
@@ -94,10 +239,46 @@ ATTACHABLE_SERVICES = {
     "localai": ["localai"],
     "localai-model-init": ["localai"],
     "mcp-firecrawl": ["librechat-websearch"],
+    # Mein Bereich and the preference store (addon_api 8, ADR 0020). Add-ons attach
+    # `prefs` or `me-web`; the database is on papaia-prefs-db-net with prefs alone
+    # (compat.NEVER_ATTACHABLE).
+    "me-web": ["me"],
     "nginx-proxy-manager": ["nginx"],
     "nginx-proxy-manager-auth": ["nginx"],
     "oauth2-proxy": ["oauth2-proxy"],
+    # The audit store (always on). Sources deliver to papaia-audit; its database is on
+    # papaia-audit-net only; no add-on may attach it or the one-shot schema step
+    # (compat.NEVER_ATTACHABLE).
+    "papaia-audit": ["audit"],
+    "papaia-audit-db": ["audit"],
+    "papaia-audit-schema": ["audit"],
+    # The manager's Docker socket broker (docs/docker-gate.md); never attachable
+    # (compat.NEVER_ATTACHABLE): its network holds the manager and the gate only.
+    "papaia-docker-gate": ["manager"],
     "papaia-manager": ["manager"],
+    # The single exit (always on). An add-on reaches it through `networks.egress`,
+    # which joins it to the add-on's egress network; see lib/egress.py.
+    "papaia-egress": ["egress"],
+    # Account revocation (optional). Add-ons read its list from the volume
+    # papaia-security-state; they do not attach to the service itself.
+    "papaia-lifecycle": ["lifecycle"],
+    "papaia-lifecycle-init": ["lifecycle"],
+    # The edge's start gate check (sicherheit §4.9 (2a)): asked by the proxy only, holds
+    # no secret; no add-on may attach it (compat.NEVER_ATTACHABLE). Additive: a new
+    # service, no rename, no ADDON_API bump.
+    "papaia-startgate-check": ["lifecycle"],
+    # The start gate's deletions in chat and gateway (docs/replay.md): papaia-lifecycle
+    # alone calls it; no add-on may attach it (compat.NEVER_ATTACHABLE). Additive.
+    "papaia-replay": ["lifecycle"],
+    # The chat relay (ADR 0029, docs/chat-relay.md): the chat alone calls it; no add-on may
+    # attach it (compat.NEVER_ATTACHABLE). Additive.
+    "papaia-chat-relay": ["librechat"],
+    # People lookup (optional, additive). Only `assist-gate` may call it (token audience
+    # papaia-people); `networks.attach` is checked against the core's services, so an
+    # older core refuses an add-on that attaches it.
+    "papaia-people": ["people"],
+    "prefs": ["me"],
+    "prefs-db": ["me"],
     "qdrant": ["rag"],
     "qdrant-ingest": ["rag"],
     "qdrant-ingest-tika": ["rag"],
@@ -147,6 +328,9 @@ MANIFEST_KEYS = [
     "env_prompts.<key>.default_from_addon",
     "exports",
     "actions",
+    # Additive, not yet assigned a generation: the action `addon uninstall --clean-up`
+    # runs first.
+    "actions.<name>.on_uninstall",
     "env_replace_secrets",
     "integration.keycloak.clients",
     "integration.keycloak.client_mappers",
@@ -160,6 +344,20 @@ MANIFEST_KEYS = [
     # Since addon_api 6: declares the knowledge sources an add-on contributes to the
     # knowledge-map profile (ADR 0014). Read by knowledge_map.collect_sources.
     "knowledge",
+    # Since addon_api 7, 8, 11 and 12: read by compat.manifest_generation_features so that
+    # a core below the generation reports the add-on instead of ignoring the key.
+    "exposes",
+    "personal_settings",
+    "pki",
+    "integration.nginx (ingress entries)",
+    # Since addon_api 16: internal networks the core joins with litellm only (ADR 0026).
+    "networks.isolated",
+    # Since addon_api 17: the network a required add-on offers (ADR 0027).
+    "networks.join_addons[].network",
+    # Since addon_api 18: sign-in addresses of the add-on's own clients (ADR 0028).
+    "client_addresses",
+    # Since addon_api 19: the action `addon uninstall --purge-data` runs.
+    "actions.<name>.on_uninstall",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -185,6 +383,55 @@ SECRET_ALIASES = {
 
 def test_addon_api_window_matches_snapshot():
     assert compat.resolve_addon_api_window(REPO) == ADDON_API_WINDOW, _SURFACE_CHANGED
+
+
+def test_generation_table_matches_snapshot():
+    assert compat.ADDON_API_GENERATIONS == ADDON_API_GENERATIONS, _SURFACE_CHANGED
+
+
+def test_generation_table_covers_the_served_window():
+    minimum, current = ADDON_API_WINDOW
+    assert sorted(ADDON_API_GENERATIONS) == list(range(minimum, current + 1)), _SURFACE_CHANGED
+
+
+def _addon_api_file_table() -> dict[int, str]:
+    """The comment table of the ADDON_API file: `#   <n>  <meaning>` with the meaning
+    continued on indented comment lines."""
+    table: dict[int, str] = {}
+    number = None
+    in_table = False
+    for raw in (REPO / "ADDON_API").read_text(encoding="utf-8").splitlines():
+        if raw.startswith("# Generations"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not raw.startswith("#") or raw.strip() == "#":
+            break
+        head = raw[1:].split(maxsplit=1)
+        if head and head[0].isdigit() and raw[1:].startswith("  "):
+            number = int(head[0])
+            table[number] = head[1].strip()
+        elif number is not None:
+            table[number] += " " + raw[1:].strip()
+    return table
+
+
+def test_addon_api_file_states_the_same_table():
+    # The file operators read and the table the tools enforce must not drift apart.
+    assert _addon_api_file_table() == ADDON_API_GENERATIONS, _SURFACE_CHANGED
+
+
+def test_generation_features_match_snapshot():
+    assert compat.GENERATION_FEATURES == GENERATION_FEATURES, _SURFACE_CHANGED
+    for generation in GENERATION_FEATURES.values():
+        assert generation in ADDON_API_GENERATIONS, _SURFACE_CHANGED
+
+
+def test_isolated_attachable_services_match_snapshot():
+    assert compat.ISOLATED_ATTACHABLE == ISOLATED_ATTACHABLE, _SURFACE_CHANGED
+    assert not ISOLATED_ATTACHABLE & compat.NEVER_ATTACHABLE, _SURFACE_CHANGED
+    assert ISOLATED_ATTACHABLE <= set(ATTACHABLE_SERVICES), _SURFACE_CHANGED
 
 
 def test_attachable_services_match_snapshot():
@@ -219,4 +466,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 20, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 29, _SURFACE_CHANGED

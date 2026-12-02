@@ -199,6 +199,22 @@ def test_only_a_change_me_key_without_a_default_needs_input():
     assert plan["needs_input"] == ["CORE_UNSET", "ASK", "BARE"]
 
 
+def test_a_new_host_key_of_the_addons_own_interface_defaults_to_the_core_address():
+    """`<HOST_KEY>_HOST` of one of the new version's own interfaces falls back to the
+    address the core gives it (addons.core_values), like `default_from_core`."""
+    nginx = {"nginx": [{"host_key": "flow", "service": "flow-api", "port": 8080}]}
+    plan = _plan_of(
+        _candidate({}, {"integration": nginx}),
+        new_env={"FLOW_HOST": "CHANGE_ME", "OTHER_HOST": "CHANGE_ME"},
+        core={"FLOW_HOST": "https://flow.itest.papaia.localhost:57143",
+              "OTHER_HOST": "https://other.example"},
+    )
+    defaults = {i["key"]: i["default"] for i in plan["env"]["new"]}
+    assert defaults == {"FLOW_HOST": "https://flow.itest.papaia.localhost:57143",
+                        "OTHER_HOST": None}
+    assert plan["needs_input"] == ["OTHER_HOST"]
+
+
 def test_a_core_value_that_is_itself_a_placeholder_is_no_default():
     candidate = _candidate({}, {"env_prompts": {"URL": {"default_from_core": "PUBLIC"}}})
 
@@ -408,9 +424,19 @@ def test_force_applies_a_version_the_gate_would_refuse(world):
     assert _entry(world["config"])["version"] == "1.1.0"
 
 
+def _forget_project(config_dir: Path) -> None:
+    """The entry as an earlier core wrote it: no recorded Compose project."""
+    deployed = _deployment(config_dir)
+    for entry in deployed["addons"]:
+        entry.pop("project", None)
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed, sort_keys=False))
+
+
 def test_a_directory_with_another_name_is_refused(world, capsys):
+    """For an add-on an earlier core installed: it runs under the name of its directory."""
     other = world["tmp"] / "v2" / "paperless-next"
     shutil.copytree(world["v2"], other)
+    _forget_project(world["config"])
     before = _snapshot(world["config"])
 
     assert _plan(world["config"], world["repo"], other) == 2
@@ -420,6 +446,13 @@ def test_a_directory_with_another_name_is_refused(world, capsys):
     assert "paperless-next" in err
     assert "project" in err
     assert _snapshot(world["config"]) == before
+
+
+def test_a_directory_with_another_name_is_fine_once_the_project_is_recorded(world):
+    other = world["tmp"] / "v2" / "paperless-next"
+    shutil.copytree(world["v2"], other)
+    assert _entry(world["config"])["project"] == "paperless"
+    assert _plan(world["config"], world["repo"], other) == 0
 
 
 def test_a_manifest_of_another_add_on_is_refused(world, capsys):
@@ -929,7 +962,7 @@ def test_an_upgrade_generates_a_managed_secret_before_the_env_reaches_the_checko
         calls.append(names)
         return synced
 
-    monkeypatch.setattr(cli_addon.keycloak_role_sync, "sync_addon_clients", _sync)
+    monkeypatch.setattr(cli_addon, "_sync_addon_clients", _sync)
     capsys.readouterr()
 
     assert _apply(

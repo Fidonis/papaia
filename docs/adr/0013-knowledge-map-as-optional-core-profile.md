@@ -64,6 +64,18 @@ Ship the knowledge map as an **optional core profile `knowledge-map`**:
    `librechat` client, `startup: false` in the fragment. Responses are trimmed
    deterministically to the caller's realm roles before anything reaches the
    model.
+
+   *Since papaia-knowledge-map 0.3.0 (core 1.10.0)* every request passes the
+   platform kit's check chain instead of the server's own token rules: exactly
+   the audience `mcp-knowledge-map` (no further audiences), a calling client
+   released in the `azp` allow list the core writes
+   (`security/knowledge-map/azp-allowlist.json`: `librechat` and the clients of
+   assigned pairings with `mcp-knowledge-map`), persons only, roles from the
+   flat `roles` claim, an https issuer. The chat keeps the direct path of the
+   suite's tool servers (ADR 0029): the server runs with `trust: platform`,
+   which admits the chat's token with several audiences from `librechat`
+   alone. Other callers exchange a person's token for the map's audience; the
+   operator settings `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` are gone.
 3. **A profiler job** (follow-up) enriches and verifies entries via MCP
    introspection, content sampling, generated descriptions and TTL refresh.
    Until it lands, the renderer stamps hash, generation time and TTL.

@@ -139,3 +139,78 @@ def test_an_installation_older_than_the_module_gets_its_secrets_on_the_switch_on
     stored = _stored(config_dir, "ai/knowledge-map")
     assert stored["KM_ADMIN_TOKEN"] and not stored["KM_ADMIN_TOKEN"].startswith("GENERATE_")
     assert stored["KM_EMBEDDING_API_KEY"] == _stored(config_dir, "ai/litellm")["LITELLM_MASTER_KEY"]
+
+
+# ── papaia-knowledge-map 0.3.0: what an earlier installation carries over ─────
+
+
+def test_the_settings_the_server_no_longer_reads_are_named_and_dropped():
+    tree = {
+        "": {"COMPOSE_PROFILES": "keycloak,knowledge-map"},
+        "ai/knowledge-map": {
+            "KM_EXTRA_AUDIENCES": "team-assistant",
+            "KM_ALLOWED_AZP": "",
+            "KM_ADMIN_TOKEN": "kept",
+        },
+    }
+    warnings = resolve.dropped_knowledge_map_settings(tree)
+    assert len(warnings) == 1
+    assert "KM_EXTRA_AUDIENCES=team-assistant" in warnings[0]
+    assert "exchanges it for mcp-knowledge-map" in warnings[0]
+    tree = resolve.migrate_env_keys(tree)
+    assert tree["ai/knowledge-map"] == {"KM_ADMIN_TOKEN": "kept"}
+    assert resolve.dropped_knowledge_map_settings(tree) == []
+
+
+@pytest.mark.parametrize(
+    ("issuer", "ttl", "expected"),
+    [
+        ("https://auth.papaia.example.com/realms/papaia", "", []),
+        ("https://auth.papaia.example.com/realms/papaia", "3600", []),
+        ("https://auth.papaia.example.com/realms/papaia", "30", []),
+        ("http://auth.papaia.example.com/realms/papaia", "", ["https issuer"]),
+        ("https://auth.papaia.example.com/realms/papaia", "7200", ["KM_OIDC_JWKS_CACHE_TTL=7200"]),
+        ("https://auth.papaia.example.com/realms/papaia", "10", ["KM_OIDC_JWKS_CACHE_TTL=10"]),
+        ("https://auth.papaia.example.com/realms/papaia", "1h", ["KM_OIDC_JWKS_CACHE_TTL=1h"]),
+    ],
+)
+def test_what_keeps_the_server_from_starting_is_named(issuer, ttl, expected):
+    tree = {
+        "": {"COMPOSE_PROFILES": "keycloak,knowledge-map", "OIDC_ISSUER": issuer},
+        "ai/knowledge-map": {"KM_OIDC_JWKS_CACHE_TTL": ttl},
+    }
+    problems = resolve.knowledge_map_problems(tree)
+    assert len(problems) == len(expected)
+    for problem, text in zip(problems, expected, strict=True):
+        assert text in problem
+    # Nothing to say while the profile is off.
+    tree[""]["COMPOSE_PROFILES"] = "keycloak"
+    assert resolve.knowledge_map_problems(tree) == []
+
+
+def test_setup_drops_the_settings_of_an_earlier_release_and_says_so(
+    real_repo, config_dir, capsys
+):
+    """An installation of 1.10.0-rc.1 with the profile on and an extra audience set."""
+    assert _setup(real_repo, config_dir, "--enable-knowledge-map=true") == 0
+    env_file = config_dir / "ai" / "knowledge-map" / ".env"
+    env_file.write_text(
+        env_file.read_text() + "KM_EXTRA_AUDIENCES=team-assistant\nKM_ALLOWED_AZP=assist-gate\n"
+    )
+    capsys.readouterr()
+    assert _setup(real_repo, config_dir) == 0
+    err = capsys.readouterr().err
+    assert "WARNING: KM_EXTRA_AUDIENCES=team-assistant" in err
+    assert "WARNING: KM_ALLOWED_AZP=assist-gate" in err
+    stored = _stored(config_dir, "ai/knowledge-map")
+    assert "KM_EXTRA_AUDIENCES" not in stored and "KM_ALLOWED_AZP" not in stored
+    assert "KM_EXTRA_AUDIENCES=" not in env_file.read_text()
+    # The render prepared what the server mounts: the chat client's allow list and the
+    # folder of the platform catalog.
+    from lib import knowledge_map_access
+
+    allowlist = knowledge_map_access.allowlist_path(config_dir)
+    assert '"librechat"' in allowlist.read_text()
+    assert (config_dir / "platform").is_dir()
+    assert _setup(real_repo, config_dir) == 0
+    assert "KM_EXTRA_AUDIENCES" not in capsys.readouterr().err

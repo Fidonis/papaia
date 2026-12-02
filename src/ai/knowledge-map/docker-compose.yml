@@ -11,29 +11,60 @@
 #   knowledge-map-mcp   OIDC-secured MCP directory of the installation's
 #                       knowledge sources (ADR 0013/0014). Answers WHERE
 #                       knowledge lives, trimmed to the caller's realm roles —
-#                       references only, never content.
+#                       references only, never content. Every request passes
+#                       the platform kit's check chain: one audience, a client
+#                       of the azp allow list, persons only.
 #
 # The map itself is rendered by the platform into
 # $PAPAIA_CONFIG_DIR/knowledge-map/ from the `knowledge:` declarations of
-# active add-ons and core modules; this container only reads it. Routing
+# active add-ons and core modules; the connected MCP servers come from the
+# platform catalog (platform/services.json). This container only reads both. Routing
 # embeddings go through LiteLLM, so they stay local on local-first
 # installations; without a configured embedding model the server falls back to
 # a lexical scorer and keeps working.
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
 
   knowledge-map-mcp:
-    image: ghcr.io/fidonis/papaia-knowledge-map:0.2.0
+    logging: *papaia-logging
+    # The published papaia-knowledge-map 0.3.0 (linux/amd64, linux/arm64), built
+    # from papaia-knowledge-map 9157472 (tag v0.3.0), the source commit recorded
+    # in service-env.json next to every variable the image reads
+    # (`python -m lib.knowledge_map_env check`). Settings the core leaves at the
+    # image's default, and why: DEFAULTS in tools/lib/knowledge_map_env.py.
+    image: ghcr.io/fidonis/papaia-knowledge-map:0.3.0@sha256:079bc81563331f6ddd085678e8c42fce48889666c178842c06a0d9af4d1d219a
     restart: unless-stopped
     environment:
+      # The exact https issuer of the tokens (`iss`); the keys come through its
+      # discovery document. The server refuses to start with a plain http one.
       OIDC_ISSUER_URL:     ${OIDC_ISSUER}
-      # The own audience and the port are fixed here because the realm
-      # template and the LibreChat MCP fragment depend on them. Further
-      # resource servers whose users' tokens should be accepted (a team
-      # assistant) are appended from KM_EXTRA_AUDIENCES; the server ignores
-      # the empty item when none are set.
-      OIDC_AUDIENCE:       mcp-knowledge-map,${KM_EXTRA_AUDIENCES:-}
-      OIDC_ALLOWED_AZP:    ${KM_ALLOWED_AZP:-}
+      # The one audience of the server, fixed here because the realm template,
+      # the LibreChat fragment and the azp allow list name it. A caller holding
+      # a token of another audience exchanges it for this one; the image refuses
+      # to start with several audiences, OIDC_ALLOWED_AZP or OIDC_ROLES_CLAIM.
+      OIDC_AUDIENCE:       mcp-knowledge-map
+      # 30 to 3600 seconds; the server refuses to start outside that range.
       OIDC_JWKS_CACHE_TTL: ${KM_OIDC_JWKS_CACHE_TTL:-3600}
+      # The chat sends the person's own token, which carries the audience of
+      # every tool server of the suite (ADR 0029). `platform` admits such a
+      # token from the client `librechat` alone; every other caller needs a
+      # token of exactly this audience.
+      AUTHZ_TRUST:         platform
+      # The clients released for the audience (kit format azp-allowlist.json),
+      # written by papaia-ctl into security/knowledge-map/ of the config
+      # directory (tools/lib/knowledge_map_access.py). Missing, empty or invalid:
+      # every token is refused.
+      AUTHZ_ALLOWLIST_FILE: /run/papaia/security/azp-allowlist.json
+      # The platform catalog: its `mcp` entries are the map's inventory of
+      # connected servers.
+      KM_CATALOG_FILE:     /run/papaia/platform/services.json
       KM_MAP_DIR:          /map
       KM_TELEMETRY_DIR:    /telemetry
       KM_EMBEDDING_API_URL: http://litellm:4000/v1
@@ -63,6 +94,11 @@ services:
       # overrides, never in the container.
       - ${PAPAIA_CONFIG_DIR}/knowledge-map:/map:ro
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+      # The folders, not the files: papaia-ctl replaces azp-allowlist.json and
+      # services.json atomically, and the server reads a replaced file again
+      # without a restart. `start` creates both folders before `up`.
+      - ${PAPAIA_CONFIG_DIR}/security/knowledge-map:/run/papaia/security:ro
+      - ${PAPAIA_CONFIG_DIR}/platform:/run/papaia/platform:ro
       # Only the gold set of the operator files; declarations, overrides and
       # governance metadata stay on the host (the renderer reads them, the
       # rendered map carries what the service needs). The renderer creates

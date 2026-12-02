@@ -7,7 +7,7 @@ stay identical across more than one service's .env file.
 
 from __future__ import annotations
 
-from . import common
+from . import common, keycloak_role_sync
 from .envtree import EnvTree
 
 # (dir, key) -> [(dir, key), ...] -- secrets that must hold the *same* value
@@ -40,6 +40,16 @@ SECRET_ALIASES: dict[tuple[str, str], list[tuple[str, str]]] = {
 # recognisable string is better than a random hex value because a random value
 # silently breaks OIDC while a placeholder makes the gap obvious.
 _EXTERNAL_SECRET_PLACEHOLDER = "REPLACE_WITH_VALID_SECRET"
+
+# The secrets of the core profiles' own sign-in clients (Mein Bereich's `papaia-me`). They
+# have no KC_* canonical: papaia-ctl creates the client in the bundled Keycloak with the
+# value of the profile's .env (keycloak_role_sync.CORE_PROFILE_SIGN_IN). With an external
+# provider the operator creates the client there and copies its secret here, so the value
+# gets the placeholder like the KC_* aliases; back on the bundled Keycloak the placeholder
+# counts as unset and is generated again.
+_SIGN_IN_SECRETS = frozenset(
+    (node, key) for _, node, key in keycloak_role_sync.CORE_PROFILE_SIGN_IN.values()
+)
 
 
 def generate_missing_secrets(
@@ -75,6 +85,8 @@ def generate_missing_secrets(
     for (canon_dir, _), aliases in SECRET_ALIASES.items():
         if canon_dir in skip_dirs:
             skip_generated.update(aliases)
+    if effective_auth_provider == "external_oidc":
+        skip_generated.update(_SIGN_IN_SECRETS)
 
     # Driven by the seed, not by the tree: a secret introduced by a newer
     # release is absent from an existing config bundle, and iterating the tree
@@ -90,7 +102,11 @@ def generate_missing_secrets(
             if (rel_dir, key) in skip_generated:
                 if force or common.is_placeholder(value):
                     values[key] = _EXTERNAL_SECRET_PLACEHOLDER
-            elif force or common.is_placeholder(value):
+            elif (
+                force
+                or common.is_placeholder(value)
+                or ((rel_dir, key) in _SIGN_IN_SECRETS and value == _EXTERNAL_SECRET_PLACEHOLDER)
+            ):
                 values[key] = common.generate_secret(key)
 
     for (canon_dir, canon_key), aliases in SECRET_ALIASES.items():

@@ -54,6 +54,14 @@ Three further gaps showed in the first reference installation:
    configuration only; it never calls a server. Inventoried text passes the
    same injection scan, but a hit drops the text instead of blocking the
    render — knowing that the server exists is what keeps abstentions honest.
+
+   *Since papaia-knowledge-map 0.3.0 (core 1.10.0)* the server takes the
+   connected servers from the platform catalog (ADR 0036) and ignores the
+   rendered `mcp` entries while the catalog exists; the render keeps them for
+   its own checks. A declared path ties a source to a catalog server through
+   the catalog id as its `target`; the render writes that id wherever the
+   declared chat server name identifies one catalog entry
+   (docs/knowledge-map.md).
 4. **Operator declarations.** `overlay/knowledge-map/sources.yaml` declares
    entries in the add-on schema (own servers, references, Agent2Agent
    agents). Overrides keep their meaning: they change entries, never create

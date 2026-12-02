@@ -74,6 +74,16 @@ PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Sign-in clients of a core profile that the realm template does not ship: the realm sync
+# owns their settings, but cannot hand them a secret (it never writes one). They are
+# created here, with the secret `setup` generated into the profile's `.env`, before the
+# realm sync adopts them, and their secret is aligned on every start. Profile ->
+# (client id, node of the profile's .env, secret key).
+CORE_PROFILE_SIGN_IN: dict[str, tuple[str, str, str]] = {
+    "me": ("papaia-me", "infra/me", "ME_OIDC_CLIENT_SECRET"),
+}
+
+
 def _compose_value(raw: str) -> str:
     """Resolve a raw .env value the way docker compose does. `parse_env_file`
     keeps a trailing ` # comment` (the shipped KC_ADMIN_PASSWORD line carries
@@ -373,13 +383,19 @@ def _align_secret(base_url, ctx, token, client_uuid: str, client: dict) -> bool:
     it into the realm and hands the same value to the service that signs in with it. A
     client that already existed, from an earlier add-on install for instance, keeps the
     secret it was created with, and the service is then refused at the token endpoint
-    (HTTP 401, "Invalid client credentials"). Only the secret is written; the rest of the
-    client is left as it is."""
+    (HTTP 401, "Invalid client credentials"). Only the secret changes; the rest of the
+    client is left as it is (a client the realm sync manages, such as `papaia-me`, is
+    under the client policy `papaia-hardening`, which refuses an update naming only the
+    secret: realm_hardening.client_update)."""
+    from . import realm_hardening as rh  # it imports this module
+
     secret = client["secret"]
     current = _api(base_url, ctx, token, "GET", f"/clients/{client_uuid}/client-secret") or {}
     if current.get("value") == secret:
         return False
-    _api(base_url, ctx, token, "PUT", f"/clients/{client_uuid}", {"secret": secret})
+    stored = _api(base_url, ctx, token, "GET", f"/clients/{client_uuid}") or {}
+    body = rh.client_update(stored, secret=secret)
+    _api(base_url, ctx, token, "PUT", f"/clients/{client_uuid}", body)
     print(f"  client secret updated: {client['clientId']}", flush=True)
     return True
 
@@ -535,6 +551,40 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     return clients
 
 
+def core_profile_clients(tree: EnvTree) -> list[dict]:
+    """The sign-in clients of the active core profiles (CORE_PROFILE_SIGN_IN), each with
+    the secret from its profile's `.env`; a profile whose secret is not generated yet has
+    none (the next start creates it). Only what a confidential sign-in client needs; the
+    realm sync sets the rest (owner, scopes, PKCE, redirect URIs)."""
+    profiles = common.cluster_profiles(tree.get("", {}))
+    clients = []
+    for profile, (client_id, node, key) in CORE_PROFILE_SIGN_IN.items():
+        if profile not in profiles:
+            continue
+        secret = _compose_value(tree.get(node, {}).get(key, ""))
+        if _unset(secret):
+            print(f"  client skipped, its secret is not generated yet: {client_id}",
+                  file=sys.stderr, flush=True)
+            continue
+        clients.append({
+            "clientId": client_id,
+            "enabled": True,
+            "protocol": "openid-connect",
+            "clientAuthenticatorType": "client-secret",
+            "secret": secret,
+            "publicClient": False,
+            "bearerOnly": False,
+            "standardFlowEnabled": True,
+            "implicitFlowEnabled": False,
+            "directAccessGrantsEnabled": False,
+            "serviceAccountsEnabled": False,
+            "fullScopeAllowed": False,
+            "redirectUris": [],
+            "webOrigins": [],
+        })
+    return clients
+
+
 def sync_addon_clients(
     tree: EnvTree,
     config_dir: Path,
@@ -580,8 +630,10 @@ def _sync_login_theme(base_url, ctx, token, realm_def: dict) -> int:
     The theme is a per-client attribute (never the realm's), so a login that a papAIa
     service starts is branded and a direct Keycloak login is not. An attribute that is
     already set stays, whatever it holds: a theme chosen by hand is never overwritten.
-    Keycloak's client update replaces the whole attribute map, so the existing
-    attributes are sent along. Returns the number of clients changed."""
+    The update carries the client's own attributes and switches as well
+    (realm_hardening.client_update). Returns the number of clients changed."""
+    from . import realm_hardening as rh  # it imports this module
+
     changed = 0
     for client in realm_def.get("clients", []):
         theme = (client.get("attributes") or {}).get("login_theme")
@@ -598,17 +650,55 @@ def _sync_login_theme(base_url, ctx, token, realm_def: dict) -> int:
             continue
         uuid = matches[0]["id"]
         current = _api(base_url, ctx, token, "GET", f"/clients/{uuid}") or {}
-        attributes = dict(current.get("attributes") or {})
-        if "login_theme" in attributes:
+        if "login_theme" in (current.get("attributes") or {}):
             continue
-        attributes["login_theme"] = theme
-        _api(base_url, ctx, token, "PUT", f"/clients/{uuid}", {"attributes": attributes})
+        body = rh.client_update(current, attributes={"login_theme": theme})
+        _api(base_url, ctx, token, "PUT", f"/clients/{uuid}", body)
         changed += 1
         print(f"  login theme set: {client['clientId']}", flush=True)
     return changed
 
 
-def _sync_protocol_mappers(base_url, ctx, token, realm_def: dict) -> int:
+# Writer of the audit rows of this sync (realm_sync.AuditLog, `papaia.audit/1`).
+AUDIT_WRITER = "papaia-ctl/keycloak-role-sync"
+
+
+class _Audit:
+    """The audit log of one sync, opened on the first write: a run that changes nothing
+    leaves no outbox behind. It is opened before the first change is sent, so a change
+    that could not be audited is never made."""
+
+    def __init__(self, config_dir: Path) -> None:
+        self.config_dir = config_dir
+        self._log = None
+
+    def open(self):
+        if self._log is None:
+            from . import realm_sync  # it imports this module
+
+            try:
+                self._log = realm_sync.AuditLog(
+                    realm_sync.audit_path(self.config_dir),
+                    realm_sync.new_correlation_id(),
+                    writer=AUDIT_WRITER,
+                )
+            except realm_sync.RealmSyncError as exc:
+                # Reported like an unreachable outbox: the sync stops before the change.
+                raise OSError(f"the audit outbox cannot be written: {exc}") from None
+        return self._log
+
+    def close(self) -> None:
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+
+def _sync_protocol_mappers(base_url, ctx, token, realm_def: dict, audit=None) -> int:
+    """Create every mapper of the rendered realm that a client lacks (by name). With
+    `audit` (a realm_sync.AuditLog or _Audit), each creation is one `papaia.audit/1` row
+    made with the master admin."""
+    from . import realm_sync  # it imports this module
+
     added = 0
     for client in realm_def.get("clients", []):
         client_id = client["clientId"]
@@ -625,14 +715,28 @@ def _sync_protocol_mappers(base_url, ctx, token, realm_def: dict) -> int:
         for mapper in client.get("protocolMappers", []):
             if mapper["name"] in existing:
                 continue
-            _api(
-                base_url,
-                ctx,
-                token,
-                "POST",
-                f"/clients/{client_uuid}/protocol-mappers/models",
-                mapper,
+            log = audit.open() if isinstance(audit, _Audit) else audit
+            change = realm_sync.Change(
+                "protocol-mapper",
+                f"{client_id}/{mapper['name']}",
+                f"protocol mapper created on {client_id}",
+                "protocol_mapper_create",
             )
+            try:
+                _api(
+                    base_url,
+                    ctx,
+                    token,
+                    "POST",
+                    f"/clients/{client_uuid}/protocol-mappers/models",
+                    mapper,
+                )
+            except urllib.error.HTTPError as exc:
+                if log is not None:
+                    log.write(change, "error", f"http_{exc.code}", master=True)
+                raise
+            if log is not None:
+                log.write(change, "allowed", master=True)
             added += 1
             print(f"  protocol mapper created on {client_id}: {mapper['name']}", flush=True)
     return added
@@ -838,6 +942,12 @@ def sync_roles(tree: EnvTree, config_dir: Path, repo_root: Path | None = None) -
         clients_created, secrets_updated = _sync_clients(
             base_url, ctx, token, realm_def, _active_profile_clients(root)
         )
+        core = core_profile_clients(tree)
+        created, updated = _sync_clients(
+            base_url, ctx, token, {"clients": core}, {c["clientId"] for c in core}
+        )
+        clients_created += created
+        secrets_updated += updated
         if repo_root is not None:
             extra = addon_clients(config_dir, repo_root)
             created, updated = _sync_clients(
@@ -846,7 +956,11 @@ def sync_roles(tree: EnvTree, config_dir: Path, repo_root: Path | None = None) -
             clients_created += created
             secrets_updated += updated
         themes_set = _sync_login_theme(base_url, ctx, token, realm_def)
-        mappers_added = _sync_protocol_mappers(base_url, ctx, token, realm_def)
+        audit = _Audit(config_dir)
+        try:
+            mappers_added = _sync_protocol_mappers(base_url, ctx, token, realm_def, audit)
+        finally:
+            audit.close()
         _sync_smtp(base_url, ctx, token, realm_def)
         _sync_hsts(base_url, ctx, token, realm_def)
         migrated = _migrate_legacy_admins(base_url, ctx, token, existing_roles)

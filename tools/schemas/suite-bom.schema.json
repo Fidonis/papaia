@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "papaia-suite-bom.schema.json",
+  "title": "papaia suite bill of materials (suite-<version>.yaml)",
+  "description": "Every repo of one suite with tag and commit, every image with digest, container and image counts, the kit snapshot checksum, per repo the kit version it vendors and whether it renders kit UI (field `kit`, taken unchanged from the kit's suite-bom-kit schema and checked by `pk-check bom`) and the public key the file is signed with. Checked by `papaia-ctl suite verify`, which also enforces what a schema cannot express: tag equals 'v' + version, exactly one core, manager and kit, totals equal the entries, the kit repo carries no `kit` field, the fingerprint matches the key, a delivery names at least one module, one add-on repo and two MCP servers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "suite", "scope", "created", "contract_generation", "signing_key", "repos", "totals"],
+  "properties": {
+    "schema": {"const": "papaia.suite-bom/1"},
+    "suite": {"$ref": "#/$defs/version"},
+    "scope": {"enum": ["delivery", "test"], "description": "A delivery bill of materials holds no test-only image."},
+    "created": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "contract_generation": {"$ref": "#/$defs/window"},
+    "signing_key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "fingerprint", "public_key"],
+      "properties": {
+        "algorithm": {"const": "ecdsa-p256-sha256"},
+        "fingerprint": {"$ref": "#/$defs/digest", "description": "sha256 over the DER SubjectPublicKeyInfo."},
+        "public_key": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\n"}
+      }
+    },
+    "repos": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/repo"}},
+    "pairings": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/pairing"},
+      "description": "Exchange rights the suite ships with (client, audience, effects). `setup` shows them with the sha256 of the list; the confirmation covers the read pairings only, a pairing with effect w or d waits for a second person. A client and audience pair is listed once."
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["containers", "images"],
+      "properties": {
+        "containers": {"$ref": "#/$defs/count"},
+        "images": {"$ref": "#/$defs/count", "description": "Number of distinct image digests."}
+      }
+    }
+  },
+  "$defs": {
+    "pairing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["client", "audience", "effects"],
+      "properties": {
+        "client": {"$ref": "#/$defs/register_name"},
+        "audience": {"$ref": "#/$defs/register_name"},
+        "effects": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {"enum": ["r", "w", "d", "x"]}
+        }
+      }
+    },
+    "register_name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+    "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "current"],
+      "properties": {"min": {"$ref": "#/$defs/count"}, "current": {"$ref": "#/$defs/count"}}
+    },
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "role", "version", "tag", "commit", "containers", "images"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+        "role": {"enum": ["core", "manager", "module", "addon", "mcp", "kit", "registry"]},
+        "version": {"$ref": "#/$defs/version"},
+        "tag": {"type": "string", "pattern": "^v\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "containers": {"$ref": "#/$defs/count"},
+        "addon_api": {"$ref": "#/$defs/count"},
+        "min_core": {"$ref": "#/$defs/version"},
+        "schema_version": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"},
+        "snapshot_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Kit only: checksum of the kit snapshot."},
+        "kit": {"$ref": "#/$defs/module_kit"},
+        "images": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/image"}}
+      }
+    },
+    "module_kit": {"type": "object", "additionalProperties": false, "required": ["version"], "description": "Kit carried by one repo of the suite.", "properties": {"version": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$", "description": "Kit version of the repo's kit.lock."}, "renders_ui": {"type": "boolean", "default": true, "description": "false for a repo that renders no kit UI (core tools, connect, MCP servers): the visual rule does not apply to it, the matrix and major-version rule still do. Without the field the repo renders kit UI."}}},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "tag", "digest", "license", "license_class", "sbom_digest", "delivery"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:/-]{0,254}$"},
+        "tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "license": {"type": "string", "description": "SPDX expression."},
+        "license_class": {"enum": ["P", "W", "S", "N", "Q", "X"]},
+        "sbom_digest": {"$ref": "#/$defs/digest"},
+        "source_archive": {"type": "string"},
+        "component": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "description": "The role the image plays where its name does not say it, for example `paperless-gate` for the gate in front of Paperless. `setup` offers Paperless only when the bill of materials names that component. `paperless-gate` counts only on a shipped image of the add-on repo; the validator in lib/suite.py refuses it anywhere else."},
+        "delivery": {"enum": ["shipped", "customer-pulled", "test-only"]}
+      }
+    }
+  }
+}

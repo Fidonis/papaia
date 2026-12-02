@@ -10,25 +10,55 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import (
+    addon_core_env,
     addon_upgrade,
     addons,
+    catalog,
+    chat_optin,
+    chat_servers,
     common,
     compat,
     components,
     deployment,
+    egress,
     envtree,
     gen_override,
+    keycloak_admin_path,
     keycloak_role_sync,
+    model_gateway,
+    model_routes,
+    module_actions,
+    module_offer,
+    npm_provision,
+    paperless_gate,
+    pki,
+    realm_sync,
     render_core,
     reporting,
     semver,
+    suite,
     topology,
+    uninstall_journal,
 )
+
+
+def _sync_addon_clients(tree, config_dir: Path, repo_root: Path, names: set[str]) -> bool:
+    """The managed Keycloak clients of `names`. On the host Keycloak publishes no port, so
+    the step runs in the one-shot container on the stack network
+    (lib/keycloak_admin_path.py); in a container or with direct ports it runs here."""
+    root = tree.get("", {})
+    if keycloak_admin_path.needs_oneshot(root):
+        command = ["addon-clients-sync", f"--names={','.join(sorted(names))}"]
+        return keycloak_admin_path.run(root, config_dir, repo_root, command) == 0
+    return keycloak_role_sync.sync_addon_clients(tree, config_dir, repo_root, names)
 
 
 def _report_compat_result(result: compat.CompatResult, *, fatal: bool, force: bool) -> None:
@@ -59,6 +89,12 @@ def _report_compat_result(result: compat.CompatResult, *, fatal: bool, force: bo
 
 
 PLACEMENT_AXIS = "placement"
+
+# The service of the Paperless add-on that checks the gate header in front of Paperless.
+PAPERLESS_GATE_SERVICE = "paperless-gate"
+
+# The writer of the audit row `addon uninstall` leaves.
+WRITER = "papaia-ctl/addon"
 
 
 def placement_result(
@@ -143,7 +179,49 @@ def _with_required_addons(
     required = compat.evaluate_required_addons(
         name, manifest, active_addon_versions(deployed, repo_root, exclude=name)
     )
-    return _fold(result, required)
+    return _fold(_fold(result, required), join_offer_result(name, manifest, deployed, repo_root))
+
+
+def join_offer_result(
+    name: str, manifest: dict, deployed: dict, repo_root: Path
+) -> compat.CompatResult | None:
+    """Whether every `networks.join_addons` entry with `network` (addon_api 17) names a
+    network its target offers through an `exposes` entry (compat.check_join_offer).
+
+    Checked against every registered target, active or not; a target that is not
+    registered is the `requires.addons` check's business (an optional one is skipped with
+    a warning there and at render). None when nothing is to check; an ERROR on the
+    `networks.join_addons` axis naming the entry otherwise, so neither --force nor warn
+    mode lets a widened join through."""
+    try:
+        joins = [join for join in compat.join_entries(manifest) if join.network is not None]
+    except ValueError as exc:
+        return compat.CompatResult(name, compat.STATUS_ERROR, axis=compat.JOIN_AXIS,
+                                   reason=str(exc))
+    if not joins:
+        return None
+    registered = {
+        addon.get("name"): addon
+        for addon in deployed.get("addons") or []
+        if addon.get("name") and addon.get("path")
+    }
+    for join in joins:
+        entry = registered.get(join.addon)
+        if entry is None:
+            continue
+        target_path = deployment.resolve_addon_path(entry, repo_root)
+        target_manifest, error = deployment.load_addon_manifest(target_path)
+        if target_manifest is None:
+            return compat.CompatResult(
+                name, compat.STATUS_ERROR, axis=compat.JOIN_AXIS,
+                reason=f"networks.join_addons[{join.index}]: {error}",
+            )
+        try:
+            compat.check_join_offer(join, target_manifest, target_path)
+        except ValueError as exc:
+            return compat.CompatResult(name, compat.STATUS_ERROR, axis=compat.JOIN_AXIS,
+                                       reason=str(exc))
+    return None
 
 
 def _fold(
@@ -246,6 +324,7 @@ def _evaluate_gate(
     force: bool,
     node: str | None = None,
     dependents: bool = False,
+    addon_path: Path | None = None,
 ) -> tuple[compat.CompatResult, int]:
     """The verdict on one addon against this checkout's core, and what the gate
     policy makes of it: 0 (proceed) or 2 (abort).
@@ -259,7 +338,9 @@ def _evaluate_gate(
     mode lets an unplaceable add-on through."""
     core = compat.resolve_core_target(repo_root)
     profiles = (deployed.get("core") or {}).get("profiles")
-    result = compat.evaluate_addon(name, manifest, core, active_profiles=profiles)
+    result = compat.evaluate_addon(
+        name, manifest, core, active_profiles=profiles, addon_path=addon_path
+    )
     result = _with_required_addons(result, name, manifest, deployed, repo_root)
     if dependents:
         result = _fold(result, dependents_result(name, manifest, deployed, repo_root))
@@ -281,15 +362,138 @@ def _compat_gate_addon(
     force: bool,
     node: str | None = None,
     dependents: bool = False,
+    addon_path: Path | None = None,
 ) -> int:
     """Evaluate one addon against this checkout's core and apply the gate
     policy. Returns 0 (proceed) or 2 (abort). Must run before any mutation,
     so a refused install/start leaves no trace."""
     result, exit_code = _evaluate_gate(
-        name, manifest, deployed, repo_root, force=force, node=node, dependents=dependents
+        name, manifest, deployed, repo_root, force=force, node=node, dependents=dependents,
+        addon_path=addon_path,
     )
     _report_compat_result(result, fatal=bool(exit_code), force=force)
     return exit_code
+
+
+def _conflicts_refuse(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
+    """Refuse two servers under one address, also where the installation has no catalog
+    yet: the same catalog id, an audience another service serves, a service or container
+    name the core or another add-on already uses (PLT-54). Not forcible."""
+    try:
+        found = catalog.conflicts(config_dir, repo_root, deployed, name)
+    except catalog.CatalogError as exc:
+        found = [str(exc)]
+    if not found:
+        return False
+    print(f"ERROR: addon '{name}' conflicts with the installation:", file=sys.stderr)
+    for conflict in found:
+        print(f"  - {conflict}", file=sys.stderr)
+    print("Nothing was installed or started; deployment.yaml is unchanged.", file=sys.stderr)
+    return True
+
+
+def _paperless_gate_missing(name: str, addon_path: Path) -> bool:
+    """Paperless takes the person from a request header, so it is offered only with its
+    gate in front of it: the add-on's compose file has the service `paperless-gate` in
+    Paperless' network namespace. An add-on directory without a compose file starts no
+    server (`addon start` refuses it) and passes. Not forcible."""
+    if name != paperless_gate.ADDON:
+        return False
+    compose = addon_path / "docker-compose.yml"
+    if not compose.is_file():
+        return False
+    try:
+        doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: addon '{name}': {compose} cannot be read: {exc}", file=sys.stderr)
+        return True
+    services = doc.get("services") if isinstance(doc, dict) else None
+    gate = (services or {}).get(PAPERLESS_GATE_SERVICE) if isinstance(services, dict) else None
+    if isinstance(gate, dict) and gate.get("network_mode") == (
+        f"service:{paperless_gate.GATE_SERVICE}"
+    ):
+        return False
+    print(
+        f"ERROR: addon '{name}' brings no gate: its docker-compose.yml needs the service"
+        f" '{PAPERLESS_GATE_SERVICE}' with network_mode 'service:{paperless_gate.GATE_SERVICE}'."
+        " Install a version of the add-on that ships the gate.",
+        file=sys.stderr,
+    )
+    return True
+
+
+def _bom_withholds(name: str, repo_root: Path) -> bool:
+    """A module the signed bill of materials of this checkout does not offer is not
+    put in place by another route either: Paperless only when the bill of materials
+    lists its gate (lib/module_offer.py). Not forcible."""
+    reason = module_offer.install_refusal(name, repo_root)
+    if reason is None:
+        return False
+    print(f"ERROR: addon '{name}' is not offered: {reason}.", file=sys.stderr)
+    print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+    return True
+
+
+def _gate_refuses(name: str, addon_path: Path, repo_root: Path) -> bool:
+    """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
+    version they would put in place: Paperless only with its gate in the add-on's
+    compose file and, with a signed bill of materials in the checkout, in that bill too.
+    Not forcible."""
+    return _paperless_gate_missing(name, addon_path) or _bom_withholds(name, repo_root)
+
+
+def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
+    """Check the catalog of the installation `deployed` describes before it is saved.
+    A declaration can be valid on its own and still clash with the installation (an id
+    another module declares, a UI surface whose public host is not set, an address
+    service missing from compose); saved, it would make every later render fail until
+    the add-on is removed. Not forcible for that reason.
+
+    Two servers under one address are refused first (_conflicts_refuse)."""
+    if _conflicts_refuse(config_dir, repo_root, deployed, name):
+        return True
+    try:
+        catalog.check(config_dir, repo_root, deployed)
+    except catalog.CatalogError as exc:
+        print(f"ERROR: addon '{name}': platform catalog: {exc}", file=sys.stderr)
+        print("deployment.yaml is unchanged.", file=sys.stderr)
+        return True
+    return False
+
+
+def _project_refuses(config_dir: Path, repo_root: Path, entries: list[dict], name: str) -> bool:
+    """Refuse an add-on whose Compose project is no valid project name, is the core's, or
+    is the project of another registered add-on: `up` of one counts the other's containers
+    as orphans, `addon upgrade` (`--remove-orphans`) removes them, and a backup of one
+    takes the volumes of both. Two add-ons an earlier core installed from
+    directories of one name (`deploy/papaia-addon` of the suite modules) share one."""
+    entry = next(e for e in entries if e.get("name") == name)
+    project = entry.get(deployment.PROJECT_KEY)
+    if not deployment.is_project_name(project):
+        print(
+            f"ERROR: addon '{name}': its name cannot name its Compose project (a-z, 0-9, '-' "
+            "and '_', starting with a letter or a digit).",
+            file=sys.stderr,
+        )
+        return True
+    core = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
+    if project == core:
+        print(f"ERROR: addon '{name}': its Compose project '{project}' is the core's.",
+              file=sys.stderr)
+        return True
+    for other in entries:
+        if other is entry or not other.get("name") or not other.get("path"):
+            continue
+        if deployment.addon_project(other, repo_root) == project:
+            print(
+                f"ERROR: addon '{name}' would share the Compose project '{project}' with "
+                f"add-on '{other['name']}', which an earlier core started under the name of "
+                "its directory. Uninstall that add-on and install it again: from this core "
+                "on, each add-on runs under its own name.",
+                file=sys.stderr,
+            )
+            return True
+    return False
 
 
 def _render_integration(config_dir: Path, repo_root: Path) -> None:
@@ -336,6 +540,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         print(f"ERROR: {manifest_error}", file=sys.stderr)
         return 2
 
+    if _gate_refuses(name, addon_path, repo_root):
+        return 2
+
     node = getattr(args, "node", None)
     topo = topology.load(deployed)
     if node and not topo.distributed:
@@ -359,7 +566,14 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         force=args.force,
         node=node,
         dependents=existing is not None,
+        addon_path=addon_path,
     ):
+        return 2
+    # Under the kritis security profile an add-on without a `pki:` request is refused
+    # here, before anything is recorded; a malformed request under every profile.
+    refusal = pki.addon_refusal(name, manifest, common.parse_env_file(config_dir / ".env"))
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
         return 2
     try:
         addon_defaults = addons.resolve_addon_defaults(
@@ -373,6 +587,10 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         addon_defaults = {}
 
     if existing:
+        # The Compose project stays the one the add-on runs under: for an entry of an
+        # earlier core the name of the directory it was registered at, kept from now on
+        # whatever directory it is registered at.
+        existing.setdefault(deployment.PROJECT_KEY, deployment.addon_project(existing, repo_root))
         if args.path:
             if deployment.resolve_addon_path(existing, repo_root).resolve() != addon_path:
                 # Registering another directory starts over: the version `previous` records
@@ -385,13 +603,29 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         if node:
             existing["node"] = node
     else:
-        entry: dict = {"name": name, "path": str(addon_path), "active": True}
+        # Installed, not yet started: the catalog lists it as stopped until `addon start`.
+        # Its Compose project is its own name: module bundles share their directory name.
+        entry: dict = {
+            "name": name, "path": str(addon_path), "active": True, "state": catalog.STOPPED,
+            deployment.PROJECT_KEY: name,
+        }
         if args.version:
             entry["version"] = args.version
         if node:
             entry["node"] = node
         addon_entries.append(entry)
 
+    # Before anything is seeded: a refused install leaves no bundle behind.
+    if _project_refuses(config_dir, repo_root, addon_entries, name):
+        return 2
+    if _conflicts_refuse(config_dir, repo_root, deployed, name):
+        return 2
+    try:
+        # Installed again: its realm clients and proxy hosts are kept from now on.
+        uninstall_journal.forget(config_dir, name)
+    except (uninstall_journal.JournalError, OSError) as exc:
+        print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
+        return 2
     addons.seed_addon_env(addon_path, config_dir)
 
     bundle_env_path = config_dir / "addons" / name / ".env"
@@ -401,10 +635,16 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         env_vals.update(updates)
         common.write_env_file(bundle_env_path, env_vals)
 
+    # After the bundle .env: a UI surface's public host may be set there.
+    if _catalog_refuses(config_dir, repo_root, deployed, name):
+        return 2
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
 
-    reporting.print_keycloak_checklist(name, manifest, addon_path, config_dir)
+    reporting.print_keycloak_checklist(
+        name, manifest, addon_path, config_dir,
+        generated=chat_servers.generated_audiences(config_dir, repo_root),
+    )
     print(f"Addon installed: {name}")
     if components.parse(manifest):
         bundle_env = common.parse_env_file(bundle_env_path)
@@ -440,7 +680,23 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     if manifest is None:
         print(f"ERROR: {manifest_error}", file=sys.stderr)
         return 2
-    if _compat_gate_addon(name, manifest, deployed, repo_root, force=args.force):
+    # The model needs first: a data class outside the kit scale is refused with its value
+    # before anything is written (ADR 0031).
+    try:
+        model_gateway.module_need_classes(manifest)
+    except model_gateway.ModelGatewayError as exc:
+        print(f"ERROR: addon '{name}': model needs: {exc}", file=sys.stderr)
+        return 2
+    if _compat_gate_addon(
+        name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path
+    ):
+        return 2
+    # `addon start` sets the state the catalog shows; `addon stop` sets it back. Checked
+    # before anything is written: the installation may have changed since install (a
+    # public host unset, another add-on declaring the same id).
+    state_before = entry.get("state")
+    entry["state"] = catalog.RUNNING
+    if _catalog_refuses(config_dir, repo_root, deployed, name):
         return 2
 
     # Clients the add-on names under client_secrets. A secret that is still a placeholder
@@ -453,15 +709,127 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         )
         if not args.no_keycloak:
             tree = envtree.load_config_dir_tree(config_dir, repo_root)
-            if not keycloak_role_sync.sync_addon_clients(tree, config_dir, repo_root, {name}):
+            if not _sync_addon_clients(tree, config_dir, repo_root, {name}):
                 print(
                     f"WARNING: the Keycloak clients of '{name}' are not in place yet. "
                     "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up.",
                     file=sys.stderr,
                 )
+    if _ensure_model_key(config_dir, repo_root, name, manifest):
+        return 2
     addons.materialize_addon_env(config_dir, addon_path, name)
+    if state_before != catalog.RUNNING:
+        deployment.save(config_dir, deployed)
     render_core.render(config_dir, repo_root)
     gen_override.generate_overrides(config_dir, repo_root)
+    # Brings the front network of a header-identity add-on along after an upgrade.
+    gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    report_route_classes(config_dir, name, manifest)
+    return 0
+
+
+def route_class_findings(config_dir: Path, name: str, manifest: dict
+                         ) -> tuple[list[dict], list[str], list[str]]:
+    """The model needs of add-on `name` set against the classes of the routes in the route
+    file (ADR 0031): needs above their route, aliases without a route, aliases without a
+    declared class. Raises ModelGatewayError for a malformed need and ModelRoutesError
+    for route data that cannot be read."""
+    aliases = model_gateway.module_aliases(manifest)
+    if not aliases:
+        return [], [], []
+    classes = model_gateway.module_need_classes(manifest)
+    routes = model_routes.read_route_file(config_dir)
+    return model_routes.above_route(classes, aliases, routes)
+
+
+def report_route_classes(config_dir: Path, name: str, manifest: dict) -> None:
+    """Warn about the model needs of a started add-on that the gateway will judge above
+    their route. The key is made all the same: the module may filter its content itself,
+    and the gateway refuses each request above the route."""
+    if not model_routes.gateway_on(config_dir):
+        return
+    try:
+        above, missing, undeclared = route_class_findings(config_dir, name, manifest)
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
+        print(f"WARNING: addon '{name}': the data classes of its model routes are unknown: "
+              f"{exc}", file=sys.stderr)
+        return
+    for item in above:
+        print(
+            f"WARNING: addon '{name}': its model need {item['alias']} declares max_class "
+            f"{item['need_class']}, above the class of the route ({item['route_class']}); "
+            f"the gateway refuses its requests above {item['route_class']} "
+            "(docs/model-gateway.md)",
+            file=sys.stderr,
+        )
+    for alias in missing:
+        print(f"WARNING: addon '{name}': its model need {alias} has no route in the gateway",
+              file=sys.stderr)
+    for alias in undeclared:
+        print(
+            f"WARNING: addon '{name}': its model need {alias} declares no max_class; the "
+            "gateway judges its requests without a class header as the highest class",
+            file=sys.stderr,
+        )
+
+
+def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: dict) -> int:
+    """The module key of an add-on that declares model needs, in its bundle .env before
+    the .env is materialized (docs/model-gateway.md). Returns 0, or 2 to stop the start.
+    A LiteLLM that does not run yet is no reason to stop: `start` makes the key after `up`
+    and starts the add-on again."""
+    try:
+        aliases = model_gateway.module_aliases(manifest)
+        if not aliases and model_gateway._current_key(config_dir, name) is None:
+            return 0
+        need_classes = model_gateway.module_need_classes(manifest)
+        outcome = model_gateway.ensure_module_key(
+            config_dir, repo_root, name, aliases, model_gateway.admin_for(config_dir),
+            correlation=model_gateway.new_correlation(), need_classes=need_classes,
+        )
+    except model_gateway.ModelGatewayError as exc:
+        print(f"ERROR: addon '{name}': model key: {exc}", file=sys.stderr)
+        return 2
+    if outcome == "unavailable":
+        print(
+            f"WARNING: LiteLLM does not answer; addon '{name}' starts without its model key. "
+            "'papaia-ctl start' makes it once LiteLLM runs.",
+            file=sys.stderr,
+        )
+    elif outcome != "unchanged":
+        print(f"Model key of addon '{name}': {outcome}")
+    return 0
+
+
+def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict) -> int:
+    """Revoke the module key of an add-on being uninstalled. Returns 0, or 2 to stop."""
+    manifest, _ = deployment.load_addon_manifest(deployment.resolve_addon_path(entry, repo_root))
+    try:
+        needs = bool(manifest) and bool(model_gateway.module_aliases(manifest))
+    except model_gateway.ModelGatewayError:
+        needs = True  # a key may have been made before the manifest changed
+    if not needs and model_gateway._current_key(config_dir, name) is None:
+        return 0
+    try:
+        outcome = model_gateway.revoke_module_key(
+            config_dir,
+            repo_root,
+            name,
+            model_gateway.admin_for(config_dir),
+            reason="addon_uninstall",
+            correlation=model_gateway.new_correlation(),
+        )
+    except model_gateway.ModelGatewayError as exc:
+        print(f"ERROR: addon '{name}': its model key cannot be revoked: {exc}", file=sys.stderr)
+        return 2
+    if outcome == "pending":
+        print(
+            f"WARNING: LiteLLM does not answer; the model key of '{name}' is journaled as "
+            "revoked and is deleted at the next 'papaia-ctl start'.",
+            file=sys.stderr,
+        )
+    elif outcome == "revoked":
+        print(f"Model key of addon '{name}' revoked")
     return 0
 
 
@@ -477,13 +845,14 @@ def evaluate_active_addons(
     results: list[compat.CompatResult] = []
     for addon in deployment.active_addons(deployed):
         name = addon.get("name", "?")
-        manifest, manifest_error = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, manifest_error = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             results.append(compat.CompatResult(name, compat.STATUS_ERROR, reason=manifest_error))
             continue
-        result = compat.evaluate_addon(name, manifest, core, active_profiles=profiles)
+        result = compat.evaluate_addon(
+            name, manifest, core, active_profiles=profiles, addon_path=addon_path
+        )
         result = _with_required_addons(result, name, manifest, deployed, repo_root)
         if result.status != compat.STATUS_ERROR:
             # A placement problem outranks a compatible verdict: it cannot be forced.
@@ -501,7 +870,10 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
     ADDON_API, and the compose services from there -- a service rename in
     the target is detected before the switch. `--target-version` /
     `--target-addon-api` are manual fallbacks when no candidate checkout is
-    at hand; each evaluates only the axis it actually knows about."""
+    at hand; each evaluates only the axis it actually knows about.
+
+    When the core ships a suite matrix (compat/suite.yaml), every add-on the
+    matrix names must have a version of the core's suite or the one before it."""
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
 
@@ -546,6 +918,19 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
         return 2
 
     results = evaluate_active_addons(deployed, repo_root, core)
+
+    # The suite matrix of the core being judged: a candidate brings its own.
+    try:
+        matrix = suite.load_matrix(Path(args.target_core) if args.target_core else repo_root)
+    except suite.SuiteError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if matrix is not None:
+        versions = active_addon_versions(deployed, repo_root)
+        results = [
+            suite.evaluate_matrix(r, versions.get(r.name), matrix, core.platform_version)
+            for r in results
+        ]
 
     mode = compat.resolve_mode(deployed)
     exit_code = compat.gate(results, mode=mode, force=args.force)
@@ -621,6 +1006,8 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root)):
+        return None
     return deployed, candidate
 
 
@@ -647,6 +1034,7 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
         Path(args.repo_root),
         force=args.force,
         dependents=True,
+        addon_path=candidate.new_path,
     )
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
@@ -717,7 +1105,8 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     name = args.name
 
     if _compat_gate_addon(
-        name, candidate.new_manifest, deployed, repo_root, force=args.force, dependents=True
+        name, candidate.new_manifest, deployed, repo_root, force=args.force, dependents=True,
+        addon_path=candidate.new_path,
     ):
         return 2
     plan = addon_upgrade.build_plan(candidate, config_dir)
@@ -731,6 +1120,8 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     addon_upgrade.apply_upgrade(
         candidate, plan, answers, config_dir=config_dir, restore_point=args.restore_point
     )
+    if _catalog_refuses(config_dir, repo_root, deployed, name):
+        return 2
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
 
@@ -740,7 +1131,7 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     clients_synced = True
     if keycloak_role_sync.managed_clients(candidate.new_manifest):
         tree = envtree.load_config_dir_tree(config_dir, repo_root)
-        clients_synced = keycloak_role_sync.sync_addon_clients(
+        clients_synced = _sync_addon_clients(
             tree, config_dir, repo_root, {name}
         )
     _print_upgrade_followups(
@@ -769,8 +1160,11 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
+    if _gate_refuses(args.name, target, repo_root):
+        return None
     if _compat_gate_addon(
-        args.name, manifest, deployed, repo_root, force=args.force, dependents=True
+        args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
+        addon_path=target,
     ):
         return None
     return deployed, entry, target, manifest
@@ -802,6 +1196,8 @@ def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
     old_version = entry.get("version") or "unknown"
 
     addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir)
+    if _catalog_refuses(config_dir, Path(args.repo_root), deployed, args.name):
+        return 2
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, Path(args.repo_root))
     print(f"Addon rolled back: {args.name} {old_version} -> {entry.get('version') or 'unknown'}")
@@ -829,7 +1225,9 @@ def _list_row(entry: dict, deployed: dict, config_dir: Path, repo_root: Path) ->
         )["components"]
         core = compat.resolve_core_target(repo_root)
         profiles = (deployed.get("core") or {}).get("profiles")
-        result = compat.evaluate_addon(name, manifest, core, active_profiles=profiles)
+        result = compat.evaluate_addon(
+            name, manifest, core, active_profiles=profiles, addon_path=path
+        )
         # The same verdict `addon check` gives, `requires.addons` included.
         row["compat"] = _compat_json(
             _with_required_addons(result, name, manifest, deployed, repo_root)
@@ -901,9 +1299,12 @@ def cmd_addon_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def dependent_addons(name: str, deployed: dict, repo_root: Path) -> list[str]:
-    """The other active addons whose `requires.addons` names `name`. A manifest
-    that cannot be read or parsed counts as requiring nothing."""
+def dependent_addons(
+    name: str, deployed: dict, repo_root: Path, *, optional: bool = False
+) -> list[str]:
+    """The other active addons whose `requires.addons` names `name`: those that need it,
+    or with `optional` those that use it optionally and run without it. A manifest that
+    cannot be read or parsed counts as requiring nothing."""
     dependents: list[str] = []
     for addon in deployment.active_addons(deployed):
         other = addon.get("name")
@@ -913,10 +1314,10 @@ def dependent_addons(name: str, deployed: dict, repo_root: Path) -> list[str]:
             deployment.resolve_addon_path(addon, repo_root)
         )
         try:
-            required = compat.required_addons(manifest or {})
+            required = compat.addon_requirements(manifest or {})
         except ValueError:
             continue
-        if any(required_name == name for required_name, _ in required):
+        if any(r.name == name and r.optional == optional for r in required):
             dependents.append(other)
     return dependents
 
@@ -943,6 +1344,17 @@ def cmd_addon_action(args: argparse.Namespace) -> int:
         actions = compat.addon_actions(manifest)
     except ValueError as exc:
         print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
+        return 2
+    if module_actions.is_reserved(args.action):
+        runner = (
+            "papaia-ctl person export|erase runs it for one person"
+            if args.action in module_actions.PERSON_ACTIONS
+            else "only restore runs it, before the add-on starts"
+        )
+        print(
+            f"ERROR: '{args.action}' of addon '{args.name}' is a reserved step: {runner}.",
+            file=sys.stderr,
+        )
         return 2
     action = actions.get(args.action)
     if action is None:
@@ -981,6 +1393,8 @@ def cmd_addon_actions(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
         return 2
+    # The restore steps are not maintenance actions: neither a button nor `addon run`.
+    actions = {n: a for n, a in actions.items() if not module_actions.is_reserved(n)}
     if args.json:
         print(
             json.dumps(
@@ -990,6 +1404,7 @@ def cmd_addon_actions(args: argparse.Namespace) -> int:
                         "service": a["service"],
                         "description": a["description"],
                         "destructive": a["destructive"],
+                        "on_uninstall": a["on_uninstall"],
                     }
                     for n, a in sorted(actions.items())
                 ]
@@ -1003,6 +1418,58 @@ def cmd_addon_actions(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_addon_uninstall_action(args: argparse.Namespace) -> int:
+    """Resolve the clean-up action `addon uninstall --clean-up` runs: materialize the
+    addon's .env and print the action's name, service and fixed arguments,
+    NUL-separated, or nothing when the addon declares none (`on_uninstall: true`).
+
+    Unlike `addon-action` an inactive addon qualifies: `addon remove` keeps its
+    registration and data, and the uninstall is the last chance to run the action.
+    `addon remove` also dropped the addon's generated overrides, though, and the
+    action needs them to reach the addons it wrote into (`networks.join_addons`)
+    and, under external OIDC, to clear the CA variables. They are written again
+    for this run, as for an active addon; `addon-uninstall` removes them with the
+    addon. An addon whose manifest is gone has nothing left to run; that is a
+    warning. Exit 2 for an unregistered addon or a malformed `actions` block."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    deployed = deployment.load(config_dir) or {}
+    entry = next(
+        (a for a in deployed.get("addons") or [] if a.get("name") == args.name), None
+    )
+    if entry is None:
+        print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+        return 2
+    addon_path = deployment.resolve_addon_path(entry, repo_root)
+    manifest, manifest_error = deployment.load_addon_manifest(addon_path)
+    if manifest is None:
+        print(
+            f"WARNING: {manifest_error} -- no clean-up action of addon '{args.name}' can run.",
+            file=sys.stderr,
+        )
+        return 0
+    try:
+        found = compat.uninstall_action(manifest)
+    except ValueError as exc:
+        print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
+        return 2
+    if found is None:
+        return 0
+    name, action = found
+    addons.materialize_addon_env(config_dir, addon_path, args.name)
+    if not entry.get("active"):
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        auth_provider = tree.get("", {}).get("AUTH_PROVIDER", "internal_keycloak")
+        gen_override.generate_addon_ssl_cert_overrides(
+            config_dir, auth_provider, repo_root, also_active={args.name}
+        )
+        gen_override.generate_addon_join_overrides(config_dir, repo_root, also_active={args.name})
+    sys.stdout.write(
+        "".join(f"{part}\0" for part in [name, action["service"], *action["args"]])
+    )
+    return 0
+
+
 def cmd_addon_dependents(args: argparse.Namespace) -> int:
     """Refuse (exit 2) to take an addon away while another active addon requires it.
     Runs before `addon remove` and `addon uninstall` touch anything; --force
@@ -1012,6 +1479,12 @@ def cmd_addon_dependents(args: argparse.Namespace) -> int:
     deployed = deployment.load(config_dir)
     if not deployed:
         return 0
+    for other in dependent_addons(args.name, deployed, repo_root, optional=True):
+        print(
+            f"NOTICE: addon '{other}' uses '{args.name}' optionally; it keeps running"
+            " without what it adds.",
+            file=sys.stderr,
+        )
     dependents = dependent_addons(args.name, deployed, repo_root)
     if not dependents:
         return 0
@@ -1076,6 +1549,59 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}' is not registered.", file=sys.stderr)
         return 2
 
+    # The module key goes first, journaled before it is deleted; a journal that cannot
+    # take the entry stops the uninstall while everything else is still in place.
+    if _revoke_model_key(config_dir, repo_root, name, entry):
+        return 2
+    # What lives in the identity provider and the proxy goes at their next sync
+    # (lib/uninstall_journal.py): recorded before the bundle with its public URL goes.
+    manifest, _ = deployment.load_addon_manifest(deployment.resolve_addon_path(entry, repo_root))
+    # Its opt-in for the chat goes with it, so it never applies to another add-on with
+    # the same audience later (lib/chat_optin.py); the relay's list follows below.
+    audiences = {
+        e["audience"]
+        for e in (manifest or {}).get("exposes") or []
+        if isinstance(e, dict) and isinstance(e.get("audience"), str)
+    }
+    try:
+        chat_optin.forget(config_dir, name, audiences)
+    except (chat_optin.OptInError, realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': its opt-in for the chat cannot be removed: {exc}. "
+              "Nothing was uninstalled.", file=sys.stderr)
+        return 2
+    hostnames = npm_provision.uninstalled_hostnames(
+        manifest or {},
+        name,
+        common.parse_env_file(config_dir / ".env"),
+        common.parse_env_file(config_dir / "addons" / name / ".env"),
+    )
+    try:
+        audit = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
+    with audit:
+        try:
+            uninstall_journal.record(config_dir, name, hostnames)
+        except (uninstall_journal.JournalError, OSError) as exc:
+            print(f"ERROR: addon '{name}': {exc}. Nothing was uninstalled.", file=sys.stderr)
+            return 2
+        purge = bool(getattr(args, "purge_data", False))
+        audit.write(
+            realm_sync.Change(
+                "addon",
+                name,
+                "uninstalled, data purged" if purge else "uninstalled, data kept",
+                "uninstall",
+                effect="delete",
+            ),
+            "allowed",
+            host=True,
+        )
+
     override_file = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
     override_file.unlink(missing_ok=True)
 
@@ -1090,6 +1616,7 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         config_dir / "overrides" / "addons" / f"docker-compose.{name}-join.override.yml"
     )
     join_override_file.unlink(missing_ok=True)
+    egress.override_path(config_dir, name).unlink(missing_ok=True)
 
     bundle_dir = config_dir / "addons" / name
     if bundle_dir.is_dir():
@@ -1117,14 +1644,16 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     deployed = deployment.load(config_dir)
     for addon in deployment.active_addons(deployed):
-        manifest, _ = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             continue
         net = (manifest.get("networks") or {}).get("app_network")
         if net:
             print(gen_override.resolve_app_network(net, config_dir))
+        name = str(addon.get("name") or "")
+        if gen_override.has_front_network(name, addon_path):
+            print(gen_override.front_network_name(name, config_dir))
     return 0
 
 
@@ -1133,11 +1662,15 @@ def cmd_active_addons(args: argparse.Namespace) -> int:
 
     Exists so the bash dispatcher can enumerate addons without parsing
     deployment.yaml itself -- the script header's stated contract."""
-    deployed = deployment.load(Path(args.config_dir))
-    for addon in deployment.active_addons(deployed):
-        name = addon.get("name")
-        if name:
-            print(name)
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    deployed = deployment.load(config_dir)
+    names = [str(a["name"]) for a in deployment.active_addons(deployed or {}) if a.get("name")]
+    # Required add-ons first, optional ones included (Data before Studio), so `start`
+    # and `upgrade` bring an add-on up after what it builds on.
+    manifests = _active_manifests(deployed or {}, repo_root)
+    for name in compat.dependency_order(names, manifests):
+        print(name)
     return 0
 
 
@@ -1157,39 +1690,101 @@ def cmd_addon_path(args: argparse.Namespace) -> int:
     return 0
 
 
+_STAND_IN_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{0,31}\Z")
+
+
+def cmd_addon_image_env(args: argparse.Namespace) -> int:
+    """Write the add-on env the image check lists with to --out, mode 0600 (it may hold the
+    add-on's secrets). `--for=install`: the bundle .env completed with the keys of the
+    checkout's .env.example, each value set later replaced by --stand-in. `--for=start`:
+    the env `up` uses, a key the core fills after `up` and that is still empty replaced by
+    --stand-in."""
+    if not _STAND_IN_RE.match(args.stand_in):
+        print("ERROR: --stand-in must be a short lowercase word", file=sys.stderr)
+        return 2
+    addon_path = Path(args.path).resolve()
+    if not (addon_path / "docker-compose.yml").is_file():
+        print(f"ERROR: {addon_path}/docker-compose.yml not found", file=sys.stderr)
+        return 2
+    if getattr(args, "purpose", "install") == "start":
+        listing = addons.start_listing_env
+    else:
+        listing = addons.image_listing_env
+    stand_in = f"papaia-listing-{args.stand_in}"
+    text = listing(addon_path, Path(args.config_dir), args.name, stand_in)
+    common.atomic_write_private(Path(args.out), text)
+    return 0
+
+
+def cmd_addon_project(args: argparse.Namespace) -> int:
+    """Print the Compose project of an add-on (deployment.addon_project); for an add-on
+    that is not registered yet the one `addon install` will record, its name."""
+    project = deployment.addon_project_of(
+        Path(args.config_dir), Path(args.repo_root), args.name
+    )
+    project = project or args.name
+    if not deployment.is_project_name(project):
+        print(f"ERROR: addon '{args.name}' has no usable Compose project name.", file=sys.stderr)
+        return 2
+    print(project)
+    return 0
+
+
 def cmd_addon_override_files(args: argparse.Namespace) -> int:
     """Print the overrides/addons/ compose files that belong to one addon,
-    one absolute path per line.
-
-    Files there are named docker-compose.<segment>.override.yml, where
-    <segment> is the addon name, optionally followed by a "-<suffix>" tag
-    (the generated "-ssl-cert", or an operator's own e.g. "-ports"). Addon
-    names contain hyphens themselves, so a bare "<name>-*" glob cannot tell
-    addon "qdrant" apart from addon "qdrant-ingest" -- starting the former
-    would otherwise sweep in the latter's overrides and hand docker compose
-    a service with no image. Each file is attributed to the longest
-    registered addon name that equals <segment> or is a prefix of it before
-    a "-"; only the files owned by `name` are printed.
-    """
+    one absolute path per line (deployment.addon_override_files): starting
+    "qdrant" must not sweep in the overrides of "qdrant-ingest" and hand
+    docker compose a service with no image."""
     config_dir = Path(args.config_dir)
-    addons_dir = config_dir / "overrides" / "addons"
-    if not addons_dir.is_dir():
-        return 0
+    if getattr(args, "usable", False):
+        paths = gen_override.usable_addon_override_files(config_dir, args.name)
+    else:
+        paths = deployment.addon_override_files(config_dir, args.name)
+    for path in paths:
+        print(path)
+    return 0
 
-    deployed = deployment.load(config_dir) or {}
-    names = {a.get("name") for a in (deployed.get("addons") or []) if a.get("name")}
-    # The addon being started is always registered by the time bash reaches
-    # here, but tolerate a caller that races an install.
-    names.add(args.name)
 
-    prefix, suffix = "docker-compose.", ".override.yml"
-    for path in sorted(addons_dir.glob(f"{prefix}*{suffix}")):
-        segment = path.name[len(prefix) : -len(suffix)]
-        owner = max(
-            (n for n in names if segment == n or segment.startswith(f"{n}-")),
-            key=len,
-            default=None,
-        )
-        if owner == args.name:
-            print(path)
+def cmd_addon_core_env(args: argparse.Namespace) -> int:
+    """Write the env file of the keys an add-on's environment takes from the core to --out
+    (lib/addon_core_env.py), with the values of the root .env at --root-env. Compose gets it
+    after the add-on's own .env, so the add-on's file can neither shadow nor blank them."""
+    addon_core_env.write(Path(args.root_env), Path(args.out))
+    return 0
+
+
+def cmd_addon_state(args: argparse.Namespace) -> int:
+    """Record the state `addon stop` (or `stop --addons`, with `all`) left an add-on in
+    and render the catalog: a stopped add-on stays listed with `state: stopped`."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    if args.state not in catalog.STATES:
+        print(f"ERROR: state must be one of {', '.join(catalog.STATES)}.", file=sys.stderr)
+        return 2
+    deployed = deployment.load(config_dir)
+    if args.all:
+        targets = deployment.active_addons(deployed)
+    else:
+        targets = [a for a in deployed.get("addons") or [] if a.get("name") == args.name]
+        if not targets:
+            print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+            return 2
+    changed = False
+    for entry in targets:
+        if entry.get("state") != args.state:
+            entry["state"] = args.state
+            changed = True
+    if changed:
+        deployment.save(config_dir, deployed)
+    try:
+        catalog.render(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
+        return 3
+    # A stopped add-on leaves the chat relay's list at once (lib/chat_optin.py).
+    try:
+        chat_optin.render_list(config_dir, repo_root)
+    except (chat_optin.OptInError, OSError) as exc:
+        print(f"ERROR: chat relay list: {exc}", file=sys.stderr)
+        return 3
     return 0

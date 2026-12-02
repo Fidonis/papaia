@@ -1,0 +1,14 @@
+# Module images that are published only on the release day (lib/release_day.py,
+# tools/check-image-pins; docs/compatibility.md, "Pinned images resolve").
+#
+# A module publishes its image from its own release tag on the release day; no module
+# image is pushed to a remote registry before. Until then the compose and
+# service-env.json pins name the candidate built from the module milestone, and each
+# such image is listed here with that digest and the commit it was built from. Candidate
+# mode reports a listed image as a release-day notice; release mode fails while this
+# list has an entry. On the release day: publish, re-pin (tools/check-image-pins repin;
+# papaia-me, papaia-connect and papaia-knowledge-map also with python -m
+# lib.me_profile generate, python -m lib.connect_env generate and python -m
+# lib.knowledge_map_env generate), and remove the entry.
+schema: papaia.release-day-images/1
+images: []
