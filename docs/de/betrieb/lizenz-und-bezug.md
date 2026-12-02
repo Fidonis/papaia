@@ -160,9 +160,9 @@ Installation startet, und kein anderes:
    (`docker login <Registry der Lieferung>`) und führt dann `papaia-ctl start` aus. Genau diese
    Zugangsdaten und dieser Weg reichen für den Abruf aller Images der Stückliste (EXK-PLT-71-A2).
 3. Mit einem eigenen Spiegel trägt der Betreiber `PAPAIA_IMAGE_MIRROR` in die `.env` ein; die Digests
-   bleiben gleich. Ein einzelner Host bezieht über den Spiegel nur die Images seines Compose-Projekts
-   und den Hilfscontainer der Verwaltungsschritte, kein Link-Gateway; ein Knoten einer verteilten
-   Installation bezieht sein Link-Gateway ebenfalls über den Spiegel.
+   bleiben gleich. Ein einzelner Host bezieht über den Spiegel die Images seines Compose-Projekts,
+   der Module und den Hilfscontainer der Verwaltungsschritte, kein Link-Gateway; ein Knoten einer
+   verteilten Installation bezieht sein Link-Gateway und seine Module ebenfalls über den Spiegel.
 
 **Abrufbarkeit.** Die Images jeder veröffentlichten Version bleiben unter ihrem Tag und Digest
 mindestens 3 Jahre nach der letzten Auslieferung dieser Version abrufbar. Ein Tag wird nie auf ein

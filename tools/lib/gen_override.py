@@ -942,6 +942,66 @@ def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: st
     )
 
 
+def addon_image_mirror_override(
+    compose_file: Path, overrides: Collection[Path], mirror: str
+) -> dict | None:
+    """The override that pulls an add-on's images through the mirror `mirror`, or None
+    when there is no mirror or nothing to pull.
+
+    Each service of the add-on's own compose file that names an image gets
+    `<mirror><image>`, the image being the one the last of `compose_file` and
+    `overrides` (in the order Compose reads them) sets for it. The value is copied as
+    written, `${VAR:-default}` included, so Compose resolves it with the same env files
+    as the add-on's own file and the digest stays the one the image check verifies at the
+    mirror (images.mirrored). An image that already starts with the mirror is kept. A
+    service the compose file builds is left alone, and no service is added: an override
+    service the project does not define would be a new one with nothing but an image.
+
+    Applied as the last compose file of every call for the add-on (lib/sh/addon.sh and a
+    node's lib/node_shell.py), so the override always fits the compose file in use."""
+    if not mirror:
+        return None
+    images.validate_mirror(mirror)
+    base = yaml.safe_load(compose_file.read_text(encoding="utf-8")) or {}
+    defined = {
+        service: body
+        for service, body in (base.get("services") or {}).items()
+        if isinstance(body, dict) and "build" not in body
+    }
+    chosen = {
+        service: body["image"]
+        for service, body in defined.items()
+        if isinstance(body.get("image"), str)
+    }
+    for path in overrides:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for service, body in (doc.get("services") or {}).items():
+            if service in defined and isinstance(body, dict) and isinstance(body.get("image"), str):
+                chosen[service] = body["image"]
+    if not chosen:
+        return None
+    return {
+        "services": {
+            service: {"image": image if image.startswith(mirror) else mirror + image}
+            for service, image in sorted(chosen.items())
+        }
+    }
+
+
+def write_addon_image_mirror_override(
+    compose_file: Path, overrides: Collection[Path], mirror: str, out_path: Path
+) -> bool:
+    """Write addon_image_mirror_override to `out_path`; False, writing nothing, when
+    there is none."""
+    override = addon_image_mirror_override(compose_file, overrides, mirror)
+    if override is None:
+        return False
+    common.atomic_write(
+        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+    )
+    return True
+
+
 def installation_images(repo_root: Path, env: dict[str, str]) -> list[str]:
     """The images an installation with the root `.env` values `env` runs from the core
     tree `repo_root`, as `docker compose config --images` lists them once that tree has

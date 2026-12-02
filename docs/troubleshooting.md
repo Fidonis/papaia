@@ -298,6 +298,10 @@ named above the list, then start each one:
 tools/papaia-ctl addon start <name>
 ```
 
+The core services that join the network of such an add-on start without it, each override
+named with "Addon not running — skipping override". Once the add-on runs,
+`tools/papaia-ctl start` attaches them again.
+
 A distributed installation does the same on each node. The compatibility check of all
 add-ons and the image check before the first container still stop `start` before
 anything starts.

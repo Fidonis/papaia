@@ -530,6 +530,14 @@ cmd_start() {
             failed_addons+=("$addon_name")
         done
     fi
+    # The list above counted the network of every active add-on as present. One that could
+    # not be prepared or did not start has created none, and an override joining it would
+    # fail `up` of the whole core: the overrides are chosen again from the networks that
+    # exist now, and the ones left out are named. The images checked above cover them all.
+    if [ "${#failed_addons[@]}" -gt 0 ]; then
+        _core_compose_args 0
+        compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+    fi
 
     local up_flags=(-d)
     if _stopped_containers_go_stale; then

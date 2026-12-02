@@ -181,12 +181,26 @@ _addon_compose_with_env() {
     # `--remove-orphans` of `addon upgrade` and `addon rollback` removed them.
     local project
     project="$(_addon_project "$addon_name")" || return 1
+    # With PAPAIA_IMAGE_MIRROR, the add-on's images come through the mirror like the core's,
+    # from the override written for exactly the compose file used here (last, so it wins).
+    # The image check verifies them at the mirror (lib/images.py, mirrored).
+    local mirror_override
+    mirror_override="$(mktemp)"
+    if ! py_cli addon-image-mirror --name="$addon_name" --path="$addon_path" \
+            --out="$mirror_override" > /dev/null; then
+        rm -f "$mirror_override"
+        error "Could not write the image mirror override of add-on $addon_name."
+        return 2
+    fi
+    if [ -s "$mirror_override" ]; then
+        compose_files+=(-f "$mirror_override")
+    fi
     # The keys of the add-on's environment the core owns (lib/addon_core_env.py) come last,
     # with the root .env's values, so the add-on's .env can neither shadow nor blank them.
     if [ -f "$root_env" ]; then
         core_env="$(mktemp)"
         if ! py_cli addon-core-env --root-env="$root_env" --out="$core_env"; then
-            rm -f "$core_env"
+            rm -f "$core_env" "$mirror_override"
             error "Could not write the keys add-on $addon_name takes from the core."
             return 2
         fi
@@ -195,6 +209,7 @@ _addon_compose_with_env() {
     local rc=0
     docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"} || rc=$?
     [ -z "$core_env" ] || rm -f "$core_env"
+    rm -f "$mirror_override"
     return "$rc"
 }
 
