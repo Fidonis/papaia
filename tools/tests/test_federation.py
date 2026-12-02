@@ -260,10 +260,15 @@ def test_the_override_puts_lifecycle_behind_egress_with_the_folder_read_only(con
     assert not any(c.startswith("--alert-to") for c in service["command"])
     assert service["environment"]["HTTPS_PROXY"].startswith("http://")
     assert set(service["environment"]["NO_PROXY"].split(",")) == {"keycloak", fd.MAIL_RELAY}
-    [mount] = service["volumes"]
+    mount, trust = service["volumes"]
     assert mount["read_only"] is True
     assert mount["target"] == "/run/papaia-lifecycle/federation"
     assert mount["source"].endswith(f"security/federation/{fd.STATUS_ACCOUNT}")
+    # The trust bundle's folder, read-only: the status sync trusts the company roots.
+    assert trust["read_only"] is True and trust["bind"] == {"create_host_path": False}
+    assert trust["source"] == "${PAPAIA_CONFIG_DIR}/certs/trust"
+    assert trust["target"] == fd.TRUST_DIR
+    assert f"--trust-bundle={fd.TRUST_BUNDLE}" in service["command"]
     net = fd.network({})
     assert doc["networks"][net] == {"name": net, "internal": True}
     assert set(service["networks"]) == {"papaia-lifecycle-net", net}
@@ -292,8 +297,9 @@ def test_the_operations_address_must_be_one_address(config):
 def test_the_warning_mail_flags_need_relay_address_and_sender():
     base = ["python3", "lifecycle.py", "run"]
     assert fd.lifecycle_command(base, "", "papaia@firma.example") == [
-        *base, "--federation-dir=/run/papaia-lifecycle/federation"
-    ]
+        *base, "--federation-dir=/run/papaia-lifecycle/federation",
+        f"--trust-bundle={fd.TRUST_BUNDLE}",
+    ]  # fmt: skip
     full = fd.lifecycle_command(base, "betrieb@firma.example", "papaia@firma.example")
     assert "--alert-to=betrieb@firma.example" in full
     assert "--alert-from=papaia@firma.example" in full

@@ -34,6 +34,7 @@ LIVE_MODULES = {
     "test_edge_guard_docker",
     "test_egress_docker",
     "test_isolated_network_docker",
+    "test_keycloak_trust_docker",
     "test_model_gateway_docker",
     "test_offered_network_docker",
     "test_own_images_registry",

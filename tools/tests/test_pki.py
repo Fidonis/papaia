@@ -511,6 +511,49 @@ def test_the_trust_bundle_is_the_one_place_with_platform_and_company_roots(insta
     assert root.read_text() in trust.read_text()
 
 
+def test_keycloak_reads_the_trust_bundle_as_its_truststore(tmp_path):
+    # An upstream identity provider with a certificate of the company PKI: its root is
+    # imported into the trust bundle, and Keycloak must read that very file.
+    compose = Path(__file__).resolve().parents[2] / "src/infra/keycloak/docker-compose.yml"
+    service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["keycloak"]
+    certs = next(
+        volume["target"]
+        for volume in service["volumes"]
+        if isinstance(volume, dict) and volume.get("source") == "${PAPAIA_CONFIG_DIR}/certs"
+    )
+    bundle = pki.trust_bundle_path(tmp_path).relative_to(tmp_path / "certs").as_posix()
+    assert service["environment"]["KC_TRUSTSTORE_PATHS"] == f"{certs}/{bundle}"
+
+
+def test_the_import_names_the_services_to_restart(install, tmp_path, capsys, monkeypatch):
+    from lib import cli_pki, status
+
+    _issue(install)
+    args = ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"])]
+    root = _company_root(tmp_path / "company")
+    calls = []
+
+    def docker_ps(cmd, timeout=0):
+        calls.append(list(cmd))
+        return status.CommandResult(0, (
+            "papaia-keycloak-1\tkeycloak\npapaia-nginx-1\tnginx\n"
+            "papaia-papaia-lifecycle-1\tpapaia-lifecycle\n"
+        ))  # fmt: skip
+
+    monkeypatch.setattr(cli_pki.status, "run_command", docker_ps)
+    assert cli.main([*args, "pki-import-bundle", f"--file={root}"]) == 0
+    out = capsys.readouterr().out
+    assert "Keycloak and papaia-lifecycle read them at their next start." in out
+    assert "docker restart papaia-keycloak-1 papaia-papaia-lifecycle-1" in out
+    assert "label=com.docker.compose.project=" in " ".join(calls[0])
+    # Not running (a first setup), or Docker cannot say: the services are named only.
+    no_docker = status.CommandResult(1, "", "no docker")
+    monkeypatch.setattr(cli_pki.status, "run_command", lambda cmd, timeout=0: no_docker)
+    assert cli.main([*args, "pki-import-bundle", f"--file={root}"]) == 0
+    out = capsys.readouterr().out
+    assert "read them at their next start" in out and "docker restart" not in out
+
+
 def test_the_cli_checks_a_bundle_without_writing_anything(install, tmp_path, capsys):
     leaf = _leaf(tmp_path)
     args = ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"])]

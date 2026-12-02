@@ -83,6 +83,10 @@ STATUS_KINDS = ("keycloak",)
 # The egress source of papaia-lifecycle while the status sync is on.
 EGRESS_SOURCE = "lifecycle"
 LIFECYCLE_SERVICE = "papaia-lifecycle"
+# The installation's trust bundle (lib/pki.py trust_bundle_path) inside papaia-lifecycle:
+# the folder is mounted, not the file, because setup and the PKI replace it atomically.
+TRUST_DIR = "/run/papaia-lifecycle/trust"
+TRUST_BUNDLE = f"{TRUST_DIR}/ca-bundle.pem"
 MAIL_RELAY = "smtp-relay"
 MAX_MAPPINGS = 500
 MAX_ACR = 16
@@ -392,7 +396,10 @@ def override_path(config_dir: Path) -> Path:
 def lifecycle_command(base: list[str], mail: str, sender: str) -> list[str]:
     """The service's command of the compose file with the status sync switched on; the
     warning mail needs the mail relay, the operations address and the relay's sender."""
-    extra = ["--federation-dir=/run/papaia-lifecycle/federation"]
+    extra = [
+        "--federation-dir=/run/papaia-lifecycle/federation",
+        f"--trust-bundle={TRUST_BUNDLE}",
+    ]
     if mail and sender:
         extra += [
             f"--mail-relay={MAIL_RELAY}:{smtp.RELAY_PORT}",
@@ -459,7 +466,14 @@ def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
                         "target": "/run/papaia-lifecycle/federation",
                         "read_only": True,
                         "bind": {"create_host_path": False},
-                    }
+                    },
+                    {
+                        "type": "bind",
+                        "source": "${PAPAIA_CONFIG_DIR}/certs/trust",
+                        "target": TRUST_DIR,
+                        "read_only": True,
+                        "bind": {"create_host_path": False},
+                    },
                 ],
                 "networks": {"papaia-lifecycle-net": {}, net: {}},
             },
