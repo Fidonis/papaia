@@ -12,6 +12,7 @@ services, and the internal path of the Keycloak admin steps.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -417,3 +418,110 @@ def test_role_sync_on_the_host_runs_the_one_shot_container(monkeypatch, tmp_path
     assert code == 0
     assert len(calls) == 1 and calls[0][-1] == "keycloak-role-sync"
     assert calls[0][calls[0].index("--network") + 1] == "papaia-itest-net"
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# direct ports on plain-http host.docker.internal: browser-only interfaces on localhost
+# ─────────────────────────────────────────────────────────────────────────
+
+DIRECT = [{"reverse_proxy_provider": "no_proxy"}, {"allow_direct_port_access": True}]
+BROWSER_ONLY = {
+    "MANAGER_PUBLIC_URL": "http://localhost:8120",
+    "LITELLM_PUBLIC_URL": "http://localhost:8200",
+    "QDRANT_PUBLIC_URL": "http://localhost:6333",
+    "NPM_ADMIN_HOST": "http://localhost:8100",
+}
+
+
+def _direct(repo_root, stored: dict[str, str] | None = None, **kwargs):
+    """The tree after setup with direct ports on http://host.docker.internal; `stored` is
+    a root .env an earlier run wrote (None: a fresh setup)."""
+    from lib import envtree
+
+    tree = envtree.load_seed_tree(repo_root)
+    tree[""]["PAPAIA_HOST"] = "http://host.docker.internal"
+    tree[""].update(stored or {})
+    args = resolve.SetupArgs(
+        config_dir=repo_root, env_name="itest", app_host="http://host.docker.internal",
+        non_interactive=True, fresh_init=stored is None, **kwargs,
+    )
+    tree = resolve.resolve_multi_env(tree, args)
+    tree = resolve.resolve_hostnames(tree, args)
+    tree = resolve.resolve_reverse_proxy(tree, args)
+    return resolve.resolve_rag_hosts(tree, args)
+
+
+@pytest.mark.parametrize(
+    "app_host, expected",
+    [
+        ("http://host.docker.internal", "http://localhost"),
+        ("https://host.docker.internal", "https://host.docker.internal"),
+        ("http://host.docker.internal.example.org", "http://host.docker.internal.example.org"),
+        ("http://papaia.example.org", "http://papaia.example.org"),
+    ],
+)
+def test_only_plain_http_host_docker_internal_moves_to_localhost(app_host, expected):
+    assert resolve.browser_host(app_host) == expected
+
+
+@pytest.mark.parametrize("kwargs", DIRECT)
+def test_direct_ports_put_the_browser_only_interfaces_on_localhost(repo_root, kwargs):
+    # Keycloak serves https on host.docker.internal, and HSTS covers every port of a name.
+    tree = _direct(repo_root, **kwargs)
+    for key, url in BROWSER_ONLY.items():
+        assert tree[""][key] == url, key
+    assert tree["ai/librechat"]["DOMAIN_SERVER"] == "http://localhost:8000"
+    # Keycloak keeps the name containers reach it by; LocalAI the address its links name.
+    assert tree[""]["AUTH_HOST"] == "https://host.docker.internal:8110"
+    assert tree[""]["LOCALAI_PUBLIC_URL"] == "http://host.docker.internal:8080"
+
+
+@pytest.mark.parametrize("kwargs", DIRECT)
+def test_an_earlier_port_address_on_direct_ports_moves_to_localhost(repo_root, kwargs):
+    stored = {
+        "MANAGER_PUBLIC_URL": "http://host.docker.internal:8120",
+        "LITELLM_PUBLIC_URL": "http://host.docker.internal:8200",
+        "QDRANT_PUBLIC_URL": "http://host.docker.internal:6333",
+        "LOCALAI_PUBLIC_URL": "http://host.docker.internal:8080",
+    }
+    root = _direct(repo_root, stored, **kwargs)[""]
+    assert root["MANAGER_PUBLIC_URL"] == "http://localhost:8120"
+    assert root["LITELLM_PUBLIC_URL"] == "http://localhost:8200"
+    assert root["QDRANT_PUBLIC_URL"] == "http://localhost:6333"
+    assert root["LOCALAI_PUBLIC_URL"] == "http://host.docker.internal:8080"
+
+
+def test_an_address_the_operator_chose_on_direct_ports_is_kept(repo_root):
+    stored = {
+        "MANAGER_PUBLIC_URL": "http://host.docker.internal:9120",
+        "LITELLM_PUBLIC_URL": "https://llm.example.org",
+        "QDRANT_PUBLIC_URL": "http://192.168.1.5:6333",
+    }
+    root = _direct(repo_root, stored, reverse_proxy_provider="no_proxy")[""]
+    for key, url in stored.items():
+        assert root[key] == url, key
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not available")
+def test_the_prompt_prefills_the_same_addresses_on_direct_ports():
+    sh = REPO / "tools" / "lib" / "sh"
+    script = (
+        f'source "{(sh / "log.sh").as_posix()}"; source "{(sh / "prompt.sh").as_posix()}"\n'
+        f'source "{(sh / "setup.sh").as_posix()}"\n'
+        "py_cli() { :; }\n"
+        "for f in _derive_manager_default _derive_litellm_default _derive_qdrant_default"
+        " _derive_localai_default; do \"$f\" http://host.docker.internal; echo; done\n"
+        "_derive_manager_default https://papaia.example.org; echo\n"
+    )
+    done = subprocess.run(
+        [shutil.which("bash"), "-c", script],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == [
+        "http://localhost:8120",
+        "http://localhost:8200",
+        "http://localhost:6333",
+        "http://host.docker.internal:8080",
+        "https://papaia.example.org:8120",
+    ]

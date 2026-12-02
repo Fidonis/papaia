@@ -158,6 +158,39 @@ def sticky_auth_host(
     return stored
 
 
+# The host name the bundled Keycloak shares with the plain-http ports of a local
+# installation with direct ports; see browser_host.
+_DOCKER_HOST = "host.docker.internal"
+
+
+def browser_host(app_host: str) -> str:
+    """The app host as a browser on this machine reaches a plain-http port of it.
+
+    host.docker.internal over plain HTTP becomes localhost. It is also the host name
+    of the bundled Keycloak, which is served there over https, and HSTS covers a host
+    name on every port: once a browser has learned it (Keycloak's admin console sends
+    it), a plain-http interface on the same name no longer loads. Only interfaces that
+    browsers alone reach take this host; containers reach them over the stack network.
+    Everything else stays as it is."""
+    parts = urlsplit(app_host)
+    if parts.scheme == "http" and parts.hostname == _DOCKER_HOST:
+        return app_host.replace(_DOCKER_HOST, "localhost", 1)
+    return app_host
+
+
+def earlier_port_address(stored: str, derive, port: str, *app_hosts: str) -> bool:
+    """True when a stored address is only what an earlier release derived for one of
+    these app hosts (the app host with the port) and the derivation is another one
+    now (browser_host): no choice of the operator's, so it follows the derivation. An
+    operator who typed exactly that address looks the same and follows as well."""
+    value = (stored or "").rstrip("/")
+    return any(
+        value == f"{host.rstrip('/')}:{port}" and derive(host, port) != value
+        for host in dict.fromkeys(app_hosts)
+        if host
+    )
+
+
 def derive_librechat_url_default(app_host: str, librechat_port: str) -> str:
     """Default browser-facing LibreChat URL (DOMAIN_SERVER/DOMAIN_CLIENT):
     the public host plus the external LibreChat port.
@@ -168,34 +201,38 @@ def derive_librechat_url_default(app_host: str, librechat_port: str) -> str:
     that cookie and OIDC login fails. Everything else keeps app_host as-is (the
     OIDC issuer still uses app_host so the container reaches the bundled
     Keycloak for discovery)."""
-    parts = urlsplit(app_host)
-    host = app_host
-    if parts.scheme == "http" and parts.hostname == "host.docker.internal":
-        host = app_host.replace("host.docker.internal", "localhost", 1)
-    return f"{host}:{librechat_port}"
+    return f"{browser_host(app_host)}:{librechat_port}"
 
 
 def derive_litellm_url_default(app_host: str, litellm_port: str) -> str:
-    """Default browser-facing LiteLLM proxy URL: the public host plus the external LiteLLM port."""
-    return f"{app_host}:{litellm_port}"
+    """Default browser-facing LiteLLM proxy URL: the browser host plus the external
+    LiteLLM port (its admin UI and sign-in; services call it over the stack network)."""
+    return f"{browser_host(app_host)}:{litellm_port}"
 
 
 def derive_localai_url_default(app_host: str, localai_port: str) -> str:
-    """Default browser-facing LocalAI URL: the public host plus the external LocalAI port."""
+    """Default LocalAI URL: the public host plus the external LocalAI port.
+
+    Not the browser host: LocalAI builds every link it returns from this address
+    (LOCALAI_BASE_URL), the links of generated files as well, which a container may
+    fetch; localhost would point that container at itself. While it shares the host
+    name of the bundled Keycloak over plain http, the realm sends no HSTS
+    (render_core._auth_host_shares_a_plain_http_hostname)."""
     return f"{app_host}:{localai_port}"
 
 
 def derive_manager_url_default(app_host: str, manager_port: str) -> str:
-    """Default browser-facing papaia-manager URL: the public host plus the external manager port."""
-    return f"{app_host}:{manager_port}"
+    """Default browser-facing papaia-manager URL: the browser host plus the external
+    manager port."""
+    return f"{browser_host(app_host)}:{manager_port}"
 
 
 def derive_qdrant_url_default(app_host: str, qdrant_port: str) -> str:
-    """Default browser-facing Qdrant URL: the public host plus the external Qdrant port.
+    """Default browser-facing Qdrant URL: the browser host plus the external Qdrant port.
 
-    Plain app_host:port, like the other services without a session cookie of their own:
-    the dashboard authenticates with the api-key per request."""
-    return f"{app_host}:{qdrant_port}"
+    The dashboard authenticates with the api-key per request; services reach Qdrant over
+    the stack network."""
+    return f"{browser_host(app_host)}:{qdrant_port}"
 
 
 def derive_npm_admin_host_default(app_host: str, npm_admin_ext_port: str) -> str:
@@ -206,11 +243,7 @@ def derive_npm_admin_host_default(app_host: str, npm_admin_ext_port: str) -> str
     same origin the browser uses. Without this, the callback from Keycloak
     (which uses the redirect_url hostname) doesn't match the origin that set
     the CSRF cookie, and browsers refuse to send it."""
-    parts = urlsplit(app_host)
-    host = app_host
-    if parts.scheme == "http" and parts.hostname == "host.docker.internal":
-        host = app_host.replace("host.docker.internal", "localhost", 1)
-    return f"{host}:{npm_admin_ext_port}"
+    return f"{browser_host(app_host)}:{npm_admin_ext_port}"
 
 
 # The core interfaces whose default moves onto the edge (E-35, BE-06): the bundled proxy
@@ -320,6 +353,13 @@ def _edge_default(
 def _legacy(derive, port: str, *hosts: str) -> tuple[str, ...]:
     """The port addresses earlier releases derived for these app hosts."""
     return tuple(derive(h, port) for h in dict.fromkeys(hosts) if h)
+
+
+def _legacy_before_browser_host(derive, port: str, *hosts: str) -> tuple[str, ...]:
+    """_legacy for an interface that moved to browser_host: also the app host with the
+    port, which releases before it derived."""
+    raw = tuple(f"{h.rstrip('/')}:{port}" for h in dict.fromkeys(hosts) if h)
+    return tuple(dict.fromkeys((*_legacy(derive, port, *hosts), *raw)))
 
 
 def _external_proxy_url(root: dict[str, str], label: str, *app_hosts: str) -> list[str]:
@@ -481,11 +521,17 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_litellm = "" if args.fresh_init else root.get("LITELLM_PUBLIC_URL", "")
     if sticky_litellm and common.is_placeholder(sticky_litellm):
         sticky_litellm = ""
+    if earlier_port_address(
+        sticky_litellm, derive_litellm_url_default, litellm_port, app_host, sticky_app_host
+    ):
+        sticky_litellm = ""
     edge_litellm = _edge_default(
         edge,
         "litellm",
         sticky_litellm,
-        _legacy(derive_litellm_url_default, litellm_port, app_host, sticky_app_host),
+        _legacy_before_browser_host(
+            derive_litellm_url_default, litellm_port, app_host, sticky_app_host
+        ),
     )
     if edge_litellm:
         derived_litellm, sticky_litellm = edge_litellm, ""
@@ -656,11 +702,17 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_manager = "" if args.fresh_init else root.get("MANAGER_PUBLIC_URL", "")
     if sticky_manager and common.is_placeholder(sticky_manager):
         sticky_manager = ""
+    if earlier_port_address(
+        sticky_manager, derive_manager_url_default, manager_port, app_host, sticky_app_host
+    ):
+        sticky_manager = ""
     edge_manager = _edge_default(
         edge,
         "manager",
         sticky_manager,
-        _legacy(derive_manager_url_default, manager_port, app_host, sticky_app_host),
+        _legacy_before_browser_host(
+            derive_manager_url_default, manager_port, app_host, sticky_app_host
+        ),
     )
     if edge_manager:
         derived_manager, sticky_manager = edge_manager, ""
@@ -1120,7 +1172,8 @@ def sticky_service_url(value: str, derive, port: str) -> str:
     default on a host that is not host.docker.internal."""
     if not value or common.is_placeholder(value):
         return ""
-    return "" if value == derive(_SHIPPED_APP_HOST, port) else value
+    shipped = (derive(_SHIPPED_APP_HOST, port), f"{_SHIPPED_APP_HOST}:{port}")
+    return "" if value in shipped else value
 
 
 def resolve_rag_hosts(tree: EnvTree, args: SetupArgs) -> EnvTree:
@@ -1154,7 +1207,10 @@ def resolve_rag_hosts(tree: EnvTree, args: SetupArgs) -> EnvTree:
     # The sticky value, not the raw one: what sticky_service_url drops (the value
     # .env.example ships) is no choice of the operator's either.
     edge_qdrant = _edge_default(
-        edge, "qdrant", sticky, _legacy(derive_qdrant_url_default, port, app_host)
+        edge,
+        "qdrant",
+        sticky,
+        _legacy_before_browser_host(derive_qdrant_url_default, port, app_host),
     )
     if edge_qdrant:
         derived, sticky = edge_qdrant, ""

@@ -279,7 +279,9 @@ def test_resolve_hostnames_derives_oidc_and_domain_vars(repo_root):
 @pytest.mark.parametrize(
     "app_host,expected",
     [
-        ("http://host.docker.internal", "http://host.docker.internal:8200"),
+        # Only browsers reach it there: localhost, off the host name of Keycloak's https.
+        ("http://host.docker.internal", "http://localhost:8200"),
+        ("https://host.docker.internal", "https://host.docker.internal:8200"),
         ("http://localhost", "http://localhost:8200"),
         ("http://192.168.1.50", "http://192.168.1.50:8200"),
         ("https://papaia.example.com", "https://papaia.example.com:8200"),
