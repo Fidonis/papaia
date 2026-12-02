@@ -4205,6 +4205,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_override_files.add_argument("--usable", action="store_true")
     p_addon_override_files.set_defaults(func=cli_addon.cmd_addon_override_files)
 
+    # The override that pulls an add-on's images through PAPAIA_IMAGE_MIRROR, the last
+    # compose file of every call for the add-on; --out stays untouched without a mirror.
+    p_addon_image_mirror = sub.add_parser("addon-image-mirror")
+    p_addon_image_mirror.add_argument("--name", required=True)
+    p_addon_image_mirror.add_argument("--path", required=True)
+    p_addon_image_mirror.add_argument("--out", required=True)
+    p_addon_image_mirror.set_defaults(func=cli_addon.cmd_addon_image_mirror)
+
     # The env file of the keys the core owns, passed last to an add-on's compose.
     p_addon_core_env = sub.add_parser("addon-core-env")
     p_addon_core_env.add_argument("--root-env", required=True)

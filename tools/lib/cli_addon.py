@@ -32,6 +32,7 @@ from . import (
     egress,
     envtree,
     gen_override,
+    images,
     keycloak_admin_path,
     keycloak_role_sync,
     model_gateway,
@@ -1789,6 +1790,33 @@ def cmd_addon_override_files(args: argparse.Namespace) -> int:
         paths = deployment.addon_override_files(config_dir, args.name)
     for path in paths:
         print(path)
+    return 0
+
+
+def cmd_addon_image_mirror(args: argparse.Namespace) -> int:
+    """With PAPAIA_IMAGE_MIRROR in the root .env: write the override that pulls the images
+    of the add-on at --path through the mirror to --out (gen_override.
+    addon_image_mirror_override), the last compose file of the call. Without a mirror, or
+    with no image to pull, --out stays as it is and nothing is printed: no override."""
+    config_dir = Path(args.config_dir)
+    compose_file = Path(args.path) / "docker-compose.yml"
+    try:
+        mirror = images.validate_mirror(
+            common.parse_env_file(config_dir / ".env").get(images.MIRROR_VAR, "").strip()
+        )
+        gen_override.write_addon_image_mirror_override(
+            compose_file,
+            deployment.addon_override_files(config_dir, args.name),
+            mirror,
+            Path(args.out),
+        )
+    except images.ImageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: addon '{args.name}': the image mirror override cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
     return 0
 
 
