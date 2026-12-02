@@ -592,6 +592,37 @@ cmd_start() {
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
     fi
+    # An add-on that did not start before `up` because it had no model key yet (LiteLLM was
+    # not up, cli_addon._ensure_model_key) has just been started again with its key: it is
+    # no longer named as not started. When the overrides joining its networks were left
+    # out of the core's `up` because those networks did not exist then, they are chosen
+    # again and the core is brought up once more, which attaches the services they name.
+    if [ "${#failed_addons[@]}" -gt 0 ] && [ -n "$MODEL_KEYS_RESTARTED" ]; then
+        local -a still_failed=()
+        for addon_name in "${failed_addons[@]}"; do
+            case " $MODEL_KEYS_RESTARTED " in
+                *" $addon_name "*) info "  addon $addon_name: running with its model key" ;;
+                *) still_failed+=("$addon_name") ;;
+            esac
+        done
+        if [ "${#still_failed[@]}" -lt "${#failed_addons[@]}" ]; then
+            failed_addons=(${still_failed[@]+"${still_failed[@]}"})
+            local chosen="${compose_args[*]}" again=0
+            _core_compose_args 0
+            compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+            if [ "${compose_args[*]}" != "$chosen" ]; then
+                info "Attaching the core to the networks of the add-ons started again..."
+                if [ -n "$profiles" ]; then
+                    COMPOSE_PROFILES="$profiles" docker compose "${compose_args[@]}" up -d || again=$?
+                else
+                    docker compose "${compose_args[@]}" up -d || again=$?
+                fi
+                if [ "$again" -ne 0 ]; then
+                    failed_steps+=("The core could not be attached to the networks of the add-ons started again with their model key. Once the cause above is fixed, run 'papaia-ctl start' again.")
+                fi
+            fi
+        fi
+    fi
     if [ "${#failed_addons[@]}" -gt 0 ]; then
         failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
     fi
@@ -607,10 +638,12 @@ cmd_start() {
     success "start complete."
 }
 
-# The outcome of _model_keys_sync: 1 when not every key could be checked, and the add-ons
-# with a new key that were not started again (each name after a space).
+# The outcome of _model_keys_sync: 1 when not every key could be checked, the add-ons
+# with a new key that were not started again, and the ones that were (each name after a
+# space).
 MODEL_KEYS_UNCHECKED=0
 MODEL_KEYS_NOT_RESTARTED=""
+MODEL_KEYS_RESTARTED=""
 
 # After `up`: every module that declares model needs holds its own LiteLLM key, and keys
 # revoked while LiteLLM was down are deleted (docs/model-gateway.md). An add-on whose key
@@ -624,6 +657,7 @@ _model_keys_sync() {
     local addons="$1" out="" changed="" line addon_name addon_path
     MODEL_KEYS_UNCHECKED=0
     MODEL_KEYS_NOT_RESTARTED=""
+    MODEL_KEYS_RESTARTED=""
     out="$(py_cli model-keys-sync)" || MODEL_KEYS_UNCHECKED=1
     while IFS= read -r line; do
         case "$line" in
@@ -640,6 +674,7 @@ _model_keys_sync() {
             if py_cli addon-start --name="$addon_name" --no-keycloak \
                     && addon_path="$(_addon_path "$addon_name")" \
                     && _addon_compose_up "$addon_name" "$addon_path"; then
+                MODEL_KEYS_RESTARTED+=" $addon_name"
                 continue
             fi
             error "Add-on $addon_name was not started again with its new model key."

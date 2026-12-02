@@ -154,6 +154,19 @@ def _write_override(name: str, override: dict, config_dir: Path) -> Path:
     return out_path
 
 
+def isolated_network_names(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> list[str]:
+    """The names of the add-on's isolated networks (addon_api 16), resolved against the
+    root .env; [] when it declares none or one the compatibility check refuses (the
+    override generation names that one)."""
+    try:
+        entries = _isolated_networks(addon_manifest, config_dir, addon_path)
+    except ValueError:
+        return []
+    return [network for network, _ in entries]
+
+
 def _isolated_networks(
     addon_manifest: dict, config_dir: Path, addon_path: Path | None
 ) -> list[tuple[str, list[str]]]:

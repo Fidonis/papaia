@@ -50,14 +50,29 @@ _addon_path() { echo "/addons/$1"; }
 _addon_compose_up() {
     echo "compose-up $1"
     case " ${FAIL_UP:-} " in *" $1 "*) return 1 ;; esac
+    # Fails the first time only, as an add-on without its model key before LiteLLM runs.
+    case " ${FAIL_UP_ONCE:-} " in *" $1 "*) FAIL_UP_ONCE="${FAIL_UP_ONCE/$1/}"; return 1 ;; esac
+    # The network a started add-on has created (UP_CREATES="<add-on>=<network> ...").
+    local pair
+    for pair in ${UP_CREATES:-}; do
+        [ "${pair%%=*}" = "$1" ] && NETS="${NETS:-} ${pair#*=}"
+    done
+    return 0
 }
 _addon_image_list() { :; }
+CORE_UPS=0
 docker() {
     if [ "$1 $2" = "network inspect" ]; then
         case " ${NETS:-} " in *" $3 "*) return 0 ;; esac
         return 1
     fi
-    case " $* " in *" up "*) echo "docker-up"; echo "docker-up-args $*" ;; esac
+    case " $* " in
+        *" up "*)
+            CORE_UPS=$((CORE_UPS + 1))
+            echo "docker-up"; echo "docker-up-args $*"
+            [ "$CORE_UPS" -ge 2 ] && [ -n "${FAIL_CORE_UP_AGAIN:-}" ] && return 1 ;;
+    esac
+    return 0
 }
 py_cli() {
     # Read as lists of network names: nothing else on stdout.
@@ -71,8 +86,15 @@ py_cli() {
     case "$1" in
         active-addons) printf '%s\\n' ${ADDONS:-} ;;
         addon-start)
-            case " ${FAIL_PREPARE:-} " in *" ${2#--name=} "*) return 1 ;; esac ;;
+            local name="${2#--name=}"
+            case " ${FAIL_PREPARE:-} " in *" $name "*) return 1 ;; esac
+            case " ${FAIL_PREPARE_ONCE:-} " in
+                *" $name "*) FAIL_PREPARE_ONCE="${FAIL_PREPARE_ONCE/$name/}"; return 1 ;;
+            esac ;;
         keycloak-role-sync) [ -z "${FAIL_ROLES:-}" ] || return 1 ;;
+        model-keys-sync)
+            local key
+            for key in ${KEYS_CHANGED:-}; do echo "MODEL_KEY_CHANGED=$key"; done ;;
     esac
     return 0
 }
@@ -88,7 +110,8 @@ def _start(tmp_path: Path, args: str = "", **env_vars: str) -> subprocess.Comple
     )
     env = {k: v for k, v in os.environ.items()
            if k not in ("ADDONS", "FAIL_UP", "FAIL_PREPARE", "FAIL_ROLES", "COMPOSE_PROFILES",
-                        "ADDON_NETS", "NETS")}
+                        "ADDON_NETS", "NETS", "FAIL_UP_ONCE", "FAIL_PREPARE_ONCE",
+                        "KEYS_CHANGED", "UP_CREATES", "FAIL_CORE_UP_AGAIN")}
     env.update(env_vars)
     assert BASH is not None
     return subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=30,
@@ -203,6 +226,85 @@ def test_an_add_on_that_could_not_be_prepared_leaves_its_network_join_out(tmp_pa
 
     assert result.returncode == 3
     assert override.as_posix() not in _core_up_files(result)
+
+
+# ── an add-on started again with its model key ────────────────────────────
+# On a first start LiteLLM is not up when the add-ons are prepared: an add-on gets its
+# model key only after the core's `up` and is started again then. One that needs the key
+# to come up at all (papaia-flow's flow-pki-init) fails the first time.
+
+
+def _core_ups(result: subprocess.CompletedProcess) -> list[list[str]]:
+    """The -f files of every `up` of the core, in order."""
+    ups = []
+    for line in result.stdout.splitlines():
+        if line.startswith("docker-up-args "):
+            words = line.split()
+            ups.append([words[i + 1] for i, w in enumerate(words) if w == "-f"])
+    return ups
+
+
+@needs_bash
+def test_an_add_on_started_again_with_its_model_key_is_not_named_as_failed(tmp_path):
+    result = _start(tmp_path, ADDONS="papaia-data papaia-flow", FAIL_UP_ONCE="papaia-flow",
+                    KEYS_CHANGED="papaia-data papaia-flow")  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    assert calls.count("compose-up papaia-flow") == 2
+    assert "Add-on papaia-flow did not start; the core starts without it." in result.stderr
+    assert "Add-on(s) not started" not in result.stderr
+    assert "SUCCESS: start complete." in calls
+    # Its network existed or not: the choice is the same, the core is not brought up again.
+    assert len(_core_ups(result)) == 1
+
+
+@needs_bash
+def test_the_core_joins_the_network_of_an_add_on_started_again(tmp_path):
+    override = _flow_override(tmp_path)
+    result = _start(tmp_path, ADDONS="papaia-data papaia-flow", ADDON_NETS="papaia-flow-net",
+                    FAIL_PREPARE_ONCE="papaia-flow", KEYS_CHANGED="papaia-flow",
+                    UP_CREATES="papaia-flow=papaia-flow-net")  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    first, again = _core_ups(result)
+    assert override.as_posix() not in first
+    assert override.as_posix() in again
+    assert "Add-on(s) not started" not in result.stderr
+
+
+@needs_bash
+def test_a_failed_second_up_of_the_core_is_named(tmp_path):
+    _flow_override(tmp_path)
+    result = _start(tmp_path, ADDONS="papaia-flow", ADDON_NETS="papaia-flow-net",
+                    FAIL_PREPARE_ONCE="papaia-flow", KEYS_CHANGED="papaia-flow",
+                    UP_CREATES="papaia-flow=papaia-flow-net", FAIL_CORE_UP_AGAIN="1")  # fmt: skip
+
+    assert result.returncode == 3
+    assert len(_core_ups(result)) == 2
+    assert "could not be attached to the networks of the add-ons started again" in result.stderr
+    assert "Add-on(s) not started" not in result.stderr
+
+
+@needs_bash
+def test_an_add_on_that_fails_again_with_its_model_key_stays_named(tmp_path):
+    result = _start(tmp_path, ADDONS="papaia-data papaia-flow", FAIL_UP="papaia-flow",
+                    KEYS_CHANGED="papaia-flow")  # fmt: skip
+
+    assert result.returncode == 3
+    assert "Add-on papaia-flow was not started again with its new model key." in result.stderr
+    assert "Add-on(s) not started: papaia-flow." in result.stderr
+    assert len(_core_ups(result)) == 1
+
+
+@needs_bash
+def test_a_running_add_on_with_a_new_key_does_not_bring_the_core_up_again(tmp_path):
+    _flow_override(tmp_path)
+    result = _start(tmp_path, ADDONS="papaia-flow", ADDON_NETS="papaia-flow-net",
+                    NETS="papaia-flow-net", KEYS_CHANGED="papaia-flow")  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    assert len(_core_ups(result)) == 1
 
 
 # ── a distributed installation ────────────────────────────────────────────

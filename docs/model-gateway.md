@@ -77,7 +77,10 @@ runs: until its key exists, an add-on's containers get the stand-in `papaia-pend
 place (in the copy of the `.env` they read, never in the bundle), so a compose file that
 requires the key still comes up, and the image check lists the add-on with two stand-ins
 there to show that its images do not depend on the key. The add-on's model calls fail
-until `start` has made the key and started it again. An add-on whose manifest is malformed is reported
+until `start` has made the key and started it again. An add-on that does not come up at all
+without its key (one that reads the bundle `.env` itself, past the stand-in) is started again
+the same way: once it runs, `start` no longer lists it as not started and attaches the core
+services that join its networks. An add-on whose manifest is malformed is reported
 and skipped; the others still get their keys. Should LiteLLM stop answering after an old
 key was deleted and before the new one exists, the old key leaves the add-on's `.env`,
 and the next `start` makes the new one. A key is kept while LiteLLM knows it and its models,
