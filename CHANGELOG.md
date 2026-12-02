@@ -77,6 +77,12 @@ Flow and the assistant follow with 1.10.1.
   published index digest (linux/amd64, linux/arm64), with the list of the variables the
   image reads regenerated from the release tag. 0.1.1 takes the fixed zlib package of
   Debian bookworm into the image (CVE-2026-85091); the variables it reads are unchanged.
+- fix(images): `tools/check-image-pins` reads the bill of materials as the start check
+  does. An image whose digest `compat/image-exceptions.yaml` releases from the tag rule
+  is resolved by its digest alone, as its compose pin is. For an image the core does not
+  pin itself (an add-on or MCP image, pinned by the repository that lists it), a tag
+  that moved upstream since that repository pinned it is a notice instead of a finding;
+  its digest must still be served.
 - chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
