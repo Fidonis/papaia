@@ -110,6 +110,10 @@ What it manages:
   azp-allowlist.json`: the chat client `librechat` while its profile is on and the clients
   of the assigned confirmed pairings with `mcp-knowledge-map`, written after the realm and
   removed when the profile is off.
+- one `azp` allow-list per audience an active add-on declares in `exposes`
+  (lib/addon_azp.py), `$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/
+  azp-allowlist.json`: the clients of the assigned confirmed pairings with that audience,
+  written after the realm; the list of an audience no active add-on declares is removed.
 
 Every input is checked before the first write: a rejected declaration changes nothing. A
 second run reports 0 changes; `--check` compares without writing and reports every
@@ -4080,6 +4084,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     try:
         register = load_register()
         from . import (  # they import this module
+            addon_azp,
             audit_report_account,
             knowledge_map_access,
             me_area,
@@ -4197,6 +4202,11 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             # assigned pairings with mcp-knowledge-map.
             changes += knowledge_map_access.sync_allowlist(
                 plan, pairings, config_dir, root=root, apply=not check, audit=audit
+            )
+            # One list per audience an active add-on declares, by the same rule: the
+            # assigned pairings with that audience.
+            changes += addon_azp.sync_allowlists(
+                plan, pairings, config_dir, repo_root, apply=not check, audit=audit
             )
             from . import lifecycle_account  # it imports this module
 
