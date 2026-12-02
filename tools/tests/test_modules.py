@@ -377,73 +377,41 @@ def test_the_files_of_me_are_the_ones_its_render_and_start_write() -> None:
     assert (spec.regenerate_secrets, spec.settings_need_data) == (False, False)
 
 
-def test_resetting_me_keeps_its_generated_values_and_removes_its_files(
-    real_repo, config_dir
-) -> None:
+def test_me_is_a_mandatory_module() -> None:
+    assert modules.spec("me").mandatory is True
+    assert not any(spec.mandatory for name, spec in modules.MODULES.items() if name != "me")
+
+
+def test_nothing_of_me_is_reset_or_deleted(real_repo, config_dir) -> None:
+    """Mein Bereich is a mandatory component: always on, so its settings and its data stay
+    (both would need it switched off)."""
     _setup(real_repo, config_dir)
     assert "me" in _profiles(config_dir)
-    env_path = config_dir / "infra" / "me" / ".env"
-    text = env_path.read_text(encoding="utf-8").replace("ME_DEFAULT_LANG=de", "ME_DEFAULT_LANG=en")
-    env_path.write_text(text, encoding="utf-8")
-    before = _env(config_dir, "infra/me")
-    assert before["ME_DEFAULT_LANG"] == "en"
-    files = [
-        config_dir / "personal-settings" / "registry.yaml",
-        config_dir / "personal-settings" / "module-ca" / "studio.pem",
-        config_dir / "infra" / "me" / "secrets" / "prefs-db-password",
-    ]
-    for path in files:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x", encoding="utf-8")
-    others = _bytes(config_dir, real_repo, "infra/connect/.env", "infra/keycloak/.env")
-    _setup(real_repo, config_dir, "--enable-me=false")
-    assert _env(config_dir)["ME_PUBLIC_URL"] == "https://me.papaia.test"
-
-    touched = modules.reset_config(config_dir, real_repo, "me")
-
-    after = _env(config_dir, "infra/me")
-    assert after["ME_DEFAULT_LANG"] == "de"
-    assert {key: after[key] for key in ME_SECRETS} == {key: before[key] for key in ME_SECRETS}
-    assert _env(config_dir)["ME_PUBLIC_URL"] == ""
-    assert {"infra/me/.env", ".env"} <= set(touched)
-    for path in files:
-        assert not path.exists(), path
-        assert path.relative_to(config_dir).as_posix() in touched
-    assert (config_dir / "personal-settings").is_dir()
-    assert _bytes(config_dir, real_repo, "infra/connect/.env", "infra/keycloak/.env") == others
-
-    # Switched on again, setup derives the address once more.
-    _setup(real_repo, config_dir, "--enable-me=true")
-    assert _env(config_dir)["ME_PUBLIC_URL"] == "https://me.papaia.test"
-    assert {key: _env(config_dir, "infra/me")[key] for key in ME_SECRETS} == {
-        key: before[key] for key in ME_SECRETS
-    }
-
-
-def test_the_settings_of_me_may_be_reset_with_the_preferences_kept(
-    real_repo, config_dir, capsys, monkeypatch
-) -> None:
-    _setup(real_repo, config_dir, "--enable-me=false")
-    docker = _Docker(_all_volumes(ME))
-    monkeypatch.setattr(modules, "_docker", docker)
-    capsys.readouterr()
-
-    assert _cli(real_repo, config_dir, "module-purge", "--module=me", "--config") == 0
-    assert "reset infra/me/.env" in capsys.readouterr().out.splitlines()
-    assert docker.removed() == []
-
-    assert _cli(real_repo, config_dir, "module-purge", "--module=me", "--data") == 0
-    assert docker.removed() == [f"{PROJECT}_prefs-pgdata"]
-
-
-def test_the_data_of_me_is_not_deleted_while_it_is_on(real_repo, config_dir) -> None:
-    _setup(real_repo, config_dir)
+    before = _bytes(config_dir, real_repo, "infra/me/.env", ".env")
     docker = _Docker(_all_volumes(ME))
 
-    with pytest.raises(modules.ModuleError, match="still switched on"):
+    with pytest.raises(modules.ModuleError, match="mandatory component"):
+        modules.reset_config(config_dir, real_repo, "me")
+    with pytest.raises(modules.ModuleError, match="mandatory component"):
         modules.purge_data(config_dir, real_repo, "me", runner=docker)
 
     assert docker.removed() == []
+    assert _bytes(config_dir, real_repo, "infra/me/.env", ".env") == before
+
+
+def test_the_command_refuses_to_purge_me(real_repo, config_dir, capsys, monkeypatch) -> None:
+    _setup(real_repo, config_dir)
+    docker = _Docker(_all_volumes(ME))
+    monkeypatch.setattr(modules, "_docker", docker)
+    before = _bytes(config_dir, real_repo, "infra/me/.env")
+    capsys.readouterr()
+
+    for flag in ("--config", "--data"):
+        assert _cli(real_repo, config_dir, "module-purge", "--module=me", flag) == 3
+        assert "mandatory component" in capsys.readouterr().err
+
+    assert docker.removed() == []
+    assert _bytes(config_dir, real_repo, "infra/me/.env") == before
 
 
 def _write_operator_files(config: Path) -> None:
@@ -658,6 +626,7 @@ def test_module_info_prints_one_json_document(real_repo, config_dir, capsys, mon
     assert sorted(document) == [
         "active",
         "directories",
+        "mandatory",
         "module",
         "operator_files",
         "profile",
@@ -667,6 +636,7 @@ def test_module_info_prints_one_json_document(real_repo, config_dir, capsys, mon
         "volumes",
     ]
     assert document["operator_files"] == []
+    assert document["mandatory"] is False
     assert out.count("\n") == 1
 
 

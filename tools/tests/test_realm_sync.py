@@ -752,7 +752,9 @@ def test_without_its_secret_the_sync_does_not_start(tmp_path, monkeypatch, capsy
     assert rs.SYNC_SECRET_KEY in capsys.readouterr().err
 
 
-def test_an_external_identity_provider_is_left_alone(tmp_path):
+def test_an_external_identity_provider_is_left_alone(tmp_path, monkeypatch):
+    # Only the allow-list of prefs is kept (test_me_sign_in.py); Keycloak is never asked.
+    monkeypatch.setattr(rs.kcs, "_wait_for_keycloak", lambda *a, **k: pytest.fail("contacted"))
     tree = {"": {"AUTH_PROVIDER": "external_oidc"}}
     assert rs.sync(tree, tmp_path, tmp_path) == 0
 

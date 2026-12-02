@@ -202,11 +202,10 @@ a refused `setup` leaves the stored password as it was.
 ## Mein Bereich variables
 
 `src/infra/me/.env` (profile `me`, [ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)),
-switched with `papaia-ctl setup --me` / `--no-me`. The profile is on for a fresh install, except
-with the mail relay on and no https address of Mein Bereich (`PREFS_NOTIFICATIONS_URL`, below);
-a later `setup` keeps the stored choice (see [Mein Bereich in the README](../README.md#mein-bereich-me)).
-Resetting its settings (`module-purge --module=me --config`) keeps the three generated values, so
-the preferences in `prefs-pgdata` stay readable. The compose file reads every key
+a mandatory component: every `papaia-ctl setup` switches it on, and `--no-me` is refused (see
+[Mein Bereich in the README](../README.md#mein-bereich-me)). Its settings and its data are never
+reset or deleted (`module-purge --module=me` is refused), so the three generated values keep the
+preferences in `prefs-pgdata` readable. The compose file reads every key
 through `${VAR}` interpolation (path 1); `python -m lib.me_profile check` keeps this file, the
 compose file and the variables the image reads in step. The browser address is
 `ME_PUBLIC_URL` in the root `.env` (above).
@@ -218,7 +217,7 @@ compose file and the variables the image reads in step. The browser address is
 | `PREFS_DB_PASSWORD` | Generated. Password of `prefs-db`; it reaches `prefs` and `prefs-db` as a secret file under `/run/secrets`, never as a variable of either service. `papaia-ctl` writes it to `infra/me/secrets/prefs-db-password` (folder mode 0700) before every start: `prefs` runs read-only, and Compose takes no `environment:` secret for a read-only service |
 | `ME_OIDC_LOGOUT_URL`, `ME_OIDC_INTERNAL_ISSUER` | Sign-in details beyond the shared `OIDC_*` variables. Empty: derived from the issuer (end-session endpoint, back channel on the issuer itself) |
 | `ME_OIDC_SCOPE` | Scopes of the sign-in (default `openid profile`) |
-| `ME_ACCOUNT_URL` | Account console of the sign-in service. Empty: `<issuer>/account` |
+| `ME_ACCOUNT_URL` | Account page of the sign-in service, a plain https link; set with `papaia-ctl setup --me-account-url=URL`, kept on later runs. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns while it is empty |
 | `ME_SECURITY_PROFILE` | Empty follows `PAPAIA_SECURITY_PROFILE`; `kritis` turns off plain-http module calls of the area even under `standard`. Stricter than the platform only |
 | `ME_MODULE_TIMEOUT` | Seconds after which a module that does not answer is shown as unreachable (default 2) |
 | `ME_EXPORT_TIMEOUT`, `ME_EXPORT_MAX_BYTES` | Time limit in seconds and size limit in bytes of one module's part of an export (defaults 10 and 16777216) |
@@ -230,7 +229,7 @@ compose file and the variables the image reads in step. The browser address is
 | `PREFS_DEFAULT_CHANNEL` | Notification channel of a person who never saved one: `mail` or `chat_window` (default `mail`) |
 | `PREFS_DISABLED_CHANNELS` | Notification channels switched off for the installation, comma-separated: `chat_window`, `mail`. Empty (default): both on. Switch `mail` off while the installation has no mail relay; a person then cannot choose it. `python -m lib.me_profile check` refuses a name the store does not know |
 | `PREFS_LANG` | Language of the store's messages: `de` or `en` (default `de`) |
-| `PREFS_SMTP_HOST`, `PREFS_MAIL_FROM`, `PREFS_INSTALLATION_NAME`, `PREFS_NOTIFICATIONS_URL` | Derived by setup and by every `start` — do not edit. The test message by mail of the page "Benachrichtigungen": with the profiles `me` and `smtp` on, the relay `smtp-relay` (port 587, fixed in the compose file), the relay's sender address (mail relay variables, above), the name of the installation (the one the relay writes into `From`) and the https link `<ME_PUBLIC_URL>/notifications` for the footer. Without `smtp` all four are empty and the mail test answers that the mail exit is not set up. A sender address outside the relay's sender domains, an `ME_PUBLIC_URL` without https or a name `prefs` cannot send under stops setup and `start` with the variable named |
+| `PREFS_SMTP_HOST`, `PREFS_MAIL_FROM`, `PREFS_INSTALLATION_NAME`, `PREFS_NOTIFICATIONS_URL` | Derived by setup and by every `start` — do not edit. The test message by mail of the page "Benachrichtigungen": with the profiles `me` and `smtp` on, the relay `smtp-relay` (port 587, fixed in the compose file), the relay's sender address (mail relay variables, above), the name of the installation (the one the relay writes into `From`) and the https link `<ME_PUBLIC_URL>/notifications` for the footer. Without `smtp` all four are empty and the mail test answers that the mail exit is not set up. Without an https `ME_PUBLIC_URL` (plain http, `no_proxy`) the link is empty: `prefs` starts with the mail channel off and reports `no_address`. A sender address outside the relay's sender domains, an https `ME_PUBLIC_URL` that is no plain link or a name `prefs` cannot send under stops setup and `start` with the variable named |
 
 `prefs` hands a test mail to `smtp-relay:587` on `papaia-net` as plain SMTP without a
 login; it holds no credential of a mail server, and the relay's sender domain check and its

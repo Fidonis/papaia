@@ -59,6 +59,8 @@ class SetupArgs:
     enable_knowledge_map: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
     enable_me: bool | None = None
+    # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
+    me_account_url: str | None = None
     enable_connect: bool | None = None  # None = sticky / no change
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
@@ -78,9 +80,6 @@ class SetupArgs:
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
     # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
     smtp_password_to_store: str | None = field(default=None, repr=False)
-    # Set by resolve_me: why a first setup without a choice left Mein Bereich off ("" when
-    # it did not), for the warning of `setup`.
-    me_left_off: str = ""
     reranker_model: str | None = None  # None = sticky / no change
     allow_direct_port_access: bool = False
     non_interactive: bool = False
@@ -1174,6 +1173,23 @@ def resolve_core_profiles(tree: EnvTree) -> EnvTree:
     return tree
 
 
+def resolve_me_account(tree: EnvTree, args: SetupArgs) -> list[str]:
+    """ME_ACCOUNT_URL in infra/me/.env from `--me-account-url` (an empty value goes back to
+    `<issuer>/account`); without the option the stored value stays. Returns the warning
+    when an external identity provider leaves the account link of Mein Bereich without a
+    target (me_profile.account_url_warning)."""
+    if ME_ENV_DIR not in tree:
+        return []
+    me = tree.setdefault(ME_ENV_DIR, {})
+    if args.me_account_url is not None:
+        try:
+            me["ME_ACCOUNT_URL"] = me_profile.account_url(args.me_account_url)
+        except me_profile.MeProfileError as exc:
+            raise SetupError(f"Mein Bereich: {exc}") from None
+    warning = me_profile.account_url_warning(tree.get("", {}), me)
+    return [warning] if warning else []
+
+
 def resolve_me_mail(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """The settings of prefs for the test message by mail (me_profile.mail_env) in
     infra/me/.env, after the profiles, the relay and ME_PUBLIC_URL are resolved: never
@@ -1231,66 +1247,32 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
 ME_ENV_DIR = "infra/me"
 
 
-def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
-    """Whether a first setup without a choice switches Mein Bereich on.
-
-    Yes, unless the checkout ships no settings of the profile, the installation signs in
-    with an external identity provider, or the mail relay is on and the settings of Me's
-    mail test cannot be derived (me_profile.mail_env): no https address of Mein Bereich, as
-    with `no_proxy`, a sender outside the relay's domains, a name of the installation the
-    relay cannot send under. With an external provider nothing writes the allow-list of
-    `prefs` yet (only the realm sync of the bundled Keycloak does), so Mein Bereich could
-    neither read nor write a preference (Fidonis/papaia#448); an explicit
-    `--enable-me=true` still switches it on. For the mail test it stops setup there with
-    the variable named. The default leaves the module off instead, and says why in
-    `args.me_left_off`."""
-    if ME_ENV_DIR not in tree:
-        return False
-    root = tree.get("", {})
-    if root.get("AUTH_PROVIDER", "internal_keycloak") == "external_oidc":
-        args.me_left_off = (
-            "with an external identity provider the preference service has no allow-list "
-            "yet, so it could neither read nor write a preference (Fidonis/papaia#448); "
-            "'papaia-ctl setup --me' switches it on anyway"
-        )
-        return False
-    try:
-        me_profile.mail_env(
-            profiles=common.cluster_profiles(root) | {me_profile.PROFILE},
-            public_url=root.get("ME_PUBLIC_URL", ""),
-            relay=tree.get(smtp.MODULE_DIR, {}),
-            installation_name=args.installation_name,
-        )
-    except me_profile.MeProfileError as exc:
-        variable = str(exc).split(":", 1)[0]
-        args.me_left_off = (
-            f"with the mail relay on, its mail test cannot be set up ({variable}); "
-            "'papaia-ctl setup --me' names what is missing"
-        )
-        return False
-    return True
-
-
 def resolve_me(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `me` Compose profile (Mein Bereich, ADR 0020) based on the
-    operator's choice. On by default: a first setup without a choice switches it on where it
-    can work (`_me_by_default`); a later one without a choice keeps what a prior run wrote
-    (sticky), so an installation set up without it keeps it off until it is asked for. Runs
-    after the profiles, the relay and the addresses are resolved. Its secrets are generated
-    with every module's secrets before, and `ME_PUBLIC_URL` is derived with the other
-    addresses whether the profile is on or not."""
-    enabled = args.enable_me
-    if enabled is None:
-        if not args.fresh_init:
-            return tree
-        enabled = _me_by_default(tree, args)
+    """Switch the `me` Compose profile (Mein Bereich, ADR 0020) on: it is a mandatory
+    component, like the single exit and the audit store. A first setup and an installation
+    set up without it alike get it, before the bundled proxy (a profile already listed
+    keeps its place, so a later run changes nothing); `--no-me` is refused and `--me`
+    changes nothing. Its secrets are generated with every module's secrets before, and
+    `ME_PUBLIC_URL` is derived with the other addresses. Without an https address the mail
+    channel of Mein Bereich is off (me_profile.mail_env); with an external identity
+    provider papaia-ctl writes the allow-list of `prefs` (realm_sync.sync,
+    Fidonis/papaia#448). A checkout that ships no settings of the profile is left as it
+    is."""
+    if args.enable_me is False:
+        raise SetupError(
+            "Mein Bereich is a mandatory component and cannot be switched off; leave out "
+            "--no-me"
+        )
+    if ME_ENV_DIR not in tree:
+        return tree
     root = tree.setdefault("", {})
-    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p and p != "me"]
-    if enabled:
-        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
-        # profile a first setup switches on by default would move on every later run.
-        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
-        profiles.insert(at, "me")
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if "me" in profiles:
+        return tree
+    # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+    # profile would move on every later run.
+    at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+    profiles.insert(at, "me")
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
