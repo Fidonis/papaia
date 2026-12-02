@@ -38,6 +38,7 @@ LIVE_MODULES = {
     "test_offered_network_docker",
     "test_own_images_registry",
     "test_paperless_gate_docker",
+    "test_pki_docker",
     "test_replay",
     "test_smtp_relay_docker",
     "test_sql_uplink_docker",
