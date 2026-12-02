@@ -52,6 +52,8 @@ _HOST_RE = re.compile(
     r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+$"
 )
 _CONTACT_MAX = 200
+# One DNS label, as a wildcard host `*.<name>` covers it (lib/ingress.py `_matches`).
+_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
 # Pattern 8 (betrieb BE-16a Nr. 2a): what happened and what follows; one action; the id.
 MESSAGES = {
@@ -448,19 +450,39 @@ def _contact_header(contact: str | None) -> str | None:
     return urllib.parse.quote(contact[:_CONTACT_MAX], safe="-._~ ").replace(" ", "%20")
 
 
+def _host_rule(host: object, key: object) -> tuple[bool, str]:
+    """The line that maps `host` to `key`, and whether `host` is a wildcard.
+
+    An exact host compares `$host` with the name. A wildcard host `*.<name>` (the app host
+    of an add-on) matches one more label in front of `<name>` and nothing else, as the
+    proxy routes it: a regular expression anchored at both ends, the dots escaped and no
+    capture, so it sets none of `$1`..`$9`. `<name>` follows the same rules as an exact
+    host, so no quote, `$`, `;` or brace reaches the configuration."""
+    if not isinstance(key, str) or not _KEY_RE.match(key):
+        raise StartgateError(f"{key!r} is not a gate key")
+    if isinstance(host, str) and host.startswith("*.") and _HOST_RE.match(host[2:]):
+        name = host[2:].replace(".", "\\.")
+        pattern = f"^{_LABEL}\\.{name}$"
+        return True, f'if ($host ~ "{pattern}") {{ set $papaia_gate_service "{key}"; }}'
+    if not isinstance(host, str) or not _HOST_RE.match(host):
+        raise StartgateError(f"{host!r} is not a host name the gate can name")
+    return False, f'if ($host = "{host}") {{ set $papaia_gate_service "{key}"; }}'
+
+
 def edge_block(host_keys: dict[str, str], *, contact: str | None) -> str:
     """The managed block for `server_proxy.conf`: every request of a proxy host goes
-    through the check service first; host names map to gate keys (`core` otherwise)."""
+    through the check service first; host names map to gate keys (`core` otherwise).
+
+    The rules run in order and the last one that matches sets the key: the wildcard hosts
+    come first and every exact host after them, so an exact host keeps its own key even
+    where a wildcard covers it."""
     lines = [
         _BLOCK_BEGIN,
         'set $papaia_gate_service "core";',
     ]
-    for host, key in sorted(host_keys.items()):
-        if not isinstance(host, str) or not _HOST_RE.match(host):
-            raise StartgateError(f"{host!r} is not a host name the gate can name")
-        if not isinstance(key, str) or not _KEY_RE.match(key):
-            raise StartgateError(f"{key!r} is not a gate key")
-        lines.append(f'if ($host = "{host}") {{ set $papaia_gate_service "{key}"; }}')
+    rules = [_host_rule(host, key) for host, key in sorted(host_keys.items())]
+    lines += [line for wildcard, line in rules if wildcard]
+    lines += [line for wildcard, line in rules if not wildcard]
     header = _contact_header(contact)
     contact_line = f'proxy_set_header X-Papaia-Gate-Contact "{header}";' if header else ""
     # Resolved per request: the proxy starts and reloads also while the check service
