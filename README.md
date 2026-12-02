@@ -827,7 +827,7 @@ key. `-y` skips the confirmation prompt; without a TTY it is required.
 
 | Stage | What happens |
 |---|---|
-| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check |
+| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due) |
 | 1 `restore-point` | restore point R0; from here on the write lock is on |
 | 2 `core` | core and manager: tag change, migrations, render, start |
 | 3 `me` | nothing for the core profile `me`: its image is pinned in the core's compose file and changes with the core in stage 2. Only an installation that still runs Me as an add-on gets an `addon upgrade` here, from `--addon-path=papaia-me=DIR`; otherwise the plan lists the stage as `absent` |
@@ -873,6 +873,14 @@ recipients with it. If that fails, the upgrade stops with "Without a matching ba
 there is no way back; the upgrade was not started." and nothing has changed. A key given
 with a rollback key in place is checked the same way. The key is only held in memory; it is
 never written to disk. `upgrade --resume` needs it only for a run without a rollback key.
+A run an earlier release began and this one took over has no rollback key either; when its
+R0 was written unencrypted (by a release before sealed backups), R0 opens without a key and
+a retry or `--resume` asks for none.
+
+**Version after a failed render.** `platform_version` in `deployment.yaml` is stamped only
+after the target's configuration was rendered. A render the target refuses (for example an
+overlay setting it no longer accepts) leaves the previous version, so
+`papaia-ctl upgrade --version=<target>` continues the kept run once the cause is fixed.
 
 **Write lock.** From restore point R0 until the finish stage, `$PAPAIA_CONFIG_DIR/state/
 write-lock.json` (`papaia.write-lock/1`) is present. It sits next to the halt file in the
