@@ -12,7 +12,10 @@
 #
 # `kit_build` names the build the repo vendors: version, commit and the sha256 of the kit
 # wheel. One kit version can have been built from more than one commit, so the version
-# alone does not tell builds apart. Every entry with a kit names the release build record.
+# alone does not tell builds apart. Every entry with a kit names the build the repo vendors
+# at its release tag: the release build record, except papaia-addons 1.4.0, whose CI jobs use
+# an earlier build of kit 0.1.0 (no add-on image carries the kit); its next release vendors
+# the release build.
 #
 # The MCP servers (qdrant-mcp-rbac, paperless-mcp-rbac) vendor no kit: no kit.lock, no
 # papaia-kit dependency. Their entries carry neither `kit` nor `kit_build`, so the suite
@@ -70,8 +73,8 @@ repos:
       renders_ui: false
     kit_build:
       version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+      commit: 849e344064472d94a5c934170f58162ef296c94c
+      wheel_sha256: 7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e
   - name: qdrant-mcp-rbac
     role: mcp
   - name: paperless-mcp-rbac
