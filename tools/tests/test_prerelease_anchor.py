@@ -39,6 +39,7 @@ from test_images import (
     _signed_registry,
 )
 from test_images_trust import _UPGRADE as _UPGRADE_HARNESS
+from test_images_trust import _shell as _addon_shell
 from test_pairing_approval import BOM_PAIRINGS
 
 from lib import cli, images, suite
@@ -441,8 +442,8 @@ def test_begin_on_a_release_core_refuses(tmp_path, test_key, capsys):
     assert "pre-release" in captured.err and captured.out == ""
 
 
-@pytest.mark.parametrize("command", ["stop", "addon-install", "backup", "post-restore",
-                                     "rollback"])
+@pytest.mark.parametrize("command", ["stop", "addon-upgrade", "addon-rollback", "backup",
+                                     "post-restore", "rollback", "module-offer"])
 def test_begin_names_only_the_commands_that_take_the_anchor(tmp_path, test_key, command):
     root, config = _test_core(tmp_path, test_key), _config(tmp_path)
     key = _key_file(tmp_path, test_key[1])
@@ -568,13 +569,18 @@ def test_dispatch_with_the_option_opens_runs_and_closes(tmp_path):
     (("setup", "-y"), "setup"),
     (("restore", "-y", "--identity=/k.age"), "restore"),
     (("restore-scoped", "--only=addon:flow", "-y"), "restore-scoped"),
+    (("addon", "install", "papaia-flow", "--path=/addons/flow"), "addon-install"),
+    (("addon", "start", "papaia-flow"), "addon-start"),
 ])
 def test_dispatch_names_each_command_that_takes_the_option(tmp_path, args, label):
     done, calls = _dispatch(tmp_path, *args, "--test-trust-anchor=/k.pub")
     assert f"--command={label}" in calls[0]
 
 
-@pytest.mark.parametrize("args", [("stop",), ("backup",), ("addon", "install", "x"),
+@pytest.mark.parametrize("args", [("stop",), ("backup",),
+                                  ("addon", "upgrade", "x", "--path=/addons/x"),
+                                  ("addon", "rollback", "x"), ("addon", "stop", "x"),
+                                  ("addon", "remove", "x"), ("addon",),
                                   ("pairing", "approve"), ("post-restore",), ("rollback",),
                                   ("recover-snapshot",)])
 def test_dispatch_refuses_the_option_for_any_other_command(tmp_path, args):
@@ -877,3 +883,121 @@ def test_the_documents_name_restore_among_the_commands_of_the_option():
         text = (REPO / doc).read_text("utf-8")
         assert re.search(r"papaia-ctl restore [^\n`]*--test-trust-anchor=", text), doc
         assert re.search(r"papaia-ctl restore-scoped [^\n`]*--test-trust-anchor=", text), doc
+
+
+# ── addon install and addon start (ADR 0030, amendment 3) ───────────────────
+
+
+@pytest.mark.parametrize("command,shown", [("addon-install", "addon install"),
+                                           ("addon-start", "addon start")])
+def test_begin_opens_the_banner_for_addon_install_and_addon_start(tmp_path, test_key, capsys,
+                                                                   command, shown):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _anchor_cmd(root, config, "--phase=begin", f"--command={command}",
+                       f"--test-trust-anchor={key}") == 0
+    assert f"'{shown}'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("version", ["1.10.0", "1.10.1"])
+@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+def test_a_release_core_refuses_the_anchor_for_addon_install_and_addon_start(
+    tmp_path, test_key, capsys, command, version
+):
+    root, config = _test_core(tmp_path, test_key, version=version), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _anchor_cmd(root, config, "--phase=begin", f"--command={command}",
+                       f"--test-trust-anchor={key}") == 2
+    captured = capsys.readouterr()
+    assert "pre-release" in captured.err and version in captured.err
+    assert captured.out == ""
+
+
+def _addon_verify(root: Path, config: Path, tmp_path: Path, command: str, *extra: str) -> int:
+    listed = _images_file(tmp_path, _refs())
+    argv = ["--repo-root", str(root), "--config-dir", str(config), "image-verify",
+            f"--command={command}", f"--addon-images=papaia-flow={listed}"]
+    if command == "addon-install":
+        argv += ["--addon=papaia-flow", f"--addon-path={tmp_path}"]
+    return cli.main([*argv, *extra])
+
+
+@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+def test_the_image_check_of_an_add_on_accepts_a_test_bill_with_the_anchor(
+    tmp_path, test_key, monkeypatch, command
+):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda: _signed_registry(test_key, tmp_path))
+    key = _key_file(tmp_path, test_key[1])
+    assert _addon_verify(root, config, tmp_path, command, f"--test-trust-anchor={key}") == 0
+    (row,) = _anchor_rows(config)
+    assert (row["operation"], row["result"]) == (command, "allowed")
+
+
+@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+def test_the_image_check_of_an_add_on_refuses_a_test_bill_without_the_anchor(
+    tmp_path, test_key, monkeypatch, capsys, command
+):
+    root = _test_core(tmp_path, test_key, with_release_key=test_key)
+    config = _config(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda: _signed_registry(test_key, tmp_path))
+    assert _addon_verify(root, config, tmp_path, command) == 2
+    assert "scope" in capsys.readouterr().err
+    assert _anchor_rows(config) == []
+
+
+@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+def test_the_image_check_of_an_add_on_on_a_release_core_refuses_the_anchor(
+    tmp_path, test_key, monkeypatch, capsys, command
+):
+    root, config = _test_core(tmp_path, test_key, version="1.10.1"), _config(tmp_path)
+    asked: list[str] = []
+    monkeypatch.setattr(images, "Registry", lambda: asked.append("registry"))
+    assert _addon_verify(root, config, tmp_path, command,
+                         f"--test-trust-anchor={tmp_path / 'missing.pub'}") == 2
+    err = capsys.readouterr().err
+    assert "pre-release" in err and "1.10.1" in err
+    assert asked == []
+    assert _audit_rows(config) == []
+
+
+@pytest.mark.parametrize("call,command", [
+    ("cmd_addon_start wiki", "addon-start"),
+    ("cmd_addon_install wiki --path=@PATH@", "addon-install"),
+])
+def test_addon_install_and_addon_start_hand_the_anchor_to_the_image_check(
+    tmp_path, call, command
+):
+    path = (tmp_path / "addons" / "wiki").as_posix()
+    done = _addon_shell(tmp_path, 'TEST_TRUST_ANCHOR="/keys/test.pub"\n'
+                        + call.replace("@PATH@", path))
+    assert done.returncode == 0, done.stderr
+    verify = [c for c in done.stdout.splitlines() if c.startswith("py_cli image-verify")]
+    assert len(verify) == 1
+    assert f"--command={command}" in verify[0]
+    assert "--test-trust-anchor=/keys/test.pub" in verify[0]
+
+
+@pytest.mark.parametrize("call", ["cmd_addon_start wiki", "cmd_addon_install wiki --path=@PATH@"])
+def test_addon_install_and_addon_start_without_the_anchor_check_as_before(tmp_path, call):
+    path = (tmp_path / "addons" / "wiki").as_posix()
+    done = _addon_shell(tmp_path, call.replace("@PATH@", path))
+    assert done.returncode == 0, done.stderr
+    assert "--test-trust-anchor" not in done.stdout
+
+
+def test_the_documents_name_addon_install_and_addon_start_among_the_commands_of_the_option():
+    adr = next((REPO / "docs" / "adr").glob("*-accept-a-test-trust-anchor-*.md"))
+    text = adr.read_text("utf-8")
+    assert "## Amendment 3" in text
+    amendment = text[text.index("## Amendment 3"):]
+    assert "`addon install`" in amendment and "`addon start`" in amendment
+    assert "`addon upgrade`" in amendment and "`addon rollback`" in amendment
+    help_text = (REPO / "tools" / "papaia-ctl").read_text("utf-8")
+    header = help_text[:help_text.index("set -euo pipefail")]
+    words = " ".join(line.lstrip("#").strip() for line in header.splitlines())
+    assert "addon install and addon start (their image checks)" in words
+    for doc in ("docs/de/betrieb/handbuch.md", "README.md"):
+        text = (REPO / doc).read_text("utf-8")
+        assert re.search(r"papaia-ctl addon install [^\n`]*--test-trust-anchor=", text), doc
+        assert re.search(r"papaia-ctl addon start [^\n`]*--test-trust-anchor=", text), doc

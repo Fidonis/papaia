@@ -3715,8 +3715,13 @@ same correlation id.
 **`--test-trust-anchor=FILE`: release candidates.** A pre-release core (`VERSION` with a
 pre-release part, for example `1.10.0-rc.1`) can be tested end to end against a bill of
 materials of candidate images signed with a local test key. `start`, `upgrade`, `pairing
-list`, `pairing confirm`, `suite verify`, `setup`, `restore` and `restore-scoped` take
-`--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
+list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, `addon
+install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
+`cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
+reaches only the check of the add-on's images before it is registered or started;
+`addon upgrade` and `addon rollback` refuse it, since they check the images only after
+the switch to the other version. To upgrade a candidate add-on, stop it, run `addon
+upgrade --no-restart` and start it with the option.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
 post-restore step, the images of each restored add-on before it starts and, for a whole
@@ -3753,6 +3758,8 @@ tools/papaia-ctl restore -y --identity=/path/to/backup.age --test-trust-anchor=/
 tools/papaia-ctl restore-scoped --only=addon:flow -y --identity=/path/to/backup.age --test-trust-anchor=/path/to/test-key.pub
 tools/papaia-ctl pairing list --test-trust-anchor=/path/to/test-key.pub
 tools/papaia-ctl pairing confirm --approve-pairings=SHA256 --test-trust-anchor=/path/to/test-key.pub
+tools/papaia-ctl addon install papaia-flow --path=/path/to/papaia-flow --test-trust-anchor=/path/to/test-key.pub
+tools/papaia-ctl addon start papaia-flow --test-trust-anchor=/path/to/test-key.pub
 ```
 
 **Mirror registry.** `PAPAIA_IMAGE_MIRROR` in the root `.env` (for example
