@@ -126,8 +126,8 @@ Nur für Testinstallationen einer Vorabversion, nie im Produktivbetrieb. Ein Ker
 `VERSION` eine Vorabversion ist (zum Beispiel `1.10.0-rc.1`), lässt sich gegen eine Stückliste
 mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signiert ist. Dafür nehmen
 `papaia-ctl setup`, `start`, `upgrade`, `restore`, `restore-scoped`, `pairing list`,
-`pairing confirm` und `suite verify` die Option `--test-trust-anchor=<öffentlicher Schlüssel>`
-an:
+`pairing confirm`, `suite verify`, `addon install` und `addon start` die Option
+`--test-trust-anchor=<öffentlicher Schlüssel>` an:
 
 - Bei `setup` wirkt sie nur auf die beiden Schritte, die die Stückliste lesen: die Anzeige und
   Bestätigung der Paarungen und das anschließende Modulangebot. Alle anderen Schritte bleiben
@@ -140,6 +140,11 @@ an:
   `start`. Ohne die Option endet die Wiederherstellung einer Vorabversion mit Test-Stückliste
   wie bisher mit Rückgabewert 3, bevor Keycloak startet. So lassen sich Sicherung und
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
+- Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
+  bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
+  weil sie die Images erst nach dem Wechsel auf die andere Version prüfen. Für ein Upgrade
+  eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
+  der Option starten.
 
 - Sie gilt nur für diesen einen Befehl. Keine Umgebungsvariable, kein Eintrag in der `.env` und
   kein gespeicherter Zustand schaltet sie ein.
@@ -160,6 +165,8 @@ papaia-ctl setup -y --app-host=https://papaia.example.org --test-trust-anchor=/p
 papaia-ctl start --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl restore -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl restore-scoped --only=addon:flow -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon install papaia-flow --path=/pfad/zu/papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon start papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
 ```
 
 Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.
