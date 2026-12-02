@@ -31,7 +31,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Kit | MIT | ja | nein | Bibliothek der Module; Version 0.1.0 (Commit `b0d9d81`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
-| Verbindungsregister | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
+| Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
 | Add-on-Sammlung | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-addons`; die Fremdprodukte der Add-ons stehen in Abschnitt 1.2, n8n in Abschnitt 2 |
 | MCP-Server Qdrant | MIT | ja | nein | öffentliches Repo `Fidonis/qdrant-mcp-rbac`, Image `ghcr.io/fidonis/qdrant-mcp-rbac` |
