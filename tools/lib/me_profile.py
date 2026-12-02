@@ -402,12 +402,18 @@ def _installation(name: str) -> str:
 
 
 def _notifications_url(public_url: str) -> str:
+    """The https link to Me's page "Benachrichtigungen", or "" while Mein Bereich has no
+    https address (plain http behind no proxy, or none at all). Mein Bereich is a mandatory
+    component, so that is no reason to stop: prefs (papaia-me 0.2.0 on) then starts with
+    the mail channel off for the reason `no_address`, and nobody can choose it. An https
+    address that is no plain link raises MeProfileError."""
     base = public_url.strip().rstrip("/")
+    if urlsplit(base).scheme != "https":
+        return ""
     url = base + NOTIFICATIONS_PATH
     parts = urlsplit(url)
     if (
-        parts.scheme != "https"
-        or not parts.hostname
+        not parts.hostname
         or parts.query
         or parts.fragment
         or not url.isprintable()
@@ -415,12 +421,51 @@ def _notifications_url(public_url: str) -> str:
         or _ENV_UNSAFE.intersection(url)
     ):
         raise MeProfileError(
-            f"PREFS_NOTIFICATIONS_URL: the link to the page \"Benachrichtigungen\" needs an "
-            f"https address of Mein Bereich, but ME_PUBLIC_URL is {public_url.strip()!r}; "
-            "serve Mein Bereich over https (edge or external proxy), switch the profile "
-            "smtp off, or switch Mein Bereich off ('papaia-ctl setup --no-me')"
+            f"PREFS_NOTIFICATIONS_URL: the link to the page \"Benachrichtigungen\" is no plain "
+            f"https link: ME_PUBLIC_URL is {public_url.strip()!r}; set it to "
+            "https://<host>[:port] with 'papaia-ctl setup'"
         )
     return url
+
+
+def account_url(value: str) -> str:
+    """ME_ACCOUNT_URL as `setup --me-account-url` stores it: "" (Mein Bereich links
+    `<issuer>/account`, the account console of a Keycloak realm) or a plain https link."""
+    url = value.strip()
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.fragment
+        or not url.isprintable()
+        or any(ch.isspace() for ch in url)
+        or _ENV_UNSAFE.intersection(url)
+    ):
+        raise MeProfileError(
+            f"ME_ACCOUNT_URL: the account page of the sign-in service must be a plain https "
+            f"link without # $ quotes or backslash, not {url!r}"
+        )
+    return url
+
+
+def account_url_warning(root: dict[str, str], me: dict[str, str]) -> str | None:
+    """Why the account link of Mein Bereich leads nowhere, or None. With an external
+    identity provider and no ME_ACCOUNT_URL, Mein Bereich links `<issuer>/account`, which
+    only a Keycloak realm serves."""
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "external_oidc":
+        return None
+    if me.get("ME_ACCOUNT_URL", "").strip():
+        return None
+    issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
+    if "/realms/" in urlsplit(issuer).path:
+        return None
+    return (
+        f"Mein Bereich links the account page {issuer or '<issuer>'}/account, which only a "
+        "Keycloak realm serves; name the account page of the identity provider with "
+        "'papaia-ctl setup --me-account-url=https://...'"
+    )
 
 
 def mail_env(
@@ -430,10 +475,11 @@ def mail_env(
 
     With the profiles `me` and `smtp` on: the relay's name, its sender address (which must
     lie in the relay's sender domains), the name of the installation (the one the relay
-    writes into From) and the https link to Me's page "Benachrichtigungen". Otherwise all
-    empty: without a host, prefs answers the mail test with "unavailable". A value prefs
-    would refuse raises MeProfileError naming the variable, so the start stops before
-    `up` instead of prefs restarting in a loop."""
+    writes into From) and the https link to Me's page "Benachrichtigungen" (empty while
+    Mein Bereich has no https address: the mail channel is then off for the reason
+    `no_address`). Otherwise all empty: without a host, prefs answers the mail test with
+    "unavailable". A value prefs would refuse raises MeProfileError naming the variable,
+    so the start stops before `up` instead of prefs restarting in a loop."""
     if not {PROFILE, smtp.PROFILE} <= profiles:
         return dict.fromkeys(MAIL_DERIVED, "")
     return {

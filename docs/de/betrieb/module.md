@@ -29,16 +29,26 @@ Funktion zusätzlich; „unabhängig“ heißt, keines der beiden sieht das ande
 
 ## Mein Bereich und das Verbindungsregister
 
-Beide werden wie die anderen optionalen Module ein- und ausgeschaltet: mit `papaia-ctl setup
---me` / `--no-me` und `--connect` / `--no-connect` oder im Manager unter Einstellungen > Module.
-Mein Bereich ist bei einer neuen Installation an, das Verbindungsregister aus; ein späteres
-`setup` behält die gespeicherte Wahl. Ausnahmen, in denen Mein Bereich beim ersten `setup` ohne
-Wahl aus bleibt und `setup` das sagt: Der Mail-Ausgang ist an und Mein Bereich hat keine
-https-Adresse (http, `no_proxy`); oder die Anmeldung läuft über einen externen
-Identitätsanbieter, denn dann schreibt noch niemand die Freigabeliste des Einstellungsdienstes
-und Mein Bereich könnte keine Einstellung lesen oder speichern (#448). Ausgeschaltet bleiben die Daten liegen (`prefs-pgdata`,
-`connect-db`, `connect-keys`), bis `papaia-ctl stop --clean-up --profiles=<profil> --volumes`
-sie löscht. Das Verbindungsregister läuft auch ohne Mein Bereich.
+Mein Bereich ist ein Pflichtbestandteil des Kerns: Jedes `papaia-ctl setup` schaltet ihn ein,
+auch auf einer Installation, die ohne ihn eingerichtet wurde. `setup --no-me` wird abgelehnt,
+ebenso das Löschen seiner Einstellungen oder Daten (`module-purge --module=me`, `stop --volumes
+--profiles=me`); der Manager zeigt ihn unter Einstellungen > Module als immer an. Auch in zwei
+Fällen, in denen er früher aus blieb, läuft er:
+
+- Der Mail-Ausgang ist an, aber Mein Bereich hat keine https-Adresse (http, `no_proxy`):
+  `prefs` startet mit ausgeschaltetem Mail-Kanal (siehe unten), der Kanal Chatfenster geht.
+- Die Anmeldung läuft über einen externen Identitätsanbieter: `setup`, `start` und die
+  Add-on-Befehle schreiben die Freigabeliste des Einstellungsdienstes aus den bestätigten
+  Kopplungen mit `papaia-prefs`. Den Tausch des Tokens für jeden Client darauf richten Sie im
+  Anbieter ein; die Handgriffe, die `setup` ausgibt, nennen ihn je Kopplung. Ist der
+  Aussteller kein Keycloak-Realm, nennen Sie die Kontoseite des Anbieters mit `papaia-ctl
+  setup --me-account-url=https://...`; bis dahin warnt `setup`.
+
+Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
+`papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
+einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
+Ausgeschaltet bleiben seine Daten liegen (`connect-db`, `connect-keys`), bis `papaia-ctl stop
+--clean-up --profiles=connect --volumes` sie löscht.
 
 Mein Bereich und das Verbindungsregister liefern ihre Audit-Zeilen mit einem Client-Zertifikat
 der Audit-Ablage; `start` stellt es für jedes eingeschaltete der beiden Profile selbst aus, wenn
@@ -61,13 +71,16 @@ https-Verweis auf die Seite „Benachrichtigungen“.
 - Ist das Profil `smtp` aus (kein `papaia-ctl setup --smtp`), bleibt `PREFS_SMTP_HOST` leer.
   Die Testnachricht über E-Mail meldet dann, dass der Mail-Ausgang nicht eingerichtet ist;
   alles andere in Mein Bereich läuft normal.
+- Hat Mein Bereich keine https-Adresse (http, `no_proxy`), bleibt `PREFS_NOTIFICATIONS_URL`
+  leer: `prefs` startet mit ausgeschaltetem Mail-Kanal und meldet `no_address`. Abhilfe: Mein
+  Bereich über den Rand oder einen externen Proxy mit https bereitstellen.
 - `setup` und `start` brechen vor dem Start ab und nennen die Variable, wenn die
-  Absenderadresse nicht in der Absenderdomäne des Relais liegt (`PREFS_MAIL_FROM`), wenn
-  Mein Bereich keine https-Adresse hat (`PREFS_NOTIFICATIONS_URL`, aus `ME_PUBLIC_URL`) oder
-  wenn der Name der Installation länger als 60 Zeichen ist (`PREFS_INSTALLATION_NAME`).
-  Abhilfe: `papaia-ctl setup --smtp-from=<adresse>`, Mein Bereich über den Rand oder einen
-  externen Proxy mit https bereitstellen, `name` in `overlay/platform/branding.yaml` kürzen,
-  das Profil `smtp` ausschalten oder Mein Bereich (`papaia-ctl setup --no-me`).
+  Absenderadresse nicht in der Absenderdomäne des Relais liegt (`PREFS_MAIL_FROM`), wenn die
+  https-Adresse von Mein Bereich kein schlichter Verweis ist (`PREFS_NOTIFICATIONS_URL`, aus
+  `ME_PUBLIC_URL`) oder wenn der Name der Installation länger als 60 Zeichen ist
+  (`PREFS_INSTALLATION_NAME`). Abhilfe: `papaia-ctl setup --smtp-from=<adresse>`, die Adresse
+  in `ME_PUBLIC_URL` berichtigen, `name` in `overlay/platform/branding.yaml` kürzen oder das
+  Profil `smtp` ausschalten.
 - Das Relais nimmt die Mail an und stellt sie zu; ist der Mailserver gerade nicht
   erreichbar, wartet sie in der Warteschlange des Relais (`papaia-ctl doctor` meldet das).
 - Verteilte Installation: Läuft das Relais auf einem anderen Knoten als der Controller (das

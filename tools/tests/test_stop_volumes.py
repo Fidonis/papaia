@@ -69,19 +69,19 @@ def _stop(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str],
 def test_the_deletable_profiles_are_the_profiles_of_the_optional_modules() -> None:
     """`module-purge --data` follows a `stop --volumes` of the module's profile (the manager's
     Modules tab runs both), so a module whose profile is missing here cannot have its data
-    deleted at all."""
+    deleted at all. A mandatory component (Mein Bereich) is always on: its data stays."""
     line = next(
         ln
         for ln in LIFECYCLE.read_text(encoding="utf-8").splitlines()
         if ln.startswith("_VOLUME_DELETE_PROFILES=")
     )
     shell = set(line.split("=", 1)[1].strip('"').split())
-    assert shell == {m.profile for m in modules.MODULES.values()}
+    assert shell == {m.profile for m in modules.MODULES.values() if not m.mandatory}
 
 
 @pytest.mark.parametrize(
     "profile",
-    ["localai", "librechat-websearch", "rag", "smtp", "voice", "knowledge-map", "me", "connect"],
+    ["localai", "librechat-websearch", "rag", "smtp", "voice", "knowledge-map", "connect"],
 )
 def test_volumes_are_deleted_with_the_containers_of_exactly_the_named_profile(
     tmp_path: Path, profile: str
@@ -131,8 +131,11 @@ def test_volumes_without_clean_up_and_profiles_is_refused_before_docker_runs(
 
 @pytest.mark.parametrize(
     "profiles",
-    ["manager", "keycloak", "librechat", "litellm", "nginx", "oauth2-proxy", "rag,keycloak", "x"],
-)
+    [
+        "manager", "keycloak", "librechat", "litellm", "nginx", "oauth2-proxy", "rag,keycloak",
+        "me", "rag,me", "x",
+    ],
+)  # fmt: skip
 def test_only_the_optional_modules_may_have_their_volumes_deleted(
     tmp_path: Path, profiles: str
 ) -> None:

@@ -101,7 +101,9 @@ What it manages:
 - the `azp` allow-list of `prefs` (profile `me`, lib/me_area.py),
   `$PAPAIA_CONFIG_DIR/security/azp/azp-allowlist.json`: the clients of the confirmed
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
-  the profile is off. `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
+  the profile is off. With an external identity provider no realm is synced, and the list
+  follows the confirmed pairings whose sides are both installed (Fidonis/papaia#448).
+  `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, so a second person always approves it (`PAIRING_EFFECTS`, lib/me_connect.py).
@@ -4075,7 +4077,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
-        return 0
+        return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
         register = load_register()
@@ -4263,6 +4265,65 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         except (uninstall_journal.JournalError, OSError) as exc:
             print(f"WARNING: {exc}", file=sys.stderr, flush=True)
     print(f"Realm sync complete: {len(changes)} change(s).", flush=True)
+    return 0
+
+
+def sync_external_allowlist(
+    tree: dict, config_dir: Path, repo_root: Path, *, check: bool
+) -> int:
+    """With an external identity provider there is no realm to bring in line, but the
+    `azp` allow-list of `prefs` (Mein Bereich, a mandatory component) still follows the
+    confirmed pairings with `papaia-prefs` whose sides are both installed
+    (Fidonis/papaia#448): the same pairings, confirmed and, as write pairings, approved by
+    a second person, that the realm sync releases with the bundled Keycloak; only the check
+    that the realm assigned the scope has no counterpart. It runs on `setup`, on `start`
+    and on the add-on commands (both through this module's sync). Whether the
+    provider lets the client exchange for the audience is the operator's manual step (the
+    checklist of the external provider names each pairing); the core cannot read it, so
+    the list is the second lock behind the provider, not a statement that the exchange
+    works. 0: in line (or written), 1: --check found a deviation, 2: a declaration was
+    refused (nothing changed)."""
+    from . import audit_report_account, me_area, people_account  # they import this module
+
+    root = tree.get("", {})
+    try:
+        register = load_register()
+        pairings = load_pairings(pairings_path(config_dir), register)
+        relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
+        plan = build_plan(
+            register,
+            load_modules(config_dir, repo_root, root),
+            pairings,
+            core_audiences=people_account.core_audiences(tree)
+            | audit_report_account.core_audiences(tree),
+            platform_pairings=audit_report_account.platform_pairings(tree)
+            + me_area.platform_pairings(tree),
+            relay_eligible=relay_eligible,
+            relay_jwks=relay_jwks,
+        )
+        audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())
+    except (RealmSyncError, OSError) as exc:
+        print(
+            f"Allow-list of prefs refused: {exc}. Nothing was changed.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+    with audit or contextlib.nullcontext():
+        changes = me_area.sync_allowlist(
+            plan,
+            pairings,
+            config_dir,
+            enabled=me_area.enabled(root),
+            apply=not check,
+            audit=audit,
+        )
+    if check:
+        print(
+            f"Allow-list of prefs: {'fail' if changes else 'ok'} ({len(changes)} deviation(s)).",
+            flush=True,
+        )
+        return 1 if changes else 0
     return 0
 
 

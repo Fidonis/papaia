@@ -13,7 +13,16 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import chat_servers, common, envtree, hosted_model, keycloak_role_sync, secrets, smtp
+from . import (
+    chat_servers,
+    common,
+    envtree,
+    hosted_model,
+    keycloak_role_sync,
+    me_profile,
+    secrets,
+    smtp,
+)
 
 # The operator notice when the model server is outside the installation (betrieb BE-05),
 # in the operator's language as specified.
@@ -41,6 +50,33 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     host, port = found
     print(f"Model source: outside the installation ({host}:{port}).")
     print(f"  {MODEL_OUTSIDE_NOTICE}")
+
+
+def _prefs_pairing_lines(config_dir: Path) -> list[str]:
+    """One line per pairing with `papaia-prefs` in `security/pairings.yaml`, for the
+    checklist of an external provider (Fidonis/papaia#448): the confirmed ones are on the
+    allow-list of prefs and need the token exchange in the provider; the others wait."""
+    from . import me_area, realm_sync  # both import the render path, which imports this
+
+    try:
+        pairings = realm_sync.load_pairings(
+            realm_sync.pairings_path(config_dir), realm_sync.load_register()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
+    lines = []
+    for pairing in sorted(pairings, key=lambda p: p.client):
+        if pairing.audience != me_area.PREFS_AUDIENCE:
+            continue
+        effects = ",".join(pairing.effects)
+        if pairing.confirmed:
+            lines.append(f"token exchange '{pairing.client}' -> 'papaia-prefs' ({effects})")
+        else:
+            lines.append(
+                f"'{pairing.client}' -> 'papaia-prefs' ({effects}) waits for its confirmation"
+                " and is not on the list yet"
+            )
+    return lines or ["(no pairing yet; 'papaia-ctl pairing list' shows the requested ones)"]
 
 
 def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> None:
@@ -119,6 +155,16 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("     mapper for it on the exchanged token")
         print("   - the realm role 'prefs-read' for the service accounts that read a person's")
         print("     notification preferences")
+        print("   - prefs accepts a client only once its pairing with 'papaia-prefs' is")
+        print("     confirmed ('papaia-ctl pairing confirm', a write pairing also 'pairing")
+        print("     approve' by a second person); papaia-ctl writes that list on setup, start")
+        print("     and the add-on commands (security/azp/azp-allowlist.json). For each")
+        print("     confirmed pairing, allow the token exchange in the provider as well:")
+        for line in _prefs_pairing_lines(config_dir):
+            print(f"     {line}")
+        warning = me_profile.account_url_warning(root, me)
+        if warning:
+            print(f"   - {warning}")
         print()
     if knowledge_map_active:
         print("   Knowledge map (profile knowledge-map), in the same provider:")

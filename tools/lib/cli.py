@@ -463,6 +463,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_voice=_tristate(args.enable_voice),
         enable_knowledge_map=_tristate(args.enable_knowledge_map),
         enable_me=_tristate(args.enable_me),
+        me_account_url=args.me_account_url,
         enable_connect=_tristate(args.enable_connect),
         voice_variant=args.voice_variant or None,
         enable_smtp=_tristate(args.enable_smtp),
@@ -523,20 +524,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(pool_request)
         if round_record is not None:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
-        # After the profiles, the relay and the addresses: the default of a first setup
-        # depends on them.
+        # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
+        me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
     except resolve.SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
-    if setup_args.me_left_off:
-        print(
-            f"WARNING: Mein Bereich is left off: {setup_args.me_left_off}.",
-            file=sys.stderr,
-        )
-    for warning in km_warnings + resolve.knowledge_map_problems(tree):
+    for warning in km_warnings + resolve.knowledge_map_problems(tree) + me_warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
 
     if requested_topology is not None:
@@ -654,6 +650,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     envtree.write_run_summary(config_dir, tree, fresh_init=fresh_init, force=args.force)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
+    if effective_auth_provider == "external_oidc":
+        # Fidonis/papaia#448: no realm sync runs against an external provider, so setup
+        # writes the `azp` allow-list of prefs itself, as start and the add-on commands do.
+        stored = envtree.load_config_dir_tree(config_dir, repo_root)
+        if realm_sync.sync_external_allowlist(stored, config_dir, repo_root, check=False):
+            return 3
     print(
         "Setup complete. Run 'papaia-ctl start' to bring up the stack."
         f" PAPAIA_CONFIG_DIR={config_dir}"
@@ -3740,6 +3742,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
     # Omitted: on for a first setup, sticky afterwards (resolve.resolve_me).
     p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
+    p_setup.add_argument("--me-account-url", default=None)
     p_setup.add_argument("--enable-connect", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-smtp", choices=["true", "false"], default=None)
     p_setup.add_argument("--smtp-host", default=None)
