@@ -599,7 +599,7 @@ cmd_start() {
     # again and the core is brought up once more, which attaches the services they name.
     if [ "${#failed_addons[@]}" -gt 0 ] && [ -n "$MODEL_KEYS_RESTARTED" ]; then
         local -a still_failed=()
-        for addon_name in "${failed_addons[@]}"; do
+        for addon_name in ${failed_addons[@]+"${failed_addons[@]}"}; do
             case " $MODEL_KEYS_RESTARTED " in
                 *" $addon_name "*) info "  addon $addon_name: running with its model key" ;;
                 *) still_failed+=("$addon_name") ;;
@@ -613,9 +613,9 @@ cmd_start() {
             if [ "${compose_args[*]}" != "$chosen" ]; then
                 info "Attaching the core to the networks of the add-ons started again..."
                 if [ -n "$profiles" ]; then
-                    COMPOSE_PROFILES="$profiles" docker compose "${compose_args[@]}" up -d || again=$?
+                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
                 else
-                    docker compose "${compose_args[@]}" up -d || again=$?
+                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
                 fi
                 if [ "$again" -ne 0 ]; then
                     failed_steps+=("The core could not be attached to the networks of the add-ons started again with their model key. Once the cause above is fixed, run 'papaia-ctl start' again.")
