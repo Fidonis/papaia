@@ -4,7 +4,8 @@
   version the configuration is at, so `upgrade --version=<target>` still has a target);
 - a run an earlier release began, with R0 written unencrypted and no rollback key, needs
   no operator key to be retried;
-- the preflight of stage 0 reports what stage 1 and the render would refuse, at once.
+- the preflight of stage 0 reports what stage 1 and the render would refuse, at once;
+- the chat relay accepts the issuer of an external provider's realm.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import yaml
 
 from lib import backup, backup_crypt, cli, deployment, envtree, render_core
 from lib import upgrade_stages as us
+from tests.test_chat_relay import cr
 
 # ─────────────────────────────────────────────────────────────────────────
 # platform version
@@ -180,3 +182,35 @@ def test_the_preflight_command_is_registered():
     )
     assert args.func is cli.cmd_upgrade_preflight
     assert args.migrations_due and not args.kept_restore_point
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# chat relay
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("issuer", "realm"),
+    [
+        ("https://auth.example.test/realms/papaia", "papaia"),
+        ("https://sso.example.test/realms/company", "company"),
+        ("https://sso.example.test/auth/realms/company", "company"),
+    ],
+)
+def test_the_relay_takes_the_realm_from_the_issuer(issuer, realm):
+    assert cr.realm_of(issuer) == realm
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "http://sso.example.test/realms/company",
+        "https://sso.example.test/company",
+        "https://sso.example.test/realms/",
+        "https://sso.example.test/realms/a/b",
+        "https://sso.example.test/realms/company?x=1",
+    ],
+)
+def test_the_relay_refuses_an_issuer_without_a_realm(issuer):
+    with pytest.raises(cr.RelayError):
+        cr.realm_of(issuer)
