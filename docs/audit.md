@@ -581,8 +581,9 @@ matching it, its fingerprint not listed for the source in `sources.json`, or one
 three names not a single regular
 file (a symbolic link, a hard link or a special file is never read and is replaced,
 reason `not_regular`). A usable certificate is never replaced, so
-`audit cert` stays the way to rotate one; sources of profiles that are off and add-on
-sources are never issued by `start`. Each issue prints one line and writes one
+`audit cert` stays the way to rotate one; sources of profiles that are off are never
+issued by `start`, and the add-on sources follow the add-on (see "Module add-ons"
+below). Each issue prints one line and writes one
 `papaia.audit/1` row (writer `papaia-ctl/audit-cert`, operation
 `audit_cert.issue_<reason>`, object the source and the new fingerprint, never key material)
 to the outbox of `papaia-ctl`; a start with nothing to issue prints and writes nothing. When
@@ -621,6 +622,28 @@ it: run `start` as root (`sudo tools/papaia-ctl start`). A folder of a third acc
 as the empty one Docker creates as root for a missing bind mount, stops `start` with exit 2
 and names it: remove it, or run `start` as root. Docker Desktop's file sharing on macOS does
 not enforce the owner, so there nothing is said.
+
+Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the sources
+`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.ADDON_SOURCES`;
+only an add-on installed under one of these names whose manifest carries the same name).
+`addon install`, `addon start` and `start` (for every active one, in the same step as the
+sources of the profiles) issue its certificate into
+`$PAPAIA_CONFIG_DIR/infra/audit/clients/<add-on>/` by the rules above: only when the
+folder holds no usable certificate, one line and one row per issue, and exit 2 with the
+source and the cause when it cannot be issued; the add-on then does not start (after
+`addon install` it stays registered, and `addon start` tries again). An `addon install`
+before the first `start` creates the audit store's material first. The folder so exists
+before the add-on's containers start, and Docker never creates it for root.
+
+The bundle mounts the folder of its own source read-only, never `infra/audit/clients`,
+which holds the keys of every source. Its init reads the folder as root and copies the
+three files for the module's service user at every start, so the core hands nothing over:
+run as root, `papaia-ctl` keeps the folder root's (mode 0700), and a later run as another
+account leaves such a folder alone. A folder of a third account with any other mode (the
+empty one Docker created for an earlier core) stops the step as for the profile sources.
+`audit cert <add-on>` rotates the certificate; the module takes the new one at its next
+`addon start`. In a distributed installation `papaia-ctl` fills the folder on the
+controller only.
 
 ## Files
 

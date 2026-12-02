@@ -34,6 +34,10 @@ CONFIG_DIR = "PAPAIA_CONFIG_DIR"
 PKI_DIR = "PAPAIA_PKI_DIR"
 PROFILE = security_profile.KEY
 MODE = "PAPAIA_MODE"
+# The mode of every add-on in the core's installation: it runs in the suite (platform
+# kit: with `suite`, a module refuses to start without what the suite gives it, such as
+# the halt folder).
+SUITE = "suite"
 
 # The keys, in the order the env file names them.
 KEYS: tuple[str, ...] = (PROJECT, CONFIG_DIR, PKI_DIR, PROFILE, MODE)
@@ -54,9 +58,10 @@ def values(root: Mapping[str, str]) -> dict[str, str]:
     * `PAPAIA_PKI_DIR`: as written by setup, else `<PAPAIA_CONFIG_DIR>/pki` (always that);
     * the security profile (`security_profile.KEY`): `standard` when empty, as
       security_profile has it;
-    * `PAPAIA_MODE`: what the root `.env` says, empty without it. The core writes none.
+    * `PAPAIA_MODE`: what the root `.env` says, else `suite`.
 
-    A key the root `.env` lacks is empty, so an add-on's `.env` cannot set it either."""
+    Any other key the root `.env` lacks is empty, so an add-on's `.env` cannot set it
+    either."""
     config_dir = str(root.get(CONFIG_DIR) or "")
     try:
         profile = security_profile.name_of(dict(root))
@@ -68,7 +73,7 @@ def values(root: Mapping[str, str]) -> dict[str, str]:
         CONFIG_DIR: config_dir,
         PKI_DIR: str(root.get(PKI_DIR) or (f"{config_dir.rstrip('/')}/pki" if config_dir else "")),
         PROFILE: profile,
-        MODE: str(root.get(MODE) or ""),
+        MODE: str(root.get(MODE) or SUITE),
     }
 
 
