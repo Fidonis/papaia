@@ -142,10 +142,33 @@ def seed(deployment_path: Path, repo_root: Path, env_name: str) -> None:
     )
 
 
-def sync_manifest(config_dir: Path, tree, repo_root: Path) -> None:
+def stamp_platform_version(config_dir: Path, repo_root: Path) -> None:
+    """Record the checkout's release as the version the configuration is at.
+
+    `upgrade` reads this field as the installed version, so it is written only once the
+    configuration of that release was rendered: a render that fails leaves the previous
+    version, and the retry of the upgrade still sees a release to move to."""
+    # Local import: see seed().
+    from . import envtree
+
+    deployment_path = config_dir / "deployment.yaml"
+    if not deployment_path.is_file():
+        return
+    manifest = yaml.safe_load(deployment_path.read_text(encoding="utf-8")) or {}
+    version = envtree.resolve_platform_version(repo_root)
+    if manifest.get("platform_version") == version:
+        return
+    manifest["platform_version"] = version
+    common.atomic_write(
+        deployment_path, yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False)
+    )
+
+
+def sync_manifest(config_dir: Path, tree, repo_root: Path, *, stamp_version: bool = True) -> None:
     """Mirror the resolved core state (profiles, platform version, served
     addon-api generation) into deployment.yaml after a setup run. `tree` is
-    the resolved env tree (see envtree.EnvTree)."""
+    the resolved env tree (see envtree.EnvTree). With `stamp_version=False` the
+    platform version is left as it is (see stamp_platform_version)."""
     # Local import: see seed().
     from . import envtree
 
@@ -156,7 +179,8 @@ def sync_manifest(config_dir: Path, tree, repo_root: Path) -> None:
     root = tree.get("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
     manifest.setdefault("core", {})["profiles"] = profiles
-    manifest["platform_version"] = envtree.resolve_platform_version(repo_root)
+    if stamp_version:
+        manifest["platform_version"] = envtree.resolve_platform_version(repo_root)
     # Display only -- the compatibility gate always reads the live ADDON_API
     # file of the core it evaluates, never this stamped copy.
     window = compat.resolve_addon_api_window(repo_root)
