@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import common, envtree, render_core, resolve, secrets
+from lib import catalog, common, envtree, render_core, resolve, secrets
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 REAL_REPO = Path(__file__).resolve().parents[2]
@@ -259,6 +259,10 @@ def _realm_file(config_dir) -> Path:
 
 
 def _enable_smtp(config_dir, *, host="smtp.example.org", sender="noreply@example.org"):
+    # The relay's sender name is the installation's (render_core.ensure_relay_sender).
+    branding = config_dir / catalog.BRANDING_OVERLAY
+    branding.parent.mkdir(parents=True, exist_ok=True)
+    branding.write_text("name: Café Mail\n", encoding="utf-8")
     values = common.parse_env_file(config_dir / ".env")
     values["COMPOSE_PROFILES"] = "keycloak,smtp"
     common.atomic_write(
@@ -311,6 +315,18 @@ def test_render_adds_nothing_while_the_relay_is_on_but_not_configured(repo_root,
     render_core.render(config_dir, repo_root)
 
     assert "smtpServer" not in json.loads(_realm_file(config_dir).read_text(encoding="utf-8"))
+
+
+def test_a_renamed_installation_reaches_the_realm_in_the_same_render(repo_root, config_dir):
+    # Fidonis/papaia#450: the first start after a rename already sends under the new name.
+    _setup_minimal(repo_root, config_dir)
+    _enable_smtp(config_dir)
+    (config_dir / catalog.BRANDING_OVERLAY).write_text("name: Neu GmbH\n", encoding="utf-8")
+
+    render_core.render(config_dir, repo_root)
+
+    realm = json.loads(_realm_file(config_dir).read_text(encoding="utf-8"))
+    assert realm["smtpServer"]["fromDisplayName"] == "Neu GmbH"
 
 
 def test_render_of_the_relay_block_is_idempotent(repo_root, config_dir):

@@ -179,9 +179,10 @@ def test_a_rename_reaches_the_relay_and_mein_bereich_with_the_same_name(tmp_path
 
 
 def test_the_render_of_start_lets_the_relay_follow_the_name():
-    # `start` and the add-on commands render before `up`; the relay is handled before
-    # Mein Bereich, which reads the relay's settings, and the name is the catalog's.
+    # `start` and the add-on commands render before `up`; the relay is handled first,
+    # before the realm and Mein Bereich read its settings, and the name is the catalog's.
     source = inspect.getsource(render_core.render)
-    assert "ensure_relay_sender(" in source
+    assert source.count("ensure_relay_sender(") == 1
+    assert source.index("ensure_relay_sender(") < source.index("bake_realm_secrets(")
     assert source.index("ensure_relay_sender(") < source.index("ensure_me_mail(")
     assert "installation_name(" in inspect.getsource(render_core.ensure_relay_sender)

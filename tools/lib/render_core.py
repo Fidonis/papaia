@@ -269,6 +269,9 @@ def _active_layers(config_dir: Path) -> list[dict]:
 
 
 def render(config_dir: Path, repo_root: Path) -> None:
+    # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
+    # relay's sender name, so it follows a renamed installation before either is rendered.
+    ensure_relay_sender(config_dir, repo_root)
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -346,7 +349,6 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_people_key(config_dir)
     ensure_audit_report_key(config_dir)
     ensure_me_secrets(config_dir)
-    ensure_relay_sender(config_dir, repo_root)
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
