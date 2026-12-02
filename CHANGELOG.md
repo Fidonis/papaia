@@ -12,7 +12,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
-## [1.10.0] - 2026-12-01
+## [1.10.0] - 2026-12-02
 
 Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.1), the
 connection registry (papaia-connect 0.1.0), the add-ons of papaia-addons 1.4.0 with the MCP
