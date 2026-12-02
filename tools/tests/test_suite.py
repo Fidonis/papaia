@@ -720,6 +720,29 @@ def test_core_without_a_matrix_row_fails_closed():
     assert "no row" in verdict.reason
 
 
+@pytest.mark.parametrize(
+    ("name", "version", "core", "status"),
+    [
+        ("qdrant", "2.2.0", "1.11.0", compat.STATUS_OK),
+        ("qdrant-connect", "2.1.1", "1.11.0-rc.1", compat.STATUS_OK),
+        ("qdrant", "3.0.0", "1.11.0", compat.STATUS_OK),
+        ("qdrant-connect", "3.0.0", "1.10.1", compat.STATUS_INCOMPATIBLE),
+        ("qdrant", "1.4.0", "1.11.0", compat.STATUS_INCOMPATIBLE),
+    ],
+    ids=["2x-kept-on-1.11", "2x-on-a-candidate", "3x-on-1.11", "3x-needs-1.11", "1x-refused"],
+)
+def test_the_shipped_matrix_keeps_the_qdrant_add_ons_through_the_upgrade(
+    name: str, version: str, core: str, status: str
+) -> None:
+    """The Qdrant add-ons join the suite with 1.11.0 (3.x); their 2.x line is the cell of
+    row 1.10.1, so core 1.11.0 still accepts an installed 2.x add-on and `upgrade` does not
+    stop at it."""
+    matrix = suite.load_matrix(REPO)
+    verdict = suite.evaluate_matrix(compat.CompatResult(name, compat.STATUS_OK), version,
+                                    matrix, core)
+    assert verdict.status == status
+
+
 def test_unknown_core_version_is_reported_not_silent():
     """With only --target-addon-api the core version is unknown; the matrix is
     not applied and the result says so."""
