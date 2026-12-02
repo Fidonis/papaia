@@ -1,0 +1,97 @@
+"""Chat server titles LibreChat accepts (lib/chat_servers.py).
+
+LibreChat v0.8.9 checks every `mcpServers.<name>.title` against
+`^[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}'’ -]*$` and refuses its whole configuration, so the
+chat does not start, when one title does not match. A module's catalog title such as
+"Workflows in the chat (Flow)" stopped the chat that way. Every generated title is now
+reduced to what LibreChat accepts.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import chat_servers
+
+LIBRECHAT_YAML = Path(__file__).resolve().parents[2] / "src" / "ai" / "librechat" / "librechat.yaml"
+
+
+def _accepted(title: str) -> bool:
+    """LibreChat's MCP_SERVER_TITLE_PATTERN, written out with the Unicode categories."""
+    if not title:
+        return False
+    if unicodedata.category(title[0])[0] not in "LN":
+        return False
+    return all(
+        unicodedata.category(char)[0] in "LNM" or char in "'’ -" for char in title[1:]
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Workflows in the chat (Flow)", "Workflows in the chat Flow"),
+        ("Start workflows (Flow)", "Start workflows Flow"),
+        ("Flow: runs / tasks", "Flow runs tasks"),
+        ("papaia Studio builder", "papaia Studio builder"),
+        ("Abläufe im Chat (Flow)", "Abläufe im Chat Flow"),
+        ("Café's tools – 2", "Café's tools 2"),
+        ("Assistent’s Notizen", "Assistent’s Notizen"),
+        ("- leading dash", "leading dash"),
+        ("(Flow) first", "Flow first"),
+        ("📎 Files", "Files"),
+        ("éclair", "éclair"),
+        ("Web-Crawler", "Web-Crawler"),
+    ],
+)
+def test_a_title_is_reduced_to_what_librechat_accepts(title, expected):
+    result = chat_servers.chat_title(title, "papaia-flow-use")
+    assert result == expected
+    assert _accepted(result)
+
+
+@pytest.mark.parametrize("title", ["", "()", " - ", "📎"])
+def test_a_title_with_nothing_left_falls_back_to_the_audience(title):
+    assert chat_servers.chat_title(title, "papaia-flow-use") == "papaia-flow-use"
+
+
+def test_an_accepted_title_is_unchanged():
+    for title in ("Web Crawler", "papaia Studio builder", "Dateien 2", "O'Brien"):
+        assert chat_servers.chat_title(title, "x") == title
+
+
+def _server(title: str, audience: str = "papaia-flow-use") -> chat_servers.ChatServer:
+    return chat_servers.ChatServer(
+        provider="papaia-flow",
+        catalog_id="flow.use",
+        audience=audience,
+        url="http://flow-api:8080/mcp",
+        title=title,
+        description="Finds workflows (by purpose) and starts them.",
+    )
+
+
+def test_the_generated_entry_carries_the_accepted_title():
+    layer = chat_servers.fragment([_server("Workflows in the chat (Flow)")], set())
+    entry = layer["mcpServers"]["papaia-flow-use"]
+    assert entry["title"] == "Workflows in the chat Flow"
+    # LibreChat does not check the description; the module's wording stays.
+    assert entry["description"] == "Finds workflows (by purpose) and starts them."
+
+
+def test_a_relayed_entry_carries_the_accepted_title():
+    relayed = _server("Paperless: documents", audience="mcp-paperless")
+    layer = chat_servers.fragment([], set(), [relayed])
+    assert layer["mcpServers"]["mcp-paperless"]["title"] == "Paperless documents"
+
+
+def test_the_shipped_configuration_holds_only_accepted_titles():
+    servers = yaml.safe_load(LIBRECHAT_YAML.read_text(encoding="utf-8")).get("mcpServers") or {}
+    for name, body in servers.items():
+        title = (body or {}).get("title")
+        if title is not None:
+            assert _accepted(title), f"mcpServers.{name}.title {title!r}"
