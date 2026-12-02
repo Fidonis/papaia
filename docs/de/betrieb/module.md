@@ -1,6 +1,7 @@
 # Module
 
-Der Kern trägt Anmeldung, Chat, Modell-Gateway, Manager, Mein Bereich, Audit-Log und Rand.
+Der Kern trägt Anmeldung, Modell-Gateway, Manager, Mein Bereich, Audit-Log und Rand, dazu
+den Chat als Profil, das sich abschalten lässt.
 Die Module Studio, Data, Flow, Assistant und Paperless kommen als Add-ons dazu, jedes mit
 eigenem Compose-Projekt, eigener Datenbank und eigenem Netz. Welches Modul ein anderes
 braucht, steht im Manifest jedes Moduls (`papaia-app.yaml`, Feld `requires.addons`); die
@@ -160,6 +161,26 @@ papaia-ctl doctor
 - `papaia-ctl pairing list` zeigt danach die Kopplungen, die das neue Modul mitbringt;
   `papaia-ctl pairing confirm --approve-pairings=<sha256>` gibt sie frei; den Prüfwert nennt
   `pairing list`.
+
+## Der Chat
+
+Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern und das
+Chat-Relais. Er ist bei einer neuen Installation und nach einem Upgrade an. Ein- und
+ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
+
+- Mit dem Chat geht die Websuche aus, denn sie dient nur ihm; `--web-search` bei
+  ausgeschaltetem Chat lehnt `setup` ab.
+- Seine Daten und Einstellungen bleiben liegen, bis `papaia-ctl stop --clean-up
+  --profiles=librechat --volumes` die Daten löscht.
+- Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
+  außerhalb der Suite warten, bis er wieder an ist.
+- Add-ons, die an den Chat andocken, bleiben verträglich (Generation 21 des
+  Add-on-Vertrags); was sie für den Chat mitbringen, liegt bis zum Einschalten ungenutzt.
+- Der Chat ruft die Modelle mit dem Hauptschlüssel des Modell-Gateways auf. Die
+  Datenklassen der Routen prüft das Gateway für ihn nicht, und er bietet jedes Modell des
+  Gateways an, gehostete eingeschlossen. Welche Inhalte in den Chat dürfen, entscheidet der
+  Betreiber. Wer technisch ausschließen muss, dass Inhalte oberhalb einer Klasse ein Modell
+  erreichen, nimmt dieses Modell aus dem Gateway oder betreibt die Installation ohne Chat.
 
 ## Werkzeug-Server außerhalb der Suite im Chat
 

@@ -97,12 +97,16 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     rag_active = "rag" in active_profiles
     knowledge_map_active = "knowledge-map" in active_profiles
     me_active = "me" in active_profiles
+    # The chat is optional (addon_api 21): while it is off its client is no manual step.
+    chat_active = chat_servers.chat_on(root)
     # The .env of a core profile's sign-in client that is off asks for nothing.
     unused = {
         node
         for profile, (_, node, _) in keycloak_role_sync.CORE_PROFILE_SIGN_IN.items()
         if profile not in active_profiles
     }
+    if not chat_active:
+        unused.add("ai/librechat")
 
     # Collect env files that still contain REPLACE_WITH_VALID_SECRET
     placeholder = secrets._EXTERNAL_SECRET_PLACEHOLDER
@@ -120,6 +124,8 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         ("litellm", litellm_redirect or f"{app_host}/sso/callback"),
         ("oauth2-proxy", f"{oauth2_url}/oauth2/callback"),
     ]
+    if not chat_active:
+        clients = clients[1:]
     # Mein Bereich names its exact callback (realm_hardening: `<ME_PUBLIC_URL>/auth/callback`).
     me_url = (root.get("ME_PUBLIC_URL") or "").rstrip("/") or "<ME_PUBLIC_URL>"
     if me_active:
@@ -138,8 +144,14 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     print()
     if rag_active:
         print("   RAG system (profile rag), in the same provider:")
-        print("   - resource-server clients 'mcp-qdrant' and 'mcp-qdrant-ingest' (no login flows),")
-        print("     and an audience mapper for each on the 'librechat' client's access tokens")
+        mcp = "   - resource-server clients 'mcp-qdrant' and 'mcp-qdrant-ingest' (no login flows)"
+        if chat_active:
+            print(f"{mcp},")
+            print("     and an audience mapper for each on the 'librechat' client's access tokens")
+        else:
+            print(mcp)
+            print("   - with the chat off, their audience mappers on the 'librechat' client")
+            print("     follow when the chat is switched on")
         print("   - the realm roles 'qdrant-ingest-operator' (required for the ingest MCP tools)")
         print("     and 'qdrant-admin'")
         print()
@@ -168,13 +180,20 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print()
     if knowledge_map_active:
         print("   Knowledge map (profile knowledge-map), in the same provider:")
-        print("   - a resource-server client 'mcp-knowledge-map' (no login flows), and an")
-        print("     audience mapper for it on the 'librechat' client's access tokens")
-        print("   - the 'librechat' access tokens must carry the realm roles in a flat")
-        print("     'roles' claim ('realm_access' is not read) for the role-based map")
-        print("     trimming, and a session id ('sid'): the map serves persons only")
-        print("   - the map accepts the chat client 'librechat' only")
-        print("     (security/knowledge-map/azp-allowlist.json, written by papaia-ctl)")
+        if chat_active:
+            print("   - a resource-server client 'mcp-knowledge-map' (no login flows), and an")
+            print("     audience mapper for it on the 'librechat' client's access tokens")
+            print("   - the 'librechat' access tokens must carry the realm roles in a flat")
+            print("     'roles' claim ('realm_access' is not read) for the role-based map")
+            print("     trimming, and a session id ('sid'): the map serves persons only")
+            print("   - the map accepts the chat client 'librechat' only")
+            print("     (security/knowledge-map/azp-allowlist.json, written by papaia-ctl)")
+        else:
+            print("   - a resource-server client 'mcp-knowledge-map' (no login flows)")
+            print("   - with the chat off, the map accepts no chat client yet; its audience")
+            print("     mapper on the 'librechat' client and the chat's place on the map's")
+            print("     list (security/knowledge-map/azp-allowlist.json) follow when the chat")
+            print("     is switched on")
         print()
     if needs_edit:
         print("2. Replace REPLACE_WITH_VALID_SECRET in:")

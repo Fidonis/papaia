@@ -1236,11 +1236,14 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies
     # the same target to a realm that exists already.
-    librechat = common.parse_env_file(config_dir / "ai/librechat/.env")
+    # While the chat is off its client signs nobody in and its address decides nothing,
+    # here or for the HSTS header below.
+    chat = chat_servers.chat_on(env)
+    librechat = common.parse_env_file(config_dir / "ai/librechat/.env") if chat else {}
     try:
         lifetime = delegation_lifetime.stored(config_dir)
         realm_hardening.apply_to_realm(
-            realm, realm_hardening.load(env, librechat, lifetime=lifetime)
+            realm, realm_hardening.load(env, librechat, lifetime=lifetime, chat=chat)
         )
     except (realm_hardening.HardeningError, delegation_lifetime.LifetimeError) as exc:
         raise RenderError(f"Realm hardening: {exc}") from exc

@@ -144,6 +144,9 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
         "EXTERNAL_REVERSE_PROXY_STICKY": (
             "false" if "nginx" in profiles else ("true" if profiles else "")
         ),
+        "LIBRECHAT_STICKY": (
+            ("true" if resolve.CHAT_PROFILE in profiles else "false") if config_seeded else ""
+        ),
         "WEB_SEARCH_STICKY": (
             (
                 "true"

@@ -117,6 +117,8 @@ BUILTIN_CLIENTS = frozenset(
 
 # The sign-in clients of the realm template and where their public URL is configured:
 # (.env node, key). A client whose URL is not set gets no redirect.
+# The chat's client: while the chat is off (load's `chat`) it gets none either.
+_CHAT_CLIENT = "librechat"
 _CLIENT_HOSTS = {
     "librechat": (("ai/librechat", "DOMAIN_CLIENT"), ("ai/librechat", "DOMAIN_SERVER")),
     "litellm": (("", "LITELLM_PUBLIC_URL"),),
@@ -227,12 +229,18 @@ def _base(key: str, raw: str, https_only: bool) -> tuple[str, str]:
 
 
 def load(
-    env: dict, librechat: dict | None = None, *, lifetime: tuple[int, int] | None = None
+    env: dict,
+    librechat: dict | None = None,
+    *,
+    lifetime: tuple[int, int] | None = None,
+    chat: bool = True,
 ) -> Hardening:
     """The hardening target from the root `.env` merged with the Keycloak `.env` (`env`),
     LibreChat's `.env` and the stored delegation lifetime (`lifetime`, from
-    delegation_lifetime.stored; None: the profile's default). HardeningError for a value
-    that cannot be used."""
+    delegation_lifetime.stored; None: the profile's default). `chat`: whether the chat's
+    profile is on (chat_servers.chat_on); while it is off, the chat's client gets no
+    redirect and no origin, so it signs nobody in, and the chat's address is not read.
+    HardeningError for a value that cannot be used."""
     try:
         profile = dl.profile_of(env)
         offline = dl.resolve(profile, lifetime)
@@ -269,6 +277,9 @@ def load(
         )
 
     for client_id, sources in _CLIENT_HOSTS.items():
+        if client_id == _CHAT_CLIENT and not chat:
+            hardening.clients[client_id] = ClientUris((), ())
+            continue
         for node, key in sources:
             raw = _value(nodes[node], key)
             if not _unset(raw):

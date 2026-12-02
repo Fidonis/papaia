@@ -14,6 +14,8 @@ SETUP_KNOWLEDGE_MAP_ARGS=()
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
+# The chat switch of the setup run in progress, same lifetime.
+SETUP_LIBRECHAT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
 SETUP_ANSWERS_ARGS=()
 # The address range of the Docker networks (lib/subnet_pool.py), same lifetime.
@@ -80,7 +82,7 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" me="" me_account_url="" connect="" ca_bundle=""
+    local knowledge_map="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -94,6 +96,7 @@ cmd_setup() {
     SETUP_KNOWLEDGE_MAP_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
+    SETUP_LIBRECHAT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
 
@@ -129,6 +132,8 @@ cmd_setup() {
                 ;;
             --external-reverse-proxy) external_reverse_proxy="true" ;;
             --no-external-reverse-proxy) external_reverse_proxy="false" ;;
+            --librechat) librechat="true" ;;
+            --no-librechat) librechat="false" ;;
             --web-search) web_search="true" ;;
             --no-web-search) web_search="false" ;;
             --local-ai) local_ai="true" ;;
@@ -373,7 +378,13 @@ cmd_setup() {
             [ "$REVERSE_PROXY_PROVIDER_STICKY" = "internal_nginx" ] && [ -n "${NPM_ADMIN_HOST_STICKY:-}" ] && \
                 info "  NPM admin URL     = $NPM_ADMIN_HOST_STICKY"
         fi
-        [ -n "${LIBRECHAT_HOST_STICKY:-}" ] && info "  LibreChat URL     = $LIBRECHAT_HOST_STICKY"
+        if [ -n "${LIBRECHAT_STICKY:-}" ]; then
+            local _chat_label="disabled"
+            [ "$LIBRECHAT_STICKY" = "true" ] && _chat_label="enabled"
+            info "  LibreChat         = $_chat_label"
+        fi
+        [ "${LIBRECHAT_STICKY:-true}" = "true" ] && [ -n "${LIBRECHAT_HOST_STICKY:-}" ] && \
+            info "  LibreChat URL     = $LIBRECHAT_HOST_STICKY"
         if [ -n "${WEB_SEARCH_STICKY:-}" ]; then
             local _ws_label="disabled"
             [ "$WEB_SEARCH_STICKY" = "true" ] && _ws_label="enabled"
@@ -528,8 +539,27 @@ cmd_setup() {
                 "Where browsers reach the Nginx Proxy Manager admin interface." \
                 "NPM_ADMIN_HOST" "$npm_admin_default")"
         fi
+        if [ -z "$librechat" ]; then
+            # On by default, for a first setup and an upgrade alike; a previous opt-out
+            # stays the default on a re-run.
+            local chat_default="1"
+            [ "${LIBRECHAT_STICKY:-}" = "false" ] && chat_default="2"
+            printf '\n%sInstall the chat (LibreChat)%s\n' "$CYAN" "$NC" >&2
+            printf '  1) Yes  — the chat interface with its history and tool servers (default)\n' >&2
+            printf '  2) No   — skip the chat; web search goes with it\n' >&2
+            local chat_choice
+            chat_choice="$(prompt_with_default "  Choose" "$chat_default")"
+            case "$chat_choice" in
+                1|[Yy]|[Yy]es|YES) librechat="true" ;;
+                2|[Nn]|[Nn]o|NO)   librechat="false" ;;
+                *)
+                    warn "Unrecognized choice '$chat_choice'; defaulting to enabled."
+                    librechat="true"
+                    ;;
+            esac
+        fi
         # LibreChat is served for either auth provider, so ask in both cases.
-        if [ -z "$librechat_host" ]; then
+        if [ "$librechat" = "true" ] && [ -z "$librechat_host" ]; then
             local librechat_default="${LIBRECHAT_HOST_STICKY:-}"
             [ -z "$librechat_default" ] && librechat_default="$(_derive_librechat_default "$app_host")"
             librechat_host="$(prompt_field "Public URL of LibreChat" \
@@ -543,7 +573,8 @@ cmd_setup() {
                 "Where browsers and services reach the LiteLLM proxy." \
                 "LITELLM_PUBLIC_URL" "$litellm_default")"
         fi
-        if [ -z "$web_search" ]; then
+        # Web search serves only the chat.
+        if [ "$librechat" = "true" ] && [ -z "$web_search" ]; then
             local web_search_default="1"
             [ "${WEB_SEARCH_STICKY:-}" = "false" ] && web_search_default="2"
             printf '\n%sEnable Web Search%s\n' "$CYAN" "$NC" >&2
@@ -800,6 +831,7 @@ cmd_setup() {
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")
     [ -n "$connect" ] && SETUP_CONNECT_ARGS+=(--enable-connect="$connect")
+    [ -n "$librechat" ] && SETUP_LIBRECHAT_ARGS+=(--enable-librechat="$librechat")
     # A variant is a property of the enabled profile: when voice ends up off
     # (an explicit --no-voice, a No at the prompt, or an untouched sticky
     # opt-out), no probed or flagged variant may be stored as a choice.
@@ -1471,6 +1503,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_LIBRECHAT_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_LIBRECHAT_ARGS[@]+"${SETUP_LIBRECHAT_ARGS[@]}"})
     fi
     if [ "${#SETUP_ANSWERS_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_ANSWERS_ARGS[@]+"${SETUP_ANSWERS_ARGS[@]}"})

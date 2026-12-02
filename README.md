@@ -39,17 +39,16 @@ listed in `COMPOSE_PROFILES`. The default set is
 | Nginx Proxy Manager | `nginx` | 80 / 443 | Bundled edge reverse proxy and TLS termination |
 | NPM admin UI | `nginx` | 8100 | Admin interface, guarded by an oauth2-proxy sidecar |
 | oauth2-proxy | `oauth2-proxy` | 4180 | Forward-auth gateway for services without native OIDC |
-| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE |
 | LiteLLM | `litellm` | 8200 | Unified LLM gateway; generic OIDC for the admin UI |
 
-Internal support containers (no published ports): `keycloak-postgres`,
-`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector),
-`librechat-ragapi`, `litellm-db`, `litellm-prometheus`.
+Internal support containers (no published ports): `keycloak-postgres`, `litellm-db`,
+`litellm-prometheus`.
 
 ### Optional
 
 | Module | Profile | Port | Purpose |
 |---|---|---|---|
+| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; its data and settings stay, its client signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
 | LocalAI | `localai` | 8080 | Local model inference, chat-completions API. Native OIDC, gated by the `localai-access` realm role. |
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
@@ -61,8 +60,8 @@ Internal support containers (no published ports): `keycloak-postgres`,
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 
-`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
-(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
+`librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
+(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
 The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) is a
 mandatory component that every `setup` switches on; the connection registry (`--connect`) is off
@@ -543,7 +542,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--host-ip=IP` | `0.0.0.0` | Bind address for published ports |
 | `--app-host=URL` | _(prompted)_ | Public papAIa URL — scheme + host + optional port, no trailing path |
 | `--auth-host=URL` | _(derived)_ | Public Keycloak URL; only relevant with `internal_keycloak` |
-| `--librechat-host=URL` | _(derived)_ | Public LibreChat URL if it differs from `--app-host` |
+| `--librechat-host=URL` | _(derived)_ | Public LibreChat URL if it differs from `--app-host`; asked only while the chat is on |
 | `--litellm-host=URL` | _(derived)_ | Public LiteLLM URL if it differs from `--app-host` |
 | `--localai-host=URL` | _(derived)_ | Public LocalAI URL if it differs from `--app-host` |
 | `--manager-host=URL` | _(derived)_ | Public papaia-manager URL if it differs from `--app-host` |
@@ -555,7 +554,8 @@ tools/papaia-ctl setup [OPTIONS]
 | `--external-reverse-proxy` | _(auto from URL scheme)_ | Legacy alias for `--reverse-proxy-provider=external_proxy` |
 | `--no-external-reverse-proxy` | — | Legacy alias for `--reverse-proxy-provider=internal_nginx` |
 | `--allow-direct-port-access` | — | Skip the reverse proxy entirely; the core services publish ports directly through a generated override (expert, development only) |
-| `--web-search` / `--no-web-search` | _(prompted, default on)_ | Toggle the `librechat-websearch` profile |
+| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). `--no-librechat` also switches the web search off. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
+| `--web-search` / `--no-web-search` | _(prompted while the chat is on, default on)_ | Toggle the `librechat-websearch` profile. `--web-search` is refused while the chat is off |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
 | `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR` |
 | `--subnet-pool=CIDR` | _(Docker's default pools)_ | Private IPv4 range every network of the installation takes its range from, stored as `PAPAIA_SUBNET_POOL` ([Address range of the networks](docs/network.md#address-range-of-the-networks)). Refused when it overlaps a Docker network of another stack |
@@ -738,7 +738,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services, the
+the optional modules (`librechat`, `localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services, the
 mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
@@ -2486,7 +2486,8 @@ independent of the platform release cadence.
 
 papAIa is structured in three tiers:
 
-- **Tier 1 — Core** (always on): identity, ingress, inference, and the chat layer.
+- **Tier 1 — Core** (always on): identity, ingress and inference, with the chat layer on by
+  default and optional.
   Self-sufficient; no add-on required.
 - **Tier 2 — First-party add-ons**: services maintained by [Fidonis](https://www.fidonis.de),
   plugging in through the add-on contract, version-pinned.
