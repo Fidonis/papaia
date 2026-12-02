@@ -128,7 +128,10 @@ cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
 sha256 of the kit wheel), and the kit's entry names its commit: one kit version may have
 been built from more than one commit, so only commit and checksum tell two builds apart.
-Every such entry names exactly the release build record. The MCP servers
+Every such entry names the build the repo vendors at its release tag, the release build
+record for every repo of suite 1.10.0 except papaia-addons 1.4.0: its CI jobs use an
+earlier build of kit 0.1.0 (commit `849e344`), and no add-on image carries the kit. Its
+next release vendors the release build. The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
 them out (5 of the 7 repos besides the kit carry a kit).

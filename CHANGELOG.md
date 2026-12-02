@@ -83,6 +83,9 @@ Flow and the assistant follow with 1.10.1.
   pin itself (an add-on or MCP image, pinned by the repository that lists it), a tag
   that moved upstream since that repository pinned it is a notice instead of a finding;
   its digest must still be served.
+- fix(compat): `compat/suite-kit.yaml` names the kit build papaia-addons 1.4.0 vendors at
+  its tag, an earlier build of kit 0.1.0 (commit `849e344`) that only its CI jobs use,
+  instead of the release build; no add-on image carries the kit.
 - chore(images): `qdrant-mcp` runs the published qdrant-mcp-rbac 0.5.0, pinned by its
   published index digest (linux/amd64, linux/arm64). It serves exactly the 14 operations of
   `src/ai/rag/exposes.yaml`, `describe_access` and `check_access` among them, and refuses
