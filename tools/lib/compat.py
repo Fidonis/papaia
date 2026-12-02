@@ -105,6 +105,14 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
         " before the add-on's containers and volumes are removed"
     ),
+    20: (
+        "azp allow lists, module audit certificates and suite mode: the core writes the"
+        " allow list of every audience an add-on declares in `exposes`"
+        " (`security/addon-azp/<audience>/`), issues the audit client certificate of a"
+        " module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets"
+        " `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the"
+        " papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it

@@ -16,11 +16,14 @@ tested with the suite; `–` means the component is not part of the suite.
 *Add-on API* is the add-on contract window (`ADDON_API`, see
 [ADR 0002](adr/0002-addon-core-compatibility-gating.md)) the suite's core serves.
 A `candidate` row describes a suite whose release is still being prepared.
+The row of a core is the first whose core range holds its version, so a patch suite
+such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 
 | Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
-| 1.10.0 | released | `>=1.10.0,<1.11.0` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
