@@ -351,7 +351,7 @@ def _vendored_kit() -> tuple[str, str, bool]:
 
 
 def test_the_kit_row_states_the_license_and_version_of_the_vendored_wheel():
-    """Kit 0.1.0 is MIT without a NOTICE duty: the row names the license the vendored
+    """The vendored kit is MIT without a NOTICE duty: the row names the license the vendored
     wheel declares, the vendored version, and no NOTICE."""
     version, declared, notice = _vendored_kit()
     row = _license_rows()["Kit"]

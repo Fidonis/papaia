@@ -2,8 +2,8 @@
   "format": "papaia.kit-schema-snapshot/1",
   "source": {
     "package": "papaia-kit",
-    "version": "0.1.0",
-    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc"
+    "version": "0.1.1",
+    "commit": "996d48cdc9400a5b0c946ff4de66ad80dcb79451"
   },
   "files": {
     "exposes.v1.schema.json": "521b2ff266877f50600cea6d8cac6ddf0a2fc08548a5b5b8b63e5f2e464f7291",

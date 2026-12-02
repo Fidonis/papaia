@@ -287,6 +287,8 @@ def test_the_owner_of_a_module_is_its_manifest_name():
         "flow-console",
         "flow-cli",
         "papaia-flow-mcp-chat",
+        "papaia-flow-use",
+        "papaia-flow-me",
     }
     # an add-on outside the register brings only the resource server of its audience
     assert plan.clients["mcp-paperless"].kind == "bearer"
