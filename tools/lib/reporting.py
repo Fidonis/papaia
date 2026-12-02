@@ -293,6 +293,16 @@ def print_keycloak_checklist(
         if kept:
             mappers[chat_servers.LIBRECHAT_CLIENT] = kept
     missing = sorted(own - shipped) if not internal else []
+    # The chat is optional (addon_api 21): while it is off, what the add-on needs only for
+    # the chat is no step before it starts; it is named for the day the chat is switched on.
+    deferred: list[str] = []
+    if not chat_servers.chat_on(root):
+        if isinstance(mappers, dict) and chat_servers.LIBRECHAT_CLIENT in mappers:
+            later = mappers.get(chat_servers.LIBRECHAT_CLIENT)
+            deferred += [str(addon_path / rel) for rel in later] if isinstance(later, list) else []
+            mappers = {k: v for k, v in mappers.items() if k != chat_servers.LIBRECHAT_CLIENT}
+        deferred += [f"an audience mapper for {audience}" for audience in missing]
+        missing = []
     replace_secret_cfg = manifest.get("env_replace_secrets") or {}
 
     bundle_env = config_dir / "addons" / name / ".env"
@@ -322,6 +332,7 @@ def print_keycloak_checklist(
             print(f"   {addon_path / rel}")
 
     if not clients and not mappers and not missing and not replace_keys and not notes:
+        _print_deferred_chat_steps(deferred)
         return
 
     sep = "─" * 65
@@ -373,3 +384,18 @@ def print_keycloak_checklist(
         print(f"{step}. " + str(note).rstrip().replace("\n", "\n   "))
         print()
         step += 1
+    _print_deferred_chat_steps(deferred)
+
+
+def _print_deferred_chat_steps(deferred: list[str]) -> None:
+    """The add-on's mappers for the chat while the chat is off: no step now, named for the
+    day it is switched on."""
+    if not deferred:
+        return
+    print()
+    print("LibreChat is off, so the add-on's parts for the chat stay unused. When it is")
+    print("switched on, add to the access tokens of the 'librechat' client:")
+    print()
+    for item in deferred:
+        print(f"   {item}")
+    print()

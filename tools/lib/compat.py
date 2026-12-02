@@ -105,6 +105,20 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
         " before the add-on's containers and volumes are removed"
     ),
+    20: (
+        "azp allow lists, module audit certificates and suite mode: the core writes the"
+        " allow list of every audience an add-on declares in `exposes`"
+        " (`security/addon-azp/<audience>/`), issues the audit client certificate of a"
+        " module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets"
+        " `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the"
+        " papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`)"
+    ),
+    21: (
+        "soft docking onto the chat: an add-on that attaches a service of the profile"
+        " `librechat` stays compatible while the profile is off, without a warning; what it"
+        " brings for the chat (its network, tool server entry, chat content and audience"
+        " mappers) lies unused until the profile is switched on"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -268,6 +282,12 @@ NEVER_ATTACHABLE = frozenset(
 # mail relay or anything of the add-on. The set is closed on purpose: widening it is a
 # new contract generation with its own decision record.
 ISOLATED_ATTACHABLE = frozenset({"litellm"})
+
+# The core profiles an add-on docks onto softly (addon_api 21): the chat is optional. An
+# add-on that attaches one of their services stays compatible while the profile is off,
+# without a warning; what it brings for the chat (the network, its tool server entry, its
+# chat content, its audience mappers) lies unused until the profile is switched on.
+SOFT_DOCKING_PROFILES = frozenset({"librechat"})
 
 _MAX_ISOLATED = 8
 _ISOLATED_FIELDS = frozenset({"network", "attach"})
@@ -997,6 +1017,8 @@ def evaluate_addon(
             active = set(active_profiles)
             for service in attach:
                 profiles = core.services.get(service) or []
+                if SOFT_DOCKING_PROFILES.intersection(profiles):
+                    continue
                 if profiles and not active.intersection(profiles):
                     warnings.append(
                         f"service '{service}' belongs to inactive profile(s):"

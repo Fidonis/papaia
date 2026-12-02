@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from . import catalog, deployment
 
 LIBRECHAT_CLIENT = "librechat"
+LIBRECHAT_PROFILE = "librechat"
 LIBRECHAT_FRAGMENT = "ai/librechat/librechat.yaml"
 # LibreChat replaces the placeholder with the signed-in person's access token.
 _BEARER = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
@@ -189,3 +190,13 @@ def generated_audiences(config_dir: Path, repo_root: Path) -> set[str]:
         return {server.audience for server in servers(config_dir, repo_root)}
     except catalog.CatalogError:
         return set()
+
+
+def chat_on(root_env: dict[str, str]) -> bool:
+    """Whether the chat's profile is on in the root .env. The chat is optional (addon_api
+    21): while it is off, the steps an add-on needs only for the chat are no manual step.
+    Without a profile list (before the first setup) it counts as on, as by default."""
+    if "COMPOSE_PROFILES" not in root_env:
+        return True
+    profiles = {p.strip() for p in root_env["COMPOSE_PROFILES"].split(",")}
+    return LIBRECHAT_PROFILE in profiles

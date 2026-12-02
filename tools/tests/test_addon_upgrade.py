@@ -977,3 +977,37 @@ def test_an_upgrade_generates_a_managed_secret_before_the_env_reaches_the_checko
     assert "Import the Keycloak client integration/keycloak/paperless-mcp.json" not in out
     assert "Set KC_PAPERLESS_MCP_CLIENT_SECRET" not in out
     assert ("papaia-ctl keycloak-role-sync" in out) is not synced
+
+
+def _followup_plan() -> dict:
+    return {
+        "manifest": {
+            "keycloak": {
+                "clients_added": [],
+                "mappers_added": {"librechat": ["chat.json"], "litellm": ["gateway.json"]},
+            }
+        },
+        "env": {"new": []},
+    }
+
+
+def test_upgrade_followups_name_a_new_chat_mapper_for_later_while_the_chat_is_off(
+    tmp_path, capsys
+):
+    # The chat is optional (addon_api 21): its new mapper is not a step for now.
+    cli_addon._print_upgrade_followups(
+        _followup_plan(), {}, tmp_path / ".env", clients_synced=True, chat_on=False
+    )
+    out = capsys.readouterr().out
+    assert "Add the protocol mappers gateway.json to the client 'litellm'." in out
+    assert "Add the protocol mappers chat.json" not in out
+    assert "LibreChat is off: when it is switched on, add the protocol mappers chat.json" in out
+
+
+def test_upgrade_followups_ask_for_a_new_chat_mapper_while_the_chat_is_on(tmp_path, capsys):
+    cli_addon._print_upgrade_followups(
+        _followup_plan(), {}, tmp_path / ".env", clients_synced=True
+    )
+    out = capsys.readouterr().out
+    assert "Add the protocol mappers chat.json to the client 'librechat'." in out
+    assert "LibreChat is off" not in out

@@ -264,6 +264,29 @@ def test_attach_inactive_profile_warns_but_stays_ok():
     assert any("nginx-proxy-manager" in warning for warning in result.warnings)
 
 
+def test_attach_to_the_chat_while_it_is_off_stays_ok_without_a_warning():
+    # The chat is optional (addon_api 21): an add-on docks onto it softly.
+    manifest = {"papaia_compat": ">=0.8.0", "networks": {"attach": ["librechat"]}}
+    result = compat.evaluate_addon(
+        "a", manifest, _core(services=_fixture_services()), active_profiles=["nginx"]
+    )
+    assert result.status == compat.STATUS_OK
+    assert result.warnings == ()
+
+
+def test_attach_to_the_chat_and_an_inactive_profile_warns_only_for_the_other():
+    manifest = {
+        "papaia_compat": ">=0.8.0",
+        "networks": {"attach": ["librechat", "nginx-proxy-manager"]},
+    }
+    result = compat.evaluate_addon(
+        "a", manifest, _core(services=_fixture_services()), active_profiles=[]
+    )
+    assert result.status == compat.STATUS_OK
+    assert len(result.warnings) == 1
+    assert "nginx-proxy-manager" in result.warnings[0]
+
+
 # ── target-core resolution (update dry-run) ───────────────────────────────────
 
 
@@ -659,4 +682,4 @@ def test_well_formed_ingress_entry_with_optional_fields_is_accepted():
 
 
 def test_generation_table_reaches_the_current_generation():
-    assert sorted(compat.ADDON_API_GENERATIONS) == list(range(1, 20))
+    assert sorted(compat.ADDON_API_GENERATIONS) == list(range(1, 22))

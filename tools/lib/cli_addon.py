@@ -1059,11 +1059,17 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
 
 
 def _print_upgrade_followups(
-    plan: dict, new_manifest: dict, bundle_env_path: Path, *, clients_synced: bool
+    plan: dict,
+    new_manifest: dict,
+    bundle_env_path: Path,
+    *,
+    clients_synced: bool,
+    chat_on: bool = True,
 ) -> None:
     """What the operator still has to do by hand after the new version is in place.
     `clients_synced` is False when the managed clients could not be created or aligned
-    during the upgrade (Keycloak not reachable)."""
+    during the upgrade (Keycloak not reachable). While the chat is off (`chat_on` False,
+    addon_api 21) new mappers on its client are named for the day it is switched on."""
     steps: list[str] = []
     keycloak = plan["manifest"]["keycloak"]
     entries = keycloak_role_sync.managed_clients(new_manifest)
@@ -1080,6 +1086,12 @@ def _print_upgrade_followups(
             f"clients {', '.join(sorted(managed))} are in place ('papaia-ctl start' does it too)."
         )
     for client, paths in keycloak["mappers_added"].items():
+        if client == chat_servers.LIBRECHAT_CLIENT and not chat_on:
+            steps.append(
+                f"LibreChat is off: when it is switched on, add the protocol mappers"
+                f" {', '.join(paths)} to the client '{client}'."
+            )
+            continue
         steps.append(f"Add the protocol mappers {', '.join(paths)} to the client '{client}'.")
     hints = new_manifest.get("env_replace_secrets") or {}
     for item in plan["env"]["new"]:
@@ -1139,6 +1151,7 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         candidate.new_manifest,
         config_dir / "addons" / name / ".env",
         clients_synced=clients_synced,
+        chat_on=chat_servers.chat_on(common.parse_env_file(config_dir / ".env")),
     )
     print(
         f"Addon upgraded: {name} {plan['current']['version'] or 'unknown'}"

@@ -127,7 +127,21 @@ _SURFACE_CHANGED = (
 # --purge-data` runs before the add-on's containers and volumes are removed, for what the
 # add-on wrote outside its own volumes. A core below 19 would skip it, so a manifest that
 # sets it must name no generation below 19.
-ADDON_API_WINDOW = (1, 19)
+#
+# Gen 20 (additive, no manifest key): the core writes the azp allow list of every audience
+# an add-on declares in `exposes` at security/addon-azp/<audience>/azp-allowlist.json,
+# issues the audit client certificate of a module add-on into
+# infra/audit/clients/<add-on>/ before its containers start, sets PAPAIA_MODE=suite for
+# add-ons (unless the root .env names another mode), and creates the clients of
+# the papaia-kit 0.1.1 naming register (the Flow clients papaia-flow-use and
+# papaia-flow-me). A module that mounts either folder or signs in with such a client
+# declares addon_api 20, so a core below 20 refuses it instead of starting it without them.
+#
+# Gen 21 (additive, no manifest key): the chat is optional. An add-on that attaches a
+# service of the profile librechat stays compatible while the profile is off, without
+# a warning (compat.SOFT_DOCKING_PROFILES); what it brings for the chat lies unused
+# until the profile is switched on.
+ADDON_API_WINDOW = (1, 21)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -183,6 +197,20 @@ ADDON_API_GENERATIONS = {
     19: (
         "`actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs"
         " before the add-on's containers and volumes are removed"
+    ),
+    20: (
+        "azp allow lists, module audit certificates and suite mode: the core writes the"
+        " allow list of every audience an add-on declares in `exposes`"
+        " (`security/addon-azp/<audience>/`), issues the audit client certificate of a"
+        " module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets"
+        " `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the"
+        " papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`)"
+    ),
+    21: (
+        "soft docking onto the chat: an add-on that attaches a service of the profile"
+        " `librechat` stays compatible while the profile is off, without a warning; what it"
+        " brings for the chat (its network, tool server entry, chat content and audience"
+        " mappers) lies unused until the profile is switched on"
     ),
 }
 
