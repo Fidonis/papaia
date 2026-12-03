@@ -519,6 +519,23 @@ def kept_run_has_key(config_dir: Path, target: str) -> bool:
     return rollback_key.exists(config_dir, state["id"])
 
 
+def restore_point_is_plain(config_dir: Path, point: str) -> bool:
+    """Whether restore point `point` was written without encryption, by a release before
+    backups were sealed. Such a point opens without any key, so a run that was begun by
+    that release and taken over by this one has a way back although no rollback key was
+    made for it. A point that cannot be read counts as sealed: the operator key is asked."""
+    from . import backup  # Local import: backup is heavy and only this check needs it.
+
+    value = common.parse_env_file(config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if not point or not value or common.is_placeholder(value):
+        return False
+    try:
+        manifest = backup.read_manifest(Path(value).expanduser() / point)
+    except backup.BackupError:
+        return False
+    return not manifest.get("encryption")
+
+
 def begin(config_dir: Path, *, source: str, target: str, restore_point: str,
           steps: list[dict], upgrade_id: str | None = None) -> dict:
     """Stages 0 and 1 done: record R0 and the plan, switch the write lock on.
