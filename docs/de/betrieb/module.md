@@ -247,9 +247,16 @@ nie das Token des Chats, sondern ein Token, das nur für ihn gilt. Einzelheiten:
 
 ```sh
 papaia-ctl addon remove <modul>        # abschalten; Einstellungen und Daten bleiben
-papaia-ctl addon uninstall <modul>     # Container, Netze, Einstellungen, Proxy-Hosts und Anmeldeclients weg;
-                                       # die Volumes nur mit --purge-data
+papaia-ctl addon uninstall <modul>     # Container, Netze, Proxy-Hosts, Anmeldeclients und Modulschlüssel weg;
+                                       # Einstellungen und Volumes nur mit --purge-data
 ```
+
+Ohne `--purge-data` bleiben die Einstellungen des Moduls (`addons/<modul>/` im
+Konfigurationsverzeichnis) mit allen erzeugten Geheimnissen stehen. Ein späteres
+`addon install` übernimmt sie unverändert, sodass das Modul seine behaltenen Volumes wieder
+öffnet, etwa die Datenbank mit ihrem Passwort. Nur der Modulschlüssel verlässt die
+Einstellungen, weil die Deinstallation ihn sperrt; der nächste `addon start` erzeugt einen
+neuen.
 
 Braucht ein anderes aktives Modul das zu entfernende („nötig“), lehnen beide Befehle ab, bevor
 sie etwas ändern, und nennen das abhängige Modul:

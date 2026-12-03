@@ -1064,7 +1064,10 @@ cmd_addon_uninstall() {
         _librechat_sync_addon_content "$addon_name"
     fi
     _addon_uninstall_sync "$addon_name"
-    [ "$purge_data" -eq 0 ] && info "The volumes of $addon_name are kept; a later 'addon install' uses them again."
+    if [ "$purge_data" -eq 0 ]; then
+        info "The settings ($CONFIG_DIR/addons/$addon_name/) and the volumes of $addon_name are kept;"
+        info "a later 'addon install' uses them again."
+    fi
     success "addon uninstall complete: $addon_name"
 }
 

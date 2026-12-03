@@ -323,9 +323,9 @@ env_prompts:                       # optional: metadata per .env.example key
                                    # rotates it, set the new value in this add-on's
                                    # $PAPAIA_CONFIG_DIR/addons/<name>/.env and run
                                    # `papaia-ctl addon start <name>`. Installing again
-                                   # keeps the old value; `addon uninstall` + `install`
-                                   # also regenerates this add-on's own GENERATE_*
-                                   # secrets while its volumes stay.
+                                   # keeps the old value, also after `addon uninstall`,
+                                   # which keeps the bundle; only `--purge-data`
+                                   # deletes it, with the add-on's volumes.
   AUTO_SECRET:
     secret: true                   # required for GENERATE_* values without _KEY suffix
     label:  "Database password"
@@ -1244,8 +1244,8 @@ No Core changes required.
 | `papaia-ctl addon stop <name>` | `docker compose stop` (stop containers, do not remove) |
 | `papaia-ctl addon stop <name> --clean-up` | `docker compose down` (remove containers, keep volumes) |
 | `papaia-ctl addon remove <name>` | Remove override → re-render Core → `active: false` in manifest. **Containers untouched, config bundle kept.** |
-| `papaia-ctl addon uninstall <name>` | Remove override + deployment entry → delete config bundle → `docker compose down` |
-| `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + `docker compose down -v` (also delete volumes) |
+| `papaia-ctl addon uninstall <name>` | `docker compose down` → revoke the model key (it leaves the bundle `.env`) → remove override + deployment entry. **Config bundle and volumes kept**, so a later `install` uses both again. |
+| `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + `docker compose down -v` (also delete volumes) + delete config bundle |
 
 The Compose calls above run with `-p <project>`, the add-on's `docker-compose.yml` and the
 core `.env`. The project is the add-on's name, which `addon install` records in its entry of

@@ -2742,12 +2742,6 @@ reason = "product vocabulary present before the word check (chat feature names, 
 [[entry]]
 path = "README.md"
 term = "agents"
-fingerprint = "a629e6385b659ed6acfb029545491958ac056246943c47782356ed7c40d8d656"
-reason = "LibreChat product vocabulary (a feature name of the chat UI) and the provisioning file names built on it, from the merged 1.10.0 milestone"
-
-[[entry]]
-path = "README.md"
-term = "agents"
 fingerprint = "e2ed38f2f09e33df4e392f6d31ff9817118ca610b8d553bcadc35642f9592194"
 reason = "LibreChat product vocabulary (a feature name of the chat UI) and the provisioning file names built on it, from the merged 1.10.0 milestone"
 
