@@ -365,19 +365,52 @@ def test_remove_unknown_addon_returns_2(repo_root, config_dir):
 # ── uninstall ─────────────────────────────────────────────────────────────────
 
 
-def test_uninstall_deletes_bundle_and_deployment_entry(repo_root, config_dir):
+def test_uninstall_keeps_the_bundle_and_deletes_the_deployment_entry(repo_root, config_dir):
+    _setup(repo_root, config_dir)
+    cmd_addon_install(_install_args(config_dir, repo_root))
+
+    bundle_env = config_dir / "addons" / "paperless" / ".env"
+    before = bundle_env.read_text(encoding="utf-8")
+
+    result = cmd_addon_uninstall(_name_args(config_dir, repo_root))
+    assert result == 0
+
+    assert bundle_env.read_text(encoding="utf-8") == before, "the kept volumes need the bundle"
+    deployment = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    assert all(a.get("name") != "paperless" for a in deployment.get("addons", []))
+
+
+def test_uninstall_with_purge_data_deletes_the_bundle(repo_root, config_dir):
     _setup(repo_root, config_dir)
     cmd_addon_install(_install_args(config_dir, repo_root))
 
     bundle_dir = config_dir / "addons" / "paperless"
     assert bundle_dir.is_dir()
 
-    result = cmd_addon_uninstall(_name_args(config_dir, repo_root))
-    assert result == 0
+    args = _name_args(config_dir, repo_root)
+    args.purge_data = True
+    assert cmd_addon_uninstall(args) == 0
 
-    assert not bundle_dir.exists(), "uninstall must delete the config bundle"
+    assert not bundle_dir.exists(), "--purge-data deletes the bundle with the volumes"
     deployment = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
     assert all(a.get("name") != "paperless" for a in deployment.get("addons", []))
+
+
+def test_install_after_uninstall_keeps_the_generated_values(repo_root, config_dir):
+    _setup(repo_root, config_dir)
+    cmd_addon_install(_install_args(config_dir, repo_root))
+    bundle_env = config_dir / "addons" / "paperless" / ".env"
+    first = common.parse_env_file(bundle_env)
+    assert first["PAPERLESS_DBPASS"] and not first["PAPERLESS_DBPASS"].startswith("GENERATE_")
+
+    assert cmd_addon_uninstall(_name_args(config_dir, repo_root)) == 0
+    assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+
+    again = common.parse_env_file(bundle_env)
+    # The database in the kept volume was created with these; new ones would lock it out.
+    assert again["PAPERLESS_DBPASS"] == first["PAPERLESS_DBPASS"]
+    assert again["PAPERLESS_SECRET_KEY"] == first["PAPERLESS_SECRET_KEY"]
+    assert again == first
 
 
 def test_uninstall_removes_override(repo_root, config_dir):
