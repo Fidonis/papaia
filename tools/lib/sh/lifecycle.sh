@@ -1336,13 +1336,17 @@ cmd_uninstall() {
         fi
     fi
 
+    # The add-ons' `down`; with --clean-up their volumes go as well.
+    local -a addon_down=(down)
+    if [ "$clean_up" -eq 1 ]; then
+        addon_down+=(-v)
+    fi
+    local addons_down=0
     if [ "$addons" -eq 1 ] && [ -f "$CONFIG_DIR/deployment.yaml" ]; then
         info "Stopping and removing active addon containers..."
-        if [ "$clean_up" -eq 1 ]; then
-            _addon_compose_all down -v
-        else
-            _addon_compose_all down
-        fi
+        # Never empty, but written like every array expansion here, for bash 3.2.
+        _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+        addons_down=1
     fi
 
     if [ -f "$COMPOSE_FILE" ] && [ -f "$env_file" ]; then
@@ -1351,6 +1355,14 @@ cmd_uninstall() {
             _uninstall_clean_up_core "$env_file" || exit 1
         else
             docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+        fi
+        # The core is attached to networks of its add-ons, so the add-ons' `down` above
+        # left those networks in place ("Resource is still in use"), and the core's own
+        # clean-up removes only what carries the core's project label. With the core
+        # containers gone, a second `down` of every active add-on removes them.
+        if [ "$addons_down" -eq 1 ]; then
+            info "Removing the addon networks the core was attached to..."
+            _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
         fi
     fi
 
