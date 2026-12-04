@@ -101,8 +101,11 @@ _docker_hostpath() {
     printf '%s' "$path"
 }
 
+# Without its own log driver, Docker also writes everything a container prints to its
+# json-file log on the host. An archive streamed to stdout would land there in clear,
+# next to the sealed copy, and need several times the volume's size on disk.
 _docker_run() {
-    MSYS_NO_PATHCONV=1 docker run --rm "$@"
+    MSYS_NO_PATHCONV=1 docker run --rm --log-driver=none "$@"
 }
 
 _new_tmpfile() {

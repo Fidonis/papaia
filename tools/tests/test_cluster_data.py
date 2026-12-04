@@ -727,6 +727,42 @@ def test_the_shim_only_streams_its_own_node(distributed, capsys):
     assert node_shell.execute(ctx, "backup-stream volume") == 2
 
 
+def test_the_shim_streams_without_a_container_log(distributed, monkeypatch):
+    ctx = edge_shell(distributed)
+    seen: list[list[str]] = []
+    ctx.run = lambda argv, **kw: seen.append(argv) or 0
+    monkeypatch.setattr(
+        node_shell.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="", stderr=""),
+    )
+    assert node_shell.execute(ctx, "backup-stream volume papaia_keycloak-postgresql") == 0
+    (argv,) = seen
+    assert argv[:3] == ["docker", "run", "--rm"] and "--log-driver=none" in argv
+    assert argv[argv.index("tar") : argv.index("tar") + 3] == ["tar", "czf", "-"]
+
+
+def test_the_config_archive_streams_without_a_container_log(distributed, monkeypatch, tmp_path):
+    seen: list[list[str]] = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(cluster_data.subprocess, "run", run)
+    plan = type("Plan", (), {"recipients": []})()
+    monkeypatch.setattr(cluster_data.backup, "read_plan", lambda snapshot: plan)
+    monkeypatch.setattr(
+        cluster_data.backup_crypt,
+        "seal_output",
+        lambda produce, path, recipients: (produce(None), None, None),
+    )
+    archived = cluster_data._archive_config_dir(load(distributed), tmp_path, "config.tar.gz.age")
+    assert not archived
+    (argv,) = seen
+    assert argv[:2] == ["docker", "run"] and "--log-driver=none" in argv
+
+
 def test_the_shim_only_runs_migrations_of_its_own_services(distributed, capsys):
     write_migration(distributed, "9.9.0__chat.sh", "# papaia-migration: runs-with=librechat\n")
     ctx = edge_shell(distributed)

@@ -1033,6 +1033,8 @@ def verb_backup_stream(ctx: Context, args: list[str]) -> int:
                 "docker",
                 "run",
                 "--rm",
+                # keep the clear archive out of the container's json-file log
+                "--log-driver=none",
                 "-v",
                 mount,
                 BACKUP_IMAGE,
