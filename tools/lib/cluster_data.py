@@ -254,6 +254,8 @@ def _archive_config_dir(cluster: Cluster, snapshot: Path, archive: str) -> bool:
                 "docker",
                 "run",
                 "--rm",
+                # keep the clear archive out of the container's json-file log
+                "--log-driver=none",
                 "-v",
                 f"{cluster.config_dir}:/src:ro",
                 backup_image(),
