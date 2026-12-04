@@ -72,6 +72,9 @@ What it manages:
   `papaia-person` as its only default scope, `aud-flow` as an optional sign-in scope
   while Flow serves `flow`, and pairings only for the task sources `papaia-data` and
   `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
+- the assistant's API `assist-api`, a sign-in client that is its own audience:
+  `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
+  so the token of its own sign-in names it; never a default scope;
 - a client role of a managed client includes no role but other roles of that client:
   Keycloak puts a client's own roles, with their composites, into its token scope
   whatever `fullScopeAllowed` says;
@@ -287,7 +290,11 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
 PERSON_SCOPE = "papaia-person"
 PERSON_SCOPE_CLIENTS = frozenset({"flow-console"})
-SIGN_IN_AUDIENCES = {"flow-console": ("flow",)}
+# The assistant's API signs persons in itself and is its own audience: its session check
+# accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
+# scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
+# so this is its only `aud-*` scope and no pair policy applies to it.
+SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
