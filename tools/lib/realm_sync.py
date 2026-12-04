@@ -71,8 +71,9 @@ What it manages:
   the realm are left as they are;
 - Flow's console `flow-console`: `private_key_jwt` (Keycloak holds the public key Flow
   declares in `client_keys`; the sync writes no private key material), the shared person scope
-  `papaia-person` as its only default scope, `aud-flow` as an optional sign-in scope
-  while Flow serves `flow`, and pairings only for the task sources `papaia-data` and
+  `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
+  `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
+  Flow serves `flow`, and pairings only for the task sources `papaia-data` and
   `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
@@ -237,7 +238,8 @@ NOT_IN_ADMIN = ("papaia-auditor", "papaia-operator", "papaia-legal-hold")
 # admin role through it.
 MODULE_PLATFORM_ROLES = ("papaia-confirm",)
 OFFLINE = "offline_access"
-# Keycloak's own default scopes; every client that issues tokens keeps exactly these.
+# Keycloak's own default scopes; every client that issues tokens keeps exactly these, except
+# the clients of PERSON_SCOPE_CLIENTS (PERSON_CLIENT_SCOPES).
 DEFAULT_SCOPES = frozenset({"basic", "acr", "profile", "email", "roles", "web-origins"})
 EFFECTS = ("r", "w", "d", "x")
 # Effects that make a pairing a write pairing (security 1.4: a second person confirms it).
@@ -284,14 +286,20 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 
 # Flow's console (security 1.2, 1.4 "Aufgabenquellen"): it signs persons in with a signed
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
-# key Flow registers), its only default scope is the shared person scope, `aud-flow` is
-# an optional scope it asks for at sign-in, and it exchanges its own tokens only for the
-# task sources Data and Studio. It is never an audience (an exchange client).
+# key Flow registers), its default scopes are the shared person scope and Keycloak's
+# `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
+# tokens only for the task sources Data and Studio. It is never an audience (an exchange
+# client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
 PERSON_SCOPE = "papaia-person"
 PERSON_SCOPE_CLIENTS = frozenset({"flow-console"})
+# Their default scopes: the shared person claims and Keycloak's `roles` scope. Flow's console
+# reads module roles from `realm_access`, which only `roles` writes; its client roles and its
+# audience resolve mapper add nothing, because no client role reaches a managed client's
+# token scope.
+PERSON_CLIENT_SCOPES = frozenset({PERSON_SCOPE, "roles"})
 # The assistant's API signs persons in itself and is its own audience: its session check
 # accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
@@ -912,7 +920,7 @@ class Plan:
     # Realm settings, client hardening and client policy (realm_hardening); `sync` sets
     # it from the security profile and the configured hosts.
     hardening: rh.Hardening = field(default_factory=rh.Hardening)
-    # the shared person scope is the default scope of a planned client
+    # the shared person scope is a default scope of a planned client
     person_scope: bool = False
     # `papaia.owner` values of modules `addon uninstall` removed and nobody installed again
     # (lib/uninstall_journal.py): their managed clients are deleted, not left in place.
@@ -1558,7 +1566,9 @@ def build_plan(
             spec.authenticator = "client-jwt"
         if spec.kind not in ("bearer", SERVICE_ACCOUNT):
             spec.default_scopes = (
-                {PERSON_SCOPE} if spec.client_id in PERSON_SCOPE_CLIENTS else set(DEFAULT_SCOPES)
+                set(PERSON_CLIENT_SCOPES)
+                if spec.client_id in PERSON_SCOPE_CLIENTS
+                else set(DEFAULT_SCOPES)
             )
             spec.role_scope = (
                 own_roles.get(spec.owner, set()) | visible | set(MODULE_PLATFORM_ROLES)
@@ -2901,7 +2911,7 @@ class _Reconciler(_Actions):
                 )
 
     def person_scope(self) -> None:
-        """The shared person scope, while a planned client has it as its default scope:
+        """The shared person scope, while a planned client has it as a default scope:
         exactly the mappers of PERSON_MAPPERS, no role mapping. Any other mapper is
         removed (one that adds an audience or takes claims from the request with event
         `exchange_right_changed`); a changed one is removed and added again."""

@@ -36,6 +36,7 @@ from tests.test_realm_sync_live import (  # noqa: F401
     _client,
     _password_grant,
     _put_client,
+    _role,
     pytestmark,
     realm,
 )
@@ -255,7 +256,7 @@ def test_the_realm_is_in_line_after_flow_registered_its_key(synced):
     assert check == []
     console = _client(CONSOLE)
     assert console["clientAuthenticatorType"] == "client-jwt"
-    assert console["defaultClientScopes"] == ["papaia-person"]
+    assert sorted(console["defaultClientScopes"]) == ["papaia-person", "roles"]
     assert set(console["optionalClientScopes"]) == {
         "aud-flow",
         "aud-papaia-data",
@@ -385,3 +386,31 @@ def test_the_realm_stays_in_line_after_persons_signed_in(realm, synced):  # noqa
     _person_token(key, CONSOLE, password)
     assert rs.reconcile(api.call, _plan(), apply=False) == []
     assert rs.reconcile(api.call, _plan(), apply=True) == []
+
+
+def test_the_console_token_names_the_flow_roles_in_realm_access(synced):
+    """Flow reads module roles from `realm_access`: the console's sign-in token and the
+    token it exchanges for a task source name the person's flow roles there, and only
+    roles of the console's token scope (never `papaia-admin`)."""
+    key, *_, password = synced
+    (user,) = _admin("GET", f"/papaia/users?username={USER}&exact=true")
+    _admin(
+        "POST",
+        f"/papaia/users/{user['id']}/role-mappings/realm",
+        [_role("flow-member"), _role("papaia-admin")],
+    )
+    own = _person_token(key, CONSOLE, password, "openid aud-flow")["access_token"]
+    claims = _claims(own)
+    realm_roles = set((claims.get("realm_access") or {}).get("roles", []))
+    assert "flow-member" in realm_roles
+    assert "papaia-admin" not in realm_roles
+    # the flat claim of papaia-person names the same roles; no client role, no extra audience
+    assert set(claims.get("roles") or []) == realm_roles
+    assert not claims.get("resource_access")
+    assert claims["aud"] == "flow"
+    status, result = _exchange(key, CONSOLE, own, "aud-papaia-data", "papaia-data")
+    assert status == 200, result["error"]
+    exchanged = result["claims"]
+    assert exchanged["aud"] == "papaia-data"
+    assert "flow-member" in set((exchanged.get("realm_access") or {}).get("roles", []))
+    assert "papaia-admin" not in set(exchanged.get("roles") or [])
