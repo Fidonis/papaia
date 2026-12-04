@@ -389,6 +389,49 @@ def test_only_the_person_policies_are_strict():
     assert {modes[n] for n in modes.keys() - person} == {None}
 
 
+def test_every_kind_of_person_only_audience_gets_strict_person_policies():
+    """Data, the knowledge map, a module API for Me and audiences their entries declare
+    for persons only (Studio's API, Flow, the assistant's API): each gets both person
+    policies, and every person policy is STRICT."""
+    realm = FakeRealm()
+    studio = _studio()
+    studio.exposes += [
+        {"id": "studio.api", "kind": "rest", "audience": "papaia-studio", "identity": ["person"]},
+        {"id": "studio.me", "kind": "me", "audience": "papaia-studio-me", "identity": ["person"]},
+    ]
+    km = rs.Module(
+        "papaia-knowledge-map",
+        [{"id": "km.mcp", "kind": "mcp", "audience": "mcp-knowledge-map", "identity": ["person"]}],
+        {},
+    )
+    me = rs.Module("papaia-me", [{"id": "me.ui", "kind": "ui", "identity": ["person"]}], {})
+    plan = _plan(
+        [studio, km, me, _flow(), _paperless(), _data(), _assist()],
+        _pairings(
+            ("papaia-me", "papaia-studio-me", ["x"], "confirmed"),
+            ("papaia-studio-gateway", "mcp-knowledge-map", ["r"], "confirmed"),
+            ("papaia-studio-gateway", "flow", ["x"], "confirmed"),
+            ("papaia-studio-gateway", "papaia-data", ["r", "x"], "confirmed"),
+            ("papaia-data", "mcp-paperless", ["r"], "confirmed"),
+            ("papaia-data-ui", "papaia-studio", ["x"], "confirmed"),
+        ),
+    )
+    _run(realm, plan)
+    person = {p["name"]: p for p in realm.policies if p["name"].startswith(rs.PERSON_POLICY_PREFIX)}
+    audiences = (
+        "papaia-data",
+        "mcp-knowledge-map",
+        "papaia-studio-me",
+        "papaia-studio",
+        "flow",
+        "assist-api",
+    )
+    for audience in audiences:
+        for kind in ("client-credentials", "exchange"):
+            assert f"{rs.PERSON_POLICY_PREFIX}{audience}-{kind}" in person
+    assert {p.get("mode") for p in person.values()} == {"STRICT"}
+
+
 def test_a_person_policy_in_the_default_mode_is_reported_and_made_strict(capsys):
     realm = FakeRealm()
     plan = _gateway_plan()

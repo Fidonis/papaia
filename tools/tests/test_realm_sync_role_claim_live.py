@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hashlib
 import html
 import http.cookiejar
@@ -98,10 +99,20 @@ def _callback(client_id: str):
         _put_client(client)
 
 
-def _code_flow(client_id: str, password: str, scope: str) -> tuple[int, dict]:
-    """The person's own sign-in at `client_id` as a browser walks it: the authorization
+def _code_flow(
+    client_id: str,
+    password: str,
+    scope: str,
+    *,
+    username: str = USER,
+    redirect_uri: str = CALLBACK,
+    redeem=None,
+) -> tuple[int, dict]:
+    """A person's own sign-in at `client_id` as a browser walks it: the authorization
     request with `scope` and PKCE S256, the login form, the redirect with the code and the
-    code-to-token request, whose status and body it returns."""
+    code-to-token request, whose status and body it returns. `redeem` sends that request
+    with the client's own authentication (default: its secret)."""
+    send = redeem or functools.partial(_token_request, client_id)
     jar = http.cookiejar.CookieJar()
     jar._policy.return_ok_secure = lambda cookie, request: True  # plain http on loopback
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect)
@@ -109,7 +120,7 @@ def _code_flow(client_id: str, password: str, scope: str) -> tuple[int, dict]:
     digest = hashlib.sha256(verifier.encode()).digest()
     query = {
         "client_id": client_id,
-        "redirect_uri": CALLBACK,
+        "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": scope,
         "state": secrets.token_urlsafe(8),
@@ -124,17 +135,16 @@ def _code_flow(client_id: str, password: str, scope: str) -> tuple[int, dict]:
                 location, page = None, resp.read().decode()
         except urllib.error.HTTPError as exc:
             location, page = exc.headers.get("Location"), exc.read().decode(errors="replace")
-        if location and location.startswith(f"{CALLBACK}?"):
+        if location and location.startswith(f"{redirect_uri}?"):
             params = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
             assert "code" in params, params.get("error")
-            return _token_request(
-                client_id,
+            return send(
                 {
                     "grant_type": "authorization_code",
                     "code": params["code"][0],
-                    "redirect_uri": CALLBACK,
+                    "redirect_uri": redirect_uri,
                     "code_verifier": verifier,
-                },
+                }
             )
         if location:
             url, data = urllib.parse.urljoin(url, location), None
@@ -142,7 +152,7 @@ def _code_flow(client_id: str, password: str, scope: str) -> tuple[int, dict]:
         form = re.search(r'<form[^>]*id="kc-form-login"[^>]*>', page)
         assert form and data is None, "no login form"
         url = html.unescape(re.search(r'action="([^"]+)"', form.group(0)).group(1))
-        data = urllib.parse.urlencode({"username": USER, "password": password}).encode()
+        data = urllib.parse.urlencode({"username": username, "password": password}).encode()
     raise AssertionError("the sign-in did not end")
 
 
@@ -255,6 +265,8 @@ def test_a_code_flow_sign_in_with_the_scope_and_its_refresh_pass(synced):
         claims = _claims(body["access_token"])
         assert API in _audiences(claims)
         assert claims.get("sid")
+        # the client compares the subject of both tokens
+        assert _claims(body["id_token"])["sub"] == claims["sub"]
         roles = set(claims.get("roles") or [])
         assert "assist-member" in roles
         assert "papaia-admin" not in roles
