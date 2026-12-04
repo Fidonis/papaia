@@ -5,7 +5,8 @@
 - `data-chain` / `data-handover`: Data re-exchanges only tokens of the declared upstream
   origins with exactly the audience `papaia-data`;
 - person-only audiences: `client_credentials` is rejected and an exchange needs a
-  subject token with `sid`;
+  subject token with `sid`; both policies have mode STRICT, so a person's own
+  code-flow sign-in and refresh with the scope pass (`grant-type` abstains there);
 - no `oidc-claims-param-token-mapper` on a managed client, and `flow-engine` (like every
   exchange client but the chain holder) is never an audience.
 
@@ -353,12 +354,14 @@ def test_a_person_only_audience_refuses_client_credentials_and_exchanges_without
     _run(realm, _gateway_plan())
     cc = realm.policy("papaia-person-papaia-data-client-credentials")
     assert _grants(cc) == ["client_credentials"]
+    assert cc["mode"] == "STRICT"
     (scope,) = [c for c in cc["conditions"] if c["condition"] == "client-scopes"]
     assert scope["configuration"] == {"type": "Any", "scopes": ["aud-papaia-data"]}
     assert [e["executor"] for e in _executors(realm, cc["name"])] == ["reject-request"]
 
     te = realm.policy("papaia-person-papaia-data-exchange")
     assert _grants(te) == [TE]
+    assert te["mode"] == "STRICT"
     (scope,) = [c for c in te["conditions"] if c["condition"] == "client-scopes"]
     assert scope["configuration"] == {"type": "Any", "scopes": ["aud-papaia-data"]}
     assert _executors(realm, te["name"]) == [
@@ -367,6 +370,46 @@ def test_a_person_only_audience_refuses_client_credentials_and_exchanges_without
             "configuration": {"claim-name": "sid", "allowed-value": ""},
         }
     ]
+
+
+def test_only_the_person_policies_are_strict():
+    """`grant-type` abstains on the code-to-token request and on every token response;
+    STRICT keeps the person policies off a person's own sign-in there. Every other
+    policy of the sync keeps the default mode."""
+    realm = FakeRealm()
+    _run(realm, _gateway_plan())
+    modes = {p["name"]: p.get("mode") for p in realm.policies if p["name"] != rh.CLIENT_POLICY}
+    person = {n for n in modes if n.startswith(rs.PERSON_POLICY_PREFIX)}
+    assert {
+        "papaia-person-papaia-data-client-credentials",
+        "papaia-person-papaia-data-exchange",
+    } <= person
+    assert {modes[n] for n in person} == {"STRICT"}
+    assert "data-chain" in modes
+    assert {modes[n] for n in modes.keys() - person} == {None}
+
+
+def test_a_person_policy_in_the_default_mode_is_reported_and_made_strict(capsys):
+    realm = FakeRealm()
+    plan = _gateway_plan()
+    _run(realm, plan)
+    person = "papaia-person-papaia-data-client-credentials"
+    pair = "papaia-one-aud-flow-papaia-data"
+    del realm.policy(person)["mode"]
+    realm.policy(pair)["mode"] = "STRICT"
+    realm.writes.clear()
+    drift = _run(realm, plan, apply=False)
+    assert realm.writes == []
+    assert {(c.kind, c.name) for c in drift} == {
+        ("client-policy", person),
+        ("client-policy", pair),
+    }
+    out = capsys.readouterr().out
+    assert f"fail: client-policy {person}: settings corrected" in out
+    _run(realm, plan)
+    assert realm.policy(person)["mode"] == "STRICT"
+    assert "mode" not in realm.policy(pair)
+    assert _run(realm, plan, apply=False) == []
 
 
 def test_flow_declared_for_person_and_service_gets_no_person_policy():

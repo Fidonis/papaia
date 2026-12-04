@@ -5,6 +5,10 @@ sign-in and in a token `papaia-me` exchanged for it. The claim shows only the ro
 asking client's token scope, the same ones `realm_access` names: never `papaia-admin`, which
 the person holds as well. Without the scope no token gets the flat claim.
 
+The person policies of `assist-api` have mode STRICT: a code-flow sign-in with the scope, as
+a browser walks it (PKCE S256), and the refresh of its token pass, while `client_credentials`
+with the scope and an exchange for it with a subject token without `sid` stay refused.
+
 Start one with tests/fixtures/keycloak/docker-compose.yml and point the tests at it, as
 for tests/test_realm_sync_live.py:
 
@@ -18,25 +22,45 @@ decoded claims are compared.
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
+import html
+import http.cookiejar
+import re
 import secrets
 import urllib.error
+import urllib.parse
+import urllib.request
 
 import pytest
 
 from lib import realm_sync as rs
 from tests.test_realm_sync import REGISTER, _pairings
 from tests.test_realm_sync_live import (  # noqa: F401
+    URL,
     _admin,
+    _client,
     _password_grant,
+    _put_client,
     _role,
     pytestmark,
     realm,
 )
-from tests.test_realm_sync_policies_live import _claims, _exchange, _token_request
+from tests.test_realm_sync_policies_live import (
+    ACCESS_TOKEN,
+    TE,
+    _claims,
+    _exchange,
+    _token_request,
+)
 from tests.test_realm_sync_sign_in_audiences import API, SCOPE, _assist_with_roles, _me
 
 USER = "anna-roles-live"
 ME = "papaia-me"
+PROBE = "svc-roles-live-probe"
+# The browser never follows the redirect to it; nothing listens there.
+CALLBACK = "http://127.0.0.1:9/signin/callback"
 
 
 def _plan() -> rs.Plan:
@@ -55,6 +79,71 @@ def _sign_in(client_id: str, password: str, scope: str) -> dict:
         )
     assert status == 200, body.get("error")
     return _claims(body["access_token"]) | {"_token": body["access_token"]}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+@contextlib.contextmanager
+def _callback(client_id: str):
+    """`CALLBACK` as the only sign-in address of `client_id` for the requests in the block
+    (without a declaration the sync sets none); the client is put back afterwards."""
+    client = _client(client_id)
+    try:
+        _put_client(client, redirectUris=[CALLBACK])
+        yield
+    finally:
+        _put_client(client)
+
+
+def _code_flow(client_id: str, password: str, scope: str) -> tuple[int, dict]:
+    """The person's own sign-in at `client_id` as a browser walks it: the authorization
+    request with `scope` and PKCE S256, the login form, the redirect with the code and the
+    code-to-token request, whose status and body it returns."""
+    jar = http.cookiejar.CookieJar()
+    jar._policy.return_ok_secure = lambda cookie, request: True  # plain http on loopback
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect)
+    verifier = secrets.token_urlsafe(40)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    query = {
+        "client_id": client_id,
+        "redirect_uri": CALLBACK,
+        "response_type": "code",
+        "scope": scope,
+        "state": secrets.token_urlsafe(8),
+        "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
+        "code_challenge_method": "S256",
+    }
+    url = f"{URL}/realms/papaia/protocol/openid-connect/auth?{urllib.parse.urlencode(query)}"
+    data = None
+    for _ in range(10):
+        try:
+            with opener.open(urllib.request.Request(url, data=data), timeout=15) as resp:
+                location, page = None, resp.read().decode()
+        except urllib.error.HTTPError as exc:
+            location, page = exc.headers.get("Location"), exc.read().decode(errors="replace")
+        if location and location.startswith(f"{CALLBACK}?"):
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+            assert "code" in params, params.get("error")
+            return _token_request(
+                client_id,
+                {
+                    "grant_type": "authorization_code",
+                    "code": params["code"][0],
+                    "redirect_uri": CALLBACK,
+                    "code_verifier": verifier,
+                },
+            )
+        if location:
+            url, data = urllib.parse.urljoin(url, location), None
+            continue
+        form = re.search(r'<form[^>]*id="kc-form-login"[^>]*>', page)
+        assert form and data is None, "no login form"
+        url = html.unescape(re.search(r'action="([^"]+)"', form.group(0)).group(1))
+        data = urllib.parse.urlencode({"username": USER, "password": password}).encode()
+    raise AssertionError("the sign-in did not end")
 
 
 def _audiences(claims: dict) -> list[str]:
@@ -146,3 +235,77 @@ def test_me_exchanges_for_the_assistant_api_and_the_token_names_the_assist_roles
     assert "assist-member" in roles
     assert "papaia-admin" not in roles
     assert roles == _realm_access(claims)
+
+
+def test_the_person_policies_of_the_assistant_api_are_strict(synced):
+    policies = _admin("GET", "/papaia/client-policies/policies")["policies"]
+    modes = {p["name"]: p.get("mode") for p in policies}
+    for kind in ("client-credentials", "exchange"):
+        assert modes[f"{rs.PERSON_POLICY_PREFIX}{API}-{kind}"] == "STRICT"
+
+
+def test_a_code_flow_sign_in_with_the_scope_and_its_refresh_pass(synced):
+    """In the default mode the person policy against client_credentials refused this
+    code-to-token request (`grant-type` abstains there, `client-scopes` matched alone);
+    STRICT leaves the sign-in and the refresh alone."""
+    *_, password = synced
+    with _callback(API):
+        status, body = _code_flow(API, password, f"openid {SCOPE}")
+        assert status == 200, body.get("error")
+        claims = _claims(body["access_token"])
+        assert API in _audiences(claims)
+        assert claims.get("sid")
+        roles = set(claims.get("roles") or [])
+        assert "assist-member" in roles
+        assert "papaia-admin" not in roles
+        assert roles == _realm_access(claims)
+        status, renewed = _token_request(
+            API, {"grant_type": "refresh_token", "refresh_token": body["refresh_token"]}
+        )
+        assert status == 200, renewed.get("error")
+        again = _claims(renewed["access_token"])
+        assert API in _audiences(again)
+        assert again["sub"] == claims["sub"]
+        assert set(again.get("roles") or []) == roles
+
+
+def test_a_service_account_reaches_the_assistant_api_neither_directly_nor_by_exchange(synced):
+    """STRICT keeps both refusals, each by its own person policy: `reject-request` for
+    client_credentials with the scope, `jwt-claim-enforcer` for an exchange whose subject
+    token has no `sid`."""
+    try:
+        _admin(
+            "POST",
+            "/papaia/clients",
+            {
+                "clientId": PROBE,
+                "publicClient": False,
+                "standardFlowEnabled": False,
+                "serviceAccountsEnabled": True,
+                "attributes": {"standard.token.exchange.enabled": "true"},
+                "defaultClientScopes": ["basic"],
+                "optionalClientScopes": [SCOPE],
+            },
+        )
+        status, body = _token_request(PROBE, {"grant_type": "client_credentials", "scope": SCOPE})
+        assert status == 400, body.get("error")
+        assert body.get("error_description") == "Request not allowed"
+        status, body = _token_request(PROBE, {"grant_type": "client_credentials"})
+        assert status == 200, body.get("error")
+        service = body["access_token"]
+        assert "sid" not in _claims(service)
+        status, body = _token_request(
+            PROBE,
+            {
+                "grant_type": TE,
+                "subject_token": service,
+                "subject_token_type": ACCESS_TOKEN,
+                "requested_token_type": ACCESS_TOKEN,
+                "scope": SCOPE,
+                "audience": API,
+            },
+        )
+        assert status == 400, body.get("error")
+        assert "'sid'" in (body.get("error_description") or "")
+    finally:
+        _admin("DELETE", f"/papaia/clients/{_client(PROBE)['id']}")

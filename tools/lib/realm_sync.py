@@ -269,6 +269,8 @@ CLAIMS_PARAM_MAPPER = "oidc-claims-param-token-mapper"
 # Client policies and profiles the sync owns (identified by name).
 PAIR_POLICY_PREFIX = "papaia-one-aud-"
 PERSON_POLICY_PREFIX = "papaia-person-"
+# The person policies' mode: a condition that abstains counts as not met (`_client_policies`).
+PERSON_POLICY_MODE = "STRICT"
 CHAIN_POLICIES = ("data-chain", "data-self", "data-handover")
 REJECT_PROFILE = "papaia-reject"
 PERSON_PROFILE = "papaia-person-subject"
@@ -1197,14 +1199,19 @@ def _claim(name: str, pattern: str) -> dict:
     }
 
 
-def _policy(name: str, purpose: str, conditions: list[dict], profile: str) -> dict:
-    return {
+def _policy(
+    name: str, purpose: str, conditions: list[dict], profile: str, mode: str | None = None
+) -> dict:
+    policy = {
         "name": name,
         "description": f"papaia.managed=true; {purpose}",
         "enabled": True,
         "conditions": conditions,
         "profiles": [profile],
     }
+    if mode is not None:
+        policy["mode"] = mode
+    return policy
 
 
 def _client_policies(
@@ -1239,7 +1246,13 @@ def _client_policies(
 
     # Person-only audiences: no client_credentials, and an exchange only with a subject
     # token that carries `sid` (service tokens carry none). "Any" also catches the scope
-    # as a default scope.
+    # as a default scope. Mode STRICT: Keycloak 26.7.0 asks every policy on each token
+    # request and response, and `grant-type` abstains on the code-to-token request and on
+    # every response. In the default mode `client-scopes` alone would decide there, so a
+    # person's own code-flow sign-in with the scope would be rejected (`invalid_grant`);
+    # STRICT counts the abstention as not met. `client-scopes` reads the scope of the
+    # request or of its client session and never abstains on a client_credentials request
+    # or an exchange, so both refusals stay.
     for audience in sorted(person_audiences):
         scope = exchange_scope(audience)
         if scope not in exchange_scopes:
@@ -1250,6 +1263,7 @@ def _client_policies(
             f"{audience} admits persons only: no client_credentials",
             [_grant("client_credentials"), _scope_condition(scope, "Any")],
             REJECT_PROFILE,
+            mode=PERSON_POLICY_MODE,
         )
         name = f"{PERSON_POLICY_PREFIX}{audience}-exchange"
         policies[name] = _policy(
@@ -1257,6 +1271,7 @@ def _client_policies(
             f"{audience} admits persons only: an exchange needs a subject token with sid",
             [_grant(TOKEN_EXCHANGE_GRANT), _scope_condition(scope, "Any")],
             PERSON_PROFILE,
+            mode=PERSON_POLICY_MODE,
         )
 
     profiles: dict[str, dict] = {}
@@ -3826,9 +3841,9 @@ class _Reconciler(_Actions):
 
 
 # What the sync compares of a realm client policy or profile; Keycloak 26.7.0 returns
-# them exactly as written.
+# them exactly as written (`mode` absent means the default mode).
 _POLICY_KINDS = {
-    "policies": ("policy", ("name", "description", "enabled", "conditions", "profiles")),
+    "policies": ("policy", ("name", "description", "enabled", "mode", "conditions", "profiles")),
     "profiles": ("profile", ("name", "description", "executors")),
 }
 

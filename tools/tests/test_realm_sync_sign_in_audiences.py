@@ -14,6 +14,8 @@ like `aud-flow` at Flow's console (tests/test_realm_sync_task_sources.py):
   carries the `roles` mapper of `papaia-person`: it shows the realm roles of the token
   scope (the asking client's, after the sign-in and in Me's exchange) and adds none; no
   other `aud-*` scope gets it;
+- its two person policies have mode STRICT, so its own code-flow sign-in with the
+  scope passes the code-to-token request;
 - without the assistant there is no scope and no policy for it.
 """
 
@@ -137,6 +139,14 @@ def test_only_the_assistant_api_gets_the_flat_roles_claim():
     assert rs._exchange_mappers(API) == [rs._audience_mapper(API), roles]
     assert rs._exchange_roles_mapper("flow") is None
     assert rs._exchange_mappers("flow") == [rs._audience_mapper("flow")]
+
+
+def test_the_person_policies_of_the_assistant_api_are_strict():
+    plan = _plan([_assist()])
+    for kind in ("client-credentials", "exchange"):
+        policy = plan.policies[f"{rs.PERSON_POLICY_PREFIX}{API}-{kind}"]
+        assert policy["mode"] == "STRICT"
+        assert policy["conditions"][-1]["configuration"] == {"type": "Any", "scopes": [SCOPE]}
 
 
 def test_aud_assist_api_carries_the_roles_mapper_of_the_person_claims_and_maps_no_role():
