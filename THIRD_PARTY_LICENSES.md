@@ -77,7 +77,7 @@ not part of `papaia-ctl` and not part of any image.
 
 | Package | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit | 0.1.1 | MIT | `tools/vendor/papaia-kit/0.1.1/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
+| papaia-kit | 0.2.0 | MIT | `tools/vendor/papaia-kit/0.2.0/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
 
 ---
 
@@ -87,7 +87,7 @@ Files of other packages that this repository ships with the product.
 
 | Files | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit login theme resources | 0.1.1 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
+| papaia-kit login theme resources | 0.2.0 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
 
 ---
 
