@@ -158,6 +158,11 @@ papaia-ctl doctor
   die Images gegen die signierte Stückliste.
 - Sind zwei Module mit „erweitert um …“ beide vorhanden, startet und hebt der Kern sie in der
   Reihenfolge der Matrix: Data vor Studio, Flow vor Assistant.
+- Studio, Data, Flow und der Assistant liefern ihre Audit-Zeilen mit einem Client-Zertifikat
+  der Audit-Ablage. `addon install`, `addon start` und `start` stellen es für das Modul selbst
+  aus, bevor seine Container starten, wenn es fehlt oder unbrauchbar ist, und ersetzen nie ein
+  brauchbares; ein `papaia-ctl audit cert` von Hand ist dafür nicht nötig. Erneuern:
+  `papaia-ctl audit cert <modul>`; das Modul übernimmt es beim nächsten `addon start`.
 - `papaia-ctl pairing list` zeigt danach die Kopplungen, die das neue Modul mitbringt;
   `papaia-ctl pairing confirm --approve-pairings=<sha256>` gibt sie frei; den Prüfwert nennt
   `pairing list`.

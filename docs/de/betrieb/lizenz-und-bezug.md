@@ -30,7 +30,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Flow als eigenständige Edition | Alle Rechte vorbehalten (Fidonis GmbH), keine offene Lizenz erteilt | nein | ja | Nutzung der Edition außerhalb der Suite nur mit Vertrag; die Edition enthält nur Fremdbestandteile der Klassen „freizügig“ und „schwaches Copyleft“ |
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
-| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.1.0 (Commit `b0d9d81`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
+| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.1.1 (Commit `996d48c`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
 | Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
 | Add-on-Sammlung | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-addons`; die Fremdprodukte der Add-ons stehen in Abschnitt 1.2, n8n in Abschnitt 2 |
@@ -160,9 +160,9 @@ Installation startet, und kein anderes:
    (`docker login <Registry der Lieferung>`) und führt dann `papaia-ctl start` aus. Genau diese
    Zugangsdaten und dieser Weg reichen für den Abruf aller Images der Stückliste (EXK-PLT-71-A2).
 3. Mit einem eigenen Spiegel trägt der Betreiber `PAPAIA_IMAGE_MIRROR` in die `.env` ein; die Digests
-   bleiben gleich. Ein einzelner Host bezieht über den Spiegel nur die Images seines Compose-Projekts
-   und den Hilfscontainer der Verwaltungsschritte, kein Link-Gateway; ein Knoten einer verteilten
-   Installation bezieht sein Link-Gateway ebenfalls über den Spiegel.
+   bleiben gleich. Ein einzelner Host bezieht über den Spiegel die Images seines Compose-Projekts,
+   der Module und den Hilfscontainer der Verwaltungsschritte, kein Link-Gateway; ein Knoten einer
+   verteilten Installation bezieht sein Link-Gateway und seine Module ebenfalls über den Spiegel.
 
 **Abrufbarkeit.** Die Images jeder veröffentlichten Version bleiben unter ihrem Tag und Digest
 mindestens 3 Jahre nach der letzten Auslieferung dieser Version abrufbar. Ein Tag wird nie auf ein

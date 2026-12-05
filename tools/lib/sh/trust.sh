@@ -3,9 +3,9 @@
 # docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md).
 #
 # `--test-trust-anchor=FILE` lets one command (start, upgrade, pairing confirm, pairing list,
-# suite verify, setup in its pairing step and module offer, and restore and restore-scoped
-# in their image checks) accept a bill of materials of scope `test` signed with the public
-# key in FILE. Only the command line sets it:
+# suite verify, setup in its pairing step and module offer, and restore, restore-scoped,
+# addon install and addon start in their image checks) accept a bill of materials of scope
+# `test` signed with the public key in FILE. Only the command line sets it:
 # TEST_TRUST_ANCHOR is reset whenever this file is sourced and never taken from the
 # environment, a configuration file or stored state.
 
@@ -20,6 +20,14 @@ _test_anchor_command() {
         pairing)
             case "${2:-}" in
                 confirm|list) echo "pairing-$2" ;;
+            esac
+            ;;
+        # The image check before the add-on is registered or started. `addon upgrade` and
+        # `addon rollback` check only after the switch to the other version, so they do
+        # not take the option (ADR 0030, amendment 3).
+        addon)
+            case "${2:-}" in
+                install|start) echo "addon-$2" ;;
             esac
             ;;
         suite)
@@ -57,8 +65,8 @@ _dispatch_with_test_anchor() {
     label="$(_test_anchor_command "$cmd" "${rest[0]:-}")"
     if [ -z "$label" ]; then
         error "--test-trust-anchor is accepted by start, upgrade, pairing confirm, pairing list,"
-        error "suite verify, setup (its pairing step and module offer), restore and"
-        error "restore-scoped (their image checks) only."
+        error "suite verify, setup (its pairing step and module offer), restore,"
+        error "restore-scoped, addon install and addon start (their image checks) only."
         exit 2
     fi
     if [ "$seen" -ne 1 ] || [ -z "$file" ]; then

@@ -324,7 +324,7 @@ def test_own_images_round_trip_through_a_registry(
                      for m in index["manifests"]}
         assert platforms == {("linux", "amd64"), ("linux", "arm64")}
 
-    # The Debian-based images carry the fixed zstd and zlib on both platforms.
+    # The Debian-based images carry the fixed zstd, zlib and OpenSSL on both platforms.
     for name in sorted(DEBIAN_IMAGES):
         served = f"{prefix}{name}@{built[name]['digest']}"
         try:

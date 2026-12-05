@@ -46,7 +46,8 @@ looked up next to its image.
 `PAPAIA_IMAGE_MIRROR` (a registry prefix such as `registry.example.com/papaia/`)
 is placed in front of every image of the core's Compose project by a generated override
 (gen_override.generate_image_mirror_override; the link gateway of a node gets it through
-the node's gateway override, lib/link.py); the mirror serves the images and
+the node's gateway override, lib/link.py) and of every add-on's project by one written for
+each compose call (gen_override.addon_image_mirror_override); the mirror serves the images and
 the signature repository under the same prefix, and digests do not change.
 `PAPAIA_IMAGE_SIGNATURES` overrides the signature repository for a mirror that
 keeps signatures elsewhere.

@@ -23,7 +23,8 @@ the answer unchanged and does not sign in as the Keycloak administrator. Without
 papaia-audit, or when papaia-audit cannot build the report, nothing is printed (exit
 status 1). Clients, pairings, service-account owners, session limits and the
 recertification period come from the inputs file the realm sync writes; the report names
-when it was written (`inputs_written_at`). After a change to these, run
+when its content last changed (`inputs_written_at`; a realm sync that finds the same
+inputs keeps the file and its time). After a change to these, run
 `papaia-ctl realm sync` before the report.
 
 **By person**, one row per account of the `papaia` realm (service accounts are listed under

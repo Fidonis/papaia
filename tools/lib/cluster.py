@@ -205,16 +205,21 @@ def start(
                 nodes.record_gateway_restart(cluster.config_dir, name)
         if code != 0:
             return _stopped("start", name, [link.GATEWAY_SERVICE], code)
+    failed_addons: list[str] = []
     if addons:
         # Before the core, as on one host: an add-on's network has to exist before the
-        # core services of its node can be attached to it.
+        # core services of its node can be attached to it. An add-on that fails does not
+        # keep the core down: it is named, the next one starts, and `start` fails at its
+        # end.
         by_node = addons_by_node(cluster)
         for name in names:
             for addon in by_node[name]:
                 _say(f"node {name}: add-on {addon}")
                 code = _run(cluster, name, ["compose-up", f"addon:{addon}"])
                 if code != 0:
-                    return _stopped("start", name, [f"add-on {addon}"], code)
+                    print(f"ERROR: add-on {addon} did not start on node '{name}' (exit {code});"
+                          " the core starts without it.", file=sys.stderr, flush=True)
+                    failed_addons.append(addon)
     for _group, name, services in _groups(cluster, names, profiles, reverse=False):
         _say(f"node {name}: starting {', '.join(services)}")
         code = _run(cluster, name, ["compose-up", *services])
@@ -247,8 +252,11 @@ def start(
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
-        return 3
-    return 0
+    if failed_addons:
+        print(f"ERROR: start did not complete: add-on(s) not started: {' '.join(failed_addons)}."
+              " The core and the other add-ons run; fix the cause above, then run"
+              " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
+    return 3 if failed or failed_addons else 0
 
 
 def stop(

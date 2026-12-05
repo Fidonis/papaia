@@ -206,8 +206,19 @@ def test_the_core_list_names_every_network_the_core_declares():
     assert subnet_pool.CORE_NETWORKS[0] == "papaia-net"
 
 
-def _addon(inst: Installation, name: str, networks: dict, services: dict | None = None) -> Path:
-    path = inst.workspace / "addons" / name
+def _addon(
+    inst: Installation,
+    name: str,
+    networks: dict,
+    services: dict | None = None,
+    *,
+    directory: str | None = None,
+    project: str | None = None,
+) -> Path:
+    """Registers the add-on `name`, installed from addons/<name> or from `directory` (below
+    the workspace), with the Compose project `project` in its entry when given (`addon
+    install` records the add-on's name there)."""
+    path = inst.workspace / (directory or f"addons/{name}")
     path.mkdir(parents=True)
     (path / "papaia-app.yaml").write_text(
         yaml.safe_dump({"name": name, "version": "1.0.0"}), encoding="utf-8"
@@ -219,8 +230,10 @@ def _addon(inst: Installation, name: str, networks: dict, services: dict | None 
     (path / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
     manifest = yaml.safe_load((inst.config / "deployment.yaml").read_text(encoding="utf-8"))
     manifest.setdefault("addons", [])
-    manifest["addons"] = [*(manifest["addons"] or []), {"name": name, "path": str(path),
-                                                         "active": True}]
+    entry = {"name": name, "path": str(path), "active": True}
+    if project is not None:
+        entry["project"] = project
+    manifest["addons"] = [*(manifest["addons"] or []), entry]
     (inst.config / "deployment.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return path
 
@@ -449,6 +462,41 @@ def test_an_addon_network_with_its_own_range_outside_the_pool_passes_start(
     _host.networks["flow_flow-app"] = ("flow", ["172.18.0.0/16"])
     problems = subnet_pool.start_problems(inst.config, inst.repo)
     assert len(problems) == 1 and "flow_flow-app" in problems[0]
+
+
+def test_a_range_of_its_own_passes_start_when_the_directory_is_named_otherwise(tmp_path, _host):
+    # A module bundle lies in deploy/papaia-addon; its Compose project is the add-on's
+    # name, recorded by `addon install`, so Docker names its networks after that project.
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, f"--subnet-pool={POOL}")
+    _addon(inst, "papaia-flow", OWN_FLOW_NETWORKS, directory="flow/deploy/papaia-addon",
+           project="papaia-flow")
+    run_cli(inst.repo, inst.config, "render")
+    app = str(_subnets(yaml.safe_load(
+        subnet_pool.addon_override_path(inst.config, "papaia-flow").read_text(encoding="utf-8")
+    ))["flow-app"])
+    _host.networks = {
+        "papaia-net": ("papaia", ["10.212.0.0/24"]),
+        "papaia-flow-net": ("papaia-flow", ["10.231.21.0/24"]),
+        "papaia-flow_flow-db": ("papaia-flow", ["10.231.22.0/24"]),
+        "papaia-flow_flow-app": ("papaia-flow", [app]),
+    }
+
+    assert subnet_pool.start_problems(inst.config, inst.repo) == []
+
+    # An entry without a recorded project (installed by an earlier core) keeps the
+    # directory name as its project, and its networks carry that name.
+    manifest = yaml.safe_load((inst.config / "deployment.yaml").read_text(encoding="utf-8"))
+    del manifest["addons"][-1]["project"]
+    (inst.config / "deployment.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _host.networks = {
+        "papaia-net": ("papaia", ["10.212.0.0/24"]),
+        "papaia-flow-net": ("papaia-addon", ["10.231.21.0/24"]),
+        "papaia-addon_flow-db": ("papaia-addon", ["10.231.22.0/24"]),
+        "papaia-addon_flow-app": ("papaia-addon", [app]),
+    }
+
+    assert subnet_pool.start_problems(inst.config, inst.repo) == []
 
 
 def test_an_addon_range_of_its_own_overlapping_an_assigned_block_is_refused(tmp_path, capsys):

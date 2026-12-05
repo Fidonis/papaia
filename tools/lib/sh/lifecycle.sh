@@ -470,16 +470,23 @@ cmd_start() {
     # an add-on compose file picks its image through variables of the bundle .env that
     # addon-start copies over the checkout's, and the re-render may change the overrides.
     # --no-keycloak: Keycloak may not be up yet; the keycloak-role-sync step below
-    # creates the add-on clients. Nothing is started here.
+    # creates the add-on clients. Nothing is started here. An add-on that cannot be
+    # prepared is left out of this start; the core and the other add-ons still start, and
+    # `start` names it and fails at its end.
     local addon_name addon_path
-    local -a active_addons=()
+    local -a active_addons=() ready_addons=() failed_addons=()
     if [ "$addons" -eq 1 ]; then
         while IFS= read -r addon_name; do
             [ -n "$addon_name" ] && active_addons+=("$addon_name")
         done < <(py_cli active-addons 2>/dev/null)
         for addon_name in ${active_addons[@]+"${active_addons[@]}"}; do
             info "  addon $addon_name: materialising env"
-            py_cli addon-start --name="$addon_name" --no-keycloak ${check_flags[@]+"${check_flags[@]}"}
+            if py_cli addon-start --name="$addon_name" --no-keycloak ${check_flags[@]+"${check_flags[@]}"}; then
+                ready_addons+=("$addon_name")
+            else
+                error "Add-on $addon_name could not be prepared; it is left out of this start."
+                failed_addons+=("$addon_name")
+            fi
         done
     fi
 
@@ -509,13 +516,27 @@ cmd_start() {
     # no add-on or core module before it succeeded (BE-17).
     _post_restore_before_modules "$insecure_images" || return 3
 
+    # Before the core: an add-on's network has to exist before the core's overrides can
+    # attach to it. One that fails is recorded and the next one starts.
     if [ "$addons" -eq 1 ]; then
         info "Starting active addons..."
-        for addon_name in ${active_addons[@]+"${active_addons[@]}"}; do
-            addon_path="$(_addon_path "$addon_name")"
+        for addon_name in ${ready_addons[@]+"${ready_addons[@]}"}; do
             info "  addon $addon_name: starting"
-            _addon_compose_up "$addon_name" "$addon_path"
+            if addon_path="$(_addon_path "$addon_name")" \
+                    && _addon_compose_up "$addon_name" "$addon_path"; then
+                continue
+            fi
+            error "Add-on $addon_name did not start; the core starts without it."
+            failed_addons+=("$addon_name")
         done
+    fi
+    # The list above counted the network of every active add-on as present. One that could
+    # not be prepared or did not start has created none, and an override joining it would
+    # fail `up` of the whole core: the overrides are chosen again from the networks that
+    # exist now, and the ones left out are named. The images checked above cover them all.
+    if [ "${#failed_addons[@]}" -gt 0 ]; then
+        _core_compose_args 0
+        compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
     fi
 
     local up_flags=(-d)
@@ -571,6 +592,40 @@ cmd_start() {
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
     fi
+    # An add-on that did not start before `up` because it had no model key yet (LiteLLM was
+    # not up, cli_addon._ensure_model_key) has just been started again with its key: it is
+    # no longer named as not started. When the overrides joining its networks were left
+    # out of the core's `up` because those networks did not exist then, they are chosen
+    # again and the core is brought up once more, which attaches the services they name.
+    if [ "${#failed_addons[@]}" -gt 0 ] && [ -n "$MODEL_KEYS_RESTARTED" ]; then
+        local -a still_failed=()
+        for addon_name in ${failed_addons[@]+"${failed_addons[@]}"}; do
+            case " $MODEL_KEYS_RESTARTED " in
+                *" $addon_name "*) info "  addon $addon_name: running with its model key" ;;
+                *) still_failed+=("$addon_name") ;;
+            esac
+        done
+        if [ "${#still_failed[@]}" -lt "${#failed_addons[@]}" ]; then
+            failed_addons=(${still_failed[@]+"${still_failed[@]}"})
+            local chosen="${compose_args[*]}" again=0
+            _core_compose_args 0
+            compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+            if [ "${compose_args[*]}" != "$chosen" ]; then
+                info "Attaching the core to the networks of the add-ons started again..."
+                if [ -n "$profiles" ]; then
+                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                else
+                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                fi
+                if [ "$again" -ne 0 ]; then
+                    failed_steps+=("The core could not be attached to the networks of the add-ons started again with their model key. Once the cause above is fixed, run 'papaia-ctl start' again.")
+                fi
+            fi
+        fi
+    fi
+    if [ "${#failed_addons[@]}" -gt 0 ]; then
+        failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
+    fi
 
     if [ "${#failed_steps[@]}" -gt 0 ]; then
         local step_error
@@ -583,10 +638,12 @@ cmd_start() {
     success "start complete."
 }
 
-# The outcome of _model_keys_sync: 1 when not every key could be checked, and the add-ons
-# with a new key that were not started again (each name after a space).
+# The outcome of _model_keys_sync: 1 when not every key could be checked, the add-ons
+# with a new key that were not started again, and the ones that were (each name after a
+# space).
 MODEL_KEYS_UNCHECKED=0
 MODEL_KEYS_NOT_RESTARTED=""
+MODEL_KEYS_RESTARTED=""
 
 # After `up`: every module that declares model needs holds its own LiteLLM key, and keys
 # revoked while LiteLLM was down are deleted (docs/model-gateway.md). An add-on whose key
@@ -600,6 +657,7 @@ _model_keys_sync() {
     local addons="$1" out="" changed="" line addon_name addon_path
     MODEL_KEYS_UNCHECKED=0
     MODEL_KEYS_NOT_RESTARTED=""
+    MODEL_KEYS_RESTARTED=""
     out="$(py_cli model-keys-sync)" || MODEL_KEYS_UNCHECKED=1
     while IFS= read -r line; do
         case "$line" in
@@ -616,6 +674,7 @@ _model_keys_sync() {
             if py_cli addon-start --name="$addon_name" --no-keycloak \
                     && addon_path="$(_addon_path "$addon_name")" \
                     && _addon_compose_up "$addon_name" "$addon_path"; then
+                MODEL_KEYS_RESTARTED+=" $addon_name"
                 continue
             fi
             error "Add-on $addon_name was not started again with its new model key."
@@ -1278,13 +1337,17 @@ cmd_uninstall() {
         fi
     fi
 
+    # The add-ons' `down`; with --clean-up their volumes go as well.
+    local -a addon_down=(down)
+    if [ "$clean_up" -eq 1 ]; then
+        addon_down+=(-v)
+    fi
+    local addons_down=0
     if [ "$addons" -eq 1 ] && [ -f "$CONFIG_DIR/deployment.yaml" ]; then
         info "Stopping and removing active addon containers..."
-        if [ "$clean_up" -eq 1 ]; then
-            _addon_compose_all down -v
-        else
-            _addon_compose_all down
-        fi
+        # Never empty, but written like every array expansion here, for bash 3.2.
+        _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+        addons_down=1
     fi
 
     if [ -f "$COMPOSE_FILE" ] && [ -f "$env_file" ]; then
@@ -1293,6 +1356,14 @@ cmd_uninstall() {
             _uninstall_clean_up_core "$env_file" || exit 1
         else
             docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+        fi
+        # The core is attached to networks of its add-ons, so the add-ons' `down` above
+        # left those networks in place ("Resource is still in use"), and the core's own
+        # clean-up removes only what carries the core's project label. With the core
+        # containers gone, a second `down` of every active add-on removes them.
+        if [ "$addons_down" -eq 1 ]; then
+            info "Removing the addon networks the core was attached to..."
+            _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
         fi
     fi
 

@@ -532,16 +532,22 @@ def _addon(ctx: Context, target: str) -> tuple[str, Path]:
 
 
 def addon_compose_argv(
-    ctx: Context, name: str, path: Path, *args: str, core_env: Path | None = None
+    ctx: Context,
+    name: str,
+    path: Path,
+    *args: str,
+    core_env: Path | None = None,
+    mirror_override: Path | None = None,
 ) -> list[str]:
     """`docker compose` for one add-on, as `papaia-ctl addon` runs it on a single host:
-    its own project (deployment.addon_project), its override files, the root and its own
+    its own project (deployment.addon_project), its override files and after them
+    `mirror_override` (gen_override.addon_image_mirror_override), the root and its own
     .env, and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
     files = ["-f", str(path / "docker-compose.yml")]
-    overrides = ctx.bundle / "overrides" / "addons"
-    if overrides.is_dir():
-        for override in sorted(overrides.glob(f"docker-compose.{name}-*.override.yml")):
-            files += ["-f", str(override)]
+    for override in addon_override_paths(ctx, name):
+        files += ["-f", str(override)]
+    if mirror_override is not None:
+        files += ["-f", str(mirror_override)]
     env_files = ["--env-file", str(ctx.checkout / "src" / ".env")]
     if (path / ".env").is_file():
         env_files += ["--env-file", str(path / ".env")]
@@ -549,6 +555,14 @@ def addon_compose_argv(
         env_files += ["--env-file", str(core_env)]
     project = node_addon_projects(ctx).get(name) or path.name
     return ["docker", "compose", "-p", project, *files, *env_files, *args]
+
+
+def addon_override_paths(ctx: Context, name: str) -> list[Path]:
+    """The add-on's override files in the node's bundle, in the order Compose reads them."""
+    overrides = ctx.bundle / "overrides" / "addons"
+    if not overrides.is_dir():
+        return []
+    return sorted(overrides.glob(f"docker-compose.{name}-*.override.yml"))
 
 
 def _addon_compose(ctx: Context, target: str, *args: str) -> int:
@@ -564,7 +578,25 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
         common.atomic_write_private(core_env, addon_core_env.env_text(root))
-        return ctx.run(addon_compose_argv(ctx, name, path, *args, core_env=core_env))
+        # With PAPAIA_IMAGE_MIRROR the add-on's images come through the mirror, as on a
+        # single host (lib/sh/addon.sh).
+        import yaml
+
+        from . import gen_override, images
+
+        mirror_file = Path(tmp) / "image-mirror.override.yml"
+        try:
+            mirror = images.validate_mirror(root.get(images.MIRROR_VAR, "").strip())
+            mirrored = gen_override.write_addon_image_mirror_override(
+                path / "docker-compose.yml", addon_override_paths(ctx, name), mirror,
+                mirror_file,
+            )
+        except (images.ImageError, OSError, yaml.YAMLError) as exc:
+            raise Failed(f"add-on '{name}': the image mirror override: {exc}") from exc
+        return ctx.run(addon_compose_argv(
+            ctx, name, path, *args, core_env=core_env,
+            mirror_override=mirror_file if mirrored else None,
+        ))
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
@@ -1001,6 +1033,8 @@ def verb_backup_stream(ctx: Context, args: list[str]) -> int:
                 "docker",
                 "run",
                 "--rm",
+                # keep the clear archive out of the container's json-file log
+                "--log-driver=none",
                 "-v",
                 mount,
                 BACKUP_IMAGE,
