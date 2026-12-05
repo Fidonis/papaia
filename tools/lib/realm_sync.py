@@ -26,7 +26,9 @@ What it manages:
   `fullScopeAllowed: false`, no implicit flow, no password grant, token exchange only
   where the register grants it;
 - one client scope `aud-<audience>` per audience of a confirmed pairing, with exactly one
-  audience mapper and no role scope mapping (also when an existing scope is adopted); a
+  audience mapper and no role scope mapping (also when an existing scope is adopted); the
+  scope of the assistant's API (ROLE_CLAIM_AUDIENCES) also carries the `roles` mapper of
+  `papaia-person`, which shows only the realm roles of the token scope; a
   managed client's optional scopes are exactly its confirmed pairings (at most 12), never
   a default scope; an `aud-*` scope is removed from the realm's default scopes and from
   every unmanaged client that can obtain a token;
@@ -69,8 +71,9 @@ What it manages:
   the realm are left as they are;
 - Flow's console `flow-console`: `private_key_jwt` (Keycloak holds the public key Flow
   declares in `client_keys`; the sync writes no private key material), the shared person scope
-  `papaia-person` as its only default scope, `aud-flow` as an optional sign-in scope
-  while Flow serves `flow`, and pairings only for the task sources `papaia-data` and
+  `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
+  `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
+  Flow serves `flow`, and pairings only for the task sources `papaia-data` and
   `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
@@ -235,7 +238,8 @@ NOT_IN_ADMIN = ("papaia-auditor", "papaia-operator", "papaia-legal-hold")
 # admin role through it.
 MODULE_PLATFORM_ROLES = ("papaia-confirm",)
 OFFLINE = "offline_access"
-# Keycloak's own default scopes; every client that issues tokens keeps exactly these.
+# Keycloak's own default scopes; every client that issues tokens keeps exactly these, except
+# the clients of PERSON_SCOPE_CLIENTS (PERSON_CLIENT_SCOPES).
 DEFAULT_SCOPES = frozenset({"basic", "acr", "profile", "email", "roles", "web-origins"})
 EFFECTS = ("r", "w", "d", "x")
 # Effects that make a pairing a write pairing (security 1.4: a second person confirms it).
@@ -265,6 +269,8 @@ CLAIMS_PARAM_MAPPER = "oidc-claims-param-token-mapper"
 # Client policies and profiles the sync owns (identified by name).
 PAIR_POLICY_PREFIX = "papaia-one-aud-"
 PERSON_POLICY_PREFIX = "papaia-person-"
+# The person policies' mode: a condition that abstains counts as not met (`_client_policies`).
+PERSON_POLICY_MODE = "STRICT"
 CHAIN_POLICIES = ("data-chain", "data-self", "data-handover")
 REJECT_PROFILE = "papaia-reject"
 PERSON_PROFILE = "papaia-person-subject"
@@ -282,19 +288,32 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 
 # Flow's console (security 1.2, 1.4 "Aufgabenquellen"): it signs persons in with a signed
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
-# key Flow registers), its only default scope is the shared person scope, `aud-flow` is
-# an optional scope it asks for at sign-in, and it exchanges its own tokens only for the
-# task sources Data and Studio. It is never an audience (an exchange client).
+# key Flow registers), its default scopes are the shared person scope and Keycloak's
+# `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
+# tokens only for the task sources Data and Studio. It is never an audience (an exchange
+# client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
 PERSON_SCOPE = "papaia-person"
 PERSON_SCOPE_CLIENTS = frozenset({"flow-console"})
+# Their default scopes: the shared person claims and Keycloak's `roles` scope. Flow's console
+# reads module roles from `realm_access`, which only `roles` writes; its client roles and its
+# audience resolve mapper add nothing, because no client role reaches a managed client's
+# token scope.
+PERSON_CLIENT_SCOPES = frozenset({PERSON_SCOPE, "roles"})
 # The assistant's API signs persons in itself and is its own audience: its session check
 # accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
 # so this is its only `aud-*` scope and no pair policy applies to it.
 SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
+# The assistant's API takes a person's module roles only from the flat claim `roles` (the
+# kit's route check), and its tokens come from clients without the shared person scope: its
+# own sign-in and the exchange of `papaia-me`. So `aud-assist-api` also carries the `roles`
+# mapper of the shared person claims. It shows only the realm roles of the token scope, the
+# ones `realm_access` already names, and the scope still maps no role: no token gets a role
+# it would not have had.
+ROLE_CLAIM_AUDIENCES = frozenset({"assist-api"})
 EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
@@ -903,7 +922,7 @@ class Plan:
     # Realm settings, client hardening and client policy (realm_hardening); `sync` sets
     # it from the security profile and the configured hosts.
     hardening: rh.Hardening = field(default_factory=rh.Hardening)
-    # the shared person scope is the default scope of a planned client
+    # the shared person scope is a default scope of a planned client
     person_scope: bool = False
     # `papaia.owner` values of modules `addon uninstall` removed and nobody installed again
     # (lib/uninstall_journal.py): their managed clients are deleted, not left in place.
@@ -1180,14 +1199,19 @@ def _claim(name: str, pattern: str) -> dict:
     }
 
 
-def _policy(name: str, purpose: str, conditions: list[dict], profile: str) -> dict:
-    return {
+def _policy(
+    name: str, purpose: str, conditions: list[dict], profile: str, mode: str | None = None
+) -> dict:
+    policy = {
         "name": name,
         "description": f"papaia.managed=true; {purpose}",
         "enabled": True,
         "conditions": conditions,
         "profiles": [profile],
     }
+    if mode is not None:
+        policy["mode"] = mode
+    return policy
 
 
 def _client_policies(
@@ -1222,7 +1246,13 @@ def _client_policies(
 
     # Person-only audiences: no client_credentials, and an exchange only with a subject
     # token that carries `sid` (service tokens carry none). "Any" also catches the scope
-    # as a default scope.
+    # as a default scope. Mode STRICT: Keycloak 26.7.0 asks every policy on each token
+    # request and response, and `grant-type` abstains on the code-to-token request and on
+    # every response. In the default mode `client-scopes` alone would decide there, so a
+    # person's own code-flow sign-in with the scope would be rejected (`invalid_grant`);
+    # STRICT counts the abstention as not met. `client-scopes` reads the scope of the
+    # request or of its client session and never abstains on a client_credentials request
+    # or an exchange, so both refusals stay.
     for audience in sorted(person_audiences):
         scope = exchange_scope(audience)
         if scope not in exchange_scopes:
@@ -1233,6 +1263,7 @@ def _client_policies(
             f"{audience} admits persons only: no client_credentials",
             [_grant("client_credentials"), _scope_condition(scope, "Any")],
             REJECT_PROFILE,
+            mode=PERSON_POLICY_MODE,
         )
         name = f"{PERSON_POLICY_PREFIX}{audience}-exchange"
         policies[name] = _policy(
@@ -1240,6 +1271,7 @@ def _client_policies(
             f"{audience} admits persons only: an exchange needs a subject token with sid",
             [_grant(TOKEN_EXCHANGE_GRANT), _scope_condition(scope, "Any")],
             PERSON_PROFILE,
+            mode=PERSON_POLICY_MODE,
         )
 
     profiles: dict[str, dict] = {}
@@ -1549,7 +1581,9 @@ def build_plan(
             spec.authenticator = "client-jwt"
         if spec.kind not in ("bearer", SERVICE_ACCOUNT):
             spec.default_scopes = (
-                {PERSON_SCOPE} if spec.client_id in PERSON_SCOPE_CLIENTS else set(DEFAULT_SCOPES)
+                set(PERSON_CLIENT_SCOPES)
+                if spec.client_id in PERSON_SCOPE_CLIENTS
+                else set(DEFAULT_SCOPES)
             )
             spec.role_scope = (
                 own_roles.get(spec.owner, set()) | visible | set(MODULE_PLATFORM_ROLES)
@@ -2463,6 +2497,21 @@ def _mapper_matches(mapper: dict, audience: str) -> bool:
     )
 
 
+def _exchange_roles_mapper(audience: str) -> dict | None:
+    """The `roles` mapper of the shared person claims for the scope of an audience of
+    ROLE_CLAIM_AUDIENCES; None for every other audience."""
+    if audience not in ROLE_CLAIM_AUDIENCES:
+        return None
+    return _named(_person_mappers(), "roles")
+
+
+def _exchange_mappers(audience: str) -> list[dict]:
+    """The mappers of the scope `aud-<audience>`: its audience mapper and, for an audience
+    of ROLE_CLAIM_AUDIENCES, the flat `roles` of the token scope."""
+    roles = _exchange_roles_mapper(audience)
+    return [_audience_mapper(audience)] + ([roles] if roles is not None else [])
+
+
 def _adds_audience(mapper: dict) -> bool:
     """A client-level mapper that puts an audience into the token: the audience mappers
     and any mapper writing the `aud` claim. Audiences come only from `aud-*` scopes."""
@@ -2790,7 +2839,7 @@ class _Reconciler(_Actions):
                     "name": name,
                     "protocol": "openid-connect",
                     "attributes": dict(_SCOPE_ATTRIBUTES),
-                    "protocolMappers": [_audience_mapper(audience)],
+                    "protocolMappers": _exchange_mappers(audience),
                 }
                 self.do(
                     Change(
@@ -2802,13 +2851,22 @@ class _Reconciler(_Actions):
                 )
                 continue
             self.scope_settings(name, scope)
-            # An exchange scope carries an audience and no role (also when adopted).
+            # An exchange scope carries an audience and no role (also when adopted); the
+            # scope of an audience of ROLE_CLAIM_AUDIENCES also shows the token scope's
+            # realm roles as the flat claim `roles`.
             self.scope_roles(name, scope["id"], set(), "exchange_right_changed")
-            mappers = scope.get("protocolMappers") or []
-            if len(mappers) == 1 and _mapper_matches(mappers[0], audience):
-                continue
+            roles = _exchange_roles_mapper(audience)
+            has_audience = has_roles = False
+            stale = []
+            for mapper in scope.get("protocolMappers") or []:
+                if not has_audience and _mapper_matches(mapper, audience):
+                    has_audience = True
+                elif roles is not None and not has_roles and _same_mapper(mapper, roles):
+                    has_roles = True
+                else:
+                    stale.append(mapper)
             base = f"/client-scopes/{scope['id']}/protocol-mappers/models"
-            for mapper in mappers:
+            for mapper in stale:
                 self.do(
                     Change(
                         "client-scope",
@@ -2821,18 +2879,32 @@ class _Reconciler(_Actions):
                     "DELETE",
                     f"{base}/{mapper['id']}",
                 )
-            self.do(
-                Change(
-                    "client-scope",
-                    name,
-                    f"audience mapper set to {audience}",
-                    "set_mapper",
-                    "exchange_right_changed",
-                ),
-                "POST",
-                base,
-                _audience_mapper(audience),
-            )
+            if not has_audience:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        f"audience mapper set to {audience}",
+                        "set_mapper",
+                        "exchange_right_changed",
+                    ),
+                    "POST",
+                    base,
+                    _audience_mapper(audience),
+                )
+            if roles is not None and not has_roles:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        "mapper roles set (the realm roles of the token scope)",
+                        "set_mapper",
+                        "exchange_right_changed",
+                    ),
+                    "POST",
+                    base,
+                    roles,
+                )
 
     def stale_exchange_scopes(self) -> None:
         """A managed `aud-*` scope without a confirmed pairing is removed; this runs after
@@ -2854,7 +2926,7 @@ class _Reconciler(_Actions):
                 )
 
     def person_scope(self) -> None:
-        """The shared person scope, while a planned client has it as its default scope:
+        """The shared person scope, while a planned client has it as a default scope:
         exactly the mappers of PERSON_MAPPERS, no role mapping. Any other mapper is
         removed (one that adds an audience or takes claims from the request with event
         `exchange_right_changed`); a changed one is removed and added again."""
@@ -3769,9 +3841,9 @@ class _Reconciler(_Actions):
 
 
 # What the sync compares of a realm client policy or profile; Keycloak 26.7.0 returns
-# them exactly as written.
+# them exactly as written (`mode` absent means the default mode).
 _POLICY_KINDS = {
-    "policies": ("policy", ("name", "description", "enabled", "conditions", "profiles")),
+    "policies": ("policy", ("name", "description", "enabled", "mode", "conditions", "profiles")),
     "profiles": ("profile", ("name", "description", "executors")),
 }
 

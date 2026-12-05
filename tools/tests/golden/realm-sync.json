@@ -459,7 +459,8 @@
    },
    "flow-console": {
     "default": [
-     "papaia-person"
+     "papaia-person",
+     "roles"
     ],
     "optional": [
      "aud-flow"
@@ -658,7 +659,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -1271,7 +1273,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -2252,7 +2255,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -2661,7 +2665,8 @@
    },
    "flow-console": {
     "default": [
-     "papaia-person"
+     "papaia-person",
+     "roles"
     ],
     "optional": [
      "aud-flow"
@@ -2901,7 +2906,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
