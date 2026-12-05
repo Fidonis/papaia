@@ -16,7 +16,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 Release of suite 1.10.1: the core with what it adds for the modules (add-on contract
 generation 20), so Data, Flow and the assistant are part of the suite again, with
-papaia-manager 1.8.1. papaia-studio follows later.
+papaia-manager 1.8.1.
 
 - `VERSION` is `1.10.1`. A version tag is refused unless `VERSION` is exactly the tag's
   version, and the core no longer accepts a test trust anchor
@@ -31,7 +31,7 @@ papaia-manager 1.8.1. papaia-studio follows later.
   `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade` check every image without
   `--insecure-images`.
 - Suite 1.10.1 names papaia-data, papaia-flow and papaia-assist `>=0.1.0,<0.2.0` and
-  papaia-studio `>=0.2.0,<0.3.0`; papaia-studio follows later and is not part of the
+  papaia-studio `>=0.2.0,<0.3.0`; papaia-studio is not part of the
   delivery's bill of materials. `compat/suite-kit.yaml` describes the same suite, so
   `pk-check bom` counts 9 repos with a kit. papaia-manager 1.8.1 stays pinned, in the
   manager range of suite 1.10.1 (`>=1.8.0,<1.9.0`).
