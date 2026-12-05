@@ -243,6 +243,36 @@ def correlation_id(value: object) -> str:
     return _uuid7()
 
 
+_REALM_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+def realm_of(issuer: str) -> str:
+    """The realm of an issuer `https://<host>[:port][/prefix]/realms/<realm>`: the bundled
+    Keycloak's `papaia`, or the realm of an external provider (AUTH_PROVIDER=external_oidc)."""
+    parts = urllib.parse.urlsplit(issuer)
+    head, sep, name = parts.path.rstrip("/").rpartition("/realms/")
+    if (
+        parts.scheme != "https" or not parts.hostname or not sep or "/" in name
+        or not _REALM_NAME.match(name) or parts.query or parts.fragment or parts.username
+    ):
+        raise RelayError("--issuer must be https://<host>/realms/<realm>")
+    return name
+
+
+def _origin(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _tls_context(ca_file: Path | None) -> ssl.SSLContext:
+    """The system's trust store plus the core's own CA: the bundled Keycloak and the add-ons
+    present certificates of the core's CA, an external provider a public one."""
+    ctx = ssl.create_default_context()
+    if ca_file:
+        ctx.load_verify_locations(cafile=str(ca_file))
+    return ctx
+
+
 def keycloak_url(value: str) -> str:
     """https to any host, or http to a loopback address only; no path, query or user."""
     parts = urllib.parse.urlsplit(value)
@@ -1498,8 +1528,8 @@ def _listen(value: str) -> tuple[str, int]:
     return host, int(port)
 
 
-def _jwks_fetch(base_url: str, ctx):
-    url = f"{base_url}/realms/{REALM}/protocol/openid-connect/certs"
+def _jwks_fetch(base_url: str, ctx, realm: str = REALM):
+    url = f"{base_url}/realms/{realm}/protocol/openid-connect/certs"
 
     def fetch() -> dict:
         try:
@@ -1518,7 +1548,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="relay.py", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="serve the relay")
-    run.add_argument("--keycloak-url", required=True)
+    run.add_argument(
+        "--keycloak-url", default="",
+        help="the bundled Keycloak on the stack network; an issuer of another realm (an "
+        "external provider) is reached at its own origin",
+    )
     run.add_argument("--issuer", required=True, help="the realm's public issuer URL")
     run.add_argument("--ca-file", type=Path, help="CA bundle for https to Keycloak and add-ons")
     run.add_argument("--key-dir", type=Path, required=True)
@@ -1539,15 +1573,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     try:
         issuer = args.issuer.rstrip("/")
-        parts = urllib.parse.urlsplit(issuer)
-        if parts.scheme != "https" or not parts.path.endswith(f"/realms/{REALM}"):
-            raise RelayError(f"--issuer must be https://<host>/realms/{REALM}")
-        base = keycloak_url(args.keycloak_url)
-        ctx = ssl.create_default_context(cafile=str(args.ca_file) if args.ca_file else None)
+        realm = realm_of(issuer)
+        # The bundled Keycloak serves the realm `papaia` only and is reached on the stack
+        # network (--keycloak-url). Another realm is an external provider
+        # (AUTH_PROVIDER=external_oidc), reached at the issuer's own origin.
+        if realm == REALM and args.keycloak_url:
+            base = keycloak_url(args.keycloak_url)
+        else:
+            base = keycloak_url(_origin(issuer))
+        ctx = _tls_context(args.ca_file)
         key = ClientKey(args.key_dir)
-        token_url = f"{base}/realms/{REALM}/protocol/openid-connect/token"
+        token_url = f"{base}/realms/{realm}/protocol/openid-connect/token"
         relay = Relay(
-            TokenVerifier(Keys(_jwks_fetch(base, ctx)), issuer),
+            TokenVerifier(Keys(_jwks_fetch(base, ctx, realm)), issuer),
             ServerList(args.servers_file),
             Exchanger(token_url, issuer, key, ctx).exchange,
             Upstream(ctx),
