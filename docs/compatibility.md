@@ -23,8 +23,8 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
 | 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
-| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
-| 1.11.0 | candidate | `>=1.11.0,<1.12.0` | 1..21 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
+| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
+| 1.11.0 | candidate | `>=1.11.0,<1.12.0` | 1..21 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -38,9 +38,10 @@ before, with its own chat entry as until now, so `upgrade` does not stop at an i
 add-on, and the add-on is updated to 3.x afterwards.
 
 Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
-follow with 1.10.1, together with what the core adds for them. Until then `addon check`
-judges them by the add-on contract alone and notes that the matrix lists no version of
-them, and the platform catalog lists them as add-ons outside the suite (`trust: addon`,
+come with suite 1.10.1, together with what the core adds for them (add-on contract
+generation 20, which a 1.10.0 core does not serve). A core whose row does not name a
+module judges it by the add-on contract alone and notes that the matrix lists no version
+of it, and the platform catalog lists it as an add-on outside the suite (`trust: addon`,
 [ADR 0029](adr/0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
@@ -135,22 +136,21 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 5 modules (2 render kit UI), kit 0.1.0 may be combined
+# bom: 9 modules (6 render kit UI), kit 0.1.0, 0.1.1 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
 sha256 of the kit wheel), and the kit's entry names its commit: one kit version may have
 been built from more than one commit, so only commit and checksum tell two builds apart.
 Every such entry names the build the repo vendors at its release tag, the release build
-record for every repo of suite 1.10.0 except papaia-addons 1.4.0: its CI jobs use an
-earlier build of kit 0.1.0 (commit `849e344`), and no add-on image carries the kit. Its
-next release vendors the release build. The MCP servers
+record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used an earlier
+build of kit 0.1.0, commit `849e344`). The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
-them out (5 of the 7 repos besides the kit carry a kit).
+them out (9 of the 11 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.1.0, the release build of kit commit `b0d9d81`; the files it copies
+itself vendors kit 0.1.1, the release build of kit commit `996d48c`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
@@ -496,8 +496,10 @@ packages of the target platform in exact versions from the Debian sources of
 the base (apt checks the archive signature and each package's hash), installs
 them with `dpkg --root` into a copy of the target base without running any of
 its programs, and the final stage copies only the changed files and the dpkg
-records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851)
-and `zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091). No other
+records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851),
+`zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091) and the OpenSSL
+packages `libssl3t64`, `openssl` and `openssl-provider-legacy` `3.5.10-1~deb13u1`
+(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`. No other
 package is upgraded, and no exception is written for a finding that has a fix.
 Once a digest of the base tag carries these versions, the pin moves to it and
 the stage goes. A fixed version that the Debian archive no longer serves fails

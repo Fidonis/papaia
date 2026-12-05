@@ -355,6 +355,50 @@ def test_the_inputs_file_holds_no_secret_and_is_written_for_papaia_audit(tmp_pat
     assert not any("never copied" in p.read_text() for p in path.parent.iterdir())
 
 
+def test_a_sync_without_changes_keeps_the_inputs_file_and_its_time(tmp_path):
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "local-ca.crt").write_text("-----BEGIN CERTIFICATE-----\nAA\n")
+    path = ar.write_inputs(tmp_path, _inputs(now=1_795_000_000.0))
+    ca = path.with_name("keycloak-ca.crt")
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino) for p in (path, ca)}
+
+    ar.write_inputs(tmp_path, _inputs(now=1_795_086_400.0))  # a day later, nothing changed
+
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino) for p in before} == before
+    written = json.loads(path.read_text(encoding="utf-8"))["written_at"]
+    assert written == _inputs(now=1_795_000_000.0)["written_at"]
+
+
+def test_a_change_rewrites_the_inputs_file_with_its_time(tmp_path):
+    path = ar.write_inputs(tmp_path, _inputs(now=1_795_000_000.0))
+    changed = {**_inputs(now=1_795_086_400.0), "recertification_days": 90}
+
+    ar.write_inputs(tmp_path, changed)
+
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["recertification_days"] == 90
+    assert written["written_at"] == _inputs(now=1_795_086_400.0)["written_at"]
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o644
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"format": "other"}'])
+def test_a_file_of_another_shape_is_rewritten(tmp_path, content):
+    path = ar.inputs_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(content, encoding="utf-8")
+    ar.write_inputs(tmp_path, _inputs())
+    assert json.loads(path.read_text(encoding="utf-8")) == _inputs()
+
+
+def test_a_new_ca_certificate_is_copied_again(tmp_path):
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "local-ca.crt").write_text("-----BEGIN CERTIFICATE-----\nAA\n")
+    path = ar.write_inputs(tmp_path, _inputs())
+    (tmp_path / "certs" / "local-ca.crt").write_text("-----BEGIN CERTIFICATE-----\nBB\n")
+    ar.write_inputs(tmp_path, _inputs())
+    assert path.with_name("keycloak-ca.crt").read_text() == "-----BEGIN CERTIFICATE-----\nBB\n"
+
+
 @needs_gitleaks
 def test_the_secret_scan_finds_nothing_in_the_inputs_file(tmp_path):
     out = tmp_path / "config"

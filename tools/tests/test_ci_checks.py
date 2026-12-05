@@ -24,9 +24,9 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parent
 FIXTURES = Path(__file__).parent / "fixtures" / "licenses"
-# Kit 0.1.0, the release build of this commit of the kit (test_kit_vendor.py pins its record).
-KIT_VERSION = "0.1.0"
-KIT_COMMIT = "b0d9d819b7eef89ad3efd3c9916d604c776663dc"
+# Kit 0.1.1, the release build of this commit of the kit (test_kit_vendor.py pins its record).
+KIT_VERSION = "0.1.1"
+KIT_COMMIT = "996d48cdc9400a5b0c946ff4de66ad80dcb79451"
 KIT_WHEEL = f"vendor/papaia-kit/{KIT_VERSION}/papaia_kit-{KIT_VERSION}-py3-none-any.whl"
 
 # The kit needs Python 3.12, the floor of papaia-ctl as well (CI runs 3.12).

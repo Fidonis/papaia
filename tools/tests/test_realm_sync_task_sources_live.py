@@ -36,11 +36,13 @@ from tests.test_realm_sync_live import (  # noqa: F401
     _client,
     _password_grant,
     _put_client,
+    _role,
     pytestmark,
     realm,
 )
 from tests.test_realm_sync_policies import _assist, _data
 from tests.test_realm_sync_policies_live import ACCESS_TOKEN, TE, USER, _claims, _secret
+from tests.test_realm_sync_role_claim_live import _code_flow
 from tests.test_realm_sync_task_sources import CONSOLE, TASK_SOURCES, _me, _studio_api
 
 REDIRECT = "https://flow.example.invalid/auth/callback"
@@ -255,7 +257,7 @@ def test_the_realm_is_in_line_after_flow_registered_its_key(synced):
     assert check == []
     console = _client(CONSOLE)
     assert console["clientAuthenticatorType"] == "client-jwt"
-    assert console["defaultClientScopes"] == ["papaia-person"]
+    assert sorted(console["defaultClientScopes"]) == ["papaia-person", "roles"]
     assert set(console["optionalClientScopes"]) == {
         "aud-flow",
         "aud-papaia-data",
@@ -385,3 +387,52 @@ def test_the_realm_stays_in_line_after_persons_signed_in(realm, synced):  # noqa
     _person_token(key, CONSOLE, password)
     assert rs.reconcile(api.call, _plan(), apply=False) == []
     assert rs.reconcile(api.call, _plan(), apply=True) == []
+
+
+def test_the_console_token_names_the_flow_roles_in_realm_access(synced):
+    """Flow reads module roles from `realm_access`: the console's sign-in token and the
+    token it exchanges for a task source name the person's flow roles there, and only
+    roles of the console's token scope (never `papaia-admin`)."""
+    key, *_, password = synced
+    (user,) = _admin("GET", f"/papaia/users?username={USER}&exact=true")
+    _admin(
+        "POST",
+        f"/papaia/users/{user['id']}/role-mappings/realm",
+        [_role("flow-member"), _role("papaia-admin")],
+    )
+    own = _person_token(key, CONSOLE, password, "openid aud-flow")["access_token"]
+    claims = _claims(own)
+    realm_roles = set((claims.get("realm_access") or {}).get("roles", []))
+    assert "flow-member" in realm_roles
+    assert "papaia-admin" not in realm_roles
+    # the flat claim of papaia-person names the same roles; no client role, no extra audience
+    assert set(claims.get("roles") or []) == realm_roles
+    assert not claims.get("resource_access")
+    assert claims["aud"] == "flow"
+    status, result = _exchange(key, CONSOLE, own, "aud-papaia-data", "papaia-data")
+    assert status == 200, result["error"]
+    exchanged = result["claims"]
+    assert exchanged["aud"] == "papaia-data"
+    assert "flow-member" in set((exchanged.get("realm_access") or {}).get("roles", []))
+    assert "papaia-admin" not in set(exchanged.get("roles") or [])
+
+
+def test_a_code_flow_sign_in_at_the_console_names_one_subject_in_both_tokens(synced):
+    """Flow compares the `sub` of the ID token with the access token's. The console's
+    default scopes are `papaia-person` and `roles`, without Keycloak's `basic`: Keycloak
+    sets the ID token's `sub` itself, the mapper of `papaia-person` the access token's."""
+    key, *_, password = synced
+    status, body = _code_flow(
+        CONSOLE,
+        password,
+        "openid",
+        username=USER,
+        redirect_uri=REDIRECT,
+        redeem=lambda form: _request(key, CONSOLE, form),
+    )
+    assert status == 200, body.get("error")
+    claims = _claims(body["access_token"])
+    assert claims["azp"] == CONSOLE
+    assert claims.get("sub")
+    assert claims.get("sid")
+    assert _claims(body["id_token"])["sub"] == claims["sub"]

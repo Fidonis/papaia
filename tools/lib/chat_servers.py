@@ -19,10 +19,18 @@ audience of every such server; a server outside the suite must not receive it.
 
 The server is named after its audience (`mcp-<system>`, V-12), which is unique in the
 catalog's view of one installation.
+
+LibreChat refuses its whole configuration, and with it the chat, when a server title
+holds a character outside letters, digits, combining marks, spaces, hyphens and
+apostrophes, or does not begin with a letter or digit (`MCP_SERVER_TITLE_PATTERN`,
+LibreChat v0.8.9). The catalog title is a module's own wording ("Workflows in the chat
+(Flow)"), so every generated title is reduced to what LibreChat accepts (`chat_title`).
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +43,27 @@ LIBRECHAT_FRAGMENT = "ai/librechat/librechat.yaml"
 # LibreChat replaces the placeholder with the signed-in person's access token.
 _BEARER = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
 _AUDIENCE_MAPPER = "oidc-audience-mapper"
+# Beyond letters (L), digits (N) and, after the first character, combining marks (M).
+_TITLE_EXTRA = frozenset("'’ -")
+
+
+def _title_char(char: str, first: bool) -> bool:
+    kind = unicodedata.category(char)[0]
+    return kind in "LN" or (not first and (kind == "M" or char in _TITLE_EXTRA))
+
+
+def chat_title(title: str, fallback: str) -> str:
+    """`title` as LibreChat accepts it: every other character becomes a space, spaces
+    are collapsed, and whatever precedes the first letter or digit is dropped. `fallback`
+    (the audience) the same way when nothing is left."""
+    for text in (title, fallback):
+        kept = "".join(char if _title_char(char, False) else " " for char in text)
+        kept = re.sub(r" {2,}", " ", kept).strip()
+        while kept and not _title_char(kept[0], True):
+            kept = kept[1:]
+        if kept:
+            return kept
+    return "MCP server"
 
 
 @dataclass(frozen=True)
@@ -126,7 +155,7 @@ def fragment(
     return {
         "mcpServers": {
             server.audience: {
-                "title": server.title,
+                "title": chat_title(server.title, server.audience),
                 "description": server.description,
                 "type": "streamable-http",
                 "url": server.url,

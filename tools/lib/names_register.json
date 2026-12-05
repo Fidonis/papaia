@@ -1,8 +1,10 @@
 {
   "format": "papaia.names-register-snapshot/1",
-  "source": {"package": "papaia-kit", "version": "0.1.0", "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc"},
+  "source": {"package": "papaia-kit", "version": "0.1.1", "commit": "996d48cdc9400a5b0c946ff4de66ad80dcb79451"},
   "entries": [
     {"name": "flow", "kind": "audience", "owner": "papaia-flow"},
+    {"name": "papaia-flow-use", "kind": "audience", "owner": "papaia-flow"},
+    {"name": "papaia-flow-me", "kind": "audience", "owner": "papaia-flow"},
     {"name": "assist-api", "kind": "audience", "owner": "papaia-assist"},
     {"name": "papaia-connect", "kind": "audience", "owner": "papaia-connect"},
     {"name": "papaia-data", "kind": "audience", "owner": "papaia-data"},
@@ -20,6 +22,8 @@
     {"name": "mcp-knowledge-map", "kind": "audience", "owner": "papaia-knowledge-map"},
     {"name": "mcp-mssql", "kind": "audience", "owner": "mssql-mcp-rbac"},
     {"name": "mcp-wiki", "kind": "audience", "owner": "mediawiki-mcp-rbac"},
+    {"name": "papaia-flow-use", "kind": "client", "owner": "papaia-flow"},
+    {"name": "papaia-flow-me", "kind": "client", "owner": "papaia-flow"},
     {"name": "papaia-connect", "kind": "client", "owner": "papaia-connect"},
     {"name": "papaia-studio", "kind": "client", "owner": "papaia-studio"},
     {"name": "papaia-studio-assist", "kind": "client", "owner": "papaia-studio"},
@@ -94,6 +98,8 @@
     {"name": "papaia-replay-gw-net", "kind": "network", "owner": "papaia"},
     {"name": "papaia-docker-gate-net", "kind": "network", "owner": "papaia"},
     {"name": "aud-flow", "kind": "scope", "owner": "papaia-flow"},
+    {"name": "aud-papaia-flow-use", "kind": "scope", "owner": "papaia-flow"},
+    {"name": "aud-papaia-flow-me", "kind": "scope", "owner": "papaia-flow"},
     {"name": "aud-assist-api", "kind": "scope", "owner": "papaia-assist"},
     {"name": "aud-papaia-connect", "kind": "scope", "owner": "papaia-connect"},
     {"name": "aud-papaia-data", "kind": "scope", "owner": "papaia-data"},
@@ -150,10 +156,12 @@
     {"name": "connections-admin", "successor": "connect-admin"}
   ],
   "exchange_scopes": {
-    "kit": "0.1.0",
+    "kit": "0.1.1",
     "prefix": "aud-",
     "scopes": [
       {"audience": "flow", "scope": "aud-flow"},
+      {"audience": "papaia-flow-use", "scope": "aud-papaia-flow-use"},
+      {"audience": "papaia-flow-me", "scope": "aud-papaia-flow-me"},
       {"audience": "assist-api", "scope": "aud-assist-api"},
       {"audience": "papaia-connect", "scope": "aud-papaia-connect"},
       {"audience": "papaia-data", "scope": "aud-papaia-data"},

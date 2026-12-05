@@ -21,6 +21,7 @@ from . import (
     addon_core_env,
     addon_upgrade,
     addons,
+    audit,
     catalog,
     chat_optin,
     chat_servers,
@@ -31,6 +32,7 @@ from . import (
     egress,
     envtree,
     gen_override,
+    images,
     keycloak_admin_path,
     keycloak_role_sync,
     model_gateway,
@@ -507,6 +509,46 @@ def _render_integration(config_dir: Path, repo_root: Path) -> None:
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
 
 
+def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
+    """The active add-ons that deliver audit rows as the source of their own name
+    (audit.ADDON_SOURCES) and whose manifest carries that name. One whose manifest cannot
+    be read adds nothing here; `addon start` refuses it itself."""
+    found = []
+    for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+        name = entry.get("name")
+        if name not in audit.ADDON_SOURCES or not entry.get("path"):
+            continue
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root)
+        )
+        if isinstance(manifest, dict) and manifest.get("name") == name:
+            found.append(name)
+    return found
+
+
+def _ensure_audit_certificate(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the add-on's containers start: the audit client certificate of an add-on
+    that is an audit source (audit.ADDON_SOURCES), in infra/audit/clients/<name>, when that
+    folder holds no usable one. The folder exists before `up`, so Docker never creates it
+    for root. Exit 2 with the cause when it cannot be issued; nothing for other add-ons."""
+    if name not in audit.ADDON_SOURCES or manifest.get("name") != name:
+        return 0
+    try:
+        if not (audit.audit_dir(config_dir) / "pki" / "ca.crt").is_file():
+            audit.prepare(config_dir)  # an install before the first `start`
+        result = audit.ensure_source_certificates(
+            config_dir, [], known_profiles=(), addons=[name]
+        )
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: addon '{name}': audit certificate: {exc}", file=sys.stderr)
+        return 2
+    for entry in result.issued:
+        print(f"  issued the audit certificate of {entry.source} ({entry.reason})", flush=True)
+    for warning in result.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
+    return 0
+
+
 def cmd_addon_install(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -640,6 +682,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         return 2
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
+    # The add-on is registered; `addon start` tries again after a failure here.
+    if _ensure_audit_certificate(config_dir, name, manifest):
+        return 2
 
     reporting.print_keycloak_checklist(
         name, manifest, addon_path, config_dir,
@@ -716,6 +761,9 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
     if _ensure_model_key(config_dir, repo_root, name, manifest):
+        return 2
+    # Before `up` (bash, after this command): the add-on's audit client certificate.
+    if _ensure_audit_certificate(config_dir, name, manifest):
         return 2
     addons.materialize_addon_env(config_dir, addon_path, name)
     if state_before != catalog.RUNNING:
@@ -1653,13 +1701,17 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_addon_networks(args: argparse.Namespace) -> int:
-    """Print the Docker network name for each active addon (one per line).
+    """Print, one per line, every network of an active add-on that a core override joins
+    and the add-on's own compose file creates: its app network, its front network, its
+    isolated networks (addon_api 16) and its egress network.
 
-    Used by papaia-ctl start to pre-create external networks before the core
-    compose starts, so the stack comes up cleanly even when no addon container
-    is running yet. Any `${PAPAIA_PROJECT:-...}` scoping in the manifest is
-    resolved here against the rendered core .env, so the printed name matches the
-    bridge the addon's own compose file creates.
+    `papaia-ctl start` chooses the core's overrides before the add-ons are up and counts
+    these networks as present, so the core joins all of them in the same start and the
+    image check covers those overrides; a network left out here would be joined only at
+    the next start. Any `${PAPAIA_PROJECT:-...}` scoping in the manifest is resolved here
+    against the rendered core .env, so the printed name matches the bridge the addon's
+    own compose file creates. A declaration the compatibility check refuses is left out;
+    the override generation names it.
     """
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -1675,6 +1727,14 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
         name = str(addon.get("name") or "")
         if gen_override.has_front_network(name, addon_path):
             print(gen_override.front_network_name(name, config_dir))
+        for isolated in gen_override.isolated_network_names(manifest, config_dir, addon_path):
+            print(isolated)
+        try:
+            declaration = egress.addon_egress(manifest, config_dir, addon_path)
+        except egress.EgressError:
+            declaration = None
+        if declaration is not None:
+            print(declaration["network"])
     return 0
 
 
@@ -1763,6 +1823,33 @@ def cmd_addon_override_files(args: argparse.Namespace) -> int:
         paths = deployment.addon_override_files(config_dir, args.name)
     for path in paths:
         print(path)
+    return 0
+
+
+def cmd_addon_image_mirror(args: argparse.Namespace) -> int:
+    """With PAPAIA_IMAGE_MIRROR in the root .env: write the override that pulls the images
+    of the add-on at --path through the mirror to --out (gen_override.
+    addon_image_mirror_override), the last compose file of the call. Without a mirror, or
+    with no image to pull, --out stays as it is and nothing is printed: no override."""
+    config_dir = Path(args.config_dir)
+    compose_file = Path(args.path) / "docker-compose.yml"
+    try:
+        mirror = images.validate_mirror(
+            common.parse_env_file(config_dir / ".env").get(images.MIRROR_VAR, "").strip()
+        )
+        gen_override.write_addon_image_mirror_override(
+            compose_file,
+            deployment.addon_override_files(config_dir, args.name),
+            mirror,
+            Path(args.out),
+        )
+    except images.ImageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: addon '{args.name}': the image mirror override cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
     return 0
 
 

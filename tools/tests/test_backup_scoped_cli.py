@@ -40,6 +40,8 @@ py_cli() {
         # The keys the core owns (lib/addon_core_env.py): an empty env file here.
         addon-core-env) ;;
         addon-override-files) ;;
+        # No PAPAIA_IMAGE_MIRROR: no override written.
+        addon-image-mirror) ;;
         addon-project) echo "${2#--name=}" ;;
         *) @PY_CLI@ ;;
     esac

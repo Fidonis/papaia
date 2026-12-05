@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.10.0** release: the Lean Core is stable,
+This is the **1.10.1** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -837,7 +837,7 @@ key. `-y` skips the confirmation prompt; without a TTY it is required.
 
 | Stage | What happens |
 |---|---|
-| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check |
+| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due) |
 | 1 `restore-point` | restore point R0; from here on the write lock is on |
 | 2 `core` | core and manager: tag change, migrations, render, start |
 | 3 `me` | nothing for the core profile `me`: its image is pinned in the core's compose file and changes with the core in stage 2. Only an installation that still runs Me as an add-on gets an `addon upgrade` here, from `--addon-path=papaia-me=DIR`; otherwise the plan lists the stage as `absent` |
@@ -883,6 +883,14 @@ recipients with it. If that fails, the upgrade stops with "Without a matching ba
 there is no way back; the upgrade was not started." and nothing has changed. A key given
 with a rollback key in place is checked the same way. The key is only held in memory; it is
 never written to disk. `upgrade --resume` needs it only for a run without a rollback key.
+A run an earlier release began and this one took over has no rollback key either; when its
+R0 was written unencrypted (by a release before sealed backups), R0 opens without a key and
+a retry or `--resume` asks for none.
+
+**Version after a failed render.** `platform_version` in `deployment.yaml` is stamped only
+after the target's configuration was rendered. A render the target refuses (for example an
+overlay setting it no longer accepts) leaves the previous version, so
+`papaia-ctl upgrade --version=<target>` continues the kept run once the cause is fixed.
 
 **Write lock.** From restore point R0 until the finish stage, `$PAPAIA_CONFIG_DIR/state/
 write-lock.json` (`papaia.write-lock/1`) is present. It sits next to the halt file in the
@@ -3735,8 +3743,13 @@ same correlation id.
 **`--test-trust-anchor=FILE`: release candidates.** A pre-release core (`VERSION` with a
 pre-release part, for example `1.10.0-rc.1`) can be tested end to end against a bill of
 materials of candidate images signed with a local test key. `start`, `upgrade`, `pairing
-list`, `pairing confirm`, `suite verify`, `setup`, `restore` and `restore-scoped` take
-`--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
+list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, `addon
+install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
+`cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
+reaches only the check of the add-on's images before it is registered or started;
+`addon upgrade` and `addon rollback` refuse it, since they check the images only after
+the switch to the other version. To upgrade a candidate add-on, stop it, run `addon
+upgrade --no-restart` and start it with the option.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
 post-restore step, the images of each restored add-on before it starts and, for a whole
@@ -3773,6 +3786,8 @@ tools/papaia-ctl restore -y --identity=/path/to/backup.age --test-trust-anchor=/
 tools/papaia-ctl restore-scoped --only=addon:flow -y --identity=/path/to/backup.age --test-trust-anchor=/path/to/test-key.pub
 tools/papaia-ctl pairing list --test-trust-anchor=/path/to/test-key.pub
 tools/papaia-ctl pairing confirm --approve-pairings=SHA256 --test-trust-anchor=/path/to/test-key.pub
+tools/papaia-ctl addon install papaia-flow --path=/path/to/papaia-flow --test-trust-anchor=/path/to/test-key.pub
+tools/papaia-ctl addon start papaia-flow --test-trust-anchor=/path/to/test-key.pub
 ```
 
 **Mirror registry.** `PAPAIA_IMAGE_MIRROR` in the root `.env` (for example

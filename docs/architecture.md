@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.10.0 |
+| **Version** | 1.10.1 |
 | **Manager** | papaia-manager 1.8.1 |
-| **Date** | 2026-12-02 |
-| **Status** | Active — describes the 1.10.0 release as built |
+| **Date** | 2026-12-05 |
+| **Status** | Active — describes the 1.10.1 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |
@@ -827,7 +827,7 @@ What the sync manages:
 | Object | Rule |
 |---|---|
 | Clients | Every register client of an installed module and the resource-server client of each registered audience a module declares. Attribute `papaia.managed=true` (a fixed value, no wildcard), `papaia.owner=<module>`, `fullScopeAllowed: false`, no implicit flow, no password grant; `standard.token.exchange.enabled` only where the register grants it; PKCE S256 on every managed client (the client policy `papaia-hardening` refuses an update of a managed client without it). Resource servers are bearer-only. A client-level mapper that adds an audience (audience mapper, audience resolve, any mapper writing `aud`) is removed: audiences come only from `aud-*` scopes. So is a client-level mapper that adds a role whatever the token scope says (hardcoded role, role name mapper, script mappers, any other mapper writing `roles`, `realm_access` or `resource_access`); Keycloak's own realm and client role mappers stay, they only show roles already in the token scope. Keycloak puts a client's own client roles, with their composites, into its token scope whatever `fullScopeAllowed` says; module roles are realm roles, so a client role of a managed client may include only other roles of that client, and every other composite (a realm role, a `realm-management` role) is removed, one audit row each. |
-| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed; protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. An exchange scope maps no role: Keycloak adds a scope's mapped roles to every token issued with it, also an exchanged one, so every realm or client role mapped into a managed `aud-*` scope is removed (one audit row each). An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and, for `flow-console`, its sign-in scope `aud-flow`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed; protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role: Keycloak adds a scope's mapped roles to every token issued with it, also an exchanged one, so every realm or client role mapped into a managed `aud-*` scope is removed (one audit row each). An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
 | `offline_access` | Only `flow-engine` and `assist-gate`, and only while Flow (`flow.*`) or the assistant (`assist.*`) is installed and declares `delegation` with purposes of its own. It is removed from every other client that can obtain a token, including a holder client whose module is not installed, and from the realm's default scopes for new clients. A manifest of any other module that declares `delegation`, or a purpose of the other holder, is refused. |
 | Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`; `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it. |
 | Token scope | A sign-in client's token carries its module's roles, every existing role of a `visible_for_roles` and `papaia-confirm`. `papaia-admin` never enters a module client's scope (it is a composite of every module's admin role and of `realm-management` roles); an admin gets the module's own admin role through it. A role whose composite reaches outside that set or into client roles is left out and named in a note, and client roles are removed from a module client's scope, so an admin's token of a module client carries nothing of `realm-management` and no other module's admin role. A `visible_for_roles` entry of a module that is not installed waits until its role exists. |
@@ -835,9 +835,10 @@ What the sync manages:
 | Exactly one audience | Per pair `(x, y)` of `aud-*` scopes that one managed client holds, a realm client policy `papaia-one-aud-<x>-<y>` (`x < y`): conditions `client-scopes` (type Optional) `aud-<x>` and `client-scopes` (type Optional) `aud-<y>`, no grant-type condition, profile `papaia-reject` with Keycloak's `reject-request` executor. A sign-in (authorization request, code, refresh, client credentials) or an exchange that asks for two or three `aud-*` scopes, with or without `audience`, is refused; a single one passes. With the task sources this gives (`aud-flow`, `aud-papaia-data`), (`aud-flow`, `aud-papaia-studio`) and (`aud-papaia-data`, `aud-papaia-studio`). The set is derived from the confirmed pairings on every run: missing policies are added, those of a revoked pairing removed (before its scope), at most 12 scopes per client (66 policies). The `scope` claim of an exchanged token is no source of rights; servers check `aud` only. `downscope-assertion-grant-enforcer` is not used. |
 | Chain exchange | Only Studio → Data → connection. `papaia-data` is the chain holder: it signs nobody in and carries the client attribute `papaia.chain-holder=true`; the sync sets it there and removes it from every other client, whatever its value (`--check` reports such a client as `fail`, `realm sync` removes the attribute, event `exchange_right_changed`). While `papaia-data` is installed, the policy `data-chain` (conditions: grant type token exchange and `client-attributes` `papaia.chain-holder=true`, no scope condition) applies to every token exchange of the holder: `jwt-claim-enforcer` on the subject token, `azp` must match `upstream_origins` and `aud` must be exactly `papaia-data` (a multi-audience token is refused). `upstream_origins` is a list of client ids on Data's `exposes` entry (default and, in this release, only value `papaia-studio-gateway`); `assist-gate`, `flow-engine`, a Data client or any other client is refused, as is `downstream` or `upstream_origins` declared by any module but Data. A token of Data itself (a third hop) is refused too. |
 | Data's own interface | `papaia-data-ui` signs persons in for Data's own interface (code flow with PKCE S256): confidential, client authentication `private_key_jwt` (Keycloak's `client-jwt`; the public key comes from Data's `client_keys` file, see "Client keys"; without a declaration the sync leaves a registered key in place), token exchange only for its own tokens, never an audience, no `offline_access`, no `aud-*` default scope. The policy `data-self` (conditions: token exchange, `papaia.owner=data`, and not `papaia.chain-holder=true`) admits as subject token only one with `azp` = `papaia-data-ui` whose `scope` carries no `aud-*` scope: its own session token, exchanged in one hop to `aud-mcp-*` or `aud-papaia-studio`; a token it got from an exchange and a token it received are refused. With a pairing on `aud-papaia-studio`, `data-handover` (conditions: token exchange, `papaia.owner=data`, `client-scopes` `aud-papaia-studio`) admits the handover to Studio only with a subject token of `papaia-data-ui`. The chain holder never re-exchanges a token of `papaia-data-ui`. Should the holder's attribute be missing, both Data clients fall under `data-self` and the chain is refused (fails closed). |
-| Person-only audiences | Data (`papaia-data`), the knowledge map (`mcp-knowledge-map`), every module API for Me (`kind: me`) and every audience whose entry declares `identity: [person]`. Two policies each, condition `client-scopes` of type Any (also a default scope): `papaia-person-<a>-client-credentials` (`client_credentials` → `reject-request`) and `papaia-person-<a>-exchange` (token exchange → `jwt-claim-enforcer` `sid` present; service tokens carry no `sid`). A manifest that lists `service` for Data, the knowledge map or a Me module API is refused; `identity` must be distinct values out of `person`, `service`. |
-| Flow's console | `flow-console` signs persons in (code flow, PKCE S256) and exchanges only its own tokens: it is never an audience, so a token issued for `flow` by another client cannot be exchanged with its credentials (403 `access_denied`). Client authentication `private_key_jwt` (`clientAuthenticatorType: client-jwt`); the key pair is Flow's. Declared in Flow's `client_keys`, the sync registers the public keys of Flow's key file (see "Client keys"); without a declaration it leaves a registered key in place. Its sign-in addresses come from Flow's `client_addresses` (see "Sign-in addresses"); without a declaration the sync sets none. Its only default scope is `papaia-person`; `aud-flow` is an optional scope it asks for at sign-in, assigned from the declaration while Flow serves `flow` (no pairing); its other optional scopes are its task-source pairings. |
-| `papaia-person` | The shared person claims, the only default scope of `flow-console`: `sub`, `auth_time` (Keycloak's `basic` mappers), `person_id` (= `sub`), `roles` (the realm roles of the token scope, flat), `groups` (full paths), `email`, `email_verified`; Keycloak adds `sid` itself, so the person-only policies accept the console's tokens. Exactly these mappers and no role mapping: any other mapper is removed (event `exchange_right_changed` if it adds an audience or takes claims from the request, `config_changed` otherwise), a changed one is replaced. Group ids (`group_ids`) have no Keycloak mapper and are not set. |
+| Person-only audiences | Data (`papaia-data`), the knowledge map (`mcp-knowledge-map`), every module API for Me (`kind: me`) and every audience whose entry declares `identity: [person]`. Two policies each, condition `client-scopes` of type Any (also a default scope): `papaia-person-<a>-client-credentials` (`client_credentials` → `reject-request`) and `papaia-person-<a>-exchange` (token exchange → `jwt-claim-enforcer` `sid` present; service tokens carry no `sid`). Both have mode STRICT: a condition that abstains counts as not met. `grant-type` abstains on the code-to-token request and on every token response, where in the default mode `client-scopes` alone would decide, so a person's own code-flow sign-in with `aud-<a>` would be refused (`invalid_grant`); with STRICT the two policies apply only to a `client_credentials` request and a token exchange, and a sign-in or refresh with the scope passes. A policy whose mode differs is replaced. A manifest that lists `service` for Data, the knowledge map or a Me module API is refused; `identity` must be distinct values out of `person`, `service`. |
+| Flow's console | `flow-console` signs persons in (code flow, PKCE S256) and exchanges only its own tokens: it is never an audience, so a token issued for `flow` by another client cannot be exchanged with its credentials (403 `access_denied`). Client authentication `private_key_jwt` (`clientAuthenticatorType: client-jwt`); the key pair is Flow's. Declared in Flow's `client_keys`, the sync registers the public keys of Flow's key file (see "Client keys"); without a declaration it leaves a registered key in place. Its sign-in addresses come from Flow's `client_addresses` (see "Sign-in addresses"); without a declaration the sync sets none. Its default scopes are `papaia-person` and Keycloak's `roles`: Flow reads module roles from `realm_access`, which only `roles` writes (no client role reaches the console's token scope, so `resource_access` and the audience resolve mapper add nothing). `aud-flow` is an optional scope it asks for at sign-in, assigned from the declaration while Flow serves `flow` (no pairing); its other optional scopes are its task-source pairings. |
+| The assistant's API | `assist-api` signs persons in (code flow) and is its own audience: the assistant's session check accepts only a token whose `aud` is `assist-api`. `aud-assist-api` is an optional scope it asks for at sign-in, assigned from the declaration while the assistant serves `assist-api` (no pairing); it is never a default scope. `assist-api` exchanges no token, so it holds no other `aud-*` scope and no pair policy applies; as a person-only audience it has the two `papaia-person-assist-api-*` policies, in mode STRICT, so its own code-flow sign-in with `aud-assist-api` passes. The `azp` allow-list of `assist-api` still names only the clients of confirmed pairings. Because `aud-assist-api` also writes the flat claim `roles`, the assistant's role check sees the person's module roles after its own sign-in and in a token that `papaia-me` exchanged for it; those are the roles of the asking client's token scope, the same ones `realm_access` names. |
+| `papaia-person` | The shared person claims, a default scope of `flow-console` beside `roles`: `sub`, `auth_time` (Keycloak's `basic` mappers), `person_id` (= `sub`), `roles` (the realm roles of the token scope, flat), `groups` (full paths), `email`, `email_verified`; Keycloak adds `sid` itself, so the person-only policies accept the console's tokens. Exactly these mappers and no role mapping: any other mapper is removed (event `exchange_right_changed` if it adds an audience or takes claims from the request, `config_changed` otherwise), a changed one is replaced. Group ids (`group_ids`) have no Keycloak mapper and are not set. |
 | `aud-*` default scopes | No client with token exchange holds an `aud-*` scope as a default scope: a managed client gets none, a declaration that would plan one is refused, and the scope is removed from every other client with `standard.token.exchange.enabled` (bearer-only included); `--check` reports it as `fail`. |
 | Never an audience | No exchange client of the register but `papaia-data` is an audience: a client scope `aud-<client>` (for example `aud-flow-engine` or `aud-flow-console`) is removed, and so is every audience mapper naming such a client, on any client scope and any unmanaged client. LibreChat's fixed audience mappers on resource servers stay. |
 | Claims parameter | A `oidc-claims-param-token-mapper` takes claims from the caller's request; on a managed client or a shared scope it is removed (event `exchange_right_changed`). |
@@ -847,6 +848,7 @@ What the sync manages:
 | Sign-in addresses | A module declares `client_addresses` in its manifest (top level, addon_api 18) for confidential clients it owns: `client`, `host_key` (one of its `integration.nginx` entries), `redirects` (1 to 8 paths), optional `post_logout` (up to 8 paths), `backchannel_logout` (one path) and `web_origin` (true or false). Every path is absolute and exact: no wildcard, query, fragment, `..`, `.` or empty segment, no percent-encoding. The sync puts the public URL the installation gives that interface (scheme, host name and port of the edge, lib/ingress.py) in front of each path and sets exactly these as `redirectUris`, `webOrigins`, `post.logout.redirect.uris` and `backchannel.logout.url`, with the marker `papaia.sign-in-addresses=declared`; the hardening step takes them as the client's configured hosts, so it keeps them and removes every other entry. When the declaration goes (entry or key removed, add-on removed or disabled), every address of a marked client and the marker go; an uninstalled add-on's clients are deleted with them. A client without a declaration keeps what it has. Refused before any write (exit 2, `compat` reports a malformed manifest naming the entry): a client of another owner, a core client (`papaia` or a core profile), a public, bearer-only or exchange-only client, an unregistered client, an unknown host key, a path outside the rules, more than 8 entries, redirects or post-logout paths. Without host names (`no_proxy`) the client gets no address and the run notes it; the `kritis` profile refuses a plain-http edge. One audit row per change (`realm_sync.harden_client`). See [client-addresses.md](client-addresses.md), ADR 0028. |
 | Service accounts | One client `svc-<module>-<purpose>` per entry of `service_accounts[]` (see "Declared service accounts" below): a service account and nothing else, `private_key_jwt`, only the declared audiences and roles. Undeclared accounts are reported by `--check` and removed by the sync. |
 | Paperless name list | `$PAPAIA_CONFIG_DIR/security/paperless-gate/users.json`, see "Name list of the Paperless gate" below. |
+| Add-on allow lists | `$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json`, one per audience of an active add-on, see "azp allow lists of the add-on servers" below. |
 
 Every input is checked before the first write: a refused declaration or pairings file
 changes nothing (exit 2). A second run reports 0 changes. `--check` lists each deviation
@@ -922,6 +924,52 @@ applied a change, the run stops and reports a failed sync. A change that names a
 scope Keycloak does not know (on a managed client, an unmanaged one or the sync account)
 is skipped with a note, `realm sync` then ends with exit 1 ("incomplete") and `--check`
 keeps reporting it. No client secret is printed or written.
+
+### azp allow lists of the add-on servers
+
+Every server of a module checks each token with the platform kit's check chain (contract
+`authz.md`): it admits only a calling client (`azp`) that its allow list names for its own
+audience, and only the effects the list releases for that client. The core writes one list
+per audience that an active add-on declares in `exposes` (the `audience` of an entry), in
+the kit's format and with that audience alone:
+
+```text
+$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
+```
+
+```json
+{"version": 1, "audiences": {"papaia-data": {"papaia-studio-gateway": ["read", "check"]}}}
+```
+
+- A list releases every client of a confirmed pairing with its audience that the realm
+  sync assigned (the scope `aud-<audience>` is one of the client's optional scopes), with
+  the pairing's effects (`r` read, `w` write, `d` delete, `x` check). A pairing that waits
+  for approval, or whose two sides are not both installed, is not on it. No other client
+  is released, the chat client `librechat` included. The chain holder `papaia-data` is
+  released like any other client; a server that accepts it must configure its upstream
+  origin (the kit refuses a list that releases the chain holder without one).
+- The render (`setup`, `start`, `addon install`, `addon start`) creates the folder of
+  every such audience (mode 0755) before the containers start and, while there is no list
+  yet, writes an empty one (mode 0644): the server starts and refuses every token until
+  the realm sync has written the pairings. Compose never creates the folder as root.
+- The realm sync rewrites a list after the realm is in line: a pairing is released once
+  its scope is assigned and withdrawn in the same run that revokes it. `realm sync --check`
+  reports a list that differs as `fail: file security/addon-azp/<audience>/...`.
+- When no active add-on declares an audience any longer (the add-on was switched off or
+  uninstalled), the render and the realm sync remove its list, and its folder once that is
+  empty. A folder that holds anything else stays.
+- Every write and every removal is one `papaia.audit/1` row without the list's content
+  (operation `addon_azp_allowlist.write` or `addon_azp_allowlist.delete`; writer
+  `papaia-ctl/addon-azp` from the render, `papaia-ctl/realm-sync` from the realm sync).
+- With an external identity provider no realm sync runs and the lists stay empty: the
+  pairings are the provider's business there.
+
+The add-on mounts the **folder** of each audience it serves read-only, never the file: the
+list is replaced by rename, and a file mount would keep showing the old one. A server
+that serves two audiences mounts two folders. One file per audience, as for the knowledge
+map: a server refuses the whole file when one entry fails its checks, so a shared file
+would let a fault in one list lock out every server, and each server sees only the
+clients released for it. The lists hold no secret.
 
 ### Name list of the Paperless gate
 
@@ -1045,7 +1093,11 @@ the entries generated from the platform catalog + customer overlay.
 **Entries from the catalog.** A tool server declared in `exposes:` with
 `kind: mcp` needs no fragment and no audience mapper of its own. The core
 derives both from its catalog entry (`lib/chat_servers.py`), so address,
-audience and title are the catalog's:
+audience and title are the catalog's. LibreChat refuses its whole configuration
+for a server title with anything but letters, digits, spaces, hyphens and
+apostrophes, or one that does not begin with a letter or digit; the title is
+reduced to that ("Workflows in the chat (Flow)" becomes "Workflows in the chat
+Flow"), and the audience stands in when nothing is left:
 
 - Only entries with `trust: platform` (a module of the suite matrix, or a core
   profile), identity `person`, an address and an audience qualify. LibreChat
@@ -1315,7 +1367,7 @@ git-pristine; the source of truth lives in the config directory.
 | `PAPAIA_CONFIG_DIR` | the configuration directory the add-ons mount from |
 | `PAPAIA_PKI_DIR` | the platform PKI, always `<PAPAIA_CONFIG_DIR>/pki` ([pki.md](pki.md)) |
 | `PAPAIA_SECURITY_PROFILE` | `standard` or `kritis` ([configuration.md](configuration.md#security-profile-and-realm-hardening-variables)); empty means `standard` |
-| `PAPAIA_MODE` | what the root `.env` says; the core writes none, so it is empty unless the operator sets it there |
+| `PAPAIA_MODE` | `suite`: every add-on of the core's installation runs in the suite (with it, a module of the platform kit refuses to start without what the suite gives it, such as the halt folder); a value the operator sets in the root `.env` replaces it |
 
 A module's `.env.example` may name them for its own operation without the core. In the
 core's installation they always come from the root `.env`:
@@ -1325,7 +1377,8 @@ core's installation they always come from the root `.env`:
 - every `docker compose` of an add-on (`addon start`, `stop`, the image check, a node of a
   distributed installation) passes a third env file after the root `.env` and the bundle
   `.env`, with these five keys alone and the core's values. A key the root `.env` lacks is
-  passed empty, so an add-on's `.env` can neither shadow nor blank any of them; where the
+  passed empty (`PAPAIA_MODE` as `suite`), so an add-on's `.env` can neither shadow nor
+  blank any of them; where the
   core resolves an add-on's compose file itself (the bind directories of a backup, the
   subnet pool, the data directories on a node) it takes them the same way;
 - the copy of the bundle `.env` in the add-on checkout carries the core's value for each of

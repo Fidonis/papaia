@@ -211,7 +211,9 @@ cmd_upgrade() {
                 FROM) r_from="$value" ;;
                 TO) r_to="$value" ;;
                 RESTORE_POINT) r_point="$value" ;;
-                ROLLBACK_KEY) r_key="$value" ;;
+                ROLLBACK_KEY) [ "$value" = "1" ] && r_key=1 ;;
+                # R0 written unencrypted by the release that began the run: no key needed.
+                R0_PLAIN) [ "$value" = "1" ] && r_key=1 ;;
             esac
         done <<< "$resumed"
         # The run's rollback key is the way back; without it the operator key is checked.
@@ -338,12 +340,18 @@ cmd_upgrade() {
     # Rollback keys of earlier runs whose window is over go now.
     py_cli rollback-key sweep || true
     # A retry continues the run it keeps, with that run's rollback key or without one: a run
-    # begun with --no-rollback-key needs the operator key on every retry as well.
+    # begun with --no-rollback-key needs the operator key on every retry as well. A run an
+    # earlier release began and this one took over has no rollback key either, but its R0
+    # was written unencrypted and opens without a key: that is its way back.
     local kept_key=0
     if [ -n "$kept_point" ]; then
-        local kept_out
+        local kept_out k_name k_value
         kept_out="$(py_cli upgrade-stage kept-key --target="$target" | tr -d '\r')" || exit 2
-        [ "$kept_out" = "ROLLBACK_KEY"$'\t'"1" ] && kept_key=1
+        while IFS=$'\t' read -r k_name k_value; do
+            case "$k_name" in
+                ROLLBACK_KEY|R0_PLAIN) [ "$k_value" = "1" ] && kept_key=1 ;;
+            esac
+        done <<< "$kept_out"
     fi
     local needs_identity=0
     if [ "$no_rollback_key" -eq 1 ] || { [ -n "$kept_point" ] && [ "$kept_key" -eq 0 ]; }; then
@@ -423,8 +431,23 @@ cmd_upgrade() {
     fi
 
     info "Migrations to run:"
+    local migrations_due=1
     if ! _upgrade_print_migrations "$worktree" "$current" "$target"; then
         info "    none"
+        migrations_due=0
+    fi
+
+    # Stage 0, last: what stage 1 (R0: recipients, confirmed target, room) and the render
+    # of stage 2 (the target's configuration from the overlays as they are) would refuse,
+    # every finding at once, before anything is backed up, stopped or moved.
+    local -a preflight_flags=()
+    [ -n "$kept_point" ] && preflight_flags+=(--kept-restore-point)
+    [ "$migrations_due" -eq 1 ] && preflight_flags+=(--migrations-due)
+    info "Checking the restore point and the target's configuration..."
+    if ! _py_cli_at "$worktree" upgrade-preflight \
+            ${preflight_flags[@]+"${preflight_flags[@]}"}; then
+        error "The upgrade would stop at the findings above. Nothing has been changed."
+        exit 2
     fi
 
     if [ "$distributed" -eq 1 ]; then

@@ -1,7 +1,8 @@
 """papaia-ctl realm sync: task sources and the own-token exchange of Flow's console.
 
-- `flow-console` signs in with `private_key_jwt`, its only default scope is
-  `papaia-person`, `aud-flow` is an optional sign-in scope, and it exchanges its own
+- `flow-console` signs in with `private_key_jwt`, its default scopes are
+  `papaia-person` and Keycloak's `roles` (Flow reads module roles from
+  `realm_access`), `aud-flow` is an optional sign-in scope, and it exchanges its own
   tokens only for the task sources `papaia-data` and `papaia-studio`;
 - the task-source pairings (Me -> Flow, Data, Studio; Studio -> Flow, Data; Flow's console
   -> Data, Studio) yield the pair policies (`aud-flow`, `aud-papaia-data`),
@@ -67,7 +68,7 @@ def _rows(path) -> list[dict]:
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# flow-console: private_key_jwt, papaia-person, aud-flow at sign-in
+# flow-console: private_key_jwt, papaia-person and roles, aud-flow at sign-in
 # ─────────────────────────────────────────────────────────────────────────
 
 
@@ -114,10 +115,11 @@ def test_the_public_key_flow_registers_survives_the_sync():
     assert realm.by_client_id(CONSOLE)["attributes"]["jwks.string"] == jwks
 
 
-def test_flow_console_has_papaia_person_as_its_only_default_scope():
+def test_flow_console_has_papaia_person_and_roles_as_its_default_scopes():
     realm = FakeRealm()
     _run(realm, _plan([_flow()]))
-    assert realm.scope_names(CONSOLE, "default") == {"papaia-person"}
+    assert realm.scope_names(CONSOLE, "default") == {"papaia-person", "roles"}
+    assert rs.PERSON_CLIENT_SCOPES == {"papaia-person", "roles"}
     # the other sign-in clients keep Keycloak's default scopes
     assert realm.scope_names("flow-engine", "default") == set(rs.DEFAULT_SCOPES)
 
@@ -328,7 +330,7 @@ def test_an_aud_default_scope_on_a_managed_exchange_client_is_reported_and_remov
         _run(realm, plan, audit=audit)
     (row,) = _rows(tmp_path / "audit.jsonl")
     assert (row["event"], row["effect"]) == ("exchange_right_changed", "delete")
-    assert realm.scope_names(CONSOLE, "default") == {"papaia-person"}
+    assert realm.scope_names(CONSOLE, "default") == {"papaia-person", "roles"}
 
 
 @pytest.mark.parametrize("bearer", [False, True])
@@ -411,3 +413,32 @@ def test_the_register_keeps_flow_console_an_exchange_client_that_is_no_audience(
     assert REGISTER.clients[CONSOLE].token_exchange is True
     assert CONSOLE not in REGISTER.audiences
     assert REGISTER.successor("papaia-flow-console") == CONSOLE
+
+
+def test_a_console_from_the_previous_core_gets_roles_and_keeps_papaia_person():
+    """The previous core gave the console `papaia-person` alone; the sync adds `roles` as a
+    default scope and changes nothing else of the console."""
+    plan = _plan([_flow()])
+    realm = FakeRealm()
+    _run(realm, plan)
+    console = realm.by_client_id(CONSOLE)
+    roles = realm.scope_by_name("roles")
+    realm.call("DELETE", f"/clients/{console['id']}/default-client-scopes/{roles['id']}")
+    assert realm.scope_names(CONSOLE, "default") == {"papaia-person"}
+    drift = _run(realm, plan, apply=False)
+    assert drift and {(c.kind, c.name) for c in drift} == {("client", CONSOLE)}
+    _run(realm, plan)
+    assert realm.scope_names(CONSOLE, "default") == {"papaia-person", "roles"}
+    assert _run(realm, plan) == []
+
+
+def test_keycloaks_other_default_scopes_stay_off_the_console():
+    plan = _plan([_flow()])
+    realm = FakeRealm()
+    _run(realm, plan)
+    console = realm.by_client_id(CONSOLE)
+    profile = realm.scope_by_name("profile")
+    realm.call("PUT", f"/clients/{console['id']}/default-client-scopes/{profile['id']}")
+    assert "profile" in realm.scope_names(CONSOLE, "default")
+    _run(realm, plan)
+    assert realm.scope_names(CONSOLE, "default") == {"papaia-person", "roles"}

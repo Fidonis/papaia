@@ -75,16 +75,18 @@ def test_the_core_owns_the_project_the_directories_the_profile_and_the_mode():
     )
 
 
-def test_the_values_are_the_root_envs_and_a_key_it_lacks_is_empty():
+def test_the_values_are_the_root_envs_and_the_mode_is_suite():
     assert addon_core_env.values(ROOT) == {
         "PAPAIA_PROJECT": "papaia-itk",
         "PAPAIA_CONFIG_DIR": "/srv/papaia/config",
         "PAPAIA_PKI_DIR": "/srv/papaia/config/pki",
         "PAPAIA_SECURITY_PROFILE": "kritis",
-        "PAPAIA_MODE": "",
+        "PAPAIA_MODE": "suite",
     }
-    # The core writes no mode; an operator who sets it in the root .env sets it for all.
-    assert addon_core_env.values({**ROOT, "PAPAIA_MODE": "suite"})["PAPAIA_MODE"] == "suite"
+    # Every add-on runs in the suite; an operator who sets the mode in the root .env sets
+    # it for all, and an empty one is the suite as well.
+    assert addon_core_env.values({**ROOT, "PAPAIA_MODE": "other"})["PAPAIA_MODE"] == "other"
+    assert addon_core_env.values({**ROOT, "PAPAIA_MODE": ""})["PAPAIA_MODE"] == "suite"
 
 
 def test_the_fallbacks_are_the_cores_own():
@@ -146,7 +148,7 @@ def test_the_copy_up_reads_carries_the_core_values_of_an_earlier_seeded_bundle(t
     assert env.read_text(encoding="utf-8") == seeded
     assert (bundle / ".env").read_text(encoding="utf-8") == (
         "# kept\nPAPAIA_PROJECT=papaia-itk\nPAPAIA_PKI_DIR=/srv/papaia/config/pki\n"
-        "PAPAIA_MODE=\nAPP_LEVEL=info\n"
+        "PAPAIA_MODE=suite\nAPP_LEVEL=info\n"
     )
     if os.name == "posix":
         assert (bundle / ".env").stat().st_mode & 0o777 == 0o600
@@ -193,8 +195,8 @@ def test_what_resolves_an_addons_compose_file_in_python_takes_the_core_keys_last
     assert env["PAPAIA_PROJECT"] == "papaia-itk"
     assert env["PAPAIA_PKI_DIR"] == "/srv/papaia/config/pki"
     assert env["APP"] == "1"
-    merged = addon_core_env.interpolation_env(ROOT, {"PAPAIA_MODE": "suite"}, {"X": "y"})
-    assert merged["PAPAIA_MODE"] == "" and merged["X"] == "y"
+    merged = addon_core_env.interpolation_env(ROOT, {"PAPAIA_MODE": "other"}, {"X": "y"})
+    assert merged["PAPAIA_MODE"] == "suite" and merged["X"] == "y"
 
 
 def test_a_node_passes_the_core_keys_last(tmp_path):
@@ -314,7 +316,7 @@ def test_compose_takes_the_core_values_over_assists_blank_pki_dir(tmp_path):
         "CONFIG": "/srv/papaia/config",
         "PROFILE": "kritis",
         "PKI": "/pki",
-        "MODE": "",
+        "MODE": "suite",
         "BIND": "/srv/papaia/config/pki/mod/app",
         "NETWORK": "papaia-itk-mod-net",
     }
@@ -346,8 +348,8 @@ def test_compose_takes_the_core_values_over_flows_four_keys(tmp_path):
     }
 
 
-def test_an_addon_cannot_set_the_mode_the_root_env_leaves_out(tmp_path):
-    operator = "PAPAIA_MODE=suite\n"
+def test_an_addon_cannot_set_another_mode_than_the_suite(tmp_path):
+    operator = "PAPAIA_MODE=other\n"
     now, before = _compose(tmp_path, operator, ROOT)
-    assert _resolved(before)["MODE"] == "suite"
-    assert _resolved(now)["MODE"] == ""
+    assert _resolved(before)["MODE"] == "other"
+    assert _resolved(now)["MODE"] == "suite"

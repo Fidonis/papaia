@@ -125,6 +125,14 @@ fileConfig:
   # Maximum tokens from text files before truncation
   fileTokenLimit: 100000
 
+  # How an attachment reaches the model. LibreChat sends it as a file part of the
+  # request by default, and for a custom endpoint it cannot tell whether the real
+  # provider reads one. The model gateway and LocalAI drop that part, so the model
+  # would see only the file name. `text` hands it the text extracted by the parsers
+  # below (OCR through `ocr.strategy`, plain parsing for text types) instead.
+  defaultLLMDeliveryPath:
+    fallback: text
+
   # Files matching these patterns use OCR (if configured)
   ocr:
     supportedMimeTypes:

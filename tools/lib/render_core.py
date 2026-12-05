@@ -391,6 +391,14 @@ def render(config_dir: Path, repo_root: Path) -> None:
         knowledge_map_access.render(config_dir)
     except (knowledge_map_access.rs.RealmSyncError, OSError) as exc:
         raise RenderError(f"knowledge map: {exc}") from exc
+    # The azp allow list of every audience an active add-on declares: its folder and,
+    # until the realm sync writes the pairings, an empty list (lib/addon_azp.py).
+    from . import addon_azp  # it imports realm_sync, like me_area
+
+    try:
+        addon_azp.render(config_dir, repo_root)
+    except (addon_azp.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"add-on azp allow lists: {exc}") from exc
 
 
 LIFECYCLE_ACCOUNT = "svc-papaia-lifecycle"
