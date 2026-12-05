@@ -273,7 +273,10 @@ the proxy's `server_proxy.conf`, which every proxy host includes, while the `lif
 profile is on: `auth_request` to the check service for every request, the host name
 mapped to a gate key (`identity` for the sign-in, `core-chat`, `model-gateway`, an
 add-on's module name, `admin` for the proxy's administration host, which the gate never
-closes, `core` for every other host), and the maintenance page for 401 and 5xx. The
+closes, `core` for every other host), and the maintenance page for 401 and 5xx. An
+add-on's app host `*.<app domain>` is mapped with a regular expression that matches one
+label in front of the app domain and nothing else; these rules come before the exact host
+names, so a host that is named exactly keeps its own key even below the app domain. The
 contact point comes from the brand overlay (`contact.name`, `contact.phone`). Lines the
 operator wrote below the managed blocks are kept. Without the profile the block is
 removed.

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import age
+from lib import age, backup_crypt
 from lib import upgrade_stages as us
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -149,10 +149,15 @@ def clone(tmp_path: Path) -> dict:
     secret, public = age.generate_identity()
     config = tmp_path / "papaia-config"
     config.mkdir()
+    backup_dir = tmp_path / "backup"
+    backup_dir.mkdir()
     (config / ".env").write_text(
-        f"COMPOSE_PROJECT_NAME=papaia\nPAPAIA_BACKUP_RECIPIENTS=betrieb:{public}\n",
+        f"COMPOSE_PROJECT_NAME=papaia\nPAPAIA_BACKUP_RECIPIENTS=betrieb:{public}\n"
+        f"PAPAIA_BACKUP_DIR={backup_dir}\n",
         encoding="utf-8",
     )
+    # A confirmed backup target, as stage 0's preflight requires before R0.
+    backup_crypt.init_target(config, backup_dir)
     data = _addon(tmp_path, "papaia-data", "0.1.0")
     studio = _addon(tmp_path, "papaia-studio", "0.2.0")
     (config / "deployment.yaml").write_text(
@@ -332,6 +337,26 @@ def test_a_core_only_run_keeps_the_lock_until_the_module_stages_ran(clone: dict)
     rest = _run(clone, "--resume", "-y", f"--identity={clone['identity']}")
     assert rest.returncode == 0, rest.stdout + rest.stderr
     assert not us.read_lock(clone["config"]).active
+
+
+def test_the_preflight_names_every_finding_before_any_change(clone: dict):
+    env = clone["config"] / ".env"
+    lines = [
+        line for line in env.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("PAPAIA_BACKUP_RECIPIENTS=")
+    ]
+    env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (Path(env.read_text().split("PAPAIA_BACKUP_DIR=")[1].strip()) / ".papaia-target").unlink()
+    before = _head(clone)
+    result = _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+                  f"--identity={clone['identity']}")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "No backup recipient is configured" in result.stderr
+    assert "not a confirmed backup target" in result.stderr
+    assert "Nothing has been changed." in result.stderr
+    assert _calls(clone) == [] or all(c == "verify-images" for c in _calls(clone))
+    assert _head(clone) == before
+    assert us.load_state(clone["config"]) is None
 
 
 def test_an_incompatible_module_stops_the_upgrade_before_any_change(clone: dict):

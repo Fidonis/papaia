@@ -161,3 +161,43 @@ whole restore and the scoped restores of single modules (Me, the connection regi
   closed.
 - **Restore with `--insecure-images`.** Rejected: it tests nothing of the checks and leaves
   the restore path of a delivery untested.
+
+## Amendment 3 (2026-12-02): `addon install` and `addon start` in their image checks
+
+The text above and amendments 1 and 2 stand unchanged; this amendment widens the commands by
+two.
+
+**Context.** `addon install` checks the images of an add-on before it registers it, and
+`addon start` before it starts it (lib/sh/addon.sh, `_verify_addon_images`). Both checks
+trust only the pinned release key. A release candidate has no release key, so the dispatcher
+refused `--test-trust-anchor` for both commands, and a module candidate could be installed or
+started on a candidate core only with `--insecure-images`, which tests nothing of the checks.
+lib/prerelease_anchor.py already listed `addon-install` and `addon-start` among the audit
+labels of the checks that other commands run inside them.
+
+**Decision.** `addon install` and `addon start` take `--test-trust-anchor=FILE` under every
+rule of the decision above: pre-release `VERSION` read first and refused on a release version
+or any doubt, scope `test`, exactly the key of FILE, never implicit, banner at the start and
+the end of the command, one `papaia.audit/1` row `test_trust_anchor_used` per check of a bill
+of materials (operation `addon-install` or `addon-start`). The option reaches only the image
+check of the add-on; the compatibility gate, the registration, the certificates and every
+other step of the two commands are unchanged.
+
+`addon upgrade` and `addon rollback` do not take the option. Their image check runs only
+after the add-on already points at the other version (when they recreate a running add-on,
+or in the scoped restore of `addon rollback --restore-data`), and `addon upgrade` of a
+stopped add-on or with `--no-restart` checks no image at all. A candidate upgrade of an
+add-on is therefore tested as `addon stop`, `addon upgrade --no-restart` and `addon start`
+with the option, which checks the images before anything starts.
+
+**Why.** The candidate run of a suite release installs and starts the module add-ons on a
+candidate core; it must pass the same image checks as a delivery instead of skipping them.
+
+**Alternatives considered.**
+
+- **Install and start module candidates with `--insecure-images`.** Rejected: it tests none
+  of the checks of the add-on path.
+- **Let `addon upgrade` and `addon rollback` take the option too.** Rejected for now: their
+  check runs after the switch to the other version, so a refusal leaves the add-on pointing
+  at that version without its containers recreated. The stop, upgrade and start sequence
+  above reaches the same check before anything starts.

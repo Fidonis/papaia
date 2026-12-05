@@ -12,6 +12,166 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.10.1] - 2026-12-05
+
+Release of suite 1.10.1: the core with what it adds for the modules (add-on contract
+generation 20), so Data, Flow and the assistant are part of the suite again, with
+papaia-manager 1.8.1.
+
+- `VERSION` is `1.10.1`. A version tag is refused unless `VERSION` is exactly the tag's
+  version, and the core no longer accepts a test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)).
+- The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
+  papaia-lifecycle, papaia-people and papaia-replay are built reproducibly with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.10.1@sha256:<digest>`; the tag run publishes them to `ghcr.io/fidonis/` and
+  signs them.
+- The signed bill of materials `compat/suite-1.10.1.yaml` lists every image of the
+  delivery, and each digest is signed with the release key in
+  `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade` check every image without
+  `--insecure-images`.
+- Suite 1.10.1 names papaia-data, papaia-flow and papaia-assist `>=0.1.0,<0.2.0` and
+  papaia-studio `>=0.2.0,<0.3.0`; papaia-studio is not part of the
+  delivery's bill of materials. `compat/suite-kit.yaml` describes the same suite, so
+  `pk-check bom` counts 9 repos with a kit. papaia-manager 1.8.1 stays pinned, in the
+  manager range of suite 1.10.1 (`>=1.8.0,<1.9.0`).
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+
+### Known issue: `addon uninstall` without `--purge-data` removes the add-on's settings
+
+`papaia-ctl addon uninstall <name>` without `--purge-data` keeps the add-on's volumes, but
+removes its configuration folder `<config>/addons/<name>/`, including the `.env` with the
+values its install generated or asked for
+([#523](https://github.com/Fidonis/papaia/issues/523)). A later `addon install` creates new
+values, so a database password or an encryption key no longer fits the data in the kept
+volumes, although the uninstall says that a later install uses them again. Core 1.11.0
+removes the folder only with `--purge-data`.
+
+Until then, before `addon uninstall` without `--purge-data`, copy
+`<config>/addons/<name>/.env`. After the new `addon install` and before the first
+`addon start`, take every value from the copy except `PAPAIA_MODEL_KEY`: the uninstall
+revoked that key, and the next `addon start` creates a new one.
+
+### Known issue: Flow cannot read the notification preferences a person stored
+
+An add-on's service account that declares the audience `papaia-prefs` gets 401 from
+`prefs`: the azp allow list of `prefs` names only the clients of confirmed pairings, and a
+service account has none ([#530](https://github.com/Fidonis/papaia/issues/530)). With
+papaia-flow 0.1.0 this is `svc-flow-notify`, so Flow works with its default notification
+settings instead of the preferences a person stored in Me. Core 1.10.0 behaves the same.
+The fix is planned for core 1.11.0: such an account gets read access to preferences,
+never write access.
+
+### Known issue: a module that replays erasures needs the `lifecycle` profile
+
+papaia-flow 0.1.0 replays the erasure journal when it is restored, so that what
+`papaia-ctl person erase` deleted does not come back with a restore point. The journal
+folder `$PAPAIA_BACKUP_DIR/erasure-journal` and the installation key
+`security/erasure-hmac` come with the core's `lifecycle` profile. Without the profile,
+the restore of such a module fails with `journal_unavailable`, and core 1.10.1 does not
+check for the profile when it installs or starts the module. Add `lifecycle` to
+`COMPOSE_PROFILES` in `src/.env` before installing papaia-flow.
+
+### Changes of the 1.10.1 milestone merged into this release
+
+- feat(addons): the core's support of the modules is add-on contract generation 20
+  (additive, `min` stays 1): the azp allow list of every add-on audience, the audit client
+  certificate of a module add-on before it starts, `PAPAIA_MODE=suite` for add-ons and the
+  clients of the names the papaia-kit 0.1.1 register adds. Modules that rely on it declare
+  `addon_api: [20]`, and a core below 20 refuses them. `compat/suite.yaml` gets the row of
+  suite 1.10.1 with the window 1..20; the 1.10.0 row now ends below 1.10.1 (#492).
+- feat(addons): the core writes one azp allow list per audience that an active add-on
+  declares in `exposes`, in the kit's format, at
+  `security/addon-azp/<audience>/azp-allowlist.json`. Render (setup, start, addon install,
+  addon start) creates the folder before the containers start and writes an empty list
+  while there is none, so the server starts and refuses every token; the realm sync
+  releases every client of a confirmed pairing for the audience the pairing assigned, with
+  the pairing's effects, and withdraws it when the pairing is revoked. A list of an audience
+  that no active add-on declares any longer is removed. Every write and removal is one
+  `papaia.audit/1` row (#486).
+- feat(addons): `addon install`, `addon start` and `start` issue the audit client
+  certificate of an add-on installed as `papaia-studio`, `papaia-data`, `papaia-flow` or
+  `papaia-assist` before its containers start, when `infra/audit/clients/<add-on>` holds no
+  usable certificate, under the rules of the profile sources. `audit cert <add-on>` stays
+  the rotation. `PAPAIA_MODE` is `suite` for every add-on unless the root `.env` sets
+  another value (#487).
+- fix(addon): `addon install` and `addon start` accept `--test-trust-anchor=FILE` on a
+  pre-release core, for the image check of the add-on only, under every rule of ADR 0030
+  (amendment 3). `addon upgrade` and `addon rollback` keep refusing the option (#490).
+- fix(start): one add-on that cannot be prepared or does not come up no longer stops
+  `start`. It is named and left out; the other add-ons, the core and every later step still
+  run, and `start` ends with exit 3 and the list of the add-ons that did not start
+  (`papaia-ctl addon start <name>` brings each back). A distributed installation does the
+  same on each node (#483).
+- fix(addon): every compose call for an add-on pulls its images through
+  `PAPAIA_IMAGE_MIRROR` when one is set, as the image check verifies them, also on the
+  nodes of a distributed installation. The core's overrides are chosen again from the
+  add-on networks that exist, so an add-on that did not start no longer fails the core's
+  `up` (#508).
+- fix(start): a first `start` attaches the core to every network of an add-on that a core
+  override joins (app, front, isolated and egress network). An add-on that `start` started
+  again once its model key existed is no longer named as not started (#514).
+- fix(start): with `PAPAIA_SUBNET_POOL`, `start`, `restore` and `upgrade` accept the
+  own-range networks of an add-on installed from a directory not named like the add-on:
+  the networks are named after the add-on's Compose project, as Docker names them (#529).
+- fix(startgate): the start gate names the wildcard app host of an add-on
+  (`*.<app domain>`) by a regular expression that matches one label in front of the app
+  domain and nothing else; a host named exactly keeps its own key, and any other use of `*`
+  is still refused (#484).
+- fix(upgrade): a failed upgrade can be retried. `platform_version` is stamped only after
+  the target's configuration was rendered; a run taken over from an earlier release whose
+  restore point R0 was written unencrypted is retried or resumed without an operator key;
+  the new stage-0 check `upgrade-preflight` names the backup recipient, the confirmed
+  backup target, the room for twice the last restore point and a dry render of the
+  target's configuration, all findings at once and before any backup, stop or checkout
+  (exit 2). The preflight protects upgrades that start from 1.10.1 (#524).
+- fix(uninstall): `uninstall --addons` runs a second `down` of every active add-on once the
+  core containers are gone, so `uninstall --clean-up --addons` on a running stack also
+  removes the add-on networks the core was attached to (#535).
+- fix(backup): the archive containers of the backup run with `--log-driver=none`, so an
+  archive no longer exists a second time in the container's log on the host while it is
+  written (#532).
+- fix(chat): the shipped LibreChat configuration hands a document attached to a message to
+  the model as the text the configured parsers extract
+  (`fileConfig.defaultLLMDeliveryPath.fallback: text`); since LibreChat v0.8.9 the model
+  saw only the file name (#533).
+- fix(chat): the title of a generated tool-server entry is reduced to what LibreChat
+  accepts, so no module's catalog title can stop the chat ("Workflows in the chat (Flow)"
+  becomes "Workflows in the chat Flow") (#513).
+- fix(audit): the realm sync keeps `access-report-inputs.json` when only its `written_at`
+  would change, so `inputs_written_at` in the permission report is the time the inputs
+  last changed (#482).
+- fix(realm): `assist-api` gets its own audience scope at sign-in. While the assistant
+  serves `assist-api`, the realm sync assigns `aud-assist-api` as an optional sign-in
+  scope of `assist-api`, never a default scope and without a role, so a person who signs
+  in at the assistant gets a token for `assist-api` and is no longer sent back to the
+  sign-in. `assist-api` exchanges no token, and its `azp` allow list still names only
+  the clients of confirmed pairings. An assistant that asks for the scope needs this
+  core: an older core refuses its sign-in with `invalid_scope` (#537).
+- fix(realm): a person signed in at the assistant or at Flow's console gets the module
+  roles where each of them reads them, and the assistant's code-flow sign-in with
+  `aud-assist-api` passes. The scope `aud-assist-api` also carries the flat claim `roles`
+  (the realm roles of the token scope, no role added), for the assistant's own sign-in and
+  for the exchange of `papaia-me`; `flow-console` gets Keycloak's scope `roles` beside
+  `papaia-person`, so its tokens carry `realm_access`. The person policies
+  `papaia-person-<a>-client-credentials` and `papaia-person-<a>-exchange` run in
+  Keycloak's strict mode: before, the first one also refused a person's code-to-token
+  request with the scope of a person-only audience (400 `invalid_grant`).
+  `client_credentials` with that scope and an exchange without `sid` stay refused. The
+  realm sync applies all three on the next `start` or `realm sync`; the modules need no
+  change (#538).
+- fix(images): the Debian-based own images take OpenSSL `3.5.10-1~deb13u1`
+  (CVE-2026-107494, CVE-2026-124709) into their `debian-fixes` stage (#534); the audit image
+  takes BusyBox 1.37.0-r32 (CVE-2026-140044) into its `alpine-fixes` stage (#488).
+- chore(deps): the core tools vendor papaia-kit 0.1.1; its register adds the Flow
+  audiences and clients `papaia-flow-use` and `papaia-flow-me`, which the realm sync creates
+  (#481). mongo 8.3.17 is re-pinned to the rebuilt upstream image with the same MongoDB
+  (#499).
+- chore(compat): Studio, Data, Flow and the assistant are cells of suite 1.10.1 again
+  (#494); `VERSION` `1.10.1-rc.1` with the own images re-pinned was the release candidate
+  (#497).
+
 ## [1.10.0] - 2026-12-02
 
 Release of suite 1.10.0: the core, papaia-manager 1.8.1, Mein Bereich (papaia-me 0.1.1), the

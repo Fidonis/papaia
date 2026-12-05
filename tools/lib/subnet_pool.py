@@ -289,7 +289,9 @@ def own_networks(
     """[{owner, key, name, subnets}] of the networks with a range of their own: those of
     the core's fragments and overrides (owner "core") and those of the add-ons'
     compose files and overrides (owner "addon:<name>"; with `active_only` the active
-    add-ons only). They keep their range and are not placed in the pool."""
+    add-ons only). They keep their range and are not placed in the pool. A network
+    without a `name:` carries the add-on's Compose project, the one addon.sh passes to
+    Compose (deployment.addon_project), not the name of the add-on's directory."""
     deployed = deployment.load(config_dir) if deployed is None else deployed
     env = common.parse_env_file(config_dir / ".env")
     found: list[dict] = []
@@ -308,6 +310,7 @@ def own_networks(
             continue
         name = addon["name"]
         path = deployment.resolve_addon_path(addon, repo_root)
+        compose_project = deployment.addon_project(addon, repo_root)
         values = addon_env(config_dir, path)
         own = addon_override_path(config_dir, name)
         docs = [path / "docker-compose.yml"] + [
@@ -316,7 +319,7 @@ def own_networks(
         for file in docs:
             found += [
                 {"owner": f"addon:{name}", **n}
-                for n in _own(_load_yaml(file), values, path.name)
+                for n in _own(_load_yaml(file), values, compose_project)
             ]
     return found
 

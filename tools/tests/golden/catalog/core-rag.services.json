@@ -1,7 +1,7 @@
 {
   "format": "papaia.platform-services/1",
   "generated_at": "2026-11-21T09:30:00Z",
-  "addon_api": 19,
+  "addon_api": 20,
   "security_profile": "standard",
   "identity": {
     "issuer": "https://auth.papaia.example/realms/papaia",
@@ -12,7 +12,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.10.0",
+      "version": "1.10.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -685,7 +685,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:89dad6b71a6a7e10473783a302c6bb18a83c213887679a2ea5220163da556d5a"
+      "content_hash": "sha256:77843cb9c60c4c4749bff727820b01686c056548c67d71c9b253b5a0f12c71b7"
     }
   ],
   "models": [],

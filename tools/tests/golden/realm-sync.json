@@ -206,6 +206,22 @@
     "effect": "write",
     "event": "config_changed",
     "kind": "client",
+    "name": "papaia-flow-me",
+    "operation": "create_client"
+   },
+   {
+    "action": "created",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "client",
+    "name": "papaia-flow-use",
+    "operation": "create_client"
+   },
+   {
+    "action": "created",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "client",
     "name": "papaia-me",
     "operation": "create_client"
    },
@@ -443,7 +459,8 @@
    },
    "flow-console": {
     "default": [
-     "papaia-person"
+     "papaia-person",
+     "roles"
     ],
     "optional": [
      "aud-flow"
@@ -477,6 +494,14 @@
      "roles",
      "web-origins"
     ],
+    "optional": []
+   },
+   "papaia-flow-me": {
+    "default": [],
+    "optional": []
+   },
+   "papaia-flow-use": {
+    "default": [],
     "optional": []
    },
    "papaia-me": {
@@ -634,7 +659,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -696,6 +722,28 @@
       "roles",
       "web-origins"
      ],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-me": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-use": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
      "mappers": [],
      "optional": []
     },
@@ -1225,7 +1273,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -1285,6 +1334,28 @@
       "roles",
       "web-origins"
      ],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-me": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-use": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
      "mappers": [],
      "optional": []
     },
@@ -1877,6 +1948,22 @@
     "effect": "write",
     "event": "config_changed",
     "kind": "client",
+    "name": "papaia-flow-me",
+    "operation": "create_client"
+   },
+   {
+    "action": "created",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "client",
+    "name": "papaia-flow-use",
+    "operation": "create_client"
+   },
+   {
+    "action": "created",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "client",
     "name": "papaia-studio",
     "operation": "create_client"
    },
@@ -2168,7 +2255,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -2222,6 +2310,28 @@
       "roles",
       "web-origins"
      ],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-me": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-use": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
      "mappers": [],
      "optional": []
     },
@@ -2555,7 +2665,8 @@
    },
    "flow-console": {
     "default": [
-     "papaia-person"
+     "papaia-person",
+     "roles"
     ],
     "optional": [
      "aud-flow"
@@ -2588,6 +2699,14 @@
      "roles",
      "web-origins"
     ],
+    "optional": []
+   },
+   "papaia-flow-me": {
+    "default": [],
+    "optional": []
+   },
+   "papaia-flow-use": {
+    "default": [],
     "optional": []
    },
    "papaia-studio": {
@@ -2787,7 +2906,8 @@
       "standard.token.exchange.enabled": "true"
      },
      "default": [
-      "papaia-person"
+      "papaia-person",
+      "roles"
      ],
      "mappers": [],
      "optional": [
@@ -2840,6 +2960,28 @@
       "roles",
       "web-origins"
      ],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-me": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
+     "mappers": [],
+     "optional": []
+    },
+    "papaia-flow-use": {
+     "attributes": {
+      "papaia.managed": "true",
+      "papaia.owner": "flow",
+      "pkce.code.challenge.method": "S256",
+      "standard.token.exchange.enabled": "false"
+     },
+     "default": [],
      "mappers": [],
      "optional": []
     },

@@ -79,7 +79,7 @@ docker() {
             while [ $# -gt 0 ]; do
                 if [ "$image_seen" -eq 1 ]; then cmd+=("$1"); shift; continue; fi
                 case "$1" in
-                    --rm|-i) ;;
+                    --rm|-i|--log-driver=*) ;;
                     -e) envs+=("$2"); shift ;;
                     -v)
                         spec="${2%:ro}"; src="${spec%%:*}"; dst="${spec#*:}"

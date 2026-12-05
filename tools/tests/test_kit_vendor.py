@@ -53,22 +53,37 @@ def _suite_kit() -> dict:
 # one commit; only commit and checksums tell the published build from superseded ones, so the
 # record is pinned here in full and `kit.lock` and the vendored files must equal it.
 KIT_RELEASE = {
-    "version": "0.1.0",
-    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc",
-    "source_date_epoch": 1795884962,
+    "version": "0.1.1",
+    "commit": "996d48cdc9400a5b0c946ff4de66ad80dcb79451",
+    "source_date_epoch": 1796151857,
 }
 KIT_RELEASE_SHA256 = {
-    "papaia-kit-0.1.0.tgz": "a2e2f11b3b85412f4b6dd84804e742d6e3676d6364c04439622da3b1011847ad",
-    "papaia-kit-refimg-0.1.0.tar.gz": (
-        "62226c3eba7ab2a96dc7018a360ab76af2707d560320d3ad93d6ceabd1b3e0cc"
+    "papaia-kit-0.1.1.tgz": "dbcefdec636d4f45b759987ff28556fbc4885576e36fa83e3c0d5ed8d2309ebe",
+    "papaia-kit-refimg-0.1.1.tar.gz": (
+        "23fa165c8de5f0143f0435be8dd82e8b9033f0234e7226cfbe39e41d67ed2d43"
     ),
-    "papaia_kit-0.1.0-py3-none-any.whl": (
-        "e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2"
+    "papaia_kit-0.1.1-py3-none-any.whl": (
+        "c75948ddeab6d8bedaf7b88274c1a63848c90864a54ad4acc7aff7b9c19dbf6e"
     ),
-    "papaia_kit-0.1.0.tar.gz": "b054a57eeb0e0d1fcadc3e8b30b9fea5928498a6805f77287c4cdf7faf881124",
+    "papaia_kit-0.1.1.tar.gz": "b607d2451fdbe49ba619cd0a14e96e6eb5f6ef8fa4c621360eec87745d44c7be",
+}
+# The release build records the other repos of the suite may vendor (version, commit and
+# sha256 of the wheel). A repo keeps the kit release it was built with until it vendors a
+# newer one, so one suite can name more than one release of the same major version.
+KIT_BUILDS = {
+    "0.1.0": {
+        "version": "0.1.0",
+        "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc",
+        "wheel_sha256": "e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2",
+    },
+    KIT_RELEASE["version"]: {
+        "version": KIT_RELEASE["version"],
+        "commit": KIT_RELEASE["commit"],
+        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.1.1-py3-none-any.whl"],
+    },
 }
 # The files of the release the core vendors: the wheel it installs and its source tarball.
-VENDORED = ("papaia_kit-0.1.0-py3-none-any.whl", "papaia_kit-0.1.0.tar.gz")
+VENDORED = ("papaia_kit-0.1.1-py3-none-any.whl", "papaia_kit-0.1.1.tar.gz")
 VENDOR = TOOLS / "vendor" / "papaia-kit"
 
 
@@ -194,16 +209,10 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
 
 # Repos of the suite whose release tag vendors an earlier build of the kit release instead
-# of its release build record, as their kit.lock names it. papaia-addons 1.4.0 (tag v1.4.0,
-# 8f57411) uses an earlier build of kit 0.1.0 for its CI jobs only; no add-on image carries
-# the kit. Its next release vendors the release build and leaves this map.
-EARLIER_KIT_BUILDS = {
-    "papaia-addons": {
-        "version": "0.1.0",
-        "commit": "849e344064472d94a5c934170f58162ef296c94c",
-        "wheel_sha256": "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e",
-    },
-}
+# of its release build record, as their kit.lock names it. None in suite 1.10.1:
+# papaia-addons 1.4.1 vendors the release build of kit 0.1.0 (the CI jobs of 1.4.0 used an
+# earlier build).
+EARLIER_KIT_BUILDS: dict[str, dict[str, str]] = {}
 
 
 def _suite_row(matrix: dict) -> dict:
@@ -306,17 +315,13 @@ def test_the_core_schema_takes_the_kit_field_from_the_vendored_kit_unchanged():
 
 def test_every_entry_names_the_commit_and_wheel_checksum_of_its_kit_build():
     """Two builds of one kit version differ only in commit and checksums, so every entry
-    with a kit names both, and exactly the release build record. A repo that vendors no kit
-    names neither a kit nor a build."""
-    release = KIT_RELEASE["version"]
-    on_release = {
-        "version": release,
-        "commit": KIT_RELEASE["commit"],
-        "wheel_sha256": KIT_RELEASE_SHA256[f"papaia_kit-{release}-py3-none-any.whl"],
-    }
+    with a kit names both, and exactly the release build record of its version. The core
+    names the release it vendors, the kit entry that release's commit. A repo that vendors
+    no kit names neither a kit nor a build."""
     without_kit = set()
     for repo in _suite_kit()["repos"]:
         if repo["role"] == "kit":
+            assert repo["version"] == KIT_RELEASE["version"]
             assert repo["commit"] == KIT_RELEASE["commit"]
             assert "kit_build" not in repo
             continue
@@ -329,18 +334,20 @@ def test_every_entry_names_the_commit_and_wheel_checksum_of_its_kit_build():
         assert set(build) == {"version", "commit", "wheel_sha256"}, repo["name"]
         assert re.fullmatch(r"[0-9a-f]{40}", build["commit"]), repo["name"]
         assert re.fullmatch(r"[0-9a-f]{64}", build["wheel_sha256"]), repo["name"]
-        assert build == EARLIER_KIT_BUILDS.get(repo["name"], on_release), repo["name"]
-        assert repo["kit"]["version"] == release, repo["name"]
+        expected = EARLIER_KIT_BUILDS.get(repo["name"], KIT_BUILDS.get(build["version"]))
+        assert build == expected, repo["name"]
+        assert repo["kit"]["version"] == build["version"], repo["name"]
+        if repo["role"] == "core":
+            assert build["version"] == KIT_RELEASE["version"]
     assert without_kit == VENDORS_NO_KIT
 
 
-def test_an_earlier_kit_build_is_named_only_for_a_repo_of_the_suite_on_the_release_version():
-    """The exception stays narrow: a repo of this suite, the same kit version as the
-    release, and a build that differs from the release build record."""
+def test_an_earlier_kit_build_is_named_only_for_a_repo_of_the_suite_on_a_known_release():
+    """The exception stays narrow: a repo of this suite, a kit version with a known release
+    build record, and a build that differs from that record."""
     names = {repo["name"] for repo in _suite_kit()["repos"]}
     for name, build in EARLIER_KIT_BUILDS.items():
         assert name in names and name not in VENDORS_NO_KIT, name
-        assert build["version"] == KIT_RELEASE["version"], name
-        assert build["commit"] != KIT_RELEASE["commit"], name
-        assert build["wheel_sha256"] != KIT_RELEASE_SHA256[
-            f"papaia_kit-{KIT_RELEASE['version']}-py3-none-any.whl"], name
+        record = KIT_BUILDS[build["version"]]
+        assert build["commit"] != record["commit"], name
+        assert build["wheel_sha256"] != record["wheel_sha256"], name

@@ -597,13 +597,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
         repo_root,
         before_root=lambda: resolve.store_smtp_password(setup_args),
     )
-    deployment.sync_manifest(config_dir, tree, repo_root)
+    # The platform version follows the render below: a render the release refuses (an
+    # overlay setting it no longer accepts) leaves the version the configuration is at, so
+    # `upgrade --version=<target>` can be run again once the cause is fixed.
+    deployment.sync_manifest(config_dir, tree, repo_root, stamp_version=False)
     if requested_topology is not None:
         manifest = deployment.load(config_dir)
         manifest["topology"] = requested_topology.to_dict()
         deployment.save(config_dir, manifest)
 
     render_core.render(config_dir, repo_root)
+    deployment.stamp_platform_version(config_dir, repo_root)
     gen_override.generate_overrides(config_dir, repo_root)
     # Ports of the core services only with direct port access; removed otherwise.
     direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
@@ -3018,6 +3022,64 @@ def cmd_upgrade_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def upgrade_preflight_findings(
+    config_dir: Path, repo_root: Path, *, kept_restore_point: bool, migrations_due: bool
+) -> tuple[list[str], list[str]]:
+    """What stage 1 and the render of stage 2 would refuse, as (findings, warnings).
+
+    `repo_root` is the target's tree. The render is a dry one of every file target with
+    the overlays as they are now; with migrations due a refusal is only a warning, since a
+    migration may change the overlay first. Stage 1 writes R0 unless a retry keeps it: it
+    needs a backup recipient, a confirmed backup target and room for twice the last point."""
+    findings: list[str] = []
+    warnings: list[str] = []
+    try:
+        layers = render_core._active_layers(config_dir)
+    except (render_core.RenderError, OSError, ValueError) as exc:
+        findings.append(f"the active profiles cannot be read: {exc}")
+        layers = None
+    if layers is not None:
+        for rel_path in render_core.BASE_RENDER_TARGETS:
+            if not (repo_root / "src" / rel_path).is_file():
+                continue
+            try:
+                render_core._effective_text(rel_path, repo_root, config_dir, layers)
+            except (render_core.RenderError, OSError, ValueError) as exc:
+                message = (
+                    f"the configuration {rel_path} of the target release would be refused: "
+                    f"{exc}"
+                )
+                (warnings if migrations_due else findings).append(message)
+    if not kept_restore_point:
+        try:
+            backup_crypt.require_recipients(config_dir)
+        except backup.BackupError as exc:
+            findings.append(str(exc))
+        try:
+            backup_dir = _resolve_backup_dir(config_dir, None)
+            backup_crypt.check_target(config_dir, backup_dir)
+            backup_crypt.check_free_space(backup_dir)
+        except backup.BackupError as exc:
+            findings.append(str(exc))
+    return findings, warnings
+
+
+def cmd_upgrade_preflight(args: argparse.Namespace) -> int:
+    """Stage 0 of `upgrade`, last check: every finding at once, before anything is backed
+    up, stopped or moved. Exit 3 with findings, 0 otherwise (warnings are printed)."""
+    findings, warnings = upgrade_preflight_findings(
+        Path(args.config_dir),
+        Path(args.repo_root),
+        kept_restore_point=args.kept_restore_point,
+        migrations_due=args.migrations_due,
+    )
+    for warning in warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    for finding in findings:
+        print(f"ERROR: {finding}", file=sys.stderr)
+    return 3 if findings else 0
+
+
 def cmd_upgrade_record(args: argparse.Namespace) -> int:
     """Append one successfully applied migration to the ledger."""
     config_dir = Path(args.config_dir)
@@ -3092,8 +3154,11 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             if point:
                 print(point)
         elif args.action == "kept-key":
-            kept = us.kept_run_has_key(config_dir, upgrade.normalize_version(args.target))
+            target = upgrade.normalize_version(args.target)
+            kept = us.kept_run_has_key(config_dir, target)
+            point = us.restore_point_for(config_dir, target) or ""
             print(f"ROLLBACK_KEY\t{int(kept)}")
+            print(f"R0_PLAIN\t{int(us.restore_point_is_plain(config_dir, point))}")
         elif args.action == "begin":
             steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
             us.begin(config_dir, source=args.from_version, target=args.to_version,
@@ -3123,6 +3188,8 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             print(f"TO\t{state['to']}")
             print(f"RESTORE_POINT\t{state['restore_point']}")
             print(f"ROLLBACK_KEY\t{int(rollback_key.exists(config_dir, state['id']))}")
+            plain = us.restore_point_is_plain(config_dir, state["restore_point"])
+            print(f"R0_PLAIN\t{int(plain)}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -3282,8 +3349,9 @@ def cmd_audit_prepare(args: argparse.Namespace) -> int:
 
 def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     """Issue the missing or unusable client certificates of the audit sources of the
-    enabled core profiles (`--profiles`, else the installation's). Silent with nothing to
-    do; exit 2 with the source and the cause when one cannot be issued.
+    enabled core profiles (`--profiles`, else the installation's) and of the active module
+    add-ons that are audit sources (audit.ADDON_SOURCES). Silent with nothing to do; exit 2
+    with the source and the cause when one cannot be issued.
 
     A profile given with `--profiles` that no core compose file declares is refused. One
     of the installation's `.env` (misspelt, or dropped by a later release; Compose ignores
@@ -3312,7 +3380,10 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
                       "the core and is left out here; remove it or run setup again.",
                       file=sys.stderr)  # fmt: skip
     try:
-        result = audit.ensure_source_certificates(config_dir, profiles, known_profiles=known)
+        result = audit.ensure_source_certificates(
+            config_dir, profiles, known_profiles=known,
+            addons=cli_addon.audit_addon_sources(config_dir, repo_root),
+        )
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
         return 2
@@ -4201,6 +4272,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_override_files.add_argument("--usable", action="store_true")
     p_addon_override_files.set_defaults(func=cli_addon.cmd_addon_override_files)
 
+    # The override that pulls an add-on's images through PAPAIA_IMAGE_MIRROR, the last
+    # compose file of every call for the add-on; --out stays untouched without a mirror.
+    p_addon_image_mirror = sub.add_parser("addon-image-mirror")
+    p_addon_image_mirror.add_argument("--name", required=True)
+    p_addon_image_mirror.add_argument("--path", required=True)
+    p_addon_image_mirror.add_argument("--out", required=True)
+    p_addon_image_mirror.set_defaults(func=cli_addon.cmd_addon_image_mirror)
+
     # The env file of the keys the core owns, passed last to an add-on's compose.
     p_addon_core_env = sub.add_parser("addon-core-env")
     p_addon_core_env.add_argument("--root-env", required=True)
@@ -4281,6 +4360,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_resolve.add_argument("--tags-file", required=True)
     p_upgrade_resolve.add_argument("--version", default=None)
     p_upgrade_resolve.set_defaults(func=cmd_upgrade_resolve)
+
+    p_upgrade_preflight = sub.add_parser("upgrade-preflight")
+    p_upgrade_preflight.add_argument("--kept-restore-point", action="store_true")
+    p_upgrade_preflight.add_argument("--migrations-due", action="store_true")
+    p_upgrade_preflight.set_defaults(func=cmd_upgrade_preflight)
 
     p_upgrade_plan = sub.add_parser("upgrade-plan")
     p_upgrade_plan.add_argument("--from", dest="from_version", required=True)

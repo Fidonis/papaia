@@ -9,6 +9,7 @@ in the profile `kritis` (E-18). The edge gets one managed block in the proxy's
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import types
 
@@ -318,6 +319,75 @@ def test_the_edge_block_asks_the_check_service_for_every_request():
 def test_the_edge_block_refuses_unsafe_names(hosts):
     with pytest.raises(startgate.StartgateError):
         startgate.edge_block(hosts, contact=None)
+
+
+_RULE = re.compile(
+    r'^if \(\$host (=|~) "([^"]+)"\) \{ set \$papaia_gate_service "([a-z0-9-]+)"; \}$'
+)
+
+
+def _gate_key(block: str, host: str) -> str:
+    """The key the proxy sets for `host`: the rules in order, the last match wins, as the
+    `if` blocks of nginx do (`$host` is lower case there)."""
+    key = "core"
+    for line in block.splitlines():
+        found = _RULE.match(line)
+        if not found:
+            continue
+        op, value, rule_key = found.groups()
+        if (op == "=" and host == value) or (op == "~" and re.search(value, host)):
+            key = rule_key
+    return key
+
+
+def test_the_edge_block_names_an_add_ons_wildcard_app_host():
+    hosts = {
+        "*.x.papaia-apps.localhost": "papaia-studio",
+        "x.papaia-apps.localhost": "papaia-studio",
+        "auth.example.org": "identity",
+        # An exact host below the app domain keeps its own key.
+        "chat.x.papaia-apps.localhost": "core-chat",
+    }
+    block = startgate.edge_block(hosts, contact=None)
+
+    rules = [line for line in block.splitlines() if line.startswith("if ($host")]
+    assert rules[0] == (
+        'if ($host ~ "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.x\\.papaia-apps\\.localhost$")'
+        ' { set $papaia_gate_service "papaia-studio"; }'
+    )
+    assert all(" = " in line for line in rules[1:])  # exact hosts after the wildcard
+    assert _gate_key(block, "app1.x.papaia-apps.localhost") == "papaia-studio"
+    assert _gate_key(block, "x.papaia-apps.localhost") == "papaia-studio"
+    assert _gate_key(block, "chat.x.papaia-apps.localhost") == "core-chat"
+    assert _gate_key(block, "auth.example.org") == "identity"
+    # One label only, the dots literal, anchored at both ends.
+    for other in ("a.b.x.papaia-apps.localhost", "app1xx.papaia-apps.localhost",
+                  "app1.x.papaia-apps.localhost.evil.org", "-a.x.papaia-apps.localhost",
+                  "papaia-apps.localhost", "auth.example.org.x.papaia-apps.localhostx"):
+        assert _gate_key(block, other) == "core", other
+
+
+def test_a_wildcard_below_the_platform_domain_leaves_the_exact_hosts_their_keys():
+    block = startgate.edge_block(
+        {"*.example.org": "papaia-studio", "auth.example.org": "identity",
+         "npm.example.org": "admin"},
+        contact=None,
+    )
+    assert _gate_key(block, "auth.example.org") == "identity"
+    assert _gate_key(block, "npm.example.org") == "admin"
+    assert _gate_key(block, "myapp.example.org") == "papaia-studio"
+    assert _gate_key(block, "example.org") == "core"
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["*.*.example.org", "a.*.example.org", "*example.org", "*.", "*", "**.example.org",
+     "*.a b.example.org", '*.x".example.org', "*.example.org;", "*.Example.org",
+     "*.example.org$"],
+)
+def test_the_edge_block_refuses_a_wildcard_it_cannot_name_safely(host):
+    with pytest.raises(startgate.StartgateError):
+        startgate.edge_block({host: "papaia-studio"}, contact=None)
 
 
 def test_the_contact_is_quoted_for_a_header():

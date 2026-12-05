@@ -55,7 +55,7 @@ docker() {
             local src="" dst="" image_seen=0
             while [ $# -gt 0 ]; do
                 case "$1" in
-                    --rm) ;;
+                    --rm|--log-driver=*) ;;
                     -v) src="${2%%:*}"; shift ;;
                     *)
                         if [ "$image_seen" -eq 0 ]; then image_seen=1; else cmd+=("$1"); fi
@@ -194,6 +194,9 @@ def test_backup_writes_only_sealed_archives_without_key_material(tmp_path: Path)
     }
     # The key volumes never reached tar.
     assert "lifecycle-key" not in calls and "delegation-key" not in calls and "erasure" not in calls
+    # No archive stream reaches a container log on the host.
+    runs = [line for line in calls.splitlines() if line.startswith("docker run")]
+    assert runs and all("--log-driver=none" in line.split() for line in runs)
 
     # The scan: nothing at the target holds a canary or a key in clear ...
     every_file = [p for p in stack["target"].rglob("*") if p.is_file()]

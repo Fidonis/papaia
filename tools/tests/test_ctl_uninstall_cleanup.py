@@ -125,8 +125,8 @@ def test_root_owned_leftovers_are_deleted_through_a_container(tmp_path):
     [call] = calls
     physical = config.resolve().as_posix()
     assert call == (
-        f"docker run --rm --network none -v {physical}:/target {node_shell.BACKUP_IMAGE} "
-        "find /target -mindepth 1 -delete"
+        f"docker run --rm --log-driver=none --network none -v {physical}:/target "
+        f"{node_shell.BACKUP_IMAGE} find /target -mindepth 1 -delete"
     )
 
 

@@ -285,6 +285,30 @@ Most likely its Compose profile is not active. Check `COMPOSE_PROFILES` in
 `$PAPAIA_CONFIG_DIR/.env`, and see
 [Selective module enable / disable](deployment.md#selective-module-enable--disable).
 
+### `start` ends with "Add-on(s) not started"
+
+`start` brings the active add-ons up before the core, so that their networks exist when
+the core services attach to them. An add-on that cannot be prepared (its compatibility,
+catalog entry, model key or audit certificate) or whose containers do not come up is
+named on stderr and left out; the other add-ons, the core and every step after `up` still
+run. `start` then ends with exit 3 and lists the add-ons that did not start. Fix the cause
+named above the list, then start each one:
+
+```sh
+tools/papaia-ctl addon start <name>
+```
+
+The core services that join the network of such an add-on start without it, each override
+named with "Addon not running — skipping override". Once the add-on runs,
+`tools/papaia-ctl start` attaches them again. An add-on that failed on a first start only
+because it had no model key yet is started again by `start` itself once LiteLLM runs
+([docs/model-gateway.md](model-gateway.md)); it is then not listed, and the core services
+that join its networks are attached in the same `start`.
+
+A distributed installation does the same on each node. The compatibility check of all
+add-ons and the image check before the first container still stop `start` before
+anything starts.
+
 ### mcp-firecrawl fails with "exec format error" on an arm64 host
 
 The Firecrawl MCP image (profile `librechat-websearch`) is published for `linux/amd64` only, so

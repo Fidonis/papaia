@@ -108,12 +108,16 @@ def test_the_image_notice_lists_the_runtime_components():
 
 
 # Debian security fixes the pinned trixie base does not carry yet (CVE-2026-124851 in
-# libzstd1, CVE-2026-85091 in zlib1g): every Debian-based own image takes them in these
-# exact versions. The live test (test_own_images_registry.py) reads them back from the
-# built image on both platforms.
+# libzstd1, CVE-2026-85091 in zlib1g, CVE-2026-107494 and CVE-2026-124709 in OpenSSL;
+# the base carries OpenSSL 3.5.7-1~deb13u3): every Debian-based own image takes them in
+# these exact versions. The live test (test_own_images_registry.py) reads them back from
+# the built image on both platforms.
 DEBIAN_FIXES = {
     "libzstd1": "1.5.7+dfsg-1+deb13u1",
     "zlib1g": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+    "libssl3t64": "3.5.10-1~deb13u1",
+    "openssl": "3.5.10-1~deb13u1",
+    "openssl-provider-legacy": "3.5.10-1~deb13u1",
 }
 DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-egress",
@@ -139,7 +143,7 @@ def _stages(text: str) -> list[list[str]]:
     return stages
 
 
-def test_every_debian_own_image_takes_the_fixed_zstd_and_zlib():
+def test_every_debian_own_image_takes_the_fixed_packages():
     debian = set()
     for image in own_images.load(REPO):
         stages = _stages((REPO / image.dockerfile).read_text(encoding="utf-8"))
@@ -167,11 +171,19 @@ def test_every_debian_own_image_takes_the_fixed_zstd_and_zlib():
 # krb5-libs 1.22.3-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
 # CVE-2026-118380, CVE-2026-119079, CVE-2026-40355, CVE-2026-40356, CVE-2026-71199,
 # CVE-2026-71200) and libcrypto3 and libssl3 3.5.10-r0 (CVE-2026-124709, fixed from
-# 3.5.9-r2 on; the base carries 3.5.9-r0). An Alpine-based own image either builds on a
-# base digest listed in ALPINE_FIXED_BASES (one that carries these versions) or takes them
-# in exactly these versions in an alpine-fixes stage. The live test
+# 3.5.9-r2 on; the base carries 3.5.9-r0) and busybox, busybox-binsh and ssl_client
+# 1.37.0-r32 (CVE-2026-140044; the base carries 1.37.0-r31). An Alpine-based own image
+# either builds on a base digest listed in ALPINE_FIXED_BASES (one that carries these
+# versions) or takes them in exactly these versions in an alpine-fixes stage. The live test
 # (test_own_images_registry.py) reads them back from the built image on both platforms.
-ALPINE_FIXES = {"krb5-libs": "1.22.3-r0", "libcrypto3": "3.5.10-r0", "libssl3": "3.5.10-r0"}
+ALPINE_FIXES = {
+    "krb5-libs": "1.22.3-r0",
+    "libcrypto3": "3.5.10-r0",
+    "libssl3": "3.5.10-r0",
+    "busybox": "1.37.0-r32",
+    "busybox-binsh": "1.37.0-r32",
+    "ssl_client": "1.37.0-r32",
+}
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
 ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit"}
 _APK_PIN = re.compile(r'"([a-z0-9][a-z0-9_.+-]*)=([^"\s]+)"')
