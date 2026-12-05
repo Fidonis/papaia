@@ -53,7 +53,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant:
     logging: *papaia-logging
-    image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+    image: qdrant/qdrant:v1.20.3@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
     restart: unless-stopped
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_JWT_SECRET}
@@ -92,7 +92,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.0@sha256:00c01724e67ba711e1acbe6b39c1d66c850fdbcc30d7c22393f51c8eba908243
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.1@sha256:2a6971a9e72d512c84d988bb3f4de13aa4642db1ed73e4d268166a819f620a5b
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
@@ -175,7 +175,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.1.0@sha256:597dcc5e7efd212c891ad4f7467d9f6411acf597869184c6b58db38cb73f8f7c
+    image: ghcr.io/fidonis/qdrant-ingest:1.1.1@sha256:da28f8488c1c41c4ebe392a46cc315d28f000d1666ba50b13b89bd1354869a44
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s
