@@ -106,7 +106,7 @@ variable reference is in [`docs/configuration.md`](../../docs/configuration.md).
 ### mcp-firecrawl — Firecrawl MCP bridge
 
 - Profile: `librechat-websearch`
-- Image: `ghcr.io/firecrawl/firecrawl-mcp-server` (digest-pinned)
+- Image: `ghcr.io/firecrawl/firecrawl-mcp-server`
 - Listens on port 3000 (`/mcp` for LibreChat, `/health` for the healthcheck).
 - No published port: reachable only from `papaia-net`, which is the security
   boundary — the server itself does no authentication.

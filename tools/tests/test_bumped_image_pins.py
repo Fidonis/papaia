@@ -41,16 +41,12 @@ BUMPED = {
         "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.807"
-        "@sha256:81de6684d17d00f3787b525b341076f96926bfd62cbc387c2abc197d4fc401ac"
+        "ghcr.io/firecrawl/firecrawl:2.11.890"
+        "@sha256:e5fb1f12d40f133c1fa284fe38eff31f055e116773ad2dee1a6c042fa2793ca1"
     ),
-}
-
-# Published under moving tags only: pinned by digest with a recorded tag exception.
-TAGLESS = {
     ("ai/mcp-firecrawl", "mcp-firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl-mcp-server"
-        "@sha256:92feb480268c790c122359a8d875d763ac274f6e40ede5462e106fc964ca14e0"
+        "ghcr.io/firecrawl/firecrawl-mcp-server:v3.42.0"
+        "@sha256:fb9c5e275afcdbea2342f2c628a2e10a578588c80506e149b3b6a1ff4cb98e19"
     ),
 }
 
@@ -60,20 +56,9 @@ def _service(directory: str, name: str) -> dict:
     return document["services"][name]
 
 
-@pytest.mark.parametrize(("where", "ref"), sorted({**BUMPED, **TAGLESS}.items()))
+@pytest.mark.parametrize(("where", "ref"), sorted(BUMPED.items()))
 def test_a_bumped_image_is_pinned_to_the_new_release_by_digest(where, ref):
     service = _service(*where)
     assert service["image"] == ref
     # The core's log rotation (BE-27) is part of every core service, bumped or not.
     assert service.get("logging", {}).get("driver") == "json-file", where
-
-
-def test_the_tagless_pin_carries_a_tag_exception_for_exactly_its_digest():
-    exceptions = yaml.safe_load(
-        (SRC.parent / "compat" / "image-exceptions.yaml").read_text("utf-8")
-    )["exceptions"]
-    for ref in TAGLESS.values():
-        name, digest = ref.split("@", 1)
-        entries = [e for e in exceptions if e["image"] == name]
-        assert [e["digest"] for e in entries] == [digest]
-        assert entries[0]["rule"] == "tag" and entries[0]["reason"].strip()
