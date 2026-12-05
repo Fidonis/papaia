@@ -41,7 +41,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base, which brings the openssl
     # command line (ES256). Built, signed and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-chat-relay:1.10.1@sha256:83ff38ab904441102deb885b5a6368b508a48a31c0dbe8fa987ae7db077a2756
+    image: ghcr.io/fidonis/papaia-chat-relay:1.10.1@sha256:aac44e53cd42179fc9de58916db80475eabeca095e24ad5014f567a48eb82f25
     restart: unless-stopped
     command:
       - python3
