@@ -268,7 +268,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.10.1-rc.1",
+      "version": "1.10.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -941,7 +941,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:8189eb70f663e11c651e8ff220a9cef4ada84191c3705ab90d53e33cdc2a82f4"
+      "content_hash": "sha256:77843cb9c60c4c4749bff727820b01686c056548c67d71c9b253b5a0f12c71b7"
     }
   ],
   "models": [],

@@ -23,7 +23,7 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – |
 | 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
-| 1.10.1 | candidate | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
+| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
 `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -133,9 +133,8 @@ Each entry with a kit also names the build it vendors in `kit_build` (version, c
 sha256 of the kit wheel), and the kit's entry names its commit: one kit version may have
 been built from more than one commit, so only commit and checksum tell two builds apart.
 Every such entry names the build the repo vendors at its release tag, the release build
-record of its kit version for every repo except papaia-addons 1.4.0: its CI jobs use an
-earlier build of kit 0.1.0 (commit `849e344`), and no add-on image carries the kit. Its
-next release vendors the release build. The MCP servers
+record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used an earlier
+build of kit 0.1.0, commit `849e344`). The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
 them out (9 of the 11 repos besides the kit carry a kit).
