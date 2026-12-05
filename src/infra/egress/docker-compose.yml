@@ -42,7 +42,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): the
     # proxy, one standard-library Python file, on a pinned Python base. Built, signed
     # and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-egress:1.10.1-rc.1@sha256:1a79c325d3fb088f2df090c05d8e51edfa3ac10911e17c20b15eea929d540702
+    image: ghcr.io/fidonis/papaia-egress:1.10.1@sha256:b2af6ae7b9dd6bc38d42b1a1a819d12629f41bbc248c93ea722ba2864d27f610
     restart: unless-stopped
     command: ["python3", "-I", "/opt/papaia-egress/egress.py", "--config", "/etc/papaia-egress/egress.json"]
     user: "${UID:-1000}:${GID:-1000}"

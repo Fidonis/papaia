@@ -209,16 +209,10 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
 
 # Repos of the suite whose release tag vendors an earlier build of the kit release instead
-# of its release build record, as their kit.lock names it. papaia-addons 1.4.0 (tag v1.4.0,
-# 8f57411) uses an earlier build of kit 0.1.0 for its CI jobs only; no add-on image carries
-# the kit. Its next release vendors the release build and leaves this map.
-EARLIER_KIT_BUILDS = {
-    "papaia-addons": {
-        "version": "0.1.0",
-        "commit": "849e344064472d94a5c934170f58162ef296c94c",
-        "wheel_sha256": "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e",
-    },
-}
+# of its release build record, as their kit.lock names it. None in suite 1.10.1:
+# papaia-addons 1.4.1 vendors the release build of kit 0.1.0 (the CI jobs of 1.4.0 used an
+# earlier build).
+EARLIER_KIT_BUILDS: dict[str, dict[str, str]] = {}
 
 
 def _suite_row(matrix: dict) -> dict:
