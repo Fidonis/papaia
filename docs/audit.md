@@ -174,9 +174,21 @@ answers only these clients, recognised by their client certificate:
 
 | Client | Routes |
 |---|---|
-| `papaia-manager` (page "Audit-Log"), `papaia-ctl` | `/v1/events`, `/v1/exports`, `/v1/person-queries…`, `/v1/access-reports…`, `/v1/legal-holds…` |
+| `papaia-manager`, `papaia-ctl` | `/v1/events`, `/v1/exports`, `/v1/person-queries…`, `/v1/access-reports…`, `/v1/legal-holds…` |
 | `papaia-manager` | `/v1/person-requests`, `/v1/person-requests/<id>/confirm\|reject` (requests for information and erasure, see [person-requests.md](person-requests.md#requests-and-confirmation)) |
 | `papaia-me` (page "Aktivität") | `/v1/me/reads` |
+
+The table says which routes a client certificate reaches, not which routes a release
+calls. papaia-manager calls these:
+
+| papaia-manager | Routes it calls |
+|---|---|
+| 1.8.1 (pinned by core 1.10.1) | `POST /v1/access-reports/build` (permission report), the person-request routes of the table above |
+| 1.9.0 (pinned by core 1.11.0) | the same, and `GET /v1/events` for the page `/audit/modules/<id>`: the events of one source, with pseudonyms |
+
+No release of papaia-manager calls `/v1/exports`, `/v1/person-queries…`,
+`/v1/legal-holds…` or `POST /v1/idmap`. Its page "Audit-Log", with the export there, shows
+the Manager's own audit file, not the events of `papaia-audit`.
 
 Every request carries the bearer token of a person (`Authorization: Bearer …`), obtained by
 token exchange for the audience `papaia-audit`: signed RS256 by the realm, issuer and
@@ -515,8 +527,9 @@ one person at a time with a confirmed person filter:
 
 The first answers `sub`, user name, `tid` and `oid` of the person behind the pseudonym,
 the second the pseudonym of the person with that upstream id. Both answer only for the
-person of the ticket, only to its requester and only within its 60 minutes (the same
-route `POST /v1/idmap` serves the Manager). Each answer is a `pseudonym_resolved` event
+person of the ticket, only to its requester and only within its 60 minutes (the
+route `POST /v1/idmap` accepts the client certificate of `papaia-manager` as well; no Manager
+release calls it). Each answer is a `pseudonym_resolved` event
 with the direction in `operation` (`idmap.pseudonym_to_identity`,
 `idmap.upstream_to_pseudonym`), and the affected person sees it under "Aktivität". All
 pseudonyms at once are not offered. The token is read from the environment, never from
