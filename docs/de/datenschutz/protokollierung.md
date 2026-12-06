@@ -31,11 +31,15 @@ Stündlich wird der Stand jeder Kette signiert und am Sicherungsziel abgelegt. E
 
 | Wer | Was | Wie |
 |---|---|---|
-| Person mit der Rolle `papaia-auditor` (Audit-Prüfung) | Ereignisse aller Quellen, Personen nur als Pseudonym (`P-` und acht Zeichen) | Manager, Seite „Audit-Log“, oder `papaia-ctl` |
+| Person mit der Rolle `papaia-auditor` (Audit-Prüfung) | Ereignisse aller Quellen, Personen nur als Pseudonym (`P-` und acht Zeichen) | im Manager ab 1.9.0 je Modul (Seite `/audit/modules/<id>`); die Lese-Schnittstelle von `papaia-audit` nehmen nur Manager und `papaia-ctl` mit ihrem Client-Zertifikat an |
 | dieselbe Person mit bestätigtem Personenfilter | Ereignisse einer Person mit Namen, für höchstens 93 Tage Zeitraum, 60 Minuten lang | Antrag mit Begründung, Bestätigung durch eine zweite Person mit derselben Rolle (PLT-64-A2) |
 | die betroffene Person | wann ihre Ereignisse mit Personenfilter gelesen wurden, mit Zeit und Rolle, ohne Namen der prüfenden Person | „Mein Bereich → Aktivität“ |
 | Betreiber des SIEM, wenn ein Ziel eingetragen ist | die ausgeleiteten Ereignisse | im SIEM des Betreibers, nach dessen Regeln |
 | Personen mit Zugriff auf Host, Datenbank oder Sicherung | technisch alles, was gespeichert ist | siehe [Restwege](keine-leistungskontrolle.md#restwege) |
+
+Die Manager-Seite „Audit-Log“ zeigt das eigene Protokoll des Managers, nicht die Ereignisse von
+`papaia-audit`. `papaia-ctl` hat keinen Befehl zum Lesen der Ereignisse; `papaia-ctl audit idmap`
+löst nur für die Person eines bestätigten Personenfilters ein Pseudonym auf.
 
 Die Pseudonyme bildet nur `papaia-audit` mit einem eigenen Schlüssel. Ein Pseudonym bleibt für eine
 Person gleich, verrät aber ohne bestätigten Personenfilter nicht, wer dahinter steht. Jede Abfrage
