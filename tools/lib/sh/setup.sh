@@ -436,6 +436,7 @@ cmd_setup() {
             info "  Knowledge map     = $_km_label"
         fi
         info "  Mein Bereich      = enabled (mandatory)"
+        info "  Workplace         = enabled (mandatory)"
         if [ -n "${CONNECT_STICKY:-}" ]; then
             local _connect_label="disabled"
             [ "$CONNECT_STICKY" = "true" ] && _connect_label="enabled"

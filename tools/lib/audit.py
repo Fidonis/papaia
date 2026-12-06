@@ -71,6 +71,7 @@ SOURCES = (
     "papaia-flow",
     "papaia-assist",
     "papaia-me",
+    "papaia-work",
     "papaia-connect",
     "papaia-manager",
     "papaia-lifecycle",
@@ -501,6 +502,7 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
 # test over the core's compose files keeps this table complete. Never an add-on source.
 PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
+    "work": ("papaia-work",),
     "connect": ("papaia-connect",),
     "litellm": ("litellm",),
 }
@@ -513,6 +515,8 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
 # the files of any owner; handed over, they stay root's.
 SOURCE_READERS: dict[str, int] = {
     "papaia-me": 10001,
+    # papaia-work-bff (its image's USER 999:999).
+    "papaia-work": 999,
     "papaia-connect": 10001,
     "litellm": 0,
 }

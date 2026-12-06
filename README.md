@@ -58,16 +58,17 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.0: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
+| Workplace | `work` | — | The workplace papaia-work: conversations with the model, analyses, mail and the tools of the installed modules in one place (`work-web`, `papaia-work-bff`, `work-db`). Two pinned images, no host port; browsers reach it as `work.<domain>` through the proxy. A mandatory component, always on — see [Workplace](#workplace-work). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 
 `librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
 (`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
-The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) is a
-mandatory component that every `setup` switches on; the connection registry (`--connect`) is off
-for a fresh install. How to address both, how to switch the registry, and what an upgrade and a
-backup do with them: [Mein Bereich](#mein-bereich-me) and
-[Connection registry](#connection-registry-connect).
+The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) and the
+workplace (`work`) are mandatory components that every `setup` switches on; the connection
+registry (`--connect`) is off for a fresh install. How to address them, how to switch the
+registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-bereich-me),
+[Workplace](#workplace-work) and [Connection registry](#connection-registry-connect).
 
 > Everything else — document management, workflow automation — ships as an
 > [add-on](#add-ons), not as a profile in this repository.
@@ -2083,8 +2084,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 50 core services; with every core profile on, the core's logs therefore
-stay below 2500 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 53 core services; with every core profile on, the core's logs therefore
+stay below 2650 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.
@@ -3134,6 +3135,62 @@ section of every active add-on whose section names the add-on itself; an inactiv
 entry, and `me-web` checks every entry again against the contract. For a module served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
 issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
+
+### Workplace (`work`)
+
+The workplace papaia-work is where persons work with the installation: conversations with the
+model, analyses of tables, mail, and the tools of the installed modules in one place. The
+profile has three services: `work-web` (the interface, the kit's files), `papaia-work-bff`
+(sign-in, conversations, tools, the model calls) and `work-db` (its PostgreSQL). The first two
+run from pinned images of `papaia-work`. No service of the profile publishes a host port.
+
+**Always on.** Like Mein Bereich, the workplace is a mandatory component: every `setup` adds
+`work` to `COMPOSE_PROFILES` and derives the address, and asks nothing about it. An installation
+of an earlier release gets it with its next `setup` or [`upgrade`](#upgrade). Its settings and
+its data are never deleted (`module-purge --module=work`, `stop --volumes --profiles=work` are
+refused). `setup` seeds `infra/work/.env` in the config directory and fills its generated
+values; do not edit them by hand. The other settings are listed under
+[Workplace variables](docs/configuration.md#workplace-variables). In a
+[distributed installation](#distributed-installations) the profile runs on the controller.
+
+**Address.** Browsers open `work-web` at `WORK_PUBLIC_URL`, which `setup` derives as
+`work.<domain>`, for example `https://work.example.org`; an address you set yourself is kept.
+
+- Bundled proxy (`internal_nginx`): `start` creates the proxy host `work.<domain>`.
+- External proxy (`external_proxy`): set up the forward that `tools/papaia-ctl proxy list`
+  prints for `work` (target `work-web`, port 8080).
+- `no_proxy` or `--allow-direct-port-access`: nothing is derived and the workplace has no
+  address. The platform catalog then leaves it out of the module switcher, with a note.
+
+**Sign-in.** While the profile is on, `start` creates the sign-in client `papaia-work` with the
+roles `work-user` (sign in, hold conversations) and `work-admin` (approve MCP servers and their
+tools). Assign `work-user` to the persons who use the workplace. The realm sync gives the client
+exactly its callback `<WORK_PUBLIC_URL>/auth/callback`, the kit's page and the start page after
+the sign-out, and the back-channel logout `http://papaia-work-bff:8000/auth/backchannel-logout`,
+so a sign-out in any module ends the workplace's session at once. With an external identity
+provider you create the client and its roles in the provider.
+
+**Models.** The workplace calls models with a key of its own, never with the gateway's master
+key: `start` issues it for the aliases its declaration needs (`papaia-chat`,
+`papaia-structured`, `src/infra/work/exposes.yaml`) and starts `papaia-work-bff` again when it
+changes, so the gateway's class guard judges every call
+([ADR 0031](docs/adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)).
+
+**Tools of the modules.** An add-on offers its MCP servers to the workplace by attaching
+`papaia-work-bff` (`networks.attach`); the workplace finds them in the platform catalog.
+`work-db` is never attachable. Persons with `work-admin` approve each server and its tools.
+
+**Mein Bereich.** The workplace's personal settings appear in Mein Bereich through its module
+API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
+pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
+azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
+
+**On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
+the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`
+as long as you keep the volume. [`backup`](#backup) archives `work-pgdata` under the module
+`work` (`restore --only=module:work` brings it back alone). The images are pinned in
+`src/infra/work/docker-compose.yml`, so [`upgrade`](#upgrade) changes them with the core in
+stage 2.
 
 ### Connection registry (`connect`)
 

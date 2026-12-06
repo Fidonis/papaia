@@ -983,7 +983,11 @@ def test_a_service_of_a_mapped_profile_restarts_into_its_new_certificate():
             mount.service
         ]
         assert body.get("restart") in ("unless-stopped", "always"), mount.service
-        target = [v for v in body["volumes"] if isinstance(v, str) and mount.source in v]
+        # The mount of the source's client folder (another mount may name the module, such
+        # as papaia-work's /etc/papaia-work/platform).
+        target = [
+            v for v in body["volumes"] if isinstance(v, str) and f"/clients/{mount.source}" in v
+        ]
         # The folder, not single files: a replaced file reaches the running container.
         assert target and target[0].split(":")[0].endswith(f"/clients/{mount.source}")
 

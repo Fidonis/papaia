@@ -1,7 +1,7 @@
 # Module
 
-Der Kern trägt Anmeldung, Modell-Gateway, Manager, Mein Bereich, Audit-Log und Rand, dazu
-den Chat als Profil, das sich abschalten lässt.
+Der Kern trägt Anmeldung, Modell-Gateway, Manager, Mein Bereich, Arbeitsplatz, Audit-Log und
+Rand, dazu den Chat als Profil, das sich abschalten lässt.
 Die Module Studio, Data, Flow, Assistant und Paperless kommen als Add-ons dazu, jedes mit
 eigenem Compose-Projekt, eigener Datenbank und eigenem Netz. Welches Modul ein anderes
 braucht, steht im Manifest jedes Moduls (`papaia-app.yaml`, Feld `requires.addons`); die
@@ -24,8 +24,8 @@ Funktion zusätzlich; „unabhängig“ heißt, keines der beiden sieht das ande
 
 - Jedes Modul braucht den Kern in der Version seiner Suite (`requires.addon_api`);
   `papaia-ctl addon check` prüft das vor jeder Installation.
-- Mein Bereich und das Verbindungsregister sind Profile des Kerns (`me`, `connect`), keine
-  Module. Mein Bereich startet vor jedem Modul.
+- Mein Bereich, der Arbeitsplatz und das Verbindungsregister sind Profile des Kerns (`me`,
+  `work`, `connect`), keine Module. Mein Bereich und der Arbeitsplatz starten vor jedem Modul.
 - Es gibt keinen Kreis aus „nötig“: Jedes Modul lässt sich allein mit dem Kern betreiben.
 
 ## Mein Bereich und das Verbindungsregister
@@ -45,17 +45,27 @@ Fällen, in denen er früher aus blieb, läuft er:
   Aussteller kein Keycloak-Realm, nennen Sie die Kontoseite des Anbieters mit `papaia-ctl
   setup --me-account-url=https://...`; bis dahin warnt `setup`.
 
+Der Arbeitsplatz (Profil `work`, papaia-work) ist ebenso Pflicht: Jedes `setup` schaltet ihn
+ein und leitet seine Adresse `work.<domain>` ab (`WORK_PUBLIC_URL`); `module-purge
+--module=work` und `stop --volumes --profiles=work` werden abgelehnt. Der Manager zeigt ihn
+unter Einstellungen > Module als immer an. Ohne https-Adresse (http, `no_proxy`) läuft er, aber
+der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht die Rolle
+`work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
+Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
+Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
 Ausgeschaltet bleiben seine Daten liegen (`connect-db`, `connect-keys`), bis `papaia-ctl stop
 --clean-up --profiles=connect --volumes` sie löscht.
 
-Mein Bereich und das Verbindungsregister liefern ihre Audit-Zeilen mit einem Client-Zertifikat
-der Audit-Ablage; `start` stellt es für jedes eingeschaltete der beiden Profile selbst aus, wenn
+Mein Bereich, der Arbeitsplatz und das Verbindungsregister liefern ihre Audit-Zeilen mit einem
+Client-Zertifikat der Audit-Ablage; `start` stellt es für jedes eingeschaltete Profil selbst aus, wenn
 es fehlt oder unbrauchbar ist, und ersetzt nie ein brauchbares (erneuern: `papaia-ctl audit cert
 <quelle>`). Unter Linux `start` als root ausführen (`sudo tools/papaia-ctl start`): Nur dann
-übergibt es die Dateien des Ordners an den Benutzer der Dienste (uid 10001), der Ordner selbst
+übergibt es die Dateien des Ordners an den Benutzer der Dienste (uid 10001, beim Arbeitsplatz
+uid 999), der Ordner selbst
 bleibt bei root (0711); sonst warnt `start`, dass die Dienste ihn nicht lesen können.
 
 ### Testnachricht über E-Mail

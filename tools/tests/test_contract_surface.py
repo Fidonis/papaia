@@ -210,7 +210,8 @@ ADDON_API_GENERATIONS = {
         "soft docking onto the chat: an add-on that attaches a service of the profile"
         " `librechat` stays compatible while the profile is off, without a warning; what it"
         " brings for the chat (its network, tool server entry, chat content and audience"
-        " mappers) lies unused until the profile is switched on"
+        " mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile"
+        " `work`, the workplace) attachable"
     ),
 }
 
@@ -315,6 +316,12 @@ ATTACHABLE_SERVICES = {
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
     "speaches-model-init": ["voice"],
+    # The workplace (profile `work`, addon_api 21): add-ons attach `papaia-work-bff` to offer
+    # it their MCP servers; its database is never attachable (compat.NEVER_ATTACHABLE).
+    # Additive.
+    "papaia-work-bff": ["work"],
+    "work-db": ["work"],
+    "work-web": ["work"],
 }
 
 # Seam 2: render targets addons may layer integration fragments onto.

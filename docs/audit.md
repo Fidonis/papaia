@@ -568,7 +568,7 @@ papaia-ctl audit cert <source>
 issues a client certificate (P-256, 825 days, `clientAuth`) for one source and lists its
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
-`papaia-me`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
+`papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
 `papaia-audit`, `litellm`, `mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, `papaia-ctl`. The
 files land in `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`,
 `client.key` with mode 0600, `ca.crt` to check the server).
@@ -586,8 +586,8 @@ and the gateway logs the reason code (`papaia_audit_delivery: failed …`), neve
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
-the first container: `papaia-me` for the profile `me`, `papaia-connect` for
-`connect`, `litellm` for `litellm`. It issues one only when the folder holds no usable
+the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,
+`papaia-connect` for `connect`, `litellm` for `litellm`. It issues one only when the folder holds no usable
 certificate: a file missing, `ca.crt` not the current ingest CA, the certificate not
 signed by it, expired, not for `clientAuth` with the source as common name, its key not
 matching it, its fingerprint not listed for the source in `sources.json`, or one of the
@@ -603,7 +603,7 @@ to the outbox of `papaia-ctl`; a start with nothing to issue prints and writes n
 one cannot be issued, `start` stops with exit 2 before anything starts and names the source
 and the cause. A service that stopped for want of its certificate is restarted by Docker
 (`restart: unless-stopped`) and reads the mounted folder anew; `papaia-audit` reads the
-changed `sources.json` without a restart. `me` and `connect` run on the controller of a
+changed `sources.json` without a restart. `me`, `work` and `connect` run on the controller of a
 distributed installation only, so the folder `start` fills there is the folder the services
 mount. The model gateway may run on another node: its key never leaves the controller, the
 node gets an empty folder of its own, the gateway there reaches no `papaia-audit`, and its
@@ -617,11 +617,11 @@ no compose file of the core declares stops `start` with exit 2. One in `.env` (m
 dropped by a later release; Compose ignores it) does not: `start` names it and the file
 with "remove it or run setup again" and goes on with the others.
 
-Ownership: the services of `papaia-me` and `papaia-connect` run as uid 10001 with every
-capability dropped, and the key is 0600. The gateway's image runs as root, which reads the
+Ownership: the services of `papaia-me` and `papaia-connect` run as uid 10001, those of
+`papaia-work` as uid 999, with every capability dropped, and the key is 0600. The gateway's image runs as root, which reads the
 files whoever owns them: run as root, `papaia-ctl` keeps them root's (the folder 0711), and
-otherwise nothing is said for `litellm`. When `papaia-ctl` runs as root, it hands the three files to uid 10001
-and keeps the folder itself (root, mode 0711): uid 10001 opens the files by name but can
+otherwise nothing is said for `litellm`. When `papaia-ctl` runs as root, it hands the three files to the
+service's uid (10001, 999 for `papaia-work`) and keeps the folder itself (root, mode 0711): uid 10001 opens the files by name but can
 never add, replace or remove an entry, so no link it could plant is ever there for a later
 run as root to follow. `audit cert` does the same for these two sources. Run as root, a
 client folder that root does not own (or that others may write to) is first taken back

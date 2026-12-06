@@ -280,6 +280,35 @@ def test_external_oidc_checklist_lists_the_me_client_while_the_profile_is_on(con
     assert "infra/me/.env" in steps and "ME_OIDC_CLIENT_SECRET" in steps
 
 
+def test_external_oidc_checklist_lists_the_workplace_client_while_the_profile_is_on(
+    config_dir, capsys
+):
+    tree = _external_tree("oauth2-proxy,librechat,litellm,egress,audit,me,work")
+    tree[""]["WORK_PUBLIC_URL"] = "https://work.papaia.example.com"
+    reporting.print_external_oidc_checklist(config_dir, tree)
+
+    out = capsys.readouterr().out
+    clients = out.split("Register these OIDC clients", 1)[1].split("\n\n", 2)[1]
+    assert "https://work.papaia.example.com/auth/callback" in clients
+    assert "Workplace (profile work)" in out
+    assert "https://work.papaia.example.com;" in out
+    assert "'work-user'" in out and "'work-admin'" in out and "'papaia-work-me'" in out
+    steps = out.split("Replace REPLACE_WITH_VALID_SECRET in:", 1)[1]
+    assert "infra/work/.env" in steps and "WORK_OIDC_CLIENT_SECRET" in steps
+
+
+def test_external_oidc_checklist_leaves_the_workplace_out_while_the_profile_is_off(
+    config_dir, capsys
+):
+    reporting.print_external_oidc_checklist(
+        config_dir, _external_tree("oauth2-proxy,librechat,litellm,egress,audit,me")
+    )
+
+    out = capsys.readouterr().out
+    assert "papaia-work" not in out
+    assert "WORK_OIDC_CLIENT_SECRET" not in out
+
+
 def test_external_oidc_checklist_leaves_the_me_client_out_while_the_profile_is_off(
     config_dir, capsys
 ):

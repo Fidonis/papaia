@@ -81,6 +81,7 @@ PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
 # (client id, node of the profile's .env, secret key).
 CORE_PROFILE_SIGN_IN: dict[str, tuple[str, str, str]] = {
     "me": ("papaia-me", "infra/me", "ME_OIDC_CLIENT_SECRET"),
+    "work": ("papaia-work", "infra/work", "WORK_OIDC_CLIENT_SECRET"),
 }
 
 

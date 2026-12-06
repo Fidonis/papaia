@@ -156,14 +156,15 @@ def test_a_comment_in_a_code_block_does_not_end_a_section():
 
 def test_the_service_table_has_a_row_for_each_profile():
     profiles = {row[1] for row in _table_after(_text(README), "Optional")}
-    assert {"`me`", "`connect`"} <= profiles
+    assert {"`me`", "`work`", "`connect`"} <= profiles
 
 
 def test_the_toggle_paragraph_says_how_each_profile_is_switched_on():
     optional = _section(_text(README), "Optional")
-    assert "`--connect`" in optional and "`--me`" not in optional
-    assert "Mein Bereich (`me`) is a\nmandatory component" in optional
+    assert "`--connect`" in optional and "`--me`" not in optional and "`--work`" not in optional
+    assert "Mein Bereich (`me`) and the\nworkplace (`work`) are mandatory components" in optional
     assert f"[Mein Bereich](#{_slug_of(ME_SECTION)})" in optional
+    assert "[Workplace](#workplace-work)" in optional
     assert f"[Connection registry](#{_slug_of(CONNECT_SECTION)})" in optional
 
 

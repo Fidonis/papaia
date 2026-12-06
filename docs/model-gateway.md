@@ -70,6 +70,12 @@ its name, and so is the add-on's start.
 - stored in `$PAPAIA_CONFIG_DIR/addons/<name>/.env` (mode `0600`) as `PAPAIA_MODEL_KEY`,
   which the add-on's containers receive with its `.env`.
 
+The workplace (core profile `work`, module `papaia-work`) gets its key the same way, from the
+needs in `src/infra/work/exposes.yaml`: alias `module-papaia-work`, stored in
+`$PAPAIA_CONFIG_DIR/infra/work/.env` as `WORK_LITELLM_API_KEY`. `start` makes or checks it
+with the add-ons' keys and recreates `papaia-work-bff` when it changed; with the profile off,
+the key is revoked.
+
 `papaia-ctl addon start <name>` makes or checks the key before the add-on starts.
 `papaia-ctl start` does the same for every active module once LiteLLM is up, and starts
 again every add-on whose key changed. A cold `start` brings the add-ons up before LiteLLM

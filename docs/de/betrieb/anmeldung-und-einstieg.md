@@ -38,7 +38,7 @@ jedes Moduls zu, sofern dort kein anderes eingetragen ist.
 Wer sich in einem Modul abmeldet, beendet die gemeinsame Sitzung am Anmeldedienst. Der
 Anmeldedienst ruft danach die Abmeldeadresse (Back-Channel-Logout) jedes anderen Moduls auf,
 und das Modul beendet seine Sitzungen sofort. `papaia-ctl realm sync` trägt diese Adressen
-an den Anmelde-Clients von Mein Bereich, Flow, Studio und Assistant ein. Data hat keine
+an den Anmelde-Clients von Mein Bereich, Arbeitsplatz, Flow, Studio und Assistant ein. Data hat keine
 solche Adresse; seine Sitzung endet mit der nächsten fehlgeschlagenen Erneuerung, spätestens
 nach 240 Sekunden. Spätestens 300 Sekunden nach der Abmeldung liefert kein Modul mehr Daten,
 und jedes leitet zur Anmeldung.

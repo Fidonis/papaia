@@ -34,9 +34,10 @@ TOOLS = Path(__file__).resolve().parents[1]
 THEME = TOOLS.parent / "src/infra/keycloak/themes/papaia/login"
 needs_kit = pytest.mark.skipif(sys.version_info < (3, 12), reason="papaia-kit needs Python 3.12")
 
-# The five modules of PLT-29-A1 and the client each signs persons in with.
+# The five modules of PLT-29-A1 and the workplace, and the client each signs persons in with.
 MODULE_CLIENTS = {
     "me": "papaia-me",
+    "work": "papaia-work",
     "papaia-flow": "flow-console",
     "papaia-studio": "papaia-studio-gateway",
     "papaia-assist": "assist-api",
@@ -56,6 +57,8 @@ ROUTES = [
     _route("papaia-data", "data", "https://data.example.org"),
 ]
 ME_TREE = {"": {"COMPOSE_PROFILES": "keycloak,nginx,me"}}
+# Both core profiles with a sign-in client of their own.
+CORE_TREE = {"": {"COMPOSE_PROFILES": "keycloak,nginx,me,work"}}
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -173,7 +176,7 @@ def test_sign_out_in_one_module_ends_the_sessions_of_all_modules_within_the_dead
     for owner, client_id in MODULE_CLIENTS.items():
         realm.call("POST", "/clients", _sign_in_client(client_id, owner))
     plan = _plan([_flow(), _studio()], [])
-    plan.hardening = _hardening(**sign_in.backchannel_targets(ME_TREE, ROUTES))
+    plan.hardening = _hardening(**sign_in.backchannel_targets(CORE_TREE, ROUTES))
     _run(realm, plan)
     ends = {
         client_id: _session_end(realm.by_client_id(client_id), realm.realm)

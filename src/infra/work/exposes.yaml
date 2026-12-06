@@ -1,0 +1,431 @@
+# Declaration of the core profile `work` (the workplace papaia-work), in the form the realm
+# sync and the platform catalog read for add-ons. `tools/lib/realm_sync.py`
+# (CORE_PROFILE_MODULES) reads it while the profile is on; the module papaia-work then owns
+# what the naming register gives it: the sign-in client `papaia-work` (confidential, token
+# exchange), the roles `work-user` and `work-admin` and the audience `papaia-work-me` of its
+# module API for papaia Me. `papaia-ctl catalog render` (lib/catalog.py, CORE_PROFILES)
+# takes the entries into the platform catalog: the workplace in the switcher (`ui`) and
+# its settings in Mein Bereich (`work.me`).
+#
+# Exchange rights are not declared here: `papaia-work` -> `papaia-prefs` comes from the
+# bill of materials and is confirmed with `papaia-ctl pairing confirm`; the pairings with
+# the MCP servers of add-ons follow from their `exposes` entries.
+exposes:
+  - id: work
+    kind: ui
+    title: {de: "Arbeitsplatz", en: "Workplace"}
+    description:
+      de: >-
+        Der Arbeitsplatz: Gespräche mit dem Modell, Auswertungen, Post und die Werkzeuge der
+        installierten Module an einem Ort.
+      en: >-
+        The workplace: conversations with the model, analyses, mail and the tools of the
+        installed modules in one place.
+    identity: [person]
+    # The models of the workplace: papaia-work-bff calls them with the module's own key
+    # (`papaia-ctl model-keys sync`, lib/model_gateway.py CORE_MODULES), never with the
+    # master key, so the class guard judges every call (ADR 0031, Fidonis/papaia#443).
+    # A conversation may carry anything a person puts in, so the ceiling is the highest
+    # class; each request names its own, and the route decides.
+    models:
+      needs:
+        - alias: papaia-chat
+          features: [chat, tools, stream]
+          min_context: 16384
+          max_class: professional_secret
+        - alias: papaia-structured
+          features: [chat, json_schema]
+          min_context: 16384
+          max_class: professional_secret
+    roles:
+      - name: work-user
+        title: {de: "Arbeitsplatz nutzen", en: "Use the workplace"}
+        description:
+          de: "Meldet sich am Arbeitsplatz an und führt dort Gespräche."
+          en: "Signs in to the workplace and holds conversations there."
+      - name: work-admin
+        title: {de: "Arbeitsplatz verwalten", en: "Manage the workplace"}
+        description:
+          de: "Gibt MCP-Server und ihre Werkzeuge für den Arbeitsplatz frei."
+          en: "Approves MCP servers and their tools for the workplace."
+    # The switcher entry as papaia-work declares it (work_bff/me/declaration.py, UI_ENTRY):
+    # `admin_url` is the page "Anbindungen freischalten", where the MCP servers of the
+    # modules are approved; persons with work-admin alone see the entry too.
+    ui:
+      - id: work
+        title: {de: "Arbeitsplatz", en: "Workplace"}
+        summary:
+          de: "Gespräche, Analysen und Post an einem Ort"
+          en: "Conversations, analyses and mail in one place"
+        icon: work
+        order: 15
+        host_key: work
+        path: /
+        visible_for_roles: [work-user, work-admin]
+        targets:
+          conversation: {pattern: "/c/{id}"}
+          analysis: {pattern: "/analyses/{id}"}
+          mail: {pattern: /mail}
+          admin: {pattern: /admin/integrations}
+        admin_url: /admin/integrations
+        opens_in: same_tab
+    # What the workplace keeps (papaia-work 0.1.0, as the module declares it): the data
+    # protection pack (`papaia-ctl privacy render`) lists it, the record of processing
+    # keeps it. Version 0.1.0 has no erasure journal and no erasure of one person; the
+    # notes say so.
+    volumes:
+      - name: work-pgdata
+        backup: include
+    export:
+      exit:
+        format: papaia.work-export/1
+        schema: src/work-bff/work_bff/me/work-export-1.json
+    storage:
+      personal_data: true
+      retention:
+        until: deleted_by_person
+        note:
+          de: >-
+            Gespräche, Analysen, Postfächer, Anmeldungen und Einstellungen bis die Person sie
+            löscht; Sitzungen höchstens 12 Stunden. Ein Löschjournal und eine Löschung einer
+            Person mit allen Daten fehlen in Version 0.1.0.
+          en: >-
+            Conversations, analyses, mailboxes, sign-ins and settings until the person deletes
+            them; sessions 12 hours at most. Version 0.1.0 has no erasure journal and no erasure
+            of a person with all data.
+      categories:
+        - id: conversations
+          title: {de: "Gespräche", en: "Conversations"}
+          purpose:
+            de: >-
+              Gespräche mit dem Modell: Nachrichten, Werkzeugaufrufe mit ihren Argumenten (ohne
+              Ergebnisse) und wartende Bestätigungen, damit die Person sie wieder öffnen und
+              fortsetzen kann.
+            en: >-
+              Conversations with the model: messages, tool calls with their arguments (without
+              results) and pending confirmations, so the person can reopen and continue them.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: professional_secret
+          erasure: me_api
+        - id: analyses
+          title: {de: "Analysen", en: "Analyses"}
+          purpose:
+            de: >-
+              Hochgeladene Tabellen mit ihrer Ansicht und dem Gespräch daneben, damit die Person
+              sie wieder öffnen kann.
+            en: >-
+              Uploaded tables with their view and the conversation beside them, so the person
+              can reopen them.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: professional_secret
+          erasure: me_api
+        - id: mail_accounts
+          title: {de: "Postfächer", en: "Mailboxes"}
+          purpose:
+            de: >-
+              Postfächer der Person (IMAP, POP3, outlook.com) mit Servern, Adresse und
+              verschlüsselten Passwörtern oder Tokens, Lesemarken für POP3 und das Gespräch
+              neben dem Postfach. Die Post selbst wird nicht gespeichert.
+            en: >-
+              Mailboxes of the person (IMAP, POP3, outlook.com) with servers, address and
+              encrypted passwords or tokens, read marks for POP3 and the conversation beside the
+              mailbox. The mail itself is not stored.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: confidential
+          erasure: me_api
+        - id: tool_sign_ins
+          title: {de: "Anmeldungen bei Werkzeugen", en: "Sign-ins to tools"}
+          purpose:
+            de: >-
+              Token des Anbieters oder persönlicher Schlüssel je MCP-Server, verschlüsselt, mit
+              Kontoname, Berechtigungen und letzter Nutzung, damit Werkzeuge im Namen der Person
+              arbeiten.
+            en: >-
+              Provider token or personal key per MCP server, encrypted, with account name,
+              scopes and last use, so tools work on the person's behalf.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention:
+            until: deleted_by_person
+            note:
+              de: >-
+                Bis die Person sich abmeldet oder die Verwaltung den Server entfernt; ein
+                entfernter Server bleibt 30 Tage wiederherstellbar.
+              en: >-
+                Until the person signs out or the administration removes the server; a removed
+                server can be restored for 30 days.
+          data_class: confidential
+          erasure: on_request
+          on_request:
+            action: tool-sign-out
+            way:
+              de: >-
+                Die Person meldet sich unter „Konten und Anmeldungen“ im Arbeitsplatz selbst ab.
+                Entfernt die Verwaltung einen Server, gehen alle Anmeldungen dafür mit.
+              en: >-
+                The person signs out under "Accounts and sign-ins" in the workplace. When the
+                administration removes a server, all sign-ins to it go with it.
+            responsible:
+              de: "Die Person; für ganze Server die Verwaltung des Arbeitsplatzes"
+              en: "The person; for whole servers the administration of the workplace"
+        - id: tool_choices
+          title: {de: "Werkzeugwahl", en: "Choice of tools"}
+          purpose:
+            de: >-
+              Die Vorgabe der Person je MCP-Server für neue Gespräche und die Server, die ein
+              Gespräch nutzt.
+            en: >-
+              The person's default per MCP server for new conversations and the servers a
+              conversation uses.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: personal
+          erasure: me_api
+        - id: tool_access
+          title: {de: "Zugang zu Werkzeugen auf Anfrage", en: "Access to tools on request"}
+          purpose:
+            de: >-
+              Anfragen einer Person nach einem Server „auf Anfrage“ und die Freigaben der
+              Verwaltung, damit nur freigegebene Personen ihn nutzen.
+            en: >-
+              A person's requests for a server "on request" and the administration's approvals,
+              so only approved persons use it.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention:
+            until: account_deleted
+            note:
+              de: >-
+                Bis die Verwaltung den Zugang entzieht oder den Server entfernt (danach 30 Tage).
+                In Version 0.1.0 löscht das Entfernen eines Kontos diese Einträge nicht selbst.
+              en: >-
+                Until the administration withdraws the access or removes the server (then 30
+                days). In version 0.1.0 removing an account does not delete these entries itself.
+          data_class: personal
+          erasure: on_request
+          on_request:
+            action: tool-access-withdrawal
+            way:
+              de: >-
+                Anfrage an die Verwaltung des Arbeitsplatzes: sie entzieht den Zugang oder
+                entfernt den Server.
+              en: >-
+                Request to the administration of the workplace: it withdraws the access or
+                removes the server.
+            responsible:
+              de: "Verwaltung des Arbeitsplatzes (Rolle work-admin)"
+              en: "Administration of the workplace (role work-admin)"
+        - id: settings
+          title: {de: "Einstellungen und Startseite", en: "Settings and start page"}
+          purpose:
+            de: >-
+              Persönliche Einstellungen der Person (Gespräch, Notizen für das Modell wie „Über
+              mich“ und Antwortstil) und der Aufbau ihrer Startseite.
+            en: >-
+              The person's settings (conversation, notes for the model such as "About me" and
+              answer style) and the layout of the start page.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: confidential
+          erasure: me_api
+        - id: sessions
+          title: {de: "Anmeldesitzungen", en: "Sign-in sessions"}
+          purpose:
+            de: >-
+              Die Sitzung im Browser: Subjekt, verschlüsselte Token des Identitätsanbieters mit
+              Name und Adresse der Person, für die Anmeldung am Arbeitsplatz.
+            en: >-
+              The browser session: subject, encrypted tokens of the identity provider with the
+              person's name and address, for signing in to the workplace.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention:
+            days: 1
+            note:
+              de: >-
+                Gültig bis zur Abmeldung, nach 2 Stunden ohne Nutzung oder spätestens nach 12
+                Stunden; abgelaufene Sitzungen löscht die nächste Anmeldung.
+              en: >-
+                Valid until sign-out, after 2 hours without use or after 12 hours at the latest;
+                the next sign-in deletes expired sessions.
+          data_class: confidential
+          erasure: retention
+        - id: audit_outbox
+          title: {de: "Prüfprotokoll vor der Zustellung", en: "Audit rows before delivery"}
+          purpose:
+            de: >-
+              Eine Zeile je Schreiben, Senden und Löschen (Subjekt, Vorgang, Zeit, Korrelation),
+              bis sie an papaia-audit zugestellt ist.
+            en: >-
+              One row per write, send and delete (subject, operation, time, correlation), until
+              it is delivered to papaia-audit.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention:
+            days: 1
+            note:
+              de: >-
+                Bis zur Zustellung, in der Regel Sekunden; danach gilt die Aufbewahrung von
+                papaia-audit. Ohne Audit-Zertifikat bleiben die Zeilen in work-db.
+              en: >-
+                Until delivery, usually seconds; then the retention of papaia-audit applies.
+                Without the audit certificate the rows stay in work-db.
+          data_class: personal
+          erasure: retention
+      secrets:
+        - {kind: database, location: work-pgdata}
+  - id: work.me
+    kind: me
+    title: {de: "Arbeitsplatz", en: "Workplace"}
+    address: {service: papaia-work-bff, port: 8000, scheme: http, path: /api/me/settings}
+    audience: papaia-work-me
+    identity: [person]
+    export:
+      exit:
+        format: papaia.work-export/1
+        schema: src/work-bff/work_bff/me/work-export-1.json
+    storage:
+      personal_data: true
+      retention:
+        days: 1
+        note:
+          de: >-
+            Antworten an papaia Me 24 Stunden; Löschquittungen bleiben in Version 0.1.0 ohne
+            Frist als Nachweis der Löschung.
+          en: >-
+            Answers to papaia Me 24 hours; in version 0.1.0 deletion receipts stay without a
+            term as proof of the deletion.
+      categories:
+        - id: me_requests
+          title: {de: "Wiederholschutz für papaia Me", en: "Repeat protection for papaia Me"}
+          purpose:
+            de: >-
+              Schlüssel und Antwort eines Schreibens aus papaia Me, damit eine Wiederholung
+              dieselbe Antwort erhält und nichts doppelt ausführt.
+            en: >-
+              Key and answer of a write from papaia Me, so a repeat gets the same answer and
+              runs nothing twice.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
+              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1
+              lit. b DSGVO bzw. § 26 BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30
+              DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
+              balancing of interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention: {days: 1}
+          data_class: confidential
+          erasure: retention
+        - id: deletion_receipts
+          title: {de: "Löschquittungen", en: "Deletion receipts"}
+          purpose:
+            de: >-
+              Nachweis einer Löschung über papaia Me: Quittung, Vorgang, Gruppe oder Kategorie
+              und Anzahl, nie der Inhalt.
+            en: >-
+              Proof of a deletion through papaia Me: receipt, operation, group or category and
+              number, never the content.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. c in Verbindung mit Art. 5 Abs. 2 und Art. 17 DSGVO als Vorlage
+              (Nachweis der Löschung). Verantwortlicher ist der Betreiber: er prüft die Grundlage
+              und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(c) together with Art. 5(2) and Art. 17 GDPR as a template (proof of the
+              deletion). The operator is the controller: checks the basis and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention:
+            until: legal_obligation
+            note:
+              de: >-
+                In Version 0.1.0 in work-db ohne Frist; mit dem Löschjournal des Kits gehen sie
+                dorthin und folgen seiner Aufbewahrung.
+              en: >-
+                In version 0.1.0 in work-db without a term; with the kit's erasure journal they
+                move there and follow its retention.
+          data_class: personal
+          erasure: on_request
+          on_request:
+            action: receipt-removal
+            way:
+              de: "Anfrage an den Betreiber; er entfernt die Quittungen einer Person in work-db."
+              en: "Request to the operator; the operator removes a person's receipts in work-db."
+            responsible: {de: "Betreiber der Installation", en: "Operator of the installation"}

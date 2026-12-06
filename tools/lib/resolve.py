@@ -467,6 +467,30 @@ def _me_public_url(
     return current[0] if derived and current else stored
 
 
+def _work_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """WORK_PUBLIC_URL, the browser-facing address of the workplace (work-web,
+    src/infra/work/docker-compose.yml). Like Mein Bereich's address: work-web publishes no
+    port, so the only derivation is the host name `work.<domain>` on the edge and behind an
+    external proxy; a value the operator chose is kept."""
+    stored = "" if args.fresh_init else root.get("WORK_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "work", stored) or stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return stored
+    external = _external_proxy_url(root, "work", app_host, sticky_app_host)
+    derived = not stored or is_edge_derivation(stored, "work") or stored.rstrip("/") in external
+    current = _external_proxy_url(root, "work", app_host)
+    return current[0] if derived and current else stored
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -726,6 +750,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Mein Bereich public URL (host name only, see _me_public_url) ---
     root["ME_PUBLIC_URL"] = _me_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- Workplace public URL (host name only, see _work_public_url) ---
+    root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
 
     # --- NPM admin public URL ---
     # Always derived regardless of REVERSE_PROXY_PROVIDER: resolve_reverse_proxy
@@ -1366,6 +1393,30 @@ def resolve_me(tree: EnvTree, args: SetupArgs) -> EnvTree:
     # profile would move on every later run.
     at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
     profiles.insert(at, "me")
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+# The settings of the profile `work` (src/infra/work/.env.example).
+WORK_ENV_DIR = "infra/work"
+
+
+def resolve_work(tree: EnvTree) -> EnvTree:
+    """Switch the `work` Compose profile (the workplace papaia-work) on: a mandatory
+    component like Mein Bereich, with no option to switch it. A first setup and an
+    installation of an earlier release alike get it, before the bundled proxy (a profile
+    already listed keeps its place). Its secrets are generated with every module's secrets
+    before, `WORK_PUBLIC_URL` is derived with the other addresses, and its key of the model
+    gateway is issued on every start (lib/model_gateway.py). A checkout that ships no
+    settings of the profile is left as it is."""
+    if WORK_ENV_DIR not in tree:
+        return tree
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if "work" in profiles:
+        return tree
+    at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+    profiles.insert(at, "work")
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 

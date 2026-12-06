@@ -117,7 +117,8 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         "soft docking onto the chat: an add-on that attaches a service of the profile"
         " `librechat` stays compatible while the profile is off, without a warning; what it"
         " brings for the chat (its network, tool server entry, chat content and audience"
-        " mappers) lies unused until the profile is switched on"
+        " mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile"
+        " `work`, the workplace) attachable"
     ),
 }
 
@@ -262,6 +263,8 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-audit-schema",
         "papaia-docker-gate",
         "prefs-db",
+        # The workplace's database: papaia-work-bff alone uses it.
+        "work-db",
         # The registry's database and the container holding its owner login (ADR 0021).
         "connect-db",
         "connect-migrate",

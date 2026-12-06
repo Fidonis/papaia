@@ -48,7 +48,9 @@ import re
 import stat
 from pathlib import Path
 
-from . import deployment, me_area
+import yaml
+
+from . import common, deployment, me_area
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/addon-azp"
@@ -58,6 +60,12 @@ ALLOWLIST_VERSION = 1
 # An audience as the naming register spells it; it is also the name of its folder.
 _AUDIENCE_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 _AUDIENCE_MAX = 64
+# Core profiles whose servers check tokens with the kit's chain like an add-on's, and so
+# read their lists from the same place: profile -> (module, directory of its exposes.yaml).
+# The workplace's module API for Mein Bereich (audience papaia-work-me) is the one; the
+# preference store and the connection registry keep lists of their own (lib/me_area.py,
+# the registry's database).
+CORE_PROFILES: dict[str, tuple[str, str]] = {"work": ("papaia-work", "src/infra/work")}
 STALE = "no active add-on declares the audience"
 
 
@@ -79,11 +87,24 @@ def _is_audience(value: object) -> bool:
 
 
 def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
-    """The audiences the active add-ons declare in `exposes`, each with its add-on.
+    """The audiences the active add-ons and core profiles (CORE_PROFILES) declare in
+    `exposes`, each with its module.
 
     A manifest that cannot be read, or an entry without a well-formed audience, adds
     nothing here; the catalog and the realm sync refuse such a declaration themselves."""
     found: dict[str, str] = {}
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for profile, (module, directory) in CORE_PROFILES.items():
+        if profile not in profiles:
+            continue
+        try:
+            doc = yaml.safe_load((repo_root / directory / "exposes.yaml").read_text("utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        for entry in (doc or {}).get("exposes") or []:
+            audience = entry.get("audience") if isinstance(entry, dict) else None
+            if _is_audience(audience):
+                found.setdefault(audience, module)
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
         if not isinstance(name, str) or not addon.get("path"):
