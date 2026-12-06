@@ -1,0 +1,197 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — Arbeitsplatz · work-web, papaia-work-bff, work-db
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Core profile `work`, always on like egress, audit and me:
+#   COMPOSE_PROFILES=...,work
+#
+# Three services, two of them from the pinned papaia-work images:
+#
+#   work-web         The workplace in the browser: the front end and the kit's files,
+#                    served by nginx; documents, /api and /auth go to papaia-work-bff.
+#                    Browsers reach it through the edge proxy as `work.<domain>`
+#                    (WORK_PUBLIC_URL); it publishes no port of its own.
+#   papaia-work-bff  Sign-in as the confidential client papaia-work, the conversation
+#                    engine, the module and tool catalogue, the token exchange per
+#                    target, the module API of papaia Me (audience papaia-work-me) and the
+#                    model calls through LiteLLM with the module's own key. Add-ons
+#                    attach this service to offer it their MCP servers.
+#   work-db          PostgreSQL of papaia-work, on papaia-work-db-net only (internal); no
+#                    add-on may attach it (compat.NEVER_ATTACHABLE).
+#
+# Safety:
+#   - No service publishes a host port; direct port access never applies to the profile.
+#   - papaia-work-bff reads the platform halt from the folder state/ (read-only,
+#     PAPAIA_HALT_DIR), hands its papaia.audit/1 rows to papaia-audit over mutual TLS with
+#     the client certificate of the audit source papaia-work, and answers papaia Me only
+#     for the clients the azp allow-list of the audience papaia-work-me names.
+#   - Read-only root file systems, no capabilities, no new privileges.
+#
+# Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env merged
+# with src/infra/work/.env.
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  work-web:
+    logging: *papaia-logging
+    # Candidate of papaia-work 0.1.0 (compat/release-day-images.yaml).
+    image: ghcr.io/fidonis/papaia-work-web:0.1.0@sha256:1dda8df9e65cc933528d048e1888c60f47501a561fc6ae07872a0dd3f6e2685e
+    restart: unless-stopped
+    depends_on:
+      papaia-work-bff:
+        condition: service_healthy
+    environment:
+      WORK_BFF_UPSTREAM: http://papaia-work-bff:8000
+      # The sign-in service the page may talk to (its content security policy).
+      WORK_OIDC_ISSUER: ${OIDC_ISSUER}
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+      - /var/cache/nginx:size=16m,mode=1777,noexec,nosuid,nodev
+      - /etc/nginx/conf.d:size=1m,mode=1777,noexec,nosuid,nodev
+    networks:
+      - papaia-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-work
+      de.fidonis.role:   web
+    profiles: [work]
+
+  papaia-work-bff:
+    logging: *papaia-logging
+    # Candidate of papaia-work 0.1.0 (compat/release-day-images.yaml).
+    image: ghcr.io/fidonis/papaia-work-bff:0.1.0@sha256:129eda609865be3505bb95077584ed118c0837bf2493c9caa5ec8938012c4ef2
+    restart: unless-stopped
+    depends_on:
+      work-db:
+        condition: service_healthy
+    environment:
+      WORK_SECRET_KEY: ${WORK_SECRET_KEY}
+      WORK_DATABASE_URL: postgresql+asyncpg://work:${WORK_DB_PASSWORD}@work-db:5432/work
+      WORK_PUBLIC_URL: ${WORK_PUBLIC_URL}
+      WORK_COOKIE_SECURE: "true"
+      # Only work-web forwards requests; it sits on papaia-net with the edge proxy.
+      WORK_FORWARDED_ALLOW_IPS: "*"
+      WORK_AUTH_MODE: oidc
+      WORK_OIDC_ISSUER: ${OIDC_ISSUER}
+      # Fixed: the realm sync and the token-exchange pairings depend on it.
+      WORK_OIDC_CLIENT_ID: papaia-work
+      WORK_OIDC_CLIENT_SECRET: ${WORK_OIDC_CLIENT_SECRET}
+      WORK_USER_ROLE: work-user
+      WORK_ADMIN_ROLE: work-admin
+      # The local CA of the bundled Keycloak. Cleared to "" via
+      # docker-compose.ssl-cert.override.yml when AUTH_PROVIDER=external_oidc.
+      WORK_OIDC_CA_FILE: /certs/local-ca.crt
+      # Account console of the sign-in service; empty: <issuer>/account.
+      WORK_OIDC_ACCOUNT_URL: ${ME_ACCOUNT_URL:-}
+      # The module's own key of the model gateway (`papaia-ctl model-keys sync`), never
+      # the master key (Fidonis/papaia#443).
+      WORK_LITELLM_URL: http://litellm:4000
+      WORK_LITELLM_API_KEY: ${WORK_LITELLM_API_KEY:-}
+      WORK_MODELS: ${WORK_MODELS:-}
+      WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
+      WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
+      # The image refuses an empty name; empty here means the name it ships.
+      WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}
+      WORK_TIME_ZONE: ${WORK_TIME_ZONE:-Europe/Berlin}
+      WORK_ME_URL: ${ME_PUBLIC_URL}
+      WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
+      WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
+      WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}
+      WORK_MAIL_PORTS: ${WORK_MAIL_PORTS:-25,110,143,465,587,993,995}
+      WORK_MAIL_HOSTS: ${WORK_MAIL_HOSTS:-}
+      WORK_MAIL_ALLOW_PRIVATE_HOSTS: ${WORK_MAIL_ALLOW_PRIVATE_HOSTS:-false}
+      WORK_MAIL_ALLOW_PLAINTEXT: ${WORK_MAIL_ALLOW_PLAINTEXT:-false}
+      WORK_MAIL_MICROSOFT_CLIENT_ID: ${WORK_MAIL_MICROSOFT_CLIENT_ID:-}
+      WORK_MAIL_MICROSOFT_CLIENT_SECRET: ${WORK_MAIL_MICROSOFT_CLIENT_SECRET:-}
+      WORK_MAIL_MICROSOFT_TENANT: ${WORK_MAIL_MICROSOFT_TENANT:-consumers}
+      # The installation's MCP servers: the platform catalogue the core renders.
+      WORK_MCP_DIRECTORY_FILE: /etc/papaia-work/platform/services.json
+      WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
+      WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
+      WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}
+      # Internal MCP servers with a certificate of the platform PKI or of a company root.
+      WORK_MCP_CA_FILE: /certs/trust/ca-bundle.pem
+      # The platform halt (docs/halt.md), mounted below; in the suite the folder is
+      # required.
+      PAPAIA_MODE: suite
+      PAPAIA_HALT_DIR: /run/papaia-halt
+      # Client certificate of the audit source papaia-work (`papaia-ctl audit` issues it).
+      WORK_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      WORK_AUDIT_CERT_FILE: /run/papaia/audit/client.crt
+      WORK_AUDIT_KEY_FILE: /run/papaia/audit/client.key
+      WORK_AUDIT_CA_FILE: /run/papaia/audit/ca.crt
+      # The module API for papaia Me (audience papaia-work-me): the azp allow-list the
+      # realm sync writes (folder mounted below). Missing or unreadable, nobody is
+      # allowed (fail closed).
+      WORK_ME_ALLOWLIST_FILE: /run/papaia/security/azp/azp-allowlist.json
+    volumes:
+      - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia-work/platform:ro
+      - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+      # The folders, not the files: each is replaced atomically.
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-work:/run/papaia/audit:ro
+      - ${PAPAIA_CONFIG_DIR}/security/addon-azp/papaia-work-me:/run/papaia/security/azp:ro
+      # The platform halt (docs/halt.md): the folder, never the file, which is replaced
+      # by a rename. `render` makes it; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state
+        target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - papaia-net
+      - papaia-audit-ingest-net
+      - papaia-work-db-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-work
+      de.fidonis.role:   backend
+    profiles: [work]
+
+  work-db:
+    logging: *papaia-logging
+    image: postgres:18.3-alpine@sha256:54451ecb8ab38c24c3ec123f2fd501303a3a1856a5c66e98cecf2460d5e1e9d7
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: work
+      POSTGRES_USER: work
+      POSTGRES_PASSWORD: ${WORK_DB_PASSWORD}
+    volumes:
+      - work-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "work", "-d", "work"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - papaia-work-db-net
+    security_opt: [no-new-privileges:true]
+    labels:
+      de.fidonis.module: papaia-work
+      de.fidonis.role:   database
+    profiles: [work]
+
+networks:
+  # Only papaia-work-bff and its database; no route out.
+  papaia-work-db-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  work-pgdata:

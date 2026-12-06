@@ -667,6 +667,13 @@ _SSL_CERT_SERVICES = (
 )
 
 
+# Core services that name the local CA in a variable of their own: cleared like
+# SSL_CERT_FILE, so they trust the system's roots for the external provider.
+_LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
+    "papaia-work-bff": ("WORK_OIDC_CA_FILE",),
+}
+
+
 def _load_addon_local_ca_env(addon: dict, repo_root: Path) -> dict:
     """Return the manifest's local_ca_env mapping (service -> list of env
     vars) for one deployment.yaml addon entry, or {} when the manifest is
@@ -1073,8 +1080,11 @@ def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
 
     override = {
         "services": {
-            svc: {"environment": {"SSL_CERT_FILE": ""}}
-            for svc in _SSL_CERT_SERVICES
+            **{svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES},
+            **{
+                svc: {"environment": dict.fromkeys(variables, "")}
+                for svc, variables in _LOCAL_CA_VARIABLES.items()
+            },
         }
     }
     common.atomic_write(

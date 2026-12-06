@@ -291,6 +291,19 @@ def load(
     if not _unset(me):
         origin, path = _base("ME_PUBLIC_URL", me, https_only)
         add("papaia-me", "ME_PUBLIC_URL", me, f"{origin}{path}/auth/callback")
+    # The workplace names its exact callback (`<WORK_PUBLIC_URL>/auth/callback`) and, after
+    # the sign-out, the kit's page (`/_kit/signed-out`) or its start page; its client
+    # `papaia-work` exists only while the profile `work` is on (keycloak_role_sync).
+    work = _value(env, "WORK_PUBLIC_URL")
+    if not _unset(work):
+        origin, path = _base("WORK_PUBLIC_URL", work, https_only)
+        add("papaia-work", "WORK_PUBLIC_URL", work, f"{origin}{path}/auth/callback")
+        uris = hardening.clients["papaia-work"]
+        hardening.clients["papaia-work"] = ClientUris(
+            uris.redirects,
+            uris.origins,
+            post_logout=(f"{origin}{path}/_kit/signed-out", f"{origin}{path}/"),
+        )
     # oauth2-proxy names its exact callback (src/infra/oauth2-proxy/docker-compose.yml:
     # --redirect-url): its own name on the edge (OAUTH2_PROXY_PUBLIC_URL), else, with
     # direct port access, its own port of PAPAIA_HOST.

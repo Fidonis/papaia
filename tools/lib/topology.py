@@ -253,6 +253,14 @@ CATALOGUE: dict[str, ServiceSpec] = {
             public_url=("", "ME_PUBLIC_URL"),
         ),
         ServiceSpec(
+            "work",
+            "Arbeitsplatz (work-web, papaia-work-bff, work-db)",
+            ("work",),
+            ("infra/work",),
+            start_group=2,
+            public_url=("", "WORK_PUBLIC_URL"),
+        ),
+        ServiceSpec(
             "manager",
             "papaia-manager",
             ("manager",),
@@ -269,9 +277,12 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # knowledge-map-mcp reads the rendered map from it, papaia-egress reads the allow
 # lists rendered there and joins the egress networks of the add-ons, which run there too,
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
-# registry and catalog from it, and the connection registry mounts its certificates and
-# the rendered catalog from it and shares its network with me-web.
-CONTROLLER_ONLY = ("manager", "rag", "knowledge-map", "egress", "audit", "me", "connect")
+# registry and catalog from it, the connection registry mounts its certificates and
+# the rendered catalog from it and shares its network with me-web, and papaia-work-bff
+# mounts the catalog, the halt folder, its audit certificate and its azp list from it.
+CONTROLLER_ONLY = (
+    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect"
+)
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"

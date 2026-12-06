@@ -215,6 +215,16 @@ MODULES: dict[str, ModuleSpec] = {
         # leaves the preferences readable after a settings reset, so the settings do not
         # need the data.
     ),
+    "work": ModuleSpec(
+        name="work",
+        profile="work",
+        env_dirs=("infra/work",),
+        mandatory=True,
+        # Derived by `setup` (work.<domain>), never asked: a reset brings back the derivation.
+        root_keys=("WORK_PUBLIC_URL",),
+        # No secret is regenerated: the database was created with WORK_DB_PASSWORD, and the
+        # stored mail and tool credentials open only with the keys that encrypted them.
+    ),
     "connect": ModuleSpec(
         name="connect",
         profile="connect",

@@ -528,6 +528,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
         # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
+        tree = resolve.resolve_work(tree)
         me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
@@ -2033,7 +2034,12 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
     for name in changed:
-        print(f"MODEL_KEY_CHANGED={name}")
+        services = model_gateway.core_services(name)
+        if services:
+            # A core module: its services are started again by `start`, not as an add-on.
+            print(f"MODEL_KEY_CHANGED_CORE={' '.join(services)}")
+        else:
+            print(f"MODEL_KEY_CHANGED={name}")
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
               "(see the log above)", file=sys.stderr)

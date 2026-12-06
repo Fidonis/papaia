@@ -503,6 +503,9 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
+    # papaia-work-me of its module API for Mein Bereich.
+    "work": ("papaia-work", "src/infra/work"),
 }
 
 

@@ -21,6 +21,7 @@ include:
   - path: ./infra/chat-relay/docker-compose.yml
   - path: ./infra/docker-gate/docker-compose.yml
   - path: ./infra/me/docker-compose.yml
+  - path: ./infra/work/docker-compose.yml
   - path: ./infra/connect/docker-compose.yml
 
   # Application Services

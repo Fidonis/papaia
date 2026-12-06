@@ -57,6 +57,11 @@ code `platform_halt` and the fixed notice
 "Die Plattform ist durch einen Not-Halt angehalten. The platform is stopped by an emergency
 halt." No request reaches a model.
 
+The workplace (`papaia-work-bff`, profile `work`) mounts the folder read-only at
+`/run/papaia-halt` (`PAPAIA_HALT_DIR`). While the halt is active it refuses sending a message
+and the writes of mail and of the administration of integrations (`PK-HALT-001`), and shows
+the kit's notice in its frame.
+
 ### In the modules
 
 Each module (add-on) mounts `${PAPAIA_CONFIG_DIR}/state` read-only and applies the rules

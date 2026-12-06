@@ -654,7 +654,7 @@ MODEL_KEYS_RESTARTED=""
 # function returns 1 and `start` fails at its end (docs/adr/0033).
 # $1 = 1 when the add-ons are part of this start
 _model_keys_sync() {
-    local addons="$1" out="" changed="" line addon_name addon_path
+    local addons="$1" out="" changed="" core_changed="" line addon_name addon_path
     MODEL_KEYS_UNCHECKED=0
     MODEL_KEYS_NOT_RESTARTED=""
     MODEL_KEYS_RESTARTED=""
@@ -662,8 +662,20 @@ _model_keys_sync() {
     while IFS= read -r line; do
         case "$line" in
             MODEL_KEY_CHANGED=*) changed+="${line#MODEL_KEY_CHANGED=}"$'\n' ;;
+            MODEL_KEY_CHANGED_CORE=*) core_changed+=" ${line#MODEL_KEY_CHANGED_CORE=}" ;;
         esac
     done <<< "$out"
+    # A core module (the workplace): its services are recreated so they read the new key.
+    if [ -n "$core_changed" ]; then
+        info "  new model key for core service(s):${core_changed}; starting them again"
+        _core_compose_args "$addons"
+        # shellcheck disable=SC2086  # the service names are single words
+        if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
+                up -d --no-deps --force-recreate $core_changed; then
+            error "Core service(s)${core_changed} not started again with the new model key."
+            MODEL_KEYS_NOT_RESTARTED+="${core_changed}"
+        fi
+    fi
     if [ -n "$changed" ] && [ "$addons" -ne 1 ]; then
         warn "New model keys for: $(printf '%s' "$changed" | tr '\n' ' ')- run"
         warn "'papaia-ctl start --addons' so these add-ons see them."

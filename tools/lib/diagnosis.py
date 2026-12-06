@@ -42,6 +42,7 @@ MODULE_NAMES = {
     "studio": "Studio",
     "flow": "Flow",
     "me": "Me",
+    "work": "Work",
     "data": "Data",
     "connect": "Connect",
     "paperless": "Paperless",

@@ -97,6 +97,7 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     rag_active = "rag" in active_profiles
     knowledge_map_active = "knowledge-map" in active_profiles
     me_active = "me" in active_profiles
+    work_active = "work" in active_profiles
     # The chat is optional (addon_api 21): while it is off its client is no manual step.
     chat_active = chat_servers.chat_on(root)
     # The .env of a core profile's sign-in client that is off asks for nothing.
@@ -130,6 +131,10 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     me_url = (root.get("ME_PUBLIC_URL") or "").rstrip("/") or "<ME_PUBLIC_URL>"
     if me_active:
         clients.append(("papaia-me", f"{me_url}/auth/callback"))
+    # The workplace too (realm_hardening: `<WORK_PUBLIC_URL>/auth/callback`).
+    work_url = (root.get("WORK_PUBLIC_URL") or "").rstrip("/") or "<WORK_PUBLIC_URL>"
+    if work_active:
+        clients.append(("papaia-work", f"{work_url}/auth/callback"))
 
     sep = "─" * 65
     print()
@@ -177,6 +182,18 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         warning = me_profile.account_url_warning(root, me)
         if warning:
             print(f"   - {warning}")
+        print()
+    if work_active:
+        print("   Workplace (profile work), in the same provider:")
+        print("   - 'papaia-work' is a confidential client: authorization code flow with PKCE")
+        print(f"     (S256), web origin {_origin(work_url)}; its secret goes into")
+        print("     infra/work/.env as WORK_OIDC_CLIENT_SECRET")
+        print("   - the realm roles 'work-user' (use the workplace) and 'work-admin' (approve")
+        print("     the MCP servers of the modules and their tools)")
+        print("   - token exchange for 'papaia-work' to 'papaia-prefs' and to the MCP servers")
+        print("     it calls, for each confirmed pairing, as for Mein Bereich")
+        print("   - a resource-server client 'papaia-work-me' (no login flows) for the")
+        print("     workplace's settings in Mein Bereich, reached by exchange from 'papaia-me'")
         print()
     if knowledge_map_active:
         print("   Knowledge map (profile knowledge-map), in the same provider:")

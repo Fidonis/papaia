@@ -44,11 +44,22 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
+import yaml
+
 from . import common, images, model_routes
 
 logger = logging.getLogger(__name__)
 
 KEY_VAR = "PAPAIA_MODEL_KEY"
+# Core profiles whose module calls models with a key of its own, like an add-on
+# (Fidonis/papaia#443): module -> (profile, directory of its exposes.yaml with the model
+# needs, node of its .env, the variable its service reads the key from, the services
+# that read it and are started again when it changes).
+CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
+    "papaia-work": (
+        "work", "src/infra/work", "infra/work", "WORK_LITELLM_API_KEY", ("papaia-work-bff",)
+    ),
+}
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
 
@@ -633,27 +644,35 @@ def new_correlation(value: str | None = None) -> str:
 
 
 def _env_path(config_dir: Path, module: str) -> Path:
+    if module in CORE_MODULES:
+        return Path(config_dir) / CORE_MODULES[module][2] / ".env"
     return Path(config_dir) / "addons" / module / ".env"
 
 
+def _key_var(module: str) -> str:
+    return CORE_MODULES[module][3] if module in CORE_MODULES else KEY_VAR
+
+
 def _current_key(config_dir: Path, module: str) -> str | None:
-    value = common.parse_env_file(_env_path(config_dir, module)).get(KEY_VAR, "").strip()
+    value = common.parse_env_file(_env_path(config_dir, module)).get(_key_var(module), "")
+    value = value.strip()
     return None if value in _PLACEHOLDERS else value
 
 
 def _write_key(config_dir: Path, module: str, key: str | None) -> None:
     path = _env_path(config_dir, module)
+    var = _key_var(module)
     values = common.parse_env_file(path)
     if key is None:
-        if KEY_VAR not in values:
+        if var not in values:
             return
         lines = [
             line for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip().partition("=")[0].strip() != KEY_VAR
+            if line.strip().partition("=")[0].strip() != var
         ]
         text = "\n".join(lines) + ("\n" if lines else "")
     else:
-        values[KEY_VAR] = key
+        values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
     common.atomic_write(path, text)
@@ -884,4 +903,44 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             raise Unavailable("LiteLLM stopped answering")
         if outcome in ("created", "replaced", "revoked"):
             changed.append(name)
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    for module, (profile, directory, *_rest) in CORE_MODULES.items():
+        try:
+            if profile in profiles:
+                manifest = core_manifest(Path(repo_root), directory)
+                aliases, classes = module_aliases(manifest), module_need_classes(manifest)
+            else:
+                aliases, classes = [], {}
+            if not aliases and _current_key(config_dir, module) is None:
+                continue
+            outcome = ensure_module_key(config_dir, repo_root, module, aliases, admin,
+                                        correlation=correlation, need_classes=classes)
+        except Unavailable:
+            raise
+        except ModelGatewayError as exc:
+            logger.error("core module %s: model key: %s", module, exc)
+            failed.append(module)
+            continue
+        if outcome == "unavailable":
+            raise Unavailable("LiteLLM stopped answering")
+        if outcome in ("created", "replaced", "revoked"):
+            changed.append(module)
     return changed, failed
+
+
+def core_manifest(repo_root: Path, directory: str) -> dict:
+    """The `exposes` of a core profile (its exposes.yaml) in the form of a manifest, for its
+    model needs."""
+    path = Path(repo_root) / directory / "exposes.yaml"
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ModelGatewayError(f"{path} cannot be read: {exc}") from None
+    if not isinstance(doc, dict) or set(doc) != {"exposes"}:
+        raise ModelGatewayError(f"{path} must hold exactly exposes")
+    return {"exposes": doc["exposes"]}
+
+
+def core_services(module: str) -> tuple[str, ...]:
+    """The core services that read the key of a core module (CORE_MODULES)."""
+    return CORE_MODULES[module][4] if module in CORE_MODULES else ()
