@@ -12,6 +12,34 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.11.0-rc.1] - 2026-12-06
+
+Release candidate of 1.11.0 (suite 1.11.0). It is not published: its images are served
+from a test registry until the release publishes and signs them.
+
+- `VERSION` is `1.11.0-rc.1`. The core accepts the test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)), and the
+  start check reads the bill of materials of suite 1.11.0 (`compat/suite-1.11.0.yaml`)
+  and prints "(candidate)".
+- The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
+  papaia-lifecycle, papaia-people and papaia-replay are rebuilt with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.11.0-rc.1@sha256:<digest>`.
+- papaia-manager 1.9.0 is pinned by its published digest; the manager range of suite
+  1.11.0 is `>=1.9.0,<1.10.0`.
+- The paperless range of suite 1.11.0 is `>=3.0.0,<4.0.0`: paperless 3.0.0 attaches the
+  workplace's backend `papaia-work-bff` and needs contract generation 21. Suite 1.10.1
+  keeps `>=2.0.0,<3.0.0`, so an installation with paperless 2.x stays compatible while the
+  core is upgraded.
+- papaia-me 0.2.0 is pinned by its published digest, and `src/infra/me/service-env.json`
+  is generated from its release; the papaia-me range of suite 1.11.0 is `>=0.2.0,<0.3.0`.
+- The workplace runs papaia-work 0.1.0 from its published images papaia-work-bff and
+  papaia-work-web; `compat/release-day-images.yaml` lists no image any more.
+- `compat/suite-kit.yaml` describes suite 1.11.0; papaia-me 0.2.0 vendors kit 0.2.0.
+- `tools/check-image-pins check --mode=candidate` resolves the own images in the test
+  registry. The release re-pins every own image to its published digest
+  (docs/compatibility.md, "Pinned images resolve") before the 1.11.0 tag.
+
 ## [1.10.1] - 2026-12-05
 
 Release of suite 1.10.1: the core with what it adds for the modules (add-on contract

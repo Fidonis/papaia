@@ -11,16 +11,4 @@
 # lib.me_profile generate, python -m lib.connect_env generate and python -m
 # lib.knowledge_map_env generate), and remove the entry.
 schema: papaia.release-day-images/1
-images:
-  - image: ghcr.io/fidonis/papaia-work-bff
-    tag: 0.1.0
-    digest: sha256:129eda609865be3505bb95077584ed118c0837bf2493c9caa5ec8938012c4ef2
-    module: papaia-work
-    source: c43d839482b2bdd610821ca5f6a19f7f1c848b48
-    built: 2026-12-06
-  - image: ghcr.io/fidonis/papaia-work-web
-    tag: 0.1.0
-    digest: sha256:1dda8df9e65cc933528d048e1888c60f47501a561fc6ae07872a0dd3f6e2685e
-    module: papaia-work
-    source: c43d839482b2bdd610821ca5f6a19f7f1c848b48
-    built: 2026-12-06
+images: []

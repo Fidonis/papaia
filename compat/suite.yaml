@@ -70,13 +70,13 @@ suites:
       min: 1
       current: 21
     versions:
-      manager: ">=1.8.0,<1.9.0"
-      papaia-me: ">=0.1.0,<0.2.0"
+      manager: ">=1.9.0,<1.10.0"
+      papaia-me: ">=0.2.0,<0.3.0"
       papaia-studio: ">=0.2.0,<0.3.0"
       papaia-data: ">=0.1.0,<0.2.0"
       papaia-flow: ">=0.1.0,<0.2.0"
       papaia-assist: ">=0.1.0,<0.2.0"
-      paperless: ">=2.0.0,<3.0.0"
+      paperless: ">=3.0.0,<4.0.0"
       papaia-connect: ">=0.1.0,<0.2.0"
       qdrant: ">=3.0.0,<4.0.0"
       qdrant-connect: ">=3.0.0,<4.0.0"
