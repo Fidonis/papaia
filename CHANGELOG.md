@@ -98,6 +98,20 @@ papaia-studio 0.2.0 declares neither the audience `papaia-studio` nor
 cannot reach Studio's channels for tasks, handovers and assistant apps
 ([papaia-studio#21](https://github.com/Fidonis/papaia-studio/issues/21)).
 
+### Known issue: the workplace gets no model answer until its routes take `professional_secret`
+
+papaia-work 0.1.0 declares the class `professional_secret` for the aliases `papaia-chat`
+and `papaia-structured` and sends no header `x-papaia-data-class`, so the model gateway
+judges each of its requests as `professional_secret`. A route takes `internal` unless the
+operator decided otherwise (`PAPAIA_MODEL_MAX_CLASS=internal` in `src/.env.example`), and
+the gateway then refuses every model request of the workplace with `403 class_exceeded`.
+Give both routes the class `professional_secret`, in the overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` (`model_info.papaia_max_class` of the
+alias's entry) or with `PAPAIA_MODEL_MAX_CLASS` in the root `.env` for every route, and
+only for a model that may receive such data (docs/model-gateway.md).
+`papaia-ctl doctor model_gateway_classes` and the start warning name add-ons only, not the
+workplace.
+
 ### Known issues: open bugs
 
 - Restore point R0 fails on a large volume with ENOSPC, and the upgrade continues
