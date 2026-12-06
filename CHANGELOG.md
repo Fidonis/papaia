@@ -41,6 +41,19 @@ with papaia-manager 1.9.0.
   papaia-work-web.
 - Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
   passes, and `compat/release-day-images.yaml` is empty.
+- The signed bill of materials `compat/suite-1.11.0.yaml` names the two pairings of
+  papaia-flow 0.1.0 that the list of 1.10.1 lacked, `papaia-me -> papaia-flow-me` (r, w,
+  d) for Flow's part of Mein Bereich and `assist-gate -> papaia-flow-use` (r, w) for
+  Flow's tools in the assistant, beside `assist-gate -> flow` (r, w). The upgrade leaves a
+  pairing `papaia-me -> flow` confirmed on 1.10.1 in place, although papaia-flow 0.1.0
+  does not declare it and Mein Bereich does not use it: remove it with
+  `papaia-ctl pairing revoke --client=papaia-me --audience=flow`, and the next
+  `papaia-ctl start` removes its scope.
+- `papaia-ctl upgrade` does not confirm pairings: after the upgrade,
+  `papaia-ctl pairing list` shows the list of 1.11.0, and
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records every pairing it adds,
+  the two of Flow among them; a second host account then approves the write pairings with
+  `papaia-ctl pairing approve`. Pairings confirmed by hand on 1.10.1 stay as they are.
 
 ### Known issue: under kritis, Mein Bereich shows the workplace's settings as unreachable
 
@@ -69,6 +82,21 @@ folder `$PAPAIA_BACKUP_DIR/erasure-journal` and the installation key
 the restore of such a module fails with `journal_unavailable`, and core 1.11.0 does not
 check for the profile when it installs or starts the module. Add `lifecycle` to
 `COMPOSE_PROFILES` in `src/.env` before installing papaia-flow.
+
+### Known issue: the status sync of the federation needs a public address
+
+Federation with an upstream identity provider was not part of the end-to-end acceptance
+run of this release. The status sync of the federation reaches the upstream directory only
+at a public address. papaia-egress refuses private addresses for its source `lifecycle`,
+and `security/egress-internal-targets.yaml` cannot open a range for it yet. Sign-in
+through the provider is not affected.
+
+### Known issue: papaia-studio 0.2.0 does not declare the audiences of its channels
+
+papaia-studio 0.2.0 declares neither the audience `papaia-studio` nor
+`papaia-studio-assist`, so Mein Bereich, the Flow console, papaia-data and the assistant
+cannot reach Studio's channels for tasks, handovers and assistant apps
+([papaia-studio#21](https://github.com/Fidonis/papaia-studio/issues/21)).
 
 ### Known issues: open bugs
 
