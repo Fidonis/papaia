@@ -42,8 +42,7 @@ services:
 
   work-web:
     logging: *papaia-logging
-    # Candidate of papaia-work 0.1.0 (compat/release-day-images.yaml).
-    image: ghcr.io/fidonis/papaia-work-web:0.1.0@sha256:1dda8df9e65cc933528d048e1888c60f47501a561fc6ae07872a0dd3f6e2685e
+    image: ghcr.io/fidonis/papaia-work-web:0.1.0@sha256:9b6fbb88d7ad9a665f6717a06784215b1648a90e2cb03cf474b733f98b75d032
     restart: unless-stopped
     depends_on:
       papaia-work-bff:
@@ -68,8 +67,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    # Candidate of papaia-work 0.1.0 (compat/release-day-images.yaml).
-    image: ghcr.io/fidonis/papaia-work-bff:0.1.0@sha256:129eda609865be3505bb95077584ed118c0837bf2493c9caa5ec8938012c4ef2
+    image: ghcr.io/fidonis/papaia-work-bff:0.1.0@sha256:2fae94a385330c3e92cc8d108c382c450f5cee49957e77f9a1822d7b63bcd00d
     restart: unless-stopped
     depends_on:
       work-db:
