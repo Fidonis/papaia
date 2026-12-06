@@ -64,7 +64,7 @@ suites:
       qdrant: ">=2.0.0,<3.0.0"
       qdrant-connect: ">=2.0.0,<3.0.0"
   - suite: 1.11.0
-    status: candidate
+    status: released
     core: ">=1.11.0,<1.12.0"
     addon_api:
       min: 1

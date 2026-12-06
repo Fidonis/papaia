@@ -12,33 +12,179 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
-## [1.11.0-rc.1] - 2026-12-06
+## [1.11.0] - 2026-12-06
 
-Release candidate of 1.11.0 (suite 1.11.0). It is not published: its images are served
-from a test registry until the release publishes and signs them.
+Release of suite 1.11.0: the core with the workplace papaia-work and Mein Bereich as
+mandatory components, the chat as an optional profile and add-on contract generation 21,
+with papaia-manager 1.9.0.
 
-- `VERSION` is `1.11.0-rc.1`. The core accepts the test trust anchor
-  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)), and the
-  start check reads the bill of materials of suite 1.11.0 (`compat/suite-1.11.0.yaml`)
-  and prints "(candidate)".
+- `VERSION` is `1.11.0`. A version tag is refused unless `VERSION` is exactly the tag's
+  version, and the core no longer accepts a test trust anchor
+  ([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)).
 - The own images papaia-audit, papaia-chat-relay, papaia-docker-gate, papaia-egress,
-  papaia-lifecycle, papaia-people and papaia-replay are rebuilt with
+  papaia-lifecycle, papaia-people and papaia-replay are built reproducibly with
   `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
-  `<name>:1.11.0-rc.1@sha256:<digest>`.
-- papaia-manager 1.9.0 is pinned by its published digest; the manager range of suite
-  1.11.0 is `>=1.9.0,<1.10.0`.
-- The paperless range of suite 1.11.0 is `>=3.0.0,<4.0.0`: paperless 3.0.0 attaches the
-  workplace's backend `papaia-work-bff` and needs contract generation 21. Suite 1.10.1
-  keeps `>=2.0.0,<3.0.0`, so an installation with paperless 2.x stays compatible while the
-  core is upgraded.
-- papaia-me 0.2.0 is pinned by its published digest, and `src/infra/me/service-env.json`
-  is generated from its release; the papaia-me range of suite 1.11.0 is `>=0.2.0,<0.3.0`.
-- The workplace runs papaia-work 0.1.0 from its published images papaia-work-bff and
-  papaia-work-web; `compat/release-day-images.yaml` lists no image any more.
-- `compat/suite-kit.yaml` describes suite 1.11.0; papaia-me 0.2.0 vendors kit 0.2.0.
-- `tools/check-image-pins check --mode=candidate` resolves the own images in the test
-  registry. The release re-pins every own image to its published digest
-  (docs/compatibility.md, "Pinned images resolve") before the 1.11.0 tag.
+  `<name>:1.11.0@sha256:<digest>`; the tag run publishes them to `ghcr.io/fidonis/` and
+  signs them.
+- The signed bill of materials `compat/suite-1.11.0.yaml` lists every image of the
+  delivery, and each digest is signed with the release key in
+  `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade` check every image without
+  `--insecure-images`.
+- Suite 1.11.0 serves the add-on contract window 1..21. It names papaia-manager
+  `>=1.9.0,<1.10.0`, papaia-me and papaia-studio `>=0.2.0,<0.3.0`, papaia-data,
+  papaia-flow, papaia-assist and papaia-connect `>=0.1.0,<0.2.0`, and paperless and the
+  Qdrant add-ons qdrant and qdrant-connect `>=3.0.0,<4.0.0`. Suite 1.10.1 keeps their 2.x
+  lines, so an installed 2.x add-on stays compatible while the core is upgraded.
+  `compat/suite-kit.yaml` describes the same suite.
+- papaia-manager 1.9.0 and papaia-me 0.2.0 are pinned by their published digests, and the
+  workplace runs papaia-work 0.1.0 from its published images papaia-work-bff and
+  papaia-work-web.
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+- The signed bill of materials `compat/suite-1.11.0.yaml` names the two pairings of
+  papaia-flow 0.1.0 that the list of 1.10.1 lacked, `papaia-me -> papaia-flow-me` (r, w,
+  d) for Flow's part of Mein Bereich and `assist-gate -> papaia-flow-use` (r, w) for
+  Flow's tools in the assistant, beside `assist-gate -> flow` (r, w). The upgrade leaves a
+  pairing `papaia-me -> flow` confirmed on 1.10.1 in place, although papaia-flow 0.1.0
+  does not declare it and Mein Bereich does not use it: remove it with
+  `papaia-ctl pairing revoke --client=papaia-me --audience=flow`, and the next
+  `papaia-ctl start` removes its scope.
+- `papaia-ctl upgrade` does not confirm pairings: after the upgrade,
+  `papaia-ctl pairing list` shows the list of 1.11.0, and
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records every pairing it adds,
+  the two of Flow among them; a second host account then approves the write pairings with
+  `papaia-ctl pairing approve`. Pairings confirmed by hand on 1.10.1 stay as they are.
+
+### Known issue: under kritis, Mein Bereich shows the workplace's settings as unreachable
+
+The kritis profile secures the links to the module services with TLS, and Mein Bereich
+calls no module address over plain http under it. The workplace is reached over http
+inside the installation, so under kritis Mein Bereich shows the workplace's settings as
+unreachable until the workplace is reached over TLS
+([#553](https://github.com/Fidonis/papaia/issues/553)). Nothing is sent in clear text.
+The standard profile is not affected.
+
+### Known issue: Flow cannot read the notification preferences a person stored
+
+An add-on's service account that declares the audience `papaia-prefs` gets 401 from
+`prefs`: the azp allow list of `prefs` names only the clients of confirmed pairings, and a
+service account has none ([#530](https://github.com/Fidonis/papaia/issues/530)). With
+papaia-flow 0.1.0 this is `svc-flow-notify`, so Flow works with its default notification
+settings instead of the preferences a person stored in Me. Core 1.10.1 behaves the same;
+the fix did not make it into 1.11.0.
+
+### Known issue: a module that replays erasures needs the `lifecycle` profile
+
+papaia-flow 0.1.0 replays the erasure journal when it is restored, so that what
+`papaia-ctl person erase` deleted does not come back with a restore point. The journal
+folder `$PAPAIA_BACKUP_DIR/erasure-journal` and the installation key
+`security/erasure-hmac` come with the core's `lifecycle` profile. Without the profile,
+the restore of such a module fails with `journal_unavailable`, and core 1.11.0 does not
+check for the profile when it installs or starts the module. Add `lifecycle` to
+`COMPOSE_PROFILES` in `src/.env` before installing papaia-flow.
+
+### Known issue: the status sync of the federation needs a public address
+
+Federation with an upstream identity provider was not part of the end-to-end acceptance
+run of this release. The status sync of the federation reaches the upstream directory only
+at a public address. papaia-egress refuses private addresses for its source `lifecycle`,
+and `security/egress-internal-targets.yaml` cannot open a range for it yet. Sign-in
+through the provider is not affected.
+
+### Known issue: papaia-studio 0.2.0 does not declare the audiences of its channels
+
+papaia-studio 0.2.0 declares neither the audience `papaia-studio` nor
+`papaia-studio-assist`, so Mein Bereich, the Flow console, papaia-data and the assistant
+cannot reach Studio's channels for tasks, handovers and assistant apps
+([papaia-studio#21](https://github.com/Fidonis/papaia-studio/issues/21)).
+
+### Known issue: the workplace gets no model answer until its routes take `professional_secret`
+
+papaia-work 0.1.0 declares the class `professional_secret` for the aliases `papaia-chat`
+and `papaia-structured` and sends no header `x-papaia-data-class`, so the model gateway
+judges each of its requests as `professional_secret`. A route takes `internal` unless the
+operator decided otherwise (`PAPAIA_MODEL_MAX_CLASS=internal` in `src/.env.example`), and
+the gateway then refuses every model request of the workplace with `403 class_exceeded`.
+Give both routes the class `professional_secret`, in the overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` (`model_info.papaia_max_class` of the
+alias's entry) or with `PAPAIA_MODEL_MAX_CLASS` in the root `.env` for every route, and
+only for a model that may receive such data (docs/model-gateway.md).
+`papaia-ctl doctor model_gateway_classes` and the start warning name add-ons only, not the
+workplace.
+
+### Known issues: open bugs
+
+- Restore point R0 fails on a large volume with ENOSPC, and the upgrade continues
+  ([#519](https://github.com/Fidonis/papaia/issues/519)).
+- `external_proxy` on another host loses every core port after the 1.10 upgrade without
+  warning ([#520](https://github.com/Fidonis/papaia/issues/520)).
+- `service-account rotate` checks the new key with an audience Keycloak refuses and
+  exits 1 ([#536](https://github.com/Fidonis/papaia/issues/536)).
+
+### Changes of the 1.11.0 milestone merged into this release
+
+- feat(work): the workplace papaia-work is a mandatory core profile `work`, with work-web
+  (the interface), papaia-work-bff (sign-in, conversations, tools, model calls) and
+  work-db (its PostgreSQL). Every setup switches it on, also for an installation of an
+  earlier release; module-purge and `stop --volumes` for `work` are refused, and no
+  service publishes a host port. Setup derives `WORK_PUBLIC_URL` as `work.<domain>`, the
+  bundled proxy gets that host and `proxy list` names the forward for an external proxy.
+  While the profile is on, start creates the client `papaia-work` with the roles
+  `work-user` and `work-admin`. The workplace calls the gateway with a key of its own
+  (`WORK_LITELLM_API_KEY`), an add-on offers its MCP servers by attaching
+  papaia-work-bff, and the workplace's settings in Mein Bereich go through the audience
+  `papaia-work-me`. `backup` archives `work-pgdata`, and `papaia-work-db-net` takes the
+  next fixed block of the subnet pool, so no network of an installation moves (#555).
+- feat(me): Mein Bereich and its preference store run on every installation. Every setup
+  switches the profile `me` on and asks nothing about it; `--no-me`, module-purge and
+  `stop --volumes` for `me` are refused. With an external identity provider, setup, start
+  and the add-on commands write the azp allow list of `prefs` from the confirmed
+  pairings, and `--me-account-url` sets the account page Mein Bereich links (#493).
+- feat(chat): the chat (profile `librechat`: LibreChat, its stores and the chat relay) is
+  optional and on by default, for a fresh install and after an upgrade.
+  `setup --no-librechat` also switches off the web search; while the chat is off, its
+  client gets no redirect and no origin, the chat relay retires its client and mapper,
+  and `librechat clear-history` says that the chat is off (#495).
+- feat(compat): add-on contract generation 21. An add-on that attaches a service of the
+  profile `librechat` stays compatible while that profile is off, and what it brings for
+  the chat lies unused until the profile is switched on. The window is 1..21 (#491).
+- feat(compat): from 3.0.0 on, the add-ons qdrant and qdrant-connect are members of the
+  suite: the core writes their chat entry and token mapper, and a module reaches their
+  tool server through a confirmed pairing. Row 1.10.1 holds their 2.x line, so core
+  1.11.0 keeps an installed 2.x add-on through the upgrade (#500).
+- feat(gateway): every place that holds the gateway's master key or calls with it is
+  listed with its reason in ADR 0031 (amendment 1) and docs/model-gateway.md, and
+  `tools/tests/test_master_key_uses.py` refuses a new one (#496).
+- feat(pki): operator functions of the platform PKI: `papaia-ctl pki status`, `renew`,
+  `rotate-ca` and `purge`. A new CA comes in two steps, an intermediate of the company
+  PKI can be staged instead, `PAPAIA_PKI_MODE=external` installs a complete set below
+  `pki/external/` after checking it, and `pki status` exits 1 before a leaf or a CA ends.
+  A PKI directory written by core 1.10 keeps its CA and its leaves (#502). The issued
+  certificates are tested in real service containers as well (#505).
+- feat(pki): Keycloak and papaia-lifecycle trust the company roots of the trust bundle,
+  on top of the public CAs, for calls to an upstream identity provider; papaia-lifecycle
+  is re-pinned to its rebuilt image (#509).
+- fix(addon): `addon uninstall` without `--purge-data` keeps the add-on's configuration
+  files in `addons/<name>/` with its volumes, so a later install uses both again; only
+  the module key goes, and the next `addon start` makes a new one (#526).
+- fix(chat-relay): with an external identity provider, the chat relay takes the realm
+  from `OIDC_ISSUER` and reaches it at the issuer's origin, instead of restarting in a
+  loop; its image is rebuilt and re-pinned (#522).
+- fix(smtp): start and the add-on commands derive the relay's sender name and From
+  header from the installation's name, as setup does, so the relay follows a renamed
+  installation on the next start (#485).
+- fix(setup): with direct ports, papaia-manager, LiteLLM and Qdrant are reached at
+  `http://localhost:<port>` instead of the host name the bundled Keycloak serves with
+  HSTS; setup derives an address an earlier release put there again (#498).
+- fix(images): the audit image takes BusyBox 1.37.0-r32 (CVE-2026-140044) (#489).
+- fix(rag): qdrant v1.20.3, qdrant-mcp-rbac 0.5.1 and qdrant-ingest 1.1.1, the latter two
+  with OpenSSL 3.5.10-1~deb13u1 (#549).
+- chore(deps): firecrawl 2.11.890 (#552); firecrawl-mcp-server stays pinned by the
+  digest reviewed with the bump, with a tag exception, after upstream moved its tag
+  (#554); mongo 8.3.17 re-pinned to the rebuilt upstream image (#501).
+- chore(deps): the core tools vendor kit 0.2.0; the naming register gains the audience
+  and client `papaia-work-me` (#551).
+- docs(audit): docs/audit.md names the read routes each Manager release calls (#548).
 
 ## [1.10.1] - 2026-12-05
 

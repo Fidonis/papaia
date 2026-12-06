@@ -30,6 +30,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Flow als eigenständige Edition | Alle Rechte vorbehalten (Fidonis GmbH), keine offene Lizenz erteilt | nein | ja | Nutzung der Edition außerhalb der Suite nur mit Vertrag; die Edition enthält nur Fremdbestandteile der Klassen „freizügig“ und „schwaches Copyleft“ |
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
+| Arbeitsplatz | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-work`, Images `ghcr.io/fidonis/papaia-work-web` (Oberfläche `work-web`) und `ghcr.io/fidonis/papaia-work-bff` (Anmeldung, Unterhaltungen, Werkzeuge und Modellaufrufe), Profil `work` |
 | Kit | MIT | ja | nein | Bibliothek der Module; Version 0.2.0 (Commit `99bf55e`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
 | Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
