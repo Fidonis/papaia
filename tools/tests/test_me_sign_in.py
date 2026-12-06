@@ -273,6 +273,95 @@ def test_the_list_is_removed_with_the_profile(tmp_path):
     assert me_area.sync_allowlist(plan, [], config_dir, enabled=False, apply=True) == []
 
 
+# ── an external identity provider (Fidonis/papaia#448) ───────────────────────
+
+EXTERNAL = {"AUTH_PROVIDER": "external_oidc", "OIDC_ISSUER": "https://login.example.org/oauth2"}
+
+
+def _external(tmp_path: Path, profiles: str, *rows: tuple) -> tuple[Path, dict]:
+    """A config directory with an external provider and the pairings `rows` in
+    `security/pairings.yaml`; returns it with its tree."""
+    config_dir = _config(tmp_path, profiles)
+    tree = {"": {**EXTERNAL, "COMPOSE_PROFILES": profiles}, "infra/me": {}}
+    (config_dir / ".env").write_text(
+        "".join(f"{k}={v}\n" for k, v in tree[""].items()), encoding="utf-8"
+    )
+    pairings = []
+    for client, audience, effects, state, *persons in rows:
+        row = {"client": client, "audience": audience, "effects": effects, "state": state}
+        if persons:
+            row["requested_by"], row["confirmed_by"] = persons
+        pairings.append(row)
+    (config_dir / "security").mkdir(mode=0o755, exist_ok=True)
+    rs.pairings_path(config_dir).write_text(
+        yaml.safe_dump({"format": rs.PAIRINGS_FORMAT, "pairings": pairings}), encoding="utf-8"
+    )
+    return config_dir, tree
+
+
+def test_with_an_external_provider_the_list_follows_the_confirmed_pairings(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(rs.kcs, "_wait_for_keycloak", lambda *a, **k: pytest.fail("contacted"))
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    path = _allowlist_file(config_dir)
+
+    # --check reports the missing list and writes nothing.
+    assert rs.sync(tree, config_dir, REPO, check=True) == 1
+    assert not path.exists()
+
+    assert rs.sync(tree, config_dir, REPO) == 0
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc == {"version": 1, "audiences": {"papaia-prefs": {"papaia-me": ["read", "write"]}}}
+    # One audit row for the write, none for the realm.
+    rows = [json.loads(line) for line in rs.audit_path(config_dir).read_text().splitlines()]
+    assert [r["operation"] for r in rows] == ["realm_sync.prefs_azp_allowlist.write"]
+    assert rs.sync(tree, config_dir, REPO, check=True) == 0
+
+
+def test_with_an_external_provider_a_waiting_write_pairing_is_not_on_the_list(tmp_path):
+    waiting = ("papaia-me", "papaia-prefs", ["r", "w"], "pending", "host:anna", "host:anna")
+    config_dir, tree = _external(tmp_path, "audit,me", waiting)
+    assert rs.sync(tree, config_dir, REPO) == 0
+    doc = json.loads(_allowlist_file(config_dir).read_text(encoding="utf-8"))
+    assert doc == {"version": 1, "audiences": {"papaia-prefs": {}}}
+
+
+def test_with_an_external_provider_the_list_goes_with_the_profile(tmp_path):
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    assert rs.sync(tree, config_dir, REPO) == 0
+    _, without = _external(tmp_path, "audit", PREFS_RW)
+    assert rs.sync(without, config_dir, REPO) == 0
+    assert not _allowlist_file(config_dir).exists()
+
+
+def test_with_an_external_provider_a_refused_pairings_file_changes_nothing(tmp_path, capsys):
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    rs.pairings_path(config_dir).write_text("format: wrong\n", encoding="utf-8")
+    assert rs.sync(tree, config_dir, REPO) == 2
+    assert "Nothing was changed" in capsys.readouterr().err
+    assert not _allowlist_file(config_dir).exists()
+
+
+def test_the_checklist_names_the_token_exchange_of_each_pairing(tmp_path, capsys):
+    from lib import reporting
+
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    reporting.print_external_oidc_checklist(config_dir, tree)
+    assert "token exchange 'papaia-me' -> 'papaia-prefs' (r,w)" in capsys.readouterr().out
+
+    waiting = ("papaia-me", "papaia-prefs", ["r", "w"], "pending", "host:anna", "host:anna")
+    config_dir, tree = _external(tmp_path, "audit,me", waiting)
+    reporting.print_external_oidc_checklist(config_dir, tree)
+    out = capsys.readouterr().out
+    assert "'papaia-me' -> 'papaia-prefs' (r,w) waits for its confirmation" in out
+    assert "token exchange 'papaia-me'" not in out
+
+    rs.pairings_path(config_dir).unlink()
+    reporting.print_external_oidc_checklist(config_dir, tree)
+    assert "(no pairing yet;" in capsys.readouterr().out
+
+
 def test_a_symbolic_link_in_place_of_the_folder_is_refused(tmp_path):
     config_dir = _config(tmp_path, "keycloak,audit,me")
     (config_dir / "security").mkdir(mode=0o700)

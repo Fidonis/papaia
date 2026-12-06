@@ -222,9 +222,54 @@ _macos_edge_tls_steps() {
     fi
 }
 
-# papaia-ctl certs renew|status — the platform PKI (docs/pki.md). `start` issues and renews
-# on its own; `renew` is for a daily timer, `--force` issues every leaf again, `--ca`
-# replaces the platform CA (the old one stays trusted until its last leaf has ended).
+# papaia-ctl pki status|renew|rotate-ca|purge — the platform PKI (docs/pki.md). `start`
+# issues and renews on its own; `renew` is for a daily timer, `--force` issues every leaf
+# again; `rotate-ca` stages a new CA (made here, or one of the company PKI with
+# --cert/--key/--chain) and, run again, makes it the active one; `purge` deletes the
+# issued files (and with --ca the CA) while the stack is stopped.
+cmd_pki() {
+    local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" yes=0 ca=0
+    shift || true
+    local -a flags=()
+    while [ $# -gt 0 ]; do
+        case "$sub:$1" in
+            *:--config-dir=*) config_dir="${1#*=}" ;;
+            renew:--force) flags+=(--force) ;;
+            rotate-ca:--cert=*) flags+=("--ca-cert=${1#*=}") ;;
+            rotate-ca:--key=*) flags+=("--ca-key=${1#*=}") ;;
+            rotate-ca:--chain=*) flags+=("--ca-chain=${1#*=}") ;;
+            status:--json) flags+=(--json) ;;
+            purge:--ca) flags+=(--ca); ca=1 ;;
+            purge:-y|purge:--yes) yes=1 ;;
+            *:-h|*:--help) usage; exit 0 ;;
+            *) error "Unknown option for pki ${sub:-<none>}: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    case "$sub" in
+        status)    py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
+        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
+        rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"} ;;
+        purge)
+            if [ "$yes" -ne 1 ]; then
+                if ! is_tty; then
+                    error "pki purge deletes the issued certificates; without a terminal it needs -y."
+                    exit 2
+                fi
+                local what="the certificates the platform PKI issued"
+                [ "$ca" -eq 1 ] && what="$what and its CA"
+                confirm "Delete $what? The next start issues them again." "N" || exit 1
+            fi
+            py_cli pki-purge ${flags[@]+"${flags[@]}"} ;;
+        *) error "Unknown 'pki' subcommand: '${sub:-<none>}'. Valid: status, renew, rotate-ca, purge."; exit 2 ;;
+    esac
+}
+
+# papaia-ctl certs renew|status — the older names of `pki renew|status`; `--ca` is
+# `pki rotate-ca`, one step of a new CA.
 cmd_certs() {
     local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR"
     shift || true

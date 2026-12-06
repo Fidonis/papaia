@@ -1846,9 +1846,12 @@ def check_certs(ctx: Context) -> CheckResult:
             items.append({"path": label, "status": SKIP, "reason": str(exc)})
             continue
         days = (not_after - ctx.now).days
+        # The platform PKI renews its leaves with 30 days left and stages a new CA a year
+        # ahead, so it warns later for a leaf and earlier for a CA (docs/pki.md).
+        warn = pki.warn_days(ctx.config_dir, path) or CERT_WARN_DAYS
         if days < CERT_FAIL_DAYS:
             verdict = FAIL
-        elif days < CERT_WARN_DAYS:
+        elif days < warn:
             verdict = WARN
         else:
             verdict = PASS

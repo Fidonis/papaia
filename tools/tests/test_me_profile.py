@@ -219,12 +219,11 @@ def test_the_list_names_a_full_source_commit_and_the_pinned_image():
     assert services["me-web"]["image"] == services["prefs"]["image"] == listed["image"]
 
 
-# The published Me the core pins: papaia-me 0.1.1, built from its tag v0.1.1 (with the
-# fixed pam, zstd and zlib packages of its Debian base). The digest is the published index
-# (linux/amd64, linux/arm64).
-ME_RELEASE_COMMIT = "43d78951f03900e32bf5371feedd7e52231d722c"
-ME_RELEASE_DIGEST = "sha256:76a676aed36ac4c4974db8934a9bfff0b031118c420801e1430b8f57d90c5259"
-ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.1.1@{ME_RELEASE_DIGEST}"
+# The published Me the core pins: papaia-me 0.2.0, built from its tag v0.2.0. The digest is
+# the published index (linux/amd64, linux/arm64).
+ME_RELEASE_COMMIT = "b2b30f72196e0ef9d8440b8ebf79edf5c4bf5060"
+ME_RELEASE_DIGEST = "sha256:6a40aedcb8460e91697e9cfaf42c068af4d357107a797ccd781506f37baf3eea"
+ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.2.0@{ME_RELEASE_DIGEST}"
 
 
 def test_me_web_and_prefs_run_the_published_release():
@@ -725,13 +724,52 @@ def test_the_sender_domain_compares_without_case():
     assert _mail(relay=relay)["PREFS_MAIL_FROM"] == "NoReply@Example.ORG"
 
 
+@pytest.mark.parametrize("public_url", ["", "http://me.example.org", "ftp://me.x"])
+def test_without_an_https_address_the_link_is_empty(public_url):
+    # Mein Bereich is mandatory: prefs starts with the mail channel off (`no_address`).
+    values = _mail(public_url=public_url)
+    assert values["PREFS_NOTIFICATIONS_URL"] == ""
+    assert values["PREFS_SMTP_HOST"] == smtp.RELAY_HOST
+
+
 @pytest.mark.parametrize(
-    "public_url",
-    ["", "http://me.example.org", "https://", "https://me.example.org/a b", "ftp://me.x"],
+    "public_url", ["https://", "https://me.example.org/a b", "https://me.example.org/?x=1"]
 )
-def test_a_link_that_is_not_https_is_refused(public_url):
+def test_an_https_address_that_is_no_plain_link_is_refused(public_url):
     with pytest.raises(me_profile.MeProfileError, match="PREFS_NOTIFICATIONS_URL"):
         _mail(public_url=public_url)
+
+
+@pytest.mark.parametrize("page", ["", "  ", "https://login.example.org/profile?tab=1"])
+def test_an_account_page_is_empty_or_a_plain_https_link(page):
+    assert me_profile.account_url(page) == page.strip()
+
+
+@pytest.mark.parametrize(
+    "page", ["http://login.example.org", "https://", "https://a.example/#x", "https://a.example/$x"]
+)
+def test_an_account_page_that_is_no_plain_https_link_is_refused(page):
+    with pytest.raises(me_profile.MeProfileError, match="ME_ACCOUNT_URL"):
+        me_profile.account_url(page)
+
+
+@pytest.mark.parametrize(
+    ("root", "me", "warned"),
+    [
+        ({}, {}, False),
+        ({"AUTH_PROVIDER": "internal_keycloak"}, {}, False),
+        ({"AUTH_PROVIDER": "external_oidc", "OIDC_ISSUER": "https://id.example/realms/a"}, {},
+         False),
+        ({"AUTH_PROVIDER": "external_oidc", "OIDC_ISSUER": "https://id.example/oauth2"}, {}, True),
+        ({"AUTH_PROVIDER": "external_oidc", "OIDC_ISSUER": "https://id.example/oauth2"},
+         {"ME_ACCOUNT_URL": "https://id.example/me"}, False),
+    ],
+)  # fmt: skip
+def test_the_account_link_is_named_where_it_leads_nowhere(root, me, warned):
+    warning = me_profile.account_url_warning(root, me)
+    assert (warning is not None) is warned
+    if warned:
+        assert "https://id.example/oauth2/account" in warning and "--me-account-url" in warning
 
 
 @pytest.mark.parametrize("name", ["", "   ", "x" * 61, "Zeile\nzwei"])
@@ -842,7 +880,7 @@ def test_start_empties_the_host_once_smtp_is_switched_off(tmp_path):
 @pytest.mark.parametrize(
     ("me_url", "relay", "variable"),
     [
-        ("http://me.example.org", RELAY, "PREFS_NOTIFICATIONS_URL"),
+        ("https://me.example.org/?x=1", RELAY, "PREFS_NOTIFICATIONS_URL"),
         (
             "https://me.example.org",
             {smtp.KEY_FROM: "noreply@other.example", smtp.KEY_SENDER_DOMAINS: "example.org"},
@@ -886,6 +924,10 @@ def test_setup_derives_the_mail_settings(repo_root):
     assert me["PREFS_SMTP_HOST"] == "smtp-relay"
     assert me["PREFS_NOTIFICATIONS_URL"] == "https://me.example.org/notifications"
     tree[""]["ME_PUBLIC_URL"] = "http://me.example.org"
+    me = resolve.resolve_me_mail(tree, args)["infra/me"]
+    assert me["PREFS_SMTP_HOST"] == "smtp-relay"
+    assert me["PREFS_NOTIFICATIONS_URL"] == ""
+    tree[""]["ME_PUBLIC_URL"] = "https://me.example.org/?x=1"
     with pytest.raises(resolve.SetupError, match="PREFS_NOTIFICATIONS_URL"):
         resolve.resolve_me_mail(tree, args)
     tree[""]["COMPOSE_PROFILES"] = "keycloak,audit,me"

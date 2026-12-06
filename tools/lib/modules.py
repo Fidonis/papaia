@@ -1,5 +1,5 @@
-"""The optional modules (LocalAI, web search, RAG, the mail relay, voice, the knowledge map,
-Mein Bereich, the connection registry): what each owns.
+"""The optional modules (the chat, LocalAI, web search, RAG, the mail relay, voice, the
+knowledge map, Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -108,9 +108,21 @@ class ModuleSpec:
     # Files derived from the operator files, removed together with them (same patterns as
     # `files`).
     operator_derived: tuple[str, ...] = ()
+    # A mandatory component (Mein Bereich): always on, so never switched off, and its data
+    # and settings are never deleted (both need the module off).
+    mandatory: bool = False
 
 
 MODULES: dict[str, ModuleSpec] = {
+    "librechat": ModuleSpec(
+        name="librechat",
+        profile=resolve.CHAT_PROFILE,
+        env_dirs=("ai/librechat",),
+        # No secret is regenerated: the client secret is also in the realm, and the keys
+        # that encrypt the stored credentials and sessions open only the data they wrote.
+        # Kept, they leave the chat's data readable after a settings reset, so the
+        # settings do not need the data.
+    ),
     "localai": ModuleSpec(
         name="localai",
         profile="localai",
@@ -188,6 +200,7 @@ MODULES: dict[str, ModuleSpec] = {
         name="me",
         profile="me",
         env_dirs=("infra/me",),
+        mandatory=True,
         # Derived by `setup` (me.<domain>), never asked: a reset brings back the derivation.
         root_keys=("ME_PUBLIC_URL",),
         # The module list and the module CAs (lib/me_area.py), which the render writes again
@@ -201,6 +214,16 @@ MODULES: dict[str, ModuleSpec] = {
         # the module's secrets are regenerated together or not at all. Kept, the password
         # leaves the preferences readable after a settings reset, so the settings do not
         # need the data.
+    ),
+    "work": ModuleSpec(
+        name="work",
+        profile="work",
+        env_dirs=("infra/work",),
+        mandatory=True,
+        # Derived by `setup` (work.<domain>), never asked: a reset brings back the derivation.
+        root_keys=("WORK_PUBLIC_URL",),
+        # No secret is regenerated: the database was created with WORK_DB_PASSWORD, and the
+        # stored mail and tool credentials open only with the keys that encrypted them.
     ),
     "connect": ModuleSpec(
         name="connect",
@@ -240,6 +263,14 @@ def _project(config_dir: Path) -> str:
 def _active_profiles(config_dir: Path) -> set[str]:
     raw = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROFILES", "")
     return {p.strip() for p in raw.split(",") if p.strip()}
+
+
+def _refuse_mandatory(module: ModuleSpec) -> None:
+    """A mandatory component is always on: its data, settings and operator files stay."""
+    if module.mandatory:
+        raise ModuleError(
+            f"{module.name} is a mandatory component and always on; nothing of it is deleted"
+        )
 
 
 def volume_keys(repo_root: Path, module: ModuleSpec) -> list[str]:
@@ -350,6 +381,7 @@ def info(config_dir: Path, repo_root: Path, name: str, *, runner: Runner | None 
         "module": module.name,
         "profile": module.profile,
         "active": module.profile in _active_profiles(config_dir),
+        "mandatory": module.mandatory,
         "volumes": volumes,
         "directories": directories,
         "settings": {
@@ -376,6 +408,7 @@ def purge_data(
     caller switches the module off first. A volume that is still in use is reported, never
     forced. A native LocalAI has directories instead; their absolute paths are returned."""
     module = spec(name)
+    _refuse_mandatory(module)
     if module.profile in _active_profiles(config_dir):
         raise ModuleError(
             f"{module.name} is still switched on; switch it off before deleting its data"
@@ -422,6 +455,7 @@ def reset_config(config_dir: Path, repo_root: Path, name: str) -> list[str]:
     module's files outside the `.env` files are removed. Does not run `setup`: a later `setup`
     fills what is missing, so the module's `.env` is never absent for long."""
     module = spec(name)
+    _refuse_mandatory(module)
     if module.profile in _active_profiles(config_dir):
         raise ModuleError(
             f"{module.name} is still switched on; switch it off before resetting its settings"

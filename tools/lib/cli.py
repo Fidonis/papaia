@@ -454,6 +454,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         oidc_issuer=args.oidc_issuer,
         reverse_proxy_provider=args.reverse_proxy_provider or None,
         external_reverse_proxy=_tristate(args.external_reverse_proxy),
+        enable_librechat=_tristate(args.enable_librechat),
         enable_web_search=_tristate(args.enable_web_search),
         enable_local_ai=_tristate(args.enable_local_ai),
         localai_variant=args.localai_variant or None,
@@ -463,6 +464,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_voice=_tristate(args.enable_voice),
         enable_knowledge_map=_tristate(args.enable_knowledge_map),
         enable_me=_tristate(args.enable_me),
+        me_account_url=args.me_account_url,
         enable_connect=_tristate(args.enable_connect),
         voice_variant=args.voice_variant or None,
         enable_smtp=_tristate(args.enable_smtp),
@@ -504,6 +506,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_hostnames(tree, setup_args)
         tree = resolve.resolve_reverse_proxy(tree, setup_args)
         tree = resolve.migrate_web_search_profiles(tree)
+        tree = resolve.resolve_librechat(tree, setup_args)
         tree = resolve.resolve_web_search(tree, setup_args)
         tree = resolve.resolve_local_ai(tree, setup_args)
         tree = resolve.resolve_localai_variant(tree, setup_args)
@@ -523,20 +526,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(pool_request)
         if round_record is not None:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
-        # After the profiles, the relay and the addresses: the default of a first setup
-        # depends on them.
+        # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
+        tree = resolve.resolve_work(tree)
+        me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
     except resolve.SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
-    if setup_args.me_left_off:
-        print(
-            f"WARNING: Mein Bereich is left off: {setup_args.me_left_off}.",
-            file=sys.stderr,
-        )
-    for warning in km_warnings + resolve.knowledge_map_problems(tree):
+    for warning in km_warnings + resolve.knowledge_map_problems(tree) + me_warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
 
     if requested_topology is not None:
@@ -658,6 +657,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     envtree.write_run_summary(config_dir, tree, fresh_init=fresh_init, force=args.force)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
+    if effective_auth_provider == "external_oidc":
+        # Fidonis/papaia#448: no realm sync runs against an external provider, so setup
+        # writes the `azp` allow-list of prefs itself, as start and the add-on commands do.
+        stored = envtree.load_config_dir_tree(config_dir, repo_root)
+        if realm_sync.sync_external_allowlist(stored, config_dir, repo_root, check=False):
+            return 3
     print(
         "Setup complete. Run 'papaia-ctl start' to bring up the stack."
         f" PAPAIA_CONFIG_DIR={config_dir}"
@@ -2029,7 +2034,12 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
     for name in changed:
-        print(f"MODEL_KEY_CHANGED={name}")
+        services = model_gateway.core_services(name)
+        if services:
+            # A core module: its services are started again by `start`, not as an add-on.
+            print(f"MODEL_KEY_CHANGED_CORE={' '.join(services)}")
+        else:
+            print(f"MODEL_KEY_CHANGED={name}")
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
               "(see the log above)", file=sys.stderr)
@@ -3800,6 +3810,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
     )
     p_setup.add_argument("--external-reverse-proxy", choices=["true", "false"], default=None)
+    # Omitted: on in a first setup's default profiles, sticky afterwards
+    # (resolve.resolve_librechat).
+    p_setup.add_argument("--enable-librechat", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-web-search", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-local-ai", choices=["true", "false"], default=None)
     p_setup.add_argument("--localai-variant", choices=list(gpu_detect.VARIANTS), default=None)
@@ -3811,6 +3824,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
     # Omitted: on for a first setup, sticky afterwards (resolve.resolve_me).
     p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
+    p_setup.add_argument("--me-account-url", default=None)
     p_setup.add_argument("--enable-connect", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-smtp", choices=["true", "false"], default=None)
     p_setup.add_argument("--smtp-host", default=None)

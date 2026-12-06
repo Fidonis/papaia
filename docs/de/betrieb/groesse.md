@@ -67,7 +67,8 @@ Image und Volume einmal gezählt.
 | `rag` | 4 | 4 | 3 | 0 | Wissenssuche mit Qdrant |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
-| `gesamt` | 50 | 41 | 26 | 3 | alle Kern-Profile |
+| `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
+| `gesamt` | 53 | 44 | 27 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

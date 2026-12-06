@@ -257,13 +257,16 @@ def test_mein_bereich_hears_of_a_sign_out_through_the_proxy_under_kritis():
     provider does not trust; it calls Me's public address through the proxy instead of
     the plain stack-network address."""
     public = f"https://me.itest.papaia.localhost:{EDGE}/auth/backchannel-logout"
+    # The workplace is no module service of module TLS (lib/module_tls.py): its
+    # back-channel stays on the stack network under either profile.
+    work = "http://papaia-work-bff:8000/auth/backchannel-logout"
     kritis = {"": _root("kritis")}
     assert sign_in.backchannel_targets(kritis, []) == {"papaia-me": public}
-    assert sign_in.owned_addresses(kritis) == {"papaia-me": public}
+    assert sign_in.owned_addresses(kritis) == {"papaia-me": public, "papaia-work": work}
     internal = "http://me-web:8000/auth/backchannel-logout"
     standard = {"": _root("standard")}
     assert sign_in.backchannel_targets(standard, []) == {"papaia-me": internal}
-    assert sign_in.owned_addresses(standard) == {"papaia-me": internal}
+    assert sign_in.owned_addresses(standard) == {"papaia-me": internal, "papaia-work": work}
     assert sign_in.backchannel_targets({"": _root("kritis", ME_PUBLIC_URL="")}, []) == {}
 
 

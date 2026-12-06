@@ -280,6 +280,35 @@ def test_external_oidc_checklist_lists_the_me_client_while_the_profile_is_on(con
     assert "infra/me/.env" in steps and "ME_OIDC_CLIENT_SECRET" in steps
 
 
+def test_external_oidc_checklist_lists_the_workplace_client_while_the_profile_is_on(
+    config_dir, capsys
+):
+    tree = _external_tree("oauth2-proxy,librechat,litellm,egress,audit,me,work")
+    tree[""]["WORK_PUBLIC_URL"] = "https://work.papaia.example.com"
+    reporting.print_external_oidc_checklist(config_dir, tree)
+
+    out = capsys.readouterr().out
+    clients = out.split("Register these OIDC clients", 1)[1].split("\n\n", 2)[1]
+    assert "https://work.papaia.example.com/auth/callback" in clients
+    assert "Workplace (profile work)" in out
+    assert "https://work.papaia.example.com;" in out
+    assert "'work-user'" in out and "'work-admin'" in out and "'papaia-work-me'" in out
+    steps = out.split("Replace REPLACE_WITH_VALID_SECRET in:", 1)[1]
+    assert "infra/work/.env" in steps and "WORK_OIDC_CLIENT_SECRET" in steps
+
+
+def test_external_oidc_checklist_leaves_the_workplace_out_while_the_profile_is_off(
+    config_dir, capsys
+):
+    reporting.print_external_oidc_checklist(
+        config_dir, _external_tree("oauth2-proxy,librechat,litellm,egress,audit,me")
+    )
+
+    out = capsys.readouterr().out
+    assert "papaia-work" not in out
+    assert "WORK_OIDC_CLIENT_SECRET" not in out
+
+
 def test_external_oidc_checklist_leaves_the_me_client_out_while_the_profile_is_off(
     config_dir, capsys
 ):
@@ -293,3 +322,42 @@ def test_external_oidc_checklist_leaves_the_me_client_out_while_the_profile_is_o
     assert "ME_OIDC_CLIENT_SECRET" not in out
     # The other placeholders are still listed.
     assert "OPENID_CLIENT_SECRET" in out
+
+
+def _chat_mapper_checklist(tmp_path, capsys, profiles: str | None) -> str:
+    addon_path = tmp_path / "addon"
+    addon_path.mkdir(parents=True)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    if profiles is not None:
+        (config_dir / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    manifest = {
+        "integration": {
+            "keycloak": {
+                "client_mappers": {
+                    "librechat": ["integration/keycloak/mappers/chat.json"],
+                    "litellm": ["integration/keycloak/mappers/gateway.json"],
+                }
+            }
+        }
+    }
+    reporting.print_keycloak_checklist("paperless", manifest, addon_path, config_dir)
+    return capsys.readouterr().out
+
+
+def test_keycloak_checklist_names_the_chat_mapper_for_later_while_the_chat_is_off(
+    tmp_path, capsys
+):
+    # The chat is optional (addon_api 21): its mapper is no step before the add-on starts.
+    out = _chat_mapper_checklist(tmp_path, capsys, "keycloak,litellm")
+    steps, _, later = out.partition("LibreChat is off")
+    assert "litellm" in steps and "gateway.json" in steps
+    assert "chat.json" not in steps
+    assert "chat.json" in later
+
+
+def test_keycloak_checklist_asks_for_the_chat_mapper_while_the_chat_is_on(tmp_path, capsys):
+    for profiles in ("keycloak,librechat,litellm", None):
+        out = _chat_mapper_checklist(tmp_path / str(profiles), capsys, profiles)
+        assert "LibreChat is off" not in out
+        assert "librechat" in out and "chat.json" in out

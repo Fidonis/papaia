@@ -1107,11 +1107,17 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
 
 
 def _print_upgrade_followups(
-    plan: dict, new_manifest: dict, bundle_env_path: Path, *, clients_synced: bool
+    plan: dict,
+    new_manifest: dict,
+    bundle_env_path: Path,
+    *,
+    clients_synced: bool,
+    chat_on: bool = True,
 ) -> None:
     """What the operator still has to do by hand after the new version is in place.
     `clients_synced` is False when the managed clients could not be created or aligned
-    during the upgrade (Keycloak not reachable)."""
+    during the upgrade (Keycloak not reachable). While the chat is off (`chat_on` False,
+    addon_api 21) new mappers on its client are named for the day it is switched on."""
     steps: list[str] = []
     keycloak = plan["manifest"]["keycloak"]
     entries = keycloak_role_sync.managed_clients(new_manifest)
@@ -1128,6 +1134,12 @@ def _print_upgrade_followups(
             f"clients {', '.join(sorted(managed))} are in place ('papaia-ctl start' does it too)."
         )
     for client, paths in keycloak["mappers_added"].items():
+        if client == chat_servers.LIBRECHAT_CLIENT and not chat_on:
+            steps.append(
+                f"LibreChat is off: when it is switched on, add the protocol mappers"
+                f" {', '.join(paths)} to the client '{client}'."
+            )
+            continue
         steps.append(f"Add the protocol mappers {', '.join(paths)} to the client '{client}'.")
     hints = new_manifest.get("env_replace_secrets") or {}
     for item in plan["env"]["new"]:
@@ -1187,6 +1199,7 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         candidate.new_manifest,
         config_dir / "addons" / name / ".env",
         clients_synced=clients_synced,
+        chat_on=chat_servers.chat_on(common.parse_env_file(config_dir / ".env")),
     )
     print(
         f"Addon upgraded: {name} {plan['current']['version'] or 'unknown'}"
@@ -1581,10 +1594,16 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
 
 
 def cmd_addon_uninstall(args: argparse.Namespace) -> int:
-    """Remove integration + delete config bundle + deployment entry. Docker down done by bash."""
+    """Remove integration + deployment entry. Docker down done by bash.
+
+    The config bundle (`addons/<name>/`) stays unless `--purge-data`: the kept volumes were
+    created with its generated secrets, and a later `addon install` keeps every value in it
+    (`addons.seed_addon_env`). Only the module key leaves it, since it is revoked here;
+    `addon start` makes a new one."""
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     name = args.name
+    purge = bool(getattr(args, "purge_data", False))
 
     deployed = deployment.load(config_dir)
     if not deployed:
@@ -1598,11 +1617,13 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         return 2
 
     # The module key goes first, journaled before it is deleted; a journal that cannot
-    # take the entry stops the uninstall while everything else is still in place.
+    # take the entry stops the uninstall while everything else is still in place. The
+    # revocation also takes the key out of the bundle's .env, which may be kept below.
     if _revoke_model_key(config_dir, repo_root, name, entry):
         return 2
     # What lives in the identity provider and the proxy goes at their next sync
-    # (lib/uninstall_journal.py): recorded before the bundle with its public URL goes.
+    # (lib/uninstall_journal.py): recorded from the bundle with its public URL, before
+    # --purge-data deletes it.
     manifest, _ = deployment.load_addon_manifest(deployment.resolve_addon_path(entry, repo_root))
     # Its opt-in for the chat goes with it, so it never applies to another add-on with
     # the same audience later (lib/chat_optin.py); the relay's list follows below.
@@ -1637,12 +1658,12 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         except (uninstall_journal.JournalError, OSError) as exc:
             print(f"ERROR: addon '{name}': {exc}. Nothing was uninstalled.", file=sys.stderr)
             return 2
-        purge = bool(getattr(args, "purge_data", False))
         audit.write(
             realm_sync.Change(
                 "addon",
                 name,
-                "uninstalled, data purged" if purge else "uninstalled, data kept",
+                "uninstalled, settings and data purged" if purge
+                else "uninstalled, settings and data kept",
                 "uninstall",
                 effect="delete",
             ),
@@ -1667,7 +1688,7 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     egress.override_path(config_dir, name).unlink(missing_ok=True)
 
     bundle_dir = config_dir / "addons" / name
-    if bundle_dir.is_dir():
+    if purge and bundle_dir.is_dir():
         shutil.rmtree(bundle_dir)
 
     deployed["addons"] = [a for a in addon_entries if a.get("name") != name]

@@ -216,17 +216,33 @@ def test_force_renews_every_leaf_with_the_same_ca(install):
     assert (root / "studio" / "studio-db" / "tls.key").read_bytes() != key_before
 
 
-def test_a_new_ca_keeps_the_old_one_trusted_until_its_last_leaf_has_ended(install):
+def test_a_new_ca_is_staged_first_and_keeps_the_old_one_trusted_after_it(install):
     now = datetime.now(timezone.utc)
     _issue(install, now=now)
     root = pki.pki_dir(install["config"])
     old_ca = (root / "ca" / "ca.crt").read_text()
+    old_leaf = (root / "studio" / "studio-db" / "tls.crt").read_text()
+
+    staged = _issue(install, now=now, rotate_ca=True)
+
+    # Step 1: every bundle trusts the new CA next to the old one; no leaf changes yet.
+    new_ca = (root / "ca" / "next.crt").read_text()
+    assert staged.ca == "staged" and staged.renewed == [] and len(staged.bundle_updated) == 4
+    bundle = (root / "studio" / "studio-db" / "ca.crt").read_text()
+    assert old_ca in bundle and new_ca in bundle
+    assert (root / "studio" / "studio-db" / "tls.crt").read_text() == old_leaf
+    assert [ca["role"] for ca in pki.read_inventory(install["config"])["ca"]] == [
+        "active",
+        "staged",
+    ]
 
     result = _issue(install, now=now, rotate_ca=True)
 
-    assert len(result.renewed) == 4
+    # Step 2: the new CA issues every leaf again; the old one stays trusted.
+    assert result.ca == "activated" and len(result.renewed) == 4
+    assert (root / "ca" / "ca.crt").read_text() == new_ca
     bundle = (root / "studio" / "studio-db" / "ca.crt").read_text()
-    assert old_ca in bundle and (root / "ca" / "ca.crt").read_text() in bundle
+    assert old_ca in bundle and new_ca in bundle
     assert [ca["role"] for ca in pki.read_inventory(install["config"])["ca"]] == [
         "active",
         "retired",
@@ -264,7 +280,7 @@ def test_a_new_ca_that_fails_halfway_leaves_the_old_ca_whole(install, monkeypatc
     assert _ca_pair(root) == before and _ca_matches(root)
     assert not (root / "ca" / "retired.json").exists()
     assert sorted(p.name for p in (root / "ca").iterdir()) == ["ca.crt", "ca.key"]
-    assert _issue(install, rotate_ca=True).ca == "rotated" and _ca_matches(root)
+    assert _issue(install, rotate_ca=True).ca == "staged" and _ca_matches(root)
 
 
 def test_a_ca_key_that_does_not_match_its_certificate_is_replaced(install):
@@ -493,6 +509,49 @@ def test_the_trust_bundle_is_the_one_place_with_platform_and_company_roots(insta
     # A run of the issuer keeps the company roots in the bundle.
     _issue(install, rotate_ca=True)
     assert root.read_text() in trust.read_text()
+
+
+def test_keycloak_reads_the_trust_bundle_as_its_truststore(tmp_path):
+    # An upstream identity provider with a certificate of the company PKI: its root is
+    # imported into the trust bundle, and Keycloak must read that very file.
+    compose = Path(__file__).resolve().parents[2] / "src/infra/keycloak/docker-compose.yml"
+    service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["keycloak"]
+    certs = next(
+        volume["target"]
+        for volume in service["volumes"]
+        if isinstance(volume, dict) and volume.get("source") == "${PAPAIA_CONFIG_DIR}/certs"
+    )
+    bundle = pki.trust_bundle_path(tmp_path).relative_to(tmp_path / "certs").as_posix()
+    assert service["environment"]["KC_TRUSTSTORE_PATHS"] == f"{certs}/{bundle}"
+
+
+def test_the_import_names_the_services_to_restart(install, tmp_path, capsys, monkeypatch):
+    from lib import cli_pki, status
+
+    _issue(install)
+    args = ["--config-dir", str(install["config"]), "--repo-root", str(install["repo"])]
+    root = _company_root(tmp_path / "company")
+    calls = []
+
+    def docker_ps(cmd, timeout=0):
+        calls.append(list(cmd))
+        return status.CommandResult(0, (
+            "papaia-keycloak-1\tkeycloak\npapaia-nginx-1\tnginx\n"
+            "papaia-papaia-lifecycle-1\tpapaia-lifecycle\n"
+        ))  # fmt: skip
+
+    monkeypatch.setattr(cli_pki.status, "run_command", docker_ps)
+    assert cli.main([*args, "pki-import-bundle", f"--file={root}"]) == 0
+    out = capsys.readouterr().out
+    assert "Keycloak and papaia-lifecycle read them at their next start." in out
+    assert "docker restart papaia-keycloak-1 papaia-papaia-lifecycle-1" in out
+    assert "label=com.docker.compose.project=" in " ".join(calls[0])
+    # Not running (a first setup), or Docker cannot say: the services are named only.
+    no_docker = status.CommandResult(1, "", "no docker")
+    monkeypatch.setattr(cli_pki.status, "run_command", lambda cmd, timeout=0: no_docker)
+    assert cli.main([*args, "pki-import-bundle", f"--file={root}"]) == 0
+    out = capsys.readouterr().out
+    assert "read them at their next start" in out and "docker restart" not in out
 
 
 def test_the_cli_checks_a_bundle_without_writing_anything(install, tmp_path, capsys):

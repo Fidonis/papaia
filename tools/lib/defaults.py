@@ -48,6 +48,22 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
     manager_sticky = root.get("MANAGER_PUBLIC_URL", "") if config_seeded else ""
     if common.is_placeholder(manager_sticky):
         manager_sticky = ""
+    # The port address an earlier release derived is no choice either: setup derives
+    # the address again (resolve.browser_host), so the prompt and `-y` do not keep it.
+    if resolve.earlier_port_address(
+        litellm_sticky,
+        resolve.derive_litellm_url_default,
+        root.get("LITELLM_EXT_PORT", "8200"),
+        stored_app_host,
+    ):
+        litellm_sticky = ""
+    if resolve.earlier_port_address(
+        manager_sticky,
+        resolve.derive_manager_url_default,
+        root.get("MANAGER_EXT_PORT", "8120"),
+        stored_app_host,
+    ):
+        manager_sticky = ""
     # An earlier edge derivation is no choice: setup derives it again with the current
     # edge port (resolve.edge_url_default), so the prompt does not pre-fill it.
     auth_host_derived = resolve.derive_auth_host_default(
@@ -143,6 +159,9 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
         ),
         "EXTERNAL_REVERSE_PROXY_STICKY": (
             "false" if "nginx" in profiles else ("true" if profiles else "")
+        ),
+        "LIBRECHAT_STICKY": (
+            ("true" if resolve.CHAT_PROFILE in profiles else "false") if config_seeded else ""
         ),
         "WEB_SEARCH_STICKY": (
             (

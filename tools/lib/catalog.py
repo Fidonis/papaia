@@ -75,7 +75,11 @@ MAX_BYTES = 1024 * 1024
 CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "connect": "src/infra/connect",
+    "work": "src/infra/work",
 }
+# The addresses of the core's own web interfaces a `ui` item names by `host_key`: the
+# key `<HOST_KEY>_HOST` the item looks up -> the root .env key of the address.
+CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL"}
 
 BRANDING_OVERLAY = "overlay/platform/branding.yaml"
 LOGO_OVERLAY = "overlay/platform/brand-logo"
@@ -219,9 +223,39 @@ def _profiles(env: dict[str, str]) -> set[str]:
     return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
 
 
-def _core_sources(repo_root: Path, env: dict[str, str], version: str) -> list[Source]:
+def _core_host_env(env: dict[str, str]) -> dict[str, str]:
+    """The root .env with the addresses of the core's web interfaces under their host keys."""
+    derived = {key: env.get(source, "") for key, source in CORE_HOST_KEYS.items()}
+    return {**env, **{k: v for k, v in derived.items() if v and not env.get(k)}}
+
+
+def _served_entries(exposes: list, host_env: dict[str, str], where: str) -> list:
+    """The entries of a core profile whose `ui` items have a public https address. The
+    workplace is reached only by its host name; while it has none (no proxy, or plain
+    http), its `ui` entry stays out of the catalog, with a note, and its other entries
+    stay in."""
+    kept = []
+    for entry in exposes:
+        items = entry.get("ui") if isinstance(entry, dict) else None
+        if items:
+            try:
+                for number, item in enumerate(items):
+                    _public_url(item["host_key"], item["path"], host_env, f"{where}/ui/{number}")
+            except (CatalogError, KeyError, TypeError) as exc:
+                logger.warning("%s: left out of the catalog: %s", where, exc)
+                continue
+        kept.append(entry)
+    return kept
+
+
+def _core_sources(
+    repo_root: Path, env: dict[str, str], version: str, *, served_only: bool = True
+) -> list[Source]:
+    """The core profiles' sources; `served_only` leaves out a `ui` entry without a public
+    address (an installation), the repository keeps every entry."""
     sources = []
     active = _profiles(env)
+    host_env = _core_host_env(env)
     for profile, directory in CORE_PROFILES.items():
         path = repo_root / directory / "exposes.yaml"
         if profile not in active or not path.is_file():
@@ -233,9 +267,12 @@ def _core_sources(repo_root: Path, env: dict[str, str], version: str) -> list[So
             raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
         if not isinstance(doc, dict) or set(doc) != {"exposes"}:
             raise CatalogError(f"{where}: {path} must hold exactly the key exposes")
+        exposes = doc["exposes"]
+        if served_only and isinstance(exposes, list):
+            exposes = _served_entries(exposes, host_env, where)
         sources.append(
-            Source(where, version, "platform", RUNNING, doc["exposes"],
-                   repo_root / directory / "docker-compose.yml", env,
+            Source(where, version, "platform", RUNNING, exposes,
+                   repo_root / directory / "docker-compose.yml", host_env,
                    _core_pki(repo_root / directory / "pki.yaml", where))
         )
     return sources
@@ -621,7 +658,7 @@ def skip_reason(config_dir: Path, repo_root: Path) -> str | None:
 def repository_sources(repo_root: Path) -> list[Source]:
     """The `exposes:` sections of every core profile of this checkout, active or not."""
     env = {"COMPOSE_PROFILES": ",".join(CORE_PROFILES)}
-    return _core_sources(repo_root, env, "repository")
+    return _core_sources(repo_root, env, "repository", served_only=False)
 
 
 def installation_sources(

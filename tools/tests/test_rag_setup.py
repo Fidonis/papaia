@@ -25,7 +25,7 @@ def _tree(repo_root, host="https://papaia.example.com") -> dict:
 @pytest.mark.parametrize(
     "app_host,qdrant",
     [
-        ("http://host.docker.internal", "http://host.docker.internal:6333"),
+        ("http://host.docker.internal", "http://localhost:6333"),
         ("http://192.168.1.50", "http://192.168.1.50:6333"),
         ("https://papaia.example.com", "https://papaia.example.com:6333"),
     ],

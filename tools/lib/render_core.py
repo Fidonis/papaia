@@ -269,6 +269,9 @@ def _active_layers(config_dir: Path) -> list[dict]:
 
 
 def render(config_dir: Path, repo_root: Path) -> None:
+    # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
+    # relay's sender name, so it follows a renamed installation before either is rendered.
+    ensure_relay_sender(config_dir, repo_root)
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -468,6 +471,81 @@ def ensure_me_secrets(config_dir: Path) -> None:
         os.chmod(path.parent, 0o700)
         common.atomic_write_private(path, value)
         os.chmod(path, 0o644)
+
+
+RELAY_SENDER_WRITER = "papaia-ctl/relay-sender"
+RELAY_ENV_REF = f"{smtp.MODULE_DIR}/.env"
+
+
+def ensure_relay_sender(
+    config_dir: Path, repo_root: Path, *, installation_name: str | None = None
+) -> list[str]:
+    """The relay's sender name and From header follow the name of the installation (the
+    catalog's) on every render of `start` and of the add-on commands, as they do on every
+    setup run (resolve._follow_installation_name). After a rename without setup
+    (`papaia-ctl settings set branding.name`, the manager's settings page) the relay and
+    Mein Bereich then send under the same name from the next start on.
+
+    Only a relay with a stored sender address is touched, whether its profile is on or
+    off (setup keeps its settings either way), and nothing else of it changes. The header
+    is part of the relay's service definition, so the `up` of that start recreates the
+    relay. A name or address the relay cannot send with stops the render with its source
+    named; nothing is written then. A change is one `papaia.audit/1` row naming the
+    variables, never their values. Returns the names that changed."""
+    from . import realm_sync as rs  # the realm sync imports the render path
+
+    path = config_dir / RELAY_ENV_REF
+    if not path.is_file():
+        return []
+    current = common.parse_env_file(path)
+    if not current.get(smtp.KEY_FROM, "").strip():
+        return []
+    try:
+        address = smtp.validate_address(current[smtp.KEY_FROM])
+    except smtp.SmtpConfigError as exc:
+        raise RenderError(f"{RELAY_ENV_REF}: {exc}") from exc
+    try:
+        if installation_name is None:
+            installation_name = catalog.installation_name(config_dir)
+        name = smtp.validate_display_name(installation_name)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"{RELAY_ENV_REF}: platform catalog: {exc}") from exc
+    except smtp.SmtpConfigError as exc:
+        raise RenderError(
+            f"{RELAY_ENV_REF}: the name of the installation ('{installation_name}') is the"
+            f" sender name of every mail and cannot be used as it is: {exc} Change `name` in"
+            " overlay/platform/branding.yaml."
+        ) from exc
+    wanted = {
+        smtp.KEY_FROM_NAME: name,
+        smtp.KEY_FROM_HEADER: smtp.sender_header(name, address),
+    }
+    changed = [key for key, value in wanted.items() if current.get(key, "") != value]
+    if changed:
+        change = rs.Change(
+            "env_file", RELAY_ENV_REF, "sender name of the mail relay written", "env.write"
+        )
+        with rs.AuditLog(
+            rs.audit_path(config_dir), rs.new_correlation_id(), writer=RELAY_SENDER_WRITER
+        ) as audit:
+            try:
+                # Only these lines change; every other line of the file stays as it is.
+                common.write_env_file(path, wanted)
+            except OSError:
+                audit.write(change, "error", "io", host=True)
+                raise
+            audit.write(
+                change, "allowed", host=True, detail={"objects": changed, "count": len(changed)}
+            )
+    # The checkout's copy (materialised before the render of `start`) follows at once, so
+    # the `up` of this start already recreates the relay with the new header. It mirrors
+    # the audited configuration file and gets no row of its own.
+    checkout = repo_root / "src" / RELAY_ENV_REF
+    if checkout.is_file():
+        copy = common.parse_env_file(checkout)
+        if any(copy.get(key, "") != value for key, value in wanted.items()):
+            common.write_env_file(checkout, wanted)
+    return changed
 
 
 ME_MAIL_WRITER = "papaia-ctl/me-mail"
@@ -1166,11 +1244,14 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies
     # the same target to a realm that exists already.
-    librechat = common.parse_env_file(config_dir / "ai/librechat/.env")
+    # While the chat is off its client signs nobody in and its address decides nothing,
+    # here or for the HSTS header below.
+    chat = chat_servers.chat_on(env)
+    librechat = common.parse_env_file(config_dir / "ai/librechat/.env") if chat else {}
     try:
         lifetime = delegation_lifetime.stored(config_dir)
         realm_hardening.apply_to_realm(
-            realm, realm_hardening.load(env, librechat, lifetime=lifetime)
+            realm, realm_hardening.load(env, librechat, lifetime=lifetime, chat=chat)
         )
     except (realm_hardening.HardeningError, delegation_lifetime.LifetimeError) as exc:
         raise RenderError(f"Realm hardening: {exc}") from exc

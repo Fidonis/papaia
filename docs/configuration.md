@@ -102,6 +102,7 @@ next to it, even when it has an inline `:-` default.
 | `QDRANT_EXT_PORT` | Host port of the Qdrant REST API and dashboard (profile `rag`) with direct port access only, on `127.0.0.1` |
 | `QDRANT_PUBLIC_URL` | Browser-facing Qdrant URL — the dashboard lives under `/dashboard` |
 | `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`) with direct port access only, on `127.0.0.1`; the ingester has no web interface, papaia-manager manages it |
+| `WORK_PUBLIC_URL` | Browser-facing URL of the workplace (`work-web`, profile `work`), derived by setup as `work.<domain>` on the edge and behind an external proxy; never a port address, since `work-web` publishes no port. Without an https address the platform catalog leaves the workplace out of the module switcher; the profile's own settings are under [Workplace variables](#workplace-variables) |
 
 The `OIDC_*` endpoint variables are provider-independent: they apply to
 `AUTH_PROVIDER=external_oidc` exactly as they do to the bundled Keycloak. Do not
@@ -202,11 +203,10 @@ a refused `setup` leaves the stored password as it was.
 ## Mein Bereich variables
 
 `src/infra/me/.env` (profile `me`, [ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)),
-switched with `papaia-ctl setup --me` / `--no-me`. The profile is on for a fresh install, except
-with the mail relay on and no https address of Mein Bereich (`PREFS_NOTIFICATIONS_URL`, below);
-a later `setup` keeps the stored choice (see [Mein Bereich in the README](../README.md#mein-bereich-me)).
-Resetting its settings (`module-purge --module=me --config`) keeps the three generated values, so
-the preferences in `prefs-pgdata` stay readable. The compose file reads every key
+a mandatory component: every `papaia-ctl setup` switches it on, and `--no-me` is refused (see
+[Mein Bereich in the README](../README.md#mein-bereich-me)). Its settings and its data are never
+reset or deleted (`module-purge --module=me` is refused), so the three generated values keep the
+preferences in `prefs-pgdata` readable. The compose file reads every key
 through `${VAR}` interpolation (path 1); `python -m lib.me_profile check` keeps this file, the
 compose file and the variables the image reads in step. The browser address is
 `ME_PUBLIC_URL` in the root `.env` (above).
@@ -218,7 +218,7 @@ compose file and the variables the image reads in step. The browser address is
 | `PREFS_DB_PASSWORD` | Generated. Password of `prefs-db`; it reaches `prefs` and `prefs-db` as a secret file under `/run/secrets`, never as a variable of either service. `papaia-ctl` writes it to `infra/me/secrets/prefs-db-password` (folder mode 0700) before every start: `prefs` runs read-only, and Compose takes no `environment:` secret for a read-only service |
 | `ME_OIDC_LOGOUT_URL`, `ME_OIDC_INTERNAL_ISSUER` | Sign-in details beyond the shared `OIDC_*` variables. Empty: derived from the issuer (end-session endpoint, back channel on the issuer itself) |
 | `ME_OIDC_SCOPE` | Scopes of the sign-in (default `openid profile`) |
-| `ME_ACCOUNT_URL` | Account console of the sign-in service. Empty: `<issuer>/account` |
+| `ME_ACCOUNT_URL` | Account page of the sign-in service, a plain https link; set with `papaia-ctl setup --me-account-url=URL`, kept on later runs. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns while it is empty |
 | `ME_SECURITY_PROFILE` | Empty follows `PAPAIA_SECURITY_PROFILE`; `kritis` turns off plain-http module calls of the area even under `standard`. Stricter than the platform only |
 | `ME_MODULE_TIMEOUT` | Seconds after which a module that does not answer is shown as unreachable (default 2) |
 | `ME_EXPORT_TIMEOUT`, `ME_EXPORT_MAX_BYTES` | Time limit in seconds and size limit in bytes of one module's part of an export (defaults 10 and 16777216) |
@@ -230,7 +230,7 @@ compose file and the variables the image reads in step. The browser address is
 | `PREFS_DEFAULT_CHANNEL` | Notification channel of a person who never saved one: `mail` or `chat_window` (default `mail`) |
 | `PREFS_DISABLED_CHANNELS` | Notification channels switched off for the installation, comma-separated: `chat_window`, `mail`. Empty (default): both on. Switch `mail` off while the installation has no mail relay; a person then cannot choose it. `python -m lib.me_profile check` refuses a name the store does not know |
 | `PREFS_LANG` | Language of the store's messages: `de` or `en` (default `de`) |
-| `PREFS_SMTP_HOST`, `PREFS_MAIL_FROM`, `PREFS_INSTALLATION_NAME`, `PREFS_NOTIFICATIONS_URL` | Derived by setup and by every `start` — do not edit. The test message by mail of the page "Benachrichtigungen": with the profiles `me` and `smtp` on, the relay `smtp-relay` (port 587, fixed in the compose file), the relay's sender address (mail relay variables, above), the name of the installation (the one the relay writes into `From`) and the https link `<ME_PUBLIC_URL>/notifications` for the footer. Without `smtp` all four are empty and the mail test answers that the mail exit is not set up. A sender address outside the relay's sender domains, an `ME_PUBLIC_URL` without https or a name `prefs` cannot send under stops setup and `start` with the variable named |
+| `PREFS_SMTP_HOST`, `PREFS_MAIL_FROM`, `PREFS_INSTALLATION_NAME`, `PREFS_NOTIFICATIONS_URL` | Derived by setup and by every `start` — do not edit. The test message by mail of the page "Benachrichtigungen": with the profiles `me` and `smtp` on, the relay `smtp-relay` (port 587, fixed in the compose file), the relay's sender address (mail relay variables, above), the name of the installation (the one the relay writes into `From`) and the https link `<ME_PUBLIC_URL>/notifications` for the footer. Without `smtp` all four are empty and the mail test answers that the mail exit is not set up. Without an https `ME_PUBLIC_URL` (plain http, `no_proxy`) the link is empty: `prefs` starts with the mail channel off and reports `no_address`. A sender address outside the relay's sender domains, an https `ME_PUBLIC_URL` that is no plain link or a name `prefs` cannot send under stops setup and `start` with the variable named |
 
 `prefs` hands a test mail to `smtp-relay:587` on `papaia-net` as plain SMTP without a
 login; it holds no credential of a mail server, and the relay's sender domain check and its
@@ -255,6 +255,52 @@ rows.
 
 The volume `prefs-pgdata` belongs to the module `me` in a backup
 (`papaia-ctl restore --only=module:me`).
+
+## Workplace variables
+
+`src/infra/work/.env` (profile `work`), the workplace papaia-work: a mandatory component like
+Mein Bereich. Every `papaia-ctl setup` switches it on, and its settings and its data are never
+reset or deleted (`module-purge --module=work` is refused), so the generated values keep the
+database `work-pgdata` and the stored mail and tool credentials readable. The compose file
+reads every key through `${VAR}` interpolation (path 1). The browser address is
+`WORK_PUBLIC_URL` in the root `.env` (above).
+
+| Variable | Purpose |
+|---|---|
+| `WORK_SECRET_KEY` | Generated. Signing key of the session cookie |
+| `WORK_OIDC_CLIENT_SECRET` | Generated. Secret of the confidential client `papaia-work`, which signs the person in and exchanges the person's token per target |
+| `WORK_DB_PASSWORD` | Generated. Password of `work-db`; the database was created with it |
+| `WORK_MAIL_CREDENTIALS_KEY`, `WORK_MCP_CREDENTIALS_KEY` | Generated, each at least 32 characters. Encrypt the passwords and tokens of mail accounts, and the provider tokens, personal keys and client secrets of MCP servers. Comma-separated keys rotate: the first encrypts, all decrypt |
+| `WORK_LITELLM_API_KEY` | Written by `papaia-ctl model-keys sync` on every `start` — do not edit. The workplace's own key of the model gateway, limited to the aliases its declaration needs (`papaia-chat`, `papaia-structured`); never the master key ([model gateway](model-gateway.md)) |
+| `WORK_INSTALLATION_NAME` | Name of the installation without a platform catalog, also on the page after signing out; 1 to 60 visible characters. Empty: `papaia`, the name the image ships |
+| `WORK_TIME_ZONE` | Time zone the workplace shows dates in until a person picks one in Mein Bereich (default `Europe/Berlin`) |
+| `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use |
+| `WORK_PARTNER_NAME` | Name of the default conversation partner (default `papaia`) |
+| `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
+| `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
+| `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
+| `WORK_MAIL_MICROSOFT_CLIENT_ID`, `WORK_MAIL_MICROSOFT_CLIENT_SECRET`, `WORK_MAIL_MICROSOFT_TENANT` | outlook.com accounts: the app registration at Microsoft with the redirect URI `<WORK_PUBLIC_URL>/api/v1/mail/oauth/microsoft/callback`. Empty: outlook.com is not offered |
+| `WORK_MCP_INTERNAL_HOSTS` | Hosts besides container names without a dot where a person's papaia token may go (comma-separated; `.example.org` allows every host below it) |
+| `WORK_MCP_ALLOW_EXTERNAL` | `true` allows MCP servers outside the installation; they need outgoing internet through the egress (default `false`) |
+
+Set in the compose file, not in `.env`:
+
+- `work-web` forwards documents, `/api` and `/auth` to `papaia-work-bff` at
+  `http://papaia-work-bff:8000`, the service add-ons attach to offer their MCP servers.
+- `papaia-work-bff` signs in as `papaia-work` with the roles `work-user` and `work-admin`.
+  It reads the installation's MCP servers from the platform catalog
+  (`platform/services.json`) and trusts the platform PKI's bundle for them.
+- It reads the platform halt from the folder `state/`, read-only ([halt](halt.md)).
+- It hands its `papaia.audit/1` rows to `papaia-audit` over mutual TLS with the certificate
+  of the audit source `papaia-work` (`infra/audit/clients/papaia-work`, [audit](audit.md)).
+- Its module API for Mein Bereich (audience `papaia-work-me`) reads the azp allow-list in
+  `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed.
+- With an external identity provider, the override of the local CA clears
+  `WORK_OIDC_CA_FILE`, so the sign-in trusts the system's roots.
+
+`work-db` runs on `papaia-work-db-net` only (internal, no route out), and no add-on may attach it.
+The volume `work-pgdata` belongs to the module `work` in a backup
+(`papaia-ctl restore --only=module:work`).
 
 ## Connection registry variables
 
@@ -511,9 +557,10 @@ edge name, since that port is no longer published. With direct port access, afte
 
 When a plain-http browser URL (`PAPAIA_HOST`, `MANAGER_PUBLIC_URL`,
 `LITELLM_PUBLIC_URL`, `LOCALAI_PUBLIC_URL`, `QDRANT_PUBLIC_URL`, `NPM_ADMIN_HOST` or
-LibreChat's `DOMAIN_SERVER`) is on the `AUTH_HOST` hostname or a subdomain of it — the
-local default: papaia-manager, LiteLLM, LocalAI and Qdrant on `http://host.docker.internal`,
-Keycloak on `https://host.docker.internal:8110` — the papaia realm sets Keycloak's
+LibreChat's `DOMAIN_SERVER`) is on the `AUTH_HOST` hostname or a subdomain of it — with
+direct ports on `http://host.docker.internal`: LocalAI there, Keycloak on
+`https://host.docker.internal:8110`; the interfaces that only browsers reach are on
+`http://localhost` there — the papaia realm sets Keycloak's
 `Strict-Transport-Security` header to `max-age=0`. HSTS applies to a hostname on every
 port, and Keycloak's default (one year, `includeSubDomains`) would make the browser
 upgrade those http URLs to https. `papaia-ctl start` applies the value to an existing

@@ -48,16 +48,19 @@ DEADLINE = 300
 ME_PROFILE = "me"
 ME_URL_KEY = "ME_PUBLIC_URL"
 ME_SERVICE, ME_PORT = "me-web", 8000
+WORK_PROFILE = "work"
+WORK_URL_KEY = "WORK_PUBLIC_URL"
+WORK_SERVICE, WORK_PORT = "papaia-work-bff", 8000
 ENTRY_HOST_KEY = "entry"
 # Core profile -> root key of its public address (its back-channel under `kritis`).
-_PUBLIC_URL_KEYS = {ME_PROFILE: ME_URL_KEY}
+_PUBLIC_URL_KEYS = {ME_PROFILE: ME_URL_KEY, WORK_PROFILE: WORK_URL_KEY}
 
 
 @dataclass(frozen=True)
 class SignInClient:
     """The client a module signs persons in with, and where it hears of a sign-out.
 
-    `module` is the add-on's name (or `me` for the core profile), `host_key` the key of
+    `module` is the add-on's name (or the core profile, `me` or `work`), `host_key` the key of
     its interface in `integration.nginx`, `internal` the address on the stack network of
     a core profile, `path` the module's back-channel route (None: it has none)."""
 
@@ -70,6 +73,8 @@ class SignInClient:
 
 SIGN_IN_CLIENTS: tuple[SignInClient, ...] = (
     SignInClient("papaia-me", ME_PROFILE, None, f"http://{ME_SERVICE}:{ME_PORT}",
+                 "/auth/backchannel-logout"),
+    SignInClient("papaia-work", WORK_PROFILE, None, f"http://{WORK_SERVICE}:{WORK_PORT}",
                  "/auth/backchannel-logout"),
     SignInClient("flow-console", "papaia-flow", "flow", None, "/auth/backchannel-logout"),
     SignInClient("papaia-studio-gateway", "papaia-studio", "studio", None,

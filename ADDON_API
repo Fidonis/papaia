@@ -49,5 +49,10 @@
 #      add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite`
 #      for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds
 #      (`papaia-flow-use`, `papaia-flow-me`)
-current=20
+#   21  soft docking onto the chat: an add-on that attaches a service of the profile
+#      `librechat` stays compatible while the profile is off, without a warning; what
+#      it brings for the chat (its network, tool server entry, chat content and
+#      audience mappers) lies unused until the profile is switched on; `papaia-work-bff`
+#      (profile `work`, the workplace) attachable
+current=21
 min=1

@@ -9,8 +9,11 @@ add-on never receives the shared chat token (src/infra/chat-relay/relay.py).
 This module holds what the rest of the core needs to know about it:
 
 - the names (client and audience `papaia-chat-relay`, the client attribute the realm
-  policy `chat-relay` names, the audience mapper on the `librechat` client), all in the
+  policy `chat-relay` names, the audience mapper on each chat client), all in the
   platform kit's register;
+- the chat clients whose tokens it exchanges (`chat_clients`): those whose profile is
+  on. The chat is optional; without one the relay is not planned and confirmed opt-ins
+  wait until a chat runs again;
 - the relay's key pair for `private_key_jwt` (ES256 on P-256), made by `render` on
   `papaia-ctl start` into `$PAPAIA_CONFIG_DIR/security/chat-relay/private-key.pem` (0600,
   folder 0700) and mounted read-only into the relay alone; the realm sync registers its
@@ -27,17 +30,21 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import service_account_keys as sak
 
 RELAY = "papaia-chat-relay"
-CHAT_CLIENT = "librechat"
+# The chat clients whose tokens the relay exchanges, each with the profile that runs it.
+CHAT_CLIENTS = {"librechat": "librechat"}
+# The service an add-on attaches to for a direct path to the chat (attaches_chat).
+CHAT_SERVICE = "librechat"
 # The client attribute only the relay's client carries; the realm policy names it.
 MARK = "papaia.chat-relay"
 POLICY = "chat-relay"
-# The audience mapper on the `librechat` client while at least one opt-in is confirmed
-# (the name chat_servers.audience_mapper gives it).
+# The audience mapper on each chat client the relay serves while at least one opt-in is
+# confirmed (the name chat_servers.audience_mapper gives it).
 MAPPER = f"{RELAY}-audience"
 # Keycloak's standard token exchange: never a refresh token for an exchanged token.
 NO_REFRESH = {"standard.token.exchange.enableRefreshRequestedTokenType": "NO"}
@@ -61,6 +68,14 @@ class _RelayKeys(sak.KeyStore):
         if account_id != RELAY:
             raise ValueError(f"{account_id!r} is not the chat relay")
         return self.root
+
+
+def chat_clients(profiles: Iterable[str]) -> tuple[str, ...]:
+    """The chat clients whose profile is among `profiles` (the active ones of the
+    installation, common.cluster_profiles): the relay exchanges only their tokens. Empty
+    when no chat runs."""
+    active = set(profiles)
+    return tuple(sorted(c for c, profile in CHAT_CLIENTS.items() if profile in active))
 
 
 def keystore(config_dir: Path) -> sak.KeyStore:
@@ -134,7 +149,7 @@ def attaches_chat(manifest: dict | None) -> bool:
     isolated = networks.get("isolated")
     if isinstance(isolated, list):
         lists += [entry.get("attach") for entry in isolated if isinstance(entry, dict)]
-    return any(isinstance(names, list) and CHAT_CLIENT in names for names in lists)
+    return any(isinstance(names, list) and CHAT_SERVICE in names for names in lists)
 
 
 def eligible(config_dir: Path, repo_root: Path) -> dict[str, str]:

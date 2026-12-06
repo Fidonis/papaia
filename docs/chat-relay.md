@@ -13,6 +13,11 @@ The relay is part of the profile `librechat` and runs the core's own image
 `ghcr.io/fidonis/papaia-chat-relay` (one standard-library Python file,
 `src/infra/chat-relay/relay.py`). Without an allowed add-on it refuses every call.
 
+The chat is optional (`papaia-ctl setup --no-librechat`). While it is off the relay does
+not run and its client is not in the realm: a confirmed opt-in waits, and the realm sync
+says so. Switched on again, the waiting opt-ins are served at once. The realm policy
+`chat-relay` names the chat clients that run (`lib/chat_relay.py`, `chat_clients`).
+
 ## The path of one call
 
 ```
@@ -168,4 +173,9 @@ cannot be written (`audit_unavailable`).
 
 With `external_oidc` the core does not manage the realm: the client, the scope
 `aud-<audience>`, the mapper on the chat's client and the two policies are created there by
-hand, and the relay refuses every call until the exchange answers as above.
+hand, and the relay refuses every call until the exchange answers as above. The relay takes
+the realm from `OIDC_ISSUER` (`https://<host>[/prefix]/realms/<realm>`, any realm name) and
+reaches a realm other than the bundled `papaia` at the issuer's own origin, for its keys and
+the token exchange, trusting the system's certificate authorities as well as the core's own
+CA. Before 1.11.0 it accepted only the realm `papaia` and restarted in a loop with an
+external provider. The table's endpoints read `<issuer>/protocol/openid-connect/…` there.

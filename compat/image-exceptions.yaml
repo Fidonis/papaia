@@ -7,11 +7,11 @@
 schema: papaia.image-exceptions/1
 exceptions:
   - image: ghcr.io/firecrawl/firecrawl-mcp-server
-    digest: sha256:92feb480268c790c122359a8d875d763ac274f6e40ede5462e106fc964ca14e0
+    digest: sha256:fb9c5e275afcdbea2342f2c628a2e10a578588c80506e149b3b6a1ff4cb98e19
     rule: tag
     reason: >-
-      upstream publishes this build under moving tags only (latest, sha-<commit>
-      of later builds); the pinned digest has no tag of its own any more
+      upstream moves its version tags to later builds (v3.42.0 was rebuilt
+      and re-tagged on 2026-12-06); the pinned build is kept by its digest
     expires: "2027-02-15"
   - image: ghcr.io/firecrawl/playwright-service
     digest: sha256:6359b0d9070f27400b4a9b615509be06919e40121fc1fdc42d4efeddf02653d2

@@ -24,7 +24,7 @@ from typing import Any
 
 import yaml
 
-from . import status, topology
+from . import chat_servers, common, status, topology
 
 SERVICE = "librechat"
 SCRIPT = Path("src") / "ai" / "librechat" / "scripts" / "clear-history.js"
@@ -96,6 +96,11 @@ def _last_line(text: str) -> str:
 
 def _not_running_hint(config_dir: Path) -> str:
     """Where LibreChat would have to run for this command to reach it."""
+    if not chat_servers.chat_on(common.parse_env_file(config_dir / ".env")):
+        return (
+            "The chat is switched off; 'papaia-ctl setup --librechat' switches it on "
+            "again with its stored history."
+        )
     try:
         config = topology.load_config(config_dir)
     except (topology.TopologyError, yaml.YAMLError, AttributeError, TypeError, OSError):

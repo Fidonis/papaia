@@ -16,6 +16,7 @@
 #                       [--oidc-issuer=URL]
 #                       [--reverse-proxy-provider=internal_nginx|external_proxy|no_proxy]
 #                       [--external-reverse-proxy|--no-external-reverse-proxy]
+#                       [--librechat|--no-librechat]
 #                       [--web-search|--no-web-search] [--reranker-model=NAME]
 #                       [--local-ai|--no-local-ai] [--localai-host=URL]
 #                       [--localai-variant=cpu|nvidia-cuda-12|nvidia-cuda-13|intel|hipblas|vulkan|auto]
@@ -24,7 +25,7 @@
 #                       [--rag|--no-rag] [--qdrant-host=URL]
 #                       [--voice|--no-voice] [--voice-variant=cpu|nvidia|hipblas|auto]
 #                       [--knowledge-map|--no-knowledge-map] [--ca-bundle=FILE]
-#                       [--me|--no-me] [--connect|--no-connect]
+#                       [--me-account-url=URL] [--connect|--no-connect]
 #                       [--smtp|--no-smtp] [--smtp-host=HOST] [--smtp-port=PORT]
 #                       [--smtp-security=starttls|tls|none] [--smtp-user=NAME|--smtp-no-auth]
 #                       [--smtp-from=ADDRESS] [--smtp-from-name=NAME]
@@ -140,8 +141,14 @@
 #   papaia-ctl service-account list   [--json] [--config-dir=PATH]
 #   papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 #   papaia-ctl secrets rotate paperless-gate/proxy|connect/credentials [--config-dir=PATH]
-#   papaia-ctl certs renew   [--force] [--ca] [--config-dir=PATH]
-#   papaia-ctl certs status  [--json] [--config-dir=PATH]
+#   papaia-ctl pki status    [--json] [--config-dir=PATH] — exit 1 when one ends soon
+#   papaia-ctl pki renew     [--force] [--config-dir=PATH] — what is due; daily from a timer
+#   papaia-ctl pki rotate-ca [--cert=FILE --key=FILE [--chain=FILE]] [--config-dir=PATH]
+#                            — a new CA in two steps: staged, then active; with --cert a
+#                            CA of the company PKI
+#   papaia-ctl pki purge     [--ca] [-y] [--config-dir=PATH] — delete the issued files
+#                            (and the CA) with the stack stopped
+#   papaia-ctl certs renew|status — older names of pki renew|status (--ca: pki rotate-ca)
 #   papaia-ctl status        [--json] [--profiles=LIST] [--addons] [--config-dir=PATH]
 #   papaia-ctl doctor        [CHECK...] [--json] [--skip=CHECK[,CHECK]] [--config-dir=PATH]
 #   papaia-ctl logs          <module|service> [--since=30m|DATE] [--lines=N] [--follow]
@@ -232,7 +239,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,225p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,232p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -395,6 +402,7 @@ case "$cmd" in
     person)        cmd_person "$@" ;;
     service-account) cmd_service_account "$@" ;;
     certs)         cmd_certs "$@" ;;
+    pki)           cmd_pki "$@" ;;
     secrets)
         sub="${1:-}"; shift || true
         case "$sub" in

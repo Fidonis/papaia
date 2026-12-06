@@ -26,20 +26,23 @@ their images there; the table below covers the Core only.
 | `quay.io/keycloak/keycloak` | 26.7.0 | Apache-2.0 | `infra/keycloak` | |
 | `postgres` | 18.3 | PostgreSQL License | `infra/keycloak`, `infra/me`, `infra/connect` | Keycloak database; preference store database `prefs-db` (profile `me`); connection registry database `connect-db` (profile `connect`) |
 | `postgres` | 17.12-alpine3.24 (digest-pinned) | PostgreSQL License | `infra/audit` | audit store database `papaia-audit-db` (profile `audit`) |
+| `postgres` | 18.3-alpine (digest-pinned) | PostgreSQL License | `infra/work` | workplace database `work-db` (profile `work`) |
 | `jc21/nginx-proxy-manager` | 2.15.1 | MIT | `infra/nginx` | |
 | `quay.io/oauth2-proxy/oauth2-proxy` | v7.15.6 | MIT | `infra/nginx`, `infra/oauth2-proxy` | admin-UI sidecar + standalone gateway |
 | `boky/postfix` | 5.1.0-alpine | MIT | `infra/smtp-relay` | optional mail relay (profile `smtp`); the image bundles Postfix (IPL-1.0 or EPL-2.0), OpenDKIM and rsyslog (GPL-3.0-or-later among others), used as network service |
 | `haproxy` | 3.2.26-alpine | GPL-2.0 | `infra/link-gateway` | mTLS link gateway between the nodes of a distributed installation (profile `link-gateway`, not in the include list); its include files are LGPL-2.1; used as network service |
-| `ghcr.io/fidonis/papaia-manager` | 1.8.1 | MIT | `manager` | Fidonis-maintained add-on management UI |
-| `ghcr.io/fidonis/papaia-me` | 0.1.1 | MIT | `infra/me` | Fidonis-maintained personal area `me-web` and preference store `prefs` (profile `me`, ADR 0020); the store's database is the `postgres` image listed above |
+| `ghcr.io/fidonis/papaia-manager` | 1.9.0 | MIT | `manager` | Fidonis-maintained add-on management UI |
+| `ghcr.io/fidonis/papaia-me` | 0.2.0 | MIT | `infra/me` | Fidonis-maintained personal area `me-web` and preference store `prefs` (profile `me`, ADR 0020); the store's database is the `postgres` image listed above |
 | `ghcr.io/fidonis/papaia-connect` | 0.1.0 | MIT | `infra/connect` | Fidonis-maintained connection registry `connect` and its migration step `connect-migrate` (profile `connect`, ADR 0021); its database is the `postgres` image listed above |
-| `ghcr.io/fidonis/papaia-egress` | 1.10.1 | MIT | `infra/egress` | own image of the core (`compat/own-images.yaml`): the egress proxy on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-egress/` |
-| `ghcr.io/fidonis/papaia-lifecycle` | 1.10.1 | MIT | `infra/lifecycle` | own image of the core (`compat/own-images.yaml`): the lifecycle service on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-lifecycle/` |
-| `ghcr.io/fidonis/papaia-audit` | 1.10.1 | MIT | `infra/audit` | own image of the core (`compat/own-images.yaml`): the audit store service and its schema step (profile `audit`) on `python:3.12.16-alpine3.24`; carries psycopg and psycopg-binary (LGPL-3.0-only, unmodified libraries; the wheel bundles libpq, OpenSSL and further libraries), cryptography (Apache-2.0 OR BSD-3-Clause), cffi (MIT-0), pycparser (BSD-3-Clause), jsonschema, jsonschema-specifications, referencing, attrs and rpds-py (MIT), typing-extensions (PSF-2.0); notice files under `/usr/share/licenses/papaia-audit/` |
-| `ghcr.io/fidonis/papaia-replay` | 1.10.1 | MIT | `infra/replay` | own image of the core (`compat/own-images.yaml`): the deletions for the core start gate on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-replay/` |
-| `ghcr.io/fidonis/papaia-people` | 1.10.1 | MIT | `infra/people` | own image of the core (`compat/own-images.yaml`): the people lookup on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-people/` |
-| `ghcr.io/fidonis/papaia-chat-relay` | 1.10.1 | MIT | `infra/chat-relay` | own image of the core (`compat/own-images.yaml`): the chat relay to tool servers outside the suite on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-chat-relay/` |
-| `ghcr.io/fidonis/papaia-docker-gate` | 1.10.1 | MIT | `infra/docker-gate` | own image of the core (`compat/own-images.yaml`): the Docker socket broker of the manager (profile `manager`) on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-docker-gate/` |
+| `ghcr.io/fidonis/papaia-work-web` | 0.1.0 | MIT | `infra/work` | Fidonis-maintained workplace interface `work-web` (profile `work`) |
+| `ghcr.io/fidonis/papaia-work-bff` | 0.1.0 | MIT | `infra/work` | Fidonis-maintained workplace backend `papaia-work-bff`: sign-in, conversations, tools and model calls (profile `work`); its database is the `postgres` image `18.3-alpine` listed above |
+| `ghcr.io/fidonis/papaia-egress` | 1.11.0 | MIT | `infra/egress` | own image of the core (`compat/own-images.yaml`): the egress proxy on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-egress/` |
+| `ghcr.io/fidonis/papaia-lifecycle` | 1.11.0 | MIT | `infra/lifecycle` | own image of the core (`compat/own-images.yaml`): the lifecycle service on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-lifecycle/` |
+| `ghcr.io/fidonis/papaia-audit` | 1.11.0 | MIT | `infra/audit` | own image of the core (`compat/own-images.yaml`): the audit store service and its schema step (profile `audit`) on `python:3.12.16-alpine3.24`; carries psycopg and psycopg-binary (LGPL-3.0-only, unmodified libraries; the wheel bundles libpq, OpenSSL and further libraries), cryptography (Apache-2.0 OR BSD-3-Clause), cffi (MIT-0), pycparser (BSD-3-Clause), jsonschema, jsonschema-specifications, referencing, attrs and rpds-py (MIT), typing-extensions (PSF-2.0); notice files under `/usr/share/licenses/papaia-audit/` |
+| `ghcr.io/fidonis/papaia-replay` | 1.11.0 | MIT | `infra/replay` | own image of the core (`compat/own-images.yaml`): the deletions for the core start gate on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-replay/` |
+| `ghcr.io/fidonis/papaia-people` | 1.11.0 | MIT | `infra/people` | own image of the core (`compat/own-images.yaml`): the people lookup on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-people/` |
+| `ghcr.io/fidonis/papaia-chat-relay` | 1.11.0 | MIT | `infra/chat-relay` | own image of the core (`compat/own-images.yaml`): the chat relay to tool servers outside the suite on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, OpenSSL Apache-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-chat-relay/` |
+| `ghcr.io/fidonis/papaia-docker-gate` | 1.11.0 | MIT | `infra/docker-gate` | own image of the core (`compat/own-images.yaml`): the Docker socket broker of the manager (profile `manager`) on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-docker-gate/` |
 | `python` | 3.12.16-slim-trixie (digest-pinned) | PSF-2.0 | `infra/egress`, `infra/lifecycle`, `infra/replay`, `infra/people`, `infra/chat-relay`, `infra/docker-gate` | base of the own images above; `papaia-lifecycle-init` runs from the own image `ghcr.io/fidonis/papaia-lifecycle` |
 | `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `infra/audit` | base of the own image `ghcr.io/fidonis/papaia-audit` |
 | `ghcr.io/librechat-ai/librechat` | v0.8.9 | MIT | `ai/librechat` | |
@@ -53,15 +56,15 @@ their images there; the table below covers the Core only.
 | `localai/localai` | v4.12.1 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.16.0 (voice) / latest (localai) | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.3 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
-| `qdrant/qdrant` | v1.20.2 | Apache-2.0 | `ai/rag` | vector database |
-| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.0 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
-| `ghcr.io/fidonis/qdrant-ingest` | 1.1.0 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |
+| `qdrant/qdrant` | v1.20.3 | Apache-2.0 | `ai/rag` | vector database |
+| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.1 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
+| `ghcr.io/fidonis/qdrant-ingest` | 1.1.1 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |
 | `ghcr.io/fidonis/papaia-knowledge-map` | 0.3.0 | MIT | `ai/knowledge-map` | Fidonis-maintained role-trimmed MCP directory of knowledge sources |
 | `docker.io/apache/tika` | 4.2.0-1 | Apache-2.0 | `ai/rag` | text extraction for qdrant-ingest |
 | `ghcr.io/speaches-ai/speaches` | 0.8.3-cpu (digest-pinned) | MIT | `ai/voice` | speech-to-text (profile `voice`); the image bundles piper-tts, phonemizer and espeak-ng (GPL-3.0) plus Ubuntu's ffmpeg build (GPL), used as network service; the shipped default model `deepdml/faster-whisper-large-v3-turbo-ct2` is MIT |
 | `ghcr.io/devnen/chatterbox-tts-server` | sha-915ae28-cpu (digest-pinned; accelerator tags `-cu128`/`-rocm` of the same commit selectable via `--voice-variant`) | MIT | `ai/voice` | text-to-speech (profile `voice`); Chatterbox model code and the multilingual weights (Resemble AI) are MIT, the embedded Perth watermarker is MIT |
 | `ghcr.io/firecrawl/firecrawl-mcp-server` | (digest-pinned) | AGPL-3.0 | `ai/mcp-firecrawl` | used as network service |
-| `ghcr.io/firecrawl/firecrawl` | 2.11.807 | AGPL-3.0 | `services/firecrawl` | used as network service |
+| `ghcr.io/firecrawl/firecrawl` | 2.11.890 | AGPL-3.0 | `services/firecrawl` | used as network service |
 | `ghcr.io/firecrawl/playwright-service` | (digest-pinned) | Apache-2.0 | `services/firecrawl` | |
 | `ghcr.io/firecrawl/nuq-postgres` | (digest-pinned) | PostgreSQL License | `services/firecrawl` | |
 | `redis` | 8.8.0-alpine | RSALv2 / SSPLv1 / AGPLv3 | `services/firecrawl` | used as network service; Redis 8 is tri-licensed (AGPLv3 is OSI-approved) |
@@ -77,7 +80,7 @@ not part of `papaia-ctl` and not part of any image.
 
 | Package | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit | 0.1.1 | MIT | `tools/vendor/papaia-kit/0.1.1/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
+| papaia-kit | 0.2.0 | MIT | `tools/vendor/papaia-kit/0.2.0/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
 
 ---
 
@@ -87,7 +90,7 @@ Files of other packages that this repository ships with the product.
 
 | Files | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit login theme resources | 0.1.1 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
+| papaia-kit login theme resources | 0.2.0 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
 
 ---
 

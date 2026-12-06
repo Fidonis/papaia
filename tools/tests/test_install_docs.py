@@ -35,6 +35,8 @@ CONNECT_ENV = REPO / "src" / "infra" / "connect" / ".env.example"
 ME_SECTION = "Mein Bereich (`me`)"
 CONNECT_SECTION = "Connection registry (`connect`)"
 PARTS = ("Enable.", "Address.", "Disable.", "Upgrade.", "Backup and restore.")
+# Mein Bereich is a mandatory component: nothing to enable or disable.
+ME_PARTS = ("Always on.", "Address.", "On disk.", "Upgrade.", "Backup and restore.")
 
 # Names in backticks that look like variables: upper case, digits and underscores, at least
 # one underscore; a trailing `*` stands for a family (`CONNECT_OPENBAO_*`).
@@ -154,13 +156,15 @@ def test_a_comment_in_a_code_block_does_not_end_a_section():
 
 def test_the_service_table_has_a_row_for_each_profile():
     profiles = {row[1] for row in _table_after(_text(README), "Optional")}
-    assert {"`me`", "`connect`"} <= profiles
+    assert {"`me`", "`work`", "`connect`"} <= profiles
 
 
 def test_the_toggle_paragraph_says_how_each_profile_is_switched_on():
     optional = _section(_text(README), "Optional")
-    assert "`--connect`" in optional and "`--me`" in optional
+    assert "`--connect`" in optional and "`--me`" not in optional and "`--work`" not in optional
+    assert "Mein Bereich (`me`) and the\nworkplace (`work`) are mandatory components" in optional
     assert f"[Mein Bereich](#{_slug_of(ME_SECTION)})" in optional
+    assert "[Workplace](#workplace-work)" in optional
     assert f"[Connection registry](#{_slug_of(CONNECT_SECTION)})" in optional
 
 
@@ -173,21 +177,22 @@ def _slug_of(heading: str) -> str:
 # --- the two sections -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("heading", [ME_SECTION, CONNECT_SECTION])
-def test_each_profile_has_its_parts(heading: str):
+@pytest.mark.parametrize(("heading", "parts"), [(ME_SECTION, ME_PARTS), (CONNECT_SECTION, PARTS)])
+def test_each_profile_has_its_parts(heading: str, parts: tuple[str, ...]):
     body = _section(_text(README), heading)
-    missing = [part for part in PARTS if f"**{part}**" not in body]
+    missing = [part for part in parts if f"**{part}**" not in body]
     assert missing == []
 
 
 ME_FACTS = (
-    "setup --me",
-    "setup --no-me",
+    "`setup --no-me` is refused",
+    "module-purge --module=me",
+    "setup --me-account-url=",
+    "`PREFS_NOTIFICATIONS_URL`",
+    "`no_address`",
     "`ME_PUBLIC_URL`",
     "`me.<domain>`",
     "proxy list",
-    "stop --clean-up --profiles=me",
-    "--volumes",
     "`prefs-pgdata`",
     "--only=module:me",
     "(docs/configuration.md#mein-bereich-variables)",

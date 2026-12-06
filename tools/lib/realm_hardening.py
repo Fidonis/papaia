@@ -117,6 +117,8 @@ BUILTIN_CLIENTS = frozenset(
 
 # The sign-in clients of the realm template and where their public URL is configured:
 # (.env node, key). A client whose URL is not set gets no redirect.
+# The chat's client: while the chat is off (load's `chat`) it gets none either.
+_CHAT_CLIENT = "librechat"
 _CLIENT_HOSTS = {
     "librechat": (("ai/librechat", "DOMAIN_CLIENT"), ("ai/librechat", "DOMAIN_SERVER")),
     "litellm": (("", "LITELLM_PUBLIC_URL"),),
@@ -227,12 +229,18 @@ def _base(key: str, raw: str, https_only: bool) -> tuple[str, str]:
 
 
 def load(
-    env: dict, librechat: dict | None = None, *, lifetime: tuple[int, int] | None = None
+    env: dict,
+    librechat: dict | None = None,
+    *,
+    lifetime: tuple[int, int] | None = None,
+    chat: bool = True,
 ) -> Hardening:
     """The hardening target from the root `.env` merged with the Keycloak `.env` (`env`),
     LibreChat's `.env` and the stored delegation lifetime (`lifetime`, from
-    delegation_lifetime.stored; None: the profile's default). HardeningError for a value
-    that cannot be used."""
+    delegation_lifetime.stored; None: the profile's default). `chat`: whether the chat's
+    profile is on (chat_servers.chat_on); while it is off, the chat's client gets no
+    redirect and no origin, so it signs nobody in, and the chat's address is not read.
+    HardeningError for a value that cannot be used."""
     try:
         profile = dl.profile_of(env)
         offline = dl.resolve(profile, lifetime)
@@ -269,6 +277,9 @@ def load(
         )
 
     for client_id, sources in _CLIENT_HOSTS.items():
+        if client_id == _CHAT_CLIENT and not chat:
+            hardening.clients[client_id] = ClientUris((), ())
+            continue
         for node, key in sources:
             raw = _value(nodes[node], key)
             if not _unset(raw):
@@ -280,6 +291,19 @@ def load(
     if not _unset(me):
         origin, path = _base("ME_PUBLIC_URL", me, https_only)
         add("papaia-me", "ME_PUBLIC_URL", me, f"{origin}{path}/auth/callback")
+    # The workplace names its exact callback (`<WORK_PUBLIC_URL>/auth/callback`) and, after
+    # the sign-out, the kit's page (`/_kit/signed-out`) or its start page; its client
+    # `papaia-work` exists only while the profile `work` is on (keycloak_role_sync).
+    work = _value(env, "WORK_PUBLIC_URL")
+    if not _unset(work):
+        origin, path = _base("WORK_PUBLIC_URL", work, https_only)
+        add("papaia-work", "WORK_PUBLIC_URL", work, f"{origin}{path}/auth/callback")
+        uris = hardening.clients["papaia-work"]
+        hardening.clients["papaia-work"] = ClientUris(
+            uris.redirects,
+            uris.origins,
+            post_logout=(f"{origin}{path}/_kit/signed-out", f"{origin}{path}/"),
+        )
     # oauth2-proxy names its exact callback (src/infra/oauth2-proxy/docker-compose.yml:
     # --redirect-url): its own name on the edge (OAUTH2_PROXY_PUBLIC_URL), else, with
     # direct port access, its own port of PAPAIA_HOST.

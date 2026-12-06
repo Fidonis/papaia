@@ -1326,8 +1326,8 @@ def test_candidate_digests_refuse(tmp_path, fixture_registry, entries, match):
 # ── the shipped tree ─────────────────────────────────────────────────────────
 
 
-# papaia-me, papaia-connect 0.1.0 and papaia-manager 1.8.1 are published and pinned by
-# their published digest; no module image is left on the list.
+# papaia-me, papaia-connect, papaia-manager and the workplace's two images are published
+# and pinned by their published digest; no module image waits for the release day.
 RELEASE_DAY_MODULES: set[str] = set()
 
 

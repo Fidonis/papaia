@@ -20,6 +20,11 @@ components:
   # The image of the core profile `connect` (ADR 0021), pinned in
   # src/infra/connect/docker-compose.yml.
   - papaia-connect
+  # The Qdrant add-ons join the suite with 1.11.0 (3.x: their tool server in the platform
+  # catalog). Row 1.10.1 names the 2.x line they had before, so core 1.11.0 keeps an
+  # installed 2.x add-on through the upgrade (core N accepts suites N and N-1).
+  - qdrant
+  - qdrant-connect
 suites:
   - suite: 1.9.0
     status: released
@@ -56,3 +61,22 @@ suites:
       papaia-assist: ">=0.1.0,<0.2.0"
       paperless: ">=2.0.0,<3.0.0"
       papaia-connect: ">=0.1.0,<0.2.0"
+      qdrant: ">=2.0.0,<3.0.0"
+      qdrant-connect: ">=2.0.0,<3.0.0"
+  - suite: 1.11.0
+    status: released
+    core: ">=1.11.0,<1.12.0"
+    addon_api:
+      min: 1
+      current: 21
+    versions:
+      manager: ">=1.9.0,<1.10.0"
+      papaia-me: ">=0.2.0,<0.3.0"
+      papaia-studio: ">=0.2.0,<0.3.0"
+      papaia-data: ">=0.1.0,<0.2.0"
+      papaia-flow: ">=0.1.0,<0.2.0"
+      papaia-assist: ">=0.1.0,<0.2.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.1.0,<0.2.0"
+      qdrant: ">=3.0.0,<4.0.0"
+      qdrant-connect: ">=3.0.0,<4.0.0"

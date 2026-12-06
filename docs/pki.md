@@ -179,8 +179,11 @@ the other keys there.
 
 | Certificate | Lifetime | Renewed |
 |---|---|---|
-| Platform CA | 10 years | a year before its end, or with `certs renew --ca` |
-| Server and client certificates | 90 days | with 30 days left, at once when the request or the CA changed |
+| Platform CA | 10 years | a new CA is staged a year before its end and becomes the active one 30 days later; at once with `pki rotate-ca` |
+| Server and client certificates | 90 days | once two thirds of their lifetime have passed (30 days left), at once when the request or the CA changed |
+
+A leaf never outlives its CA: in the CA's last 90 days new leaves end with it, and once less
+than a day is left papaia-ctl refuses to issue until a new CA is active.
 
 `papaia-ctl setup`, `papaia-ctl start` and `papaia-ctl addon start` issue what is
 missing, renew what is due and remove the directory of a service that is no longer
@@ -189,36 +192,122 @@ and import is one `papaia.audit/1` row in the audit outbox
 (`<config>/audit/outbox/papaia-ctl.jsonl`) with one correlation id per run; no key or
 certificate content is written there.
 
-On a host that is not restarted for weeks, renew from a daily timer:
+On a host that is not restarted for weeks, nothing renews unless something runs:
 
 ```bash
-papaia-ctl certs renew            # what is due
-papaia-ctl certs renew --force    # every certificate again, same CA
+papaia-ctl pki renew            # what is due
+papaia-ctl pki renew --force    # every certificate again, same CA
 ```
 
-A running service reads the new files when it watches `generation`, otherwise at its next
-start.
+Run `pki renew` once a day, for example from cron, with the paths of your checkout and
+configuration directory:
+
+```
+15 3 * * *  /opt/papaia/tools/papaia-ctl pki renew --config-dir=/opt/papaia-config
+```
+
+or from a systemd timer:
+
+```ini
+# /etc/systemd/system/papaia-pki-renew.service
+[Service]
+Type=oneshot
+ExecStart=/opt/papaia/tools/papaia-ctl pki renew --config-dir=/opt/papaia-config
+
+# /etc/systemd/system/papaia-pki-renew.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Run it as the account that runs papaia-ctl otherwise (the owner of the configuration
+directory, in the `docker` group), or as root when the services run under other users
+(papaia-ctl then hands each service's files to its user). A running service reads the new
+files when it watches `generation`, otherwise at its next start: restart such services
+within the 30 days between the renewal and the end of their old certificate.
 
 ## A new CA
 
 ```bash
-papaia-ctl certs renew --ca
+papaia-ctl pki rotate-ca
 ```
 
-makes a new CA and issues every certificate again. The old CA stays in every `ca.crt` and
-in the trust bundle for 90 days, until the last certificate it signed has ended, so peers
-that still hold an old certificate keep being accepted. No reinstallation, no data is
-lost.
+takes one of two steps:
+
+1. **Staged.** A new CA is made next to the active one and **added to every bundle**
+   (`ca.crt` of every service, `ca-bundle.crt`, the trust bundle). Certificates do not
+   change; every service trusts both CAs once it has loaded its new `ca.crt`.
+2. **Active.** Run again, or on its own once the staged CA has been in the bundles for 30
+   days, the staged CA becomes the active one and **every certificate is issued again**
+   by it. The old CA stays in the bundles, as `retired`, until its last certificate has
+   ended (the leaf lifetime); a later run removes it.
+
+Between the two steps, restart the services that do not watch `generation` (or wait the
+30 days, in which they load their renewed certificates anyway). No service then sees a
+peer certificate from a CA it does not trust yet, and no data is lost. A year before the
+active CA ends, `setup`, `start` and `pki renew` stage a new one on their own.
 
 The new key and certificate are written next to the old pair and moved into place only
-once both exist; a run that fails halfway leaves the old CA as it was. If the CA key no
+once both exist; a run that fails halfway leaves the old CA as it was, and a run cut off
+between moving the key and the certificate is finished by the next one. If the CA key no
 longer matches the CA certificate (a file replaced by hand), the next run makes a new CA,
 keeps the old certificate in the bundles for 90 days and issues every certificate again;
 it says so and writes an audit row (`pki.ca_repair`).
 
-Only one run writes at a time: `setup`, `start`, `addon start`, `certs renew` and the
-bundle import take an exclusive lock on `<config>/pki/.lock` and wait up to two minutes
-for another run to end.
+Only one run writes at a time: `setup`, `start`, `addon start`, `pki renew`,
+`pki rotate-ca`, `pki purge` and the bundle import take an exclusive lock on
+`<config>/pki/.lock` and wait up to two minutes for another run to end.
+
+## A CA of the company PKI
+
+The CA that issues the certificates can be an intermediate of the company PKI:
+
+```bash
+papaia-ctl pki rotate-ca --cert=issuing-ca.crt --key=issuing-ca.key --chain=root-and-intermediates.crt
+papaia-ctl pki rotate-ca          # step 2, once the services have loaded the new bundle
+```
+
+The certificate must be one CA certificate (`CA:TRUE`, `keyCertSign`) that matches the key,
+is valid now and outlives the leaf lifetime; an RSA key needs at least 3072 bits, an EC key
+is fine. A key with a passphrase is not supported. When the CA is not self-signed,
+`--chain` must hold its issuers up to the root, and the chain must verify; without it the
+import is refused. The first `rotate-ca` stages the imported CA like a new one of its own
+(step 1); its root goes into every bundle, the CA and its intermediates follow every leaf.
+The key is copied into `<config>/pki/ca/` and the source files are left alone; remove them
+afterwards.
+
+Every certificate below the company root is then trusted for TLS between the services;
+the services still authorize a peer by the name in its certificate. A company CA is not
+replaced by papaia-ctl on its own: a year before it ends, every run warns until its
+successor is imported the same way. A retired company CA keeps its root in the bundles
+until its last leaf has ended.
+
+## Certificates issued elsewhere
+
+With `PAPAIA_PKI_MODE=external` in the root `.env` papaia-ctl issues nothing and keeps no
+CA. The operator puts the certificates into `<config>/pki/external/`:
+
+```
+<config>/pki/external/
+  ca-bundle.crt                       the CA certificates the services trust
+  <module>/<service>/tls.crt, tls.key       when the service asks for a server certificate
+  <module>/<service>/client.crt, client.key when it asks for a client certificate
+```
+
+`<module>` is `core` or the add-on's name, as below `<config>/pki/`; `papaia-ctl pki status`
+lists every service. Every run checks all of them before it changes anything: each
+requested file is there, readable and not expired, matches its key (no passphrase), a
+server certificate names every requested host name in `subjectAltName`, a client
+certificate has the subject `CN=<service>`, and each verifies against `ca-bundle.crt`
+for its use (`serverAuth`, `clientAuth`). When any of them cannot be used, the run names
+every problem at once, changes nothing and stops with exit code 3. A good set is installed
+like an issued one: owner, modes, `ca.crt`, `generation`, an audit row per service
+(`pki.install`). Replace the files below `external/` to renew them; the next run installs
+what changed. `pki rotate-ca` is refused in this mode. Switch the mode with the stack
+stopped: the bundles and the certificates change in the same run.
 
 ## Company CA certificates
 
@@ -227,9 +316,23 @@ certificates of a company PKI. Their root certificates go in **one** place:
 `<config>/certs/trust/ca-bundle.pem`. It holds the platform CA and the company roots. A
 service that connects to such a system mounts this file read-only and points
 `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS` at it (Keycloak: its
-truststore path); no service keeps a second list. No core service mounts the file yet:
-Keycloak's truststore and the mail sender still use their own defaults, so a company
-root does not reach them in this release.
+truststore path); no service keeps a second list.
+
+Two core services use the file for the upstream identity provider of a
+[federation](federation.md), on top of the public CAs they trust anyway, with the host name
+checked:
+
+- Keycloak reads it as its truststore (`KC_TRUSTSTORE_PATHS`) for its calls to the provider
+  (code exchange, keys);
+- `papaia-lifecycle` trusts it for the status sync, which reads the provider's directory.
+  Its calls to the stack's own Keycloak keep their own CA file.
+
+A provider whose certificate comes from the company PKI is therefore trusted once its root
+is imported as below; a provider with a certificate of a public CA works with or without
+imported roots. Both services read the file at their start: after a later import, setup
+names them and, when they run, the `docker restart` that loads the new roots. On another
+node they get the file with their node bundle. The mail sender still uses its own
+defaults, so a company root does not reach it in this release.
 
 Give the roots to setup, as a PEM file with one or more certificates:
 
@@ -266,7 +369,7 @@ Its root is the one certificate the operator distributes to browsers and hosts:
   A name longer than the 64 characters of an X.509 common name is carried in the subject
   alternative names only (which is all clients match); a base domain that long names the
   CA by a hash of the domains.
-- `setup`, `start`, `addon start` and `certs renew` issue, renew (30 days or less left, or
+- `setup`, `start`, `addon start` and `pki renew` issue, renew (30 days or less left, or
   other names) and remove leaves; `npm-provision` (part of `start`) uploads them as custom
   certificates and sets them on the hosts. A certificate the operator set on a host stays;
   forcing https and HSTS are left as they are. Each issue, renewal, removal, upload and
@@ -287,27 +390,64 @@ as before.
 ## Checking the certificates
 
 ```bash
-papaia-ctl certs status           # every certificate with its end and days left
+papaia-ctl pki status             # every certificate with its end and days left
 papaia-ctl doctor                 # check `certs`
 ```
 
+`pki status` exits 1 when a certificate needs a look: a service or edge certificate ends
+within 14 days, the active or the staged CA within 90 days, or nothing has been issued yet
+(`--json` gives the same list with `attention`). With renewal on a timer neither happens.
+
 `doctor`'s `certs` check covers the Keycloak certificates, the Let's Encrypt certificates
-of the Nginx Proxy Manager, the platform CA, every service certificate, the trust bundle,
-the edge CA and its leaves: a warning under 30 days left, a failure under 7 days or when one has expired.
+of the Nginx Proxy Manager, the platform CA and a staged one, every service certificate,
+the trust bundle, the edge CA and its leaves: a warning under 30 days left (for the platform
+PKI under 14 days for a service certificate and under 90 days for its CA), a failure under
+7 days or when one has expired.
+
+## Deleting the issued files
+
+```bash
+papaia-ctl stop
+papaia-ctl pki purge              # the certificates of the services
+papaia-ctl pki purge --ca         # and the CA
+```
+
+`pki purge` deletes what the PKI wrote for the services (their directories, `ca-bundle.crt`,
+`inventory.json`) and with `--ca` the CA, and takes the platform CA out of the trust bundle.
+The company roots, the edge CA, the files below `external/` and any other file stay. It is
+refused while a container of the installation runs, and asks before it deletes (without a
+terminal it needs `-y`). The next `start` issues everything again, with `--ca` from a new CA.
+
+## Distributed installations
+
+The CA key never leaves the controller, and certificates are issued there only: by
+`setup`, `start`, the add-on commands and the `pki` commands run on the controller. When a
+run changes the certificates of a service placed on another node, it names the node and
+the service in a warning: that service loads them only after its files are in place on
+its node and it was restarted there. This version does not carry them over to other nodes.
 
 ## Commands and files
 
 | Command | Effect |
 |---|---|
 | `papaia-ctl setup --ca-bundle=FILE` | Check and import company root certificates |
-| `papaia-ctl certs renew [--force] [--ca]` | Issue and renew; `--force` every leaf; `--ca` a new CA |
-| `papaia-ctl certs status [--json]` | List the certificates with their end dates |
+| `papaia-ctl pki status [--json]` | List the certificates with their end dates; exit 1 when one needs a look |
+| `papaia-ctl pki renew [--force]` | Issue and renew what is due; `--force` every leaf |
+| `papaia-ctl pki rotate-ca [--cert=F --key=F [--chain=F]]` | Stage a new CA (made here or imported), or make the staged one active |
+| `papaia-ctl pki purge [--ca] [-y]` | Delete the issued files (and the CA) with the stack stopped |
+| `papaia-ctl certs renew\|status` | Older names of `pki renew\|status`; `--ca` is `pki rotate-ca` |
 | `papaia-ctl doctor` | Check `certs` includes the platform PKI |
+
+| Root `.env` key | Default | |
+|---|---|---|
+| `PAPAIA_PKI_MODE` | `issue` | `issue`, or `external` for certificates issued outside papAIa |
 
 | Path | Content |
 |---|---|
 | `<config>/pki/` (`PAPAIA_PKI_DIR`) | CA, bundle, inventory, one directory per service |
 | `<config>/pki/.lock` | Held by the run that writes the PKI |
+| `<config>/pki/ca/` | The active CA (`ca.key`, `ca.crt`, `chain.crt`), a staged one (`next.*`), the retired ones; papaia-ctl only |
+| `<config>/pki/external/` | With `PAPAIA_PKI_MODE=external`: the operator's certificates |
 | `<config>/certs/trust/ca-bundle.pem` | The one trust bundle: platform CA and company roots |
 | `<config>/certs/trust/company.pem` | The imported company roots |
 | `<config>/certs/edge-ca.crt` | The edge CA's certificate; distribute it |

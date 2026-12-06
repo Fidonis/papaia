@@ -136,7 +136,12 @@ _SURFACE_CHANGED = (
 # the papaia-kit 0.1.1 naming register (the Flow clients papaia-flow-use and
 # papaia-flow-me). A module that mounts either folder or signs in with such a client
 # declares addon_api 20, so a core below 20 refuses it instead of starting it without them.
-ADDON_API_WINDOW = (1, 20)
+#
+# Gen 21 (additive, no manifest key): the chat is optional. An add-on that attaches a
+# service of the profile librechat stays compatible while the profile is off, without
+# a warning (compat.SOFT_DOCKING_PROFILES); what it brings for the chat lies unused
+# until the profile is switched on.
+ADDON_API_WINDOW = (1, 21)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -200,6 +205,13 @@ ADDON_API_GENERATIONS = {
         " module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets"
         " `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the"
         " papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`)"
+    ),
+    21: (
+        "soft docking onto the chat: an add-on that attaches a service of the profile"
+        " `librechat` stays compatible while the profile is off, without a warning; what it"
+        " brings for the chat (its network, tool server entry, chat content and audience"
+        " mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile"
+        " `work`, the workplace) attachable"
     ),
 }
 
@@ -304,6 +316,12 @@ ATTACHABLE_SERVICES = {
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
     "speaches-model-init": ["voice"],
+    # The workplace (profile `work`, addon_api 21): add-ons attach `papaia-work-bff` to offer
+    # it their MCP servers; its database is never attachable (compat.NEVER_ATTACHABLE).
+    # Additive.
+    "papaia-work-bff": ["work"],
+    "work-db": ["work"],
+    "work-web": ["work"],
 }
 
 # Seam 2: render targets addons may layer integration fragments onto.

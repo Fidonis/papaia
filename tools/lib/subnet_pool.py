@@ -76,6 +76,7 @@ CORE_NETWORKS = (
     "papaia-prefs-db-net",
     "papaia-connect-net",
     "papaia-connect-db-net",
+    "papaia-work-db-net",
 )
 
 _INSPECT_FORMAT = (

@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.10.1** release: the Lean Core is stable,
+This is the **1.11.0** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -39,17 +39,16 @@ listed in `COMPOSE_PROFILES`. The default set is
 | Nginx Proxy Manager | `nginx` | 80 / 443 | Bundled edge reverse proxy and TLS termination |
 | NPM admin UI | `nginx` | 8100 | Admin interface, guarded by an oauth2-proxy sidecar |
 | oauth2-proxy | `oauth2-proxy` | 4180 | Forward-auth gateway for services without native OIDC |
-| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE |
 | LiteLLM | `litellm` | 8200 | Unified LLM gateway; generic OIDC for the admin UI |
 
-Internal support containers (no published ports): `keycloak-postgres`,
-`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector),
-`librechat-ragapi`, `litellm-db`, `litellm-prometheus`.
+Internal support containers (no published ports): `keycloak-postgres`, `litellm-db`,
+`litellm-prometheus`.
 
 ### Optional
 
 | Module | Profile | Port | Purpose |
 |---|---|---|---|
+| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; its data and settings stay, its client signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
 | LocalAI | `localai` | 8080 | Local model inference, chat-completions API. Native OIDC, gated by the `localai-access` realm role. |
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
@@ -58,16 +57,18 @@ Internal support containers (no published ports): `keycloak-postgres`,
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.0: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
-| Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. On for a fresh install — see [Mein Bereich](#mein-bereich-me). |
+| Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
+| Workplace | `work` | — | The workplace papaia-work: conversations with the model, analyses, mail and the tools of the installed modules in one place (`work-web`, `papaia-work-bff`, `work-db`). Two pinned images, no host port; browsers reach it as `work.<domain>` through the proxy. A mandatory component, always on — see [Workplace](#workplace-work). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 
-`localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `me` and `connect` are toggled by `papaia-ctl setup`
-(`--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--me`, `--connect`). When LocalAI is enabled, setup also asks
+`librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
+(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
-The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`--me`) is on
-for a fresh install, the connection registry (`--connect`) is off. How to enable, address and
-disable both, and what an upgrade and a backup do with them: [Mein Bereich](#mein-bereich-me) and
-[Connection registry](#connection-registry-connect).
+The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) and the
+workplace (`work`) are mandatory components that every `setup` switches on; the connection
+registry (`--connect`) is off for a fresh install. How to address them, how to switch the
+registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-bereich-me),
+[Workplace](#workplace-work) and [Connection registry](#connection-registry-connect).
 
 > Everything else — document management, workflow automation — ships as an
 > [add-on](#add-ons), not as a profile in this repository.
@@ -428,13 +429,20 @@ tools/papaia-ctl start --profiles=keycloak,librechat,litellm
 
 **4. Sign in**
 
-Once the stack is up, the default endpoints for a local install are:
+Once the stack is up, a local install behind the bundled proxy (the default) serves its
+interfaces on host names below `localhost` (see
+[Host names and add-on interfaces](#host-names-and-add-on-interfaces)); for the default
+project `papaia` and the edge port 443:
 
-- LibreChat — `http://host.docker.internal:8000`
-- Keycloak admin — `https://host.docker.internal:8110`, user `admin` (setup generates the
+- LibreChat — `https://chat.papaia.localhost`
+- Keycloak admin — `https://auth.papaia.localhost/admin/`, user `admin` (setup generates the
   password; read it with `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`)
-- papaia-manager — `http://host.docker.internal:8120`, when the `manager` profile is active
+- papaia-manager — `https://manager.papaia.localhost`, when the `manager` profile is active
   (Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager))
+
+With direct ports (`no_proxy` or `--allow-direct-port-access`) and the app host
+`http://host.docker.internal` they are `http://localhost:8000`,
+`https://host.docker.internal:8110` and `http://localhost:8120`.
 
 The realm ships one account, `admin` (roles `papaia-admin`, `user`, `localai-access`), and
 no test user. Its first password is generated by setup and must be changed at the first
@@ -542,7 +550,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--host-ip=IP` | `0.0.0.0` | Bind address for published ports |
 | `--app-host=URL` | _(prompted)_ | Public papAIa URL — scheme + host + optional port, no trailing path |
 | `--auth-host=URL` | _(derived)_ | Public Keycloak URL; only relevant with `internal_keycloak` |
-| `--librechat-host=URL` | _(derived)_ | Public LibreChat URL if it differs from `--app-host` |
+| `--librechat-host=URL` | _(derived)_ | Public LibreChat URL if it differs from `--app-host`; asked only while the chat is on |
 | `--litellm-host=URL` | _(derived)_ | Public LiteLLM URL if it differs from `--app-host` |
 | `--localai-host=URL` | _(derived)_ | Public LocalAI URL if it differs from `--app-host` |
 | `--manager-host=URL` | _(derived)_ | Public papaia-manager URL if it differs from `--app-host` |
@@ -554,7 +562,8 @@ tools/papaia-ctl setup [OPTIONS]
 | `--external-reverse-proxy` | _(auto from URL scheme)_ | Legacy alias for `--reverse-proxy-provider=external_proxy` |
 | `--no-external-reverse-proxy` | — | Legacy alias for `--reverse-proxy-provider=internal_nginx` |
 | `--allow-direct-port-access` | — | Skip the reverse proxy entirely; the core services publish ports directly through a generated override (expert, development only) |
-| `--web-search` / `--no-web-search` | _(prompted, default on)_ | Toggle the `librechat-websearch` profile |
+| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). `--no-librechat` also switches the web search off. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
+| `--web-search` / `--no-web-search` | _(prompted while the chat is on, default on)_ | Toggle the `librechat-websearch` profile. `--web-search` is refused while the chat is off |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
 | `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR` |
 | `--subnet-pool=CIDR` | _(Docker's default pools)_ | Private IPv4 range every network of the installation takes its range from, stored as `PAPAIA_SUBNET_POOL` ([Address range of the networks](docs/network.md#address-range-of-the-networks)). Refused when it overlaps a Docker network of another stack |
@@ -567,7 +576,8 @@ tools/papaia-ctl setup [OPTIONS]
 | `--voice` / `--no-voice` | _(prompted, default off)_ | Toggle the `voice` profile (the local [speech engines](#voice-local-speech)) |
 | `--voice-variant=cpu\|nvidia\|hipblas\|auto` | _(prompted while voice is on)_ | Which image the TTS engine runs on; `auto` probes the host like the LocalAI image choice |
 | `--knowledge-map` / `--no-knowledge-map` | _(prompted, default off)_ | Toggle the `knowledge-map` profile (the [knowledge map](docs/knowledge-map.md)); switching it on also generates its secrets on an installation set up before the module existed |
-| `--me` / `--no-me` | _(prompted, default on)_ | Toggle the `me` profile ([Mein Bereich](#mein-bereich-me), [ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)). A first setup without either switch turns it on (off, with a warning, when the mail relay is on and Mein Bereich has no https address); a later one keeps the stored choice |
+| `--me` / `--no-me` | _(always on)_ | The `me` profile ([Mein Bereich](#mein-bereich-me), [ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)) is a mandatory component: every setup switches it on, also on an installation set up without it. `--me` changes nothing; `--no-me` is refused and nothing is written |
+| `--me-account-url=URL` | _(kept; empty)_ | Account page of the sign-in service that Mein Bereich links (`ME_ACCOUNT_URL`), a plain https link. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns until one is set |
 | `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
@@ -736,8 +746,8 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `me`, `connect`); the always-on services and
-the manager keep their data, and any other profile is refused before anything runs. A volume that
+the optional modules (`librechat`, `localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services, the
+mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
 With a [native LocalAI](#native-localai-on-apple-silicon), `stop` also unloads and disables its
@@ -748,7 +758,8 @@ papaia-manager's Settings > Modules tab switches the optional modules on and off
 pieces and offers to delete a module's data and settings when it switches one off. It uses two
 internal commands of the core's Python entry point (`python3 -m lib.cli --repo-root R
 --config-dir C ...`): `module-info --module=NAME` prints the named volumes the module owns, whether
-they exist, what its settings consist of and the questions `setup` asks when the module is
+they exist, whether it is a mandatory component (`mandatory`: Mein Bereich, whose data and
+settings `module-purge` refuses to delete), what its settings consist of and the questions `setup` asks when the module is
 switched on (the public URL of LocalAI and of Qdrant: the `setup` option that takes the answer,
 the default derived from the stack's host and whether the question is still open), as JSON, and
 writes nothing; `module-purge
@@ -1684,7 +1695,7 @@ tools/papaia-ctl addon chat list   [--json] [--config-dir=PATH]
 | `stop` | Stops the add-on's containers. `--clean-up` removes them; volumes are kept. |
 | `remove` | Deactivates the add-on (`active: false`) and drops its integration fragments from the render. The config bundle and its secrets are **kept**, so `install` can reactivate it later. Refused while another active add-on lists it under `requires.addons`; `--force` proceeds with a warning. |
 | `run` | Runs a maintenance action the add-on declares under `actions:` — `docker compose run --rm <service> <args>` in the add-on's project, with the files and env of `addon start` — and exits with the action's code. Only declared actions with their fixed arguments run; without an action, lists the declared ones (`--json` for tools). The restore steps `erasure-replay` and `post-restore` are neither listed nor run here: only [`restore`](#restore) runs them. Single host only. |
-| `uninstall` | Removes the add-on's containers and networks, its override files, config bundle and entry in `deployment.yaml`. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes, and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. LibreChat agents and prompts the add-on contributed are removed from the running LibreChat right away (see below). Leaves one audit row. |
+| `uninstall` | Removes the add-on's containers and networks, its override files and its entry in `deployment.yaml`, and revokes its model key if it has one. Its config bundle (`addons/<name>/` in the config directory) stays with every generated secret, so a later `install` meets the kept volumes with the secrets they were created with; only the revoked model key leaves it, and the next `addon start` makes a new one. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes and its config bundle, and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes and the config bundle stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. What the add-on contributed to the running LibreChat is removed from it right away (see below). Leaves one audit row. |
 | `components` | Read-only. Lists the software each registered add-on bundles, from the `components` of its manifest: name, version, role (`primary` or `sidecar`) and the image variable that carries it. An add-on's own version counts changes to the bundle, this says what runs inside it. A tag the add-on's `.env` pins instead of the catalog's is shown as overridden, and a floating tag (`postgres:18`) is marked. `<name>` narrows the list to one add-on, `--json` prints `{"schema_version": 1, "addons": [...]}`. `install` prints the same list for the add-on it just registered. An add-on whose manifest declares no components is listed without any. |
 | `check` | Evaluates all active add-ons against the current core for compatibility and prints a status table (OK / INCOMPATIBLE / UNKNOWN). Exit 0 when all add-ons are compatible, exit 2 if any are INCOMPATIBLE. `--target-core=PATH` checks against a different core checkout for a dry-run before an upgrade. When the core ships the suite matrix `compat/suite.yaml`, every add-on it names must have a version of the core's suite or the suite before it (axis `matrix`, see [`docs/compatibility.md`](docs/compatibility.md)). `--json` prints machine-readable output. `--force` demotes INCOMPATIBLE to a warning (exit 0). An add-on built against a newer contract generation than the target serves is reported with every missing generation and its meaning, for example `missing generations 4, 5, 6, 7, 8, 9, 10, 11, 12; 12: add-on ingress integration.nginx (ADR 0023)`; see the generation table in [`ADDON_API`](ADDON_API). |
 
@@ -2073,8 +2084,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 50 core services; with every core profile on, the core's logs therefore
-stay below 2500 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 53 core services; with every core profile on, the core's logs therefore
+stay below 2650 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.
@@ -2491,7 +2502,8 @@ independent of the platform release cadence.
 
 papAIa is structured in three tiers:
 
-- **Tier 1 — Core** (always on): identity, ingress, inference, and the chat layer.
+- **Tier 1 — Core** (always on): identity, ingress and inference, with the chat layer on by
+  default and optional.
   Self-sufficient; no add-on required.
 - **Tier 2 — First-party add-ons**: services maintained by [Fidonis](https://www.fidonis.de),
   plugging in through the add-on contract, version-pinned.
@@ -2602,7 +2614,7 @@ Every web interface gets a host name of one scheme; no proxy host is created by 
 | Server domain (`PAPAIA_HOST` is a fully qualified name, or `INGRESS_DOMAIN`) | `<name>.<domain>`, with the edge port when it is not the default | `https://flow.example.org` |
 | Local (`localhost`, `host.docker.internal`, a loopback address), behind the bundled proxy | `<name>.<env>.papaia.localhost` with the edge port | `https://auth.itest.papaia.localhost:57143` |
 | LAN address or bare host name | refused behind the bundled proxy: set `INGRESS_DOMAIN` | – |
-| `no_proxy` or `--allow-direct-port-access` | `host.docker.internal` (or the app host) with a port per service | `https://host.docker.internal:8110` |
+| `no_proxy` or `--allow-direct-port-access` | `host.docker.internal` (or the app host) with a port per service; on plain-http `host.docker.internal` the interfaces only browsers reach on `localhost` | `https://host.docker.internal:8110`, `http://localhost:8120` |
 
 `<env>` is the `--env` of the installation (`papaia-itest` gives `itest`; the default
 project `papaia` has none). Browsers resolve every name below `localhost` to the loopback
@@ -2613,6 +2625,18 @@ LocalAI (`localai`), papaia-manager (`manager`), Mein Bereich (`me`), Qdrant (`q
 and the NPM admin UI (`npm`) this way. A port address an earlier release derived moves to
 the host name; an address the operator chose is kept. The edge port follows `INGRESS_HTTPS_EXT_PORT` (443 is left out of
 the URL).
+
+With direct ports on the app host `http://host.docker.internal`, the interfaces that only
+browsers reach (LibreChat, papaia-manager, LiteLLM, Qdrant and the NPM admin UI) get
+`http://localhost` with their port. Keycloak serves https on `host.docker.internal`, and
+HSTS covers a host name on every port: once a browser has learned it, for example from
+Keycloak's admin console, a plain-http interface on the same name no longer loads. An
+address an earlier release derived there (`http://host.docker.internal:8120`) moves to
+`localhost` at the next `setup`, and the next `start` gives the sign-in clients the new
+addresses; an address the operator chose is kept. LocalAI stays on
+`host.docker.internal`: it builds every link it returns from its address, also links to
+generated files that a container may fetch. While it is there, the realm sends no HSTS
+([configuration.md](docs/configuration.md)).
 
 **Certificates at the edge.** With the bundled proxy and `tls: internal` (row 3, or a setup
 with switches), every proxy host `papaia-ctl` creates is served with a certificate of the
@@ -2973,22 +2997,26 @@ zone. The profile has three services, `me-web`, `prefs` and `prefs-db`; `me-web`
 run from one pinned image of `papaia-me` ([ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)).
 No service of the profile publishes a host port.
 
-**Enable.** The profile is on for a fresh install: a first `setup` without `--me` or `--no-me`
-switches it on, and an interactive `setup` asks for it with the default on. Two exceptions,
-where a first setup without a choice leaves it off and says so: with the mail relay on, Me's
-mail test needs an https address of Mein Bereich, so without one (plain http, `no_proxy`)
-`setup --me` stops at the variable named; with an external identity provider nothing writes
-the allow-list of the preference service yet, so Mein Bereich could neither read nor write a
-preference (#448), and `setup --me` switches it on anyway. An installation that was set up
-without it keeps it off on later runs and during an upgrade until you switch it on:
+**Always on.** Mein Bereich is a mandatory component: every `setup` adds `me` to
+`COMPOSE_PROFILES` in the root `.env` of the config directory and derives the address, and an
+interactive `setup` asks nothing about it. An installation that was set up without it gets it
+with its next `setup` or [`upgrade`](#upgrade). `setup --no-me` is refused, and so are
+deleting its settings or its data (`module-purge --module=me`, `stop --volumes
+--profiles=me`). Two cases where earlier releases left it off now have it on:
+
+- Mail relay on, but no https address of Mein Bereich (plain http, `no_proxy`): `prefs` gets
+  the relay without the link to the page "Benachrichtigungen" (`PREFS_NOTIFICATIONS_URL`
+  empty), so it starts with the mail channel off and reports `no_address`. The chat window
+  channel works as before.
+- External identity provider: `setup`, `start` and the add-on commands write the allow-list
+  of the preference service from the confirmed pairings (see **Sign-in and exchange rights** below). Mein Bereich links the
+  account page of the provider (`ME_ACCOUNT_URL`); when the issuer is no Keycloak realm,
+  `setup` warns until you name it:
 
 ```bash
-tools/papaia-ctl setup --me
-tools/papaia-ctl start
+tools/papaia-ctl setup --me-account-url=https://login.example.org/profile
 ```
 
-The choice is kept on every later run and during an upgrade; `setup` adds `me` to
-`COMPOSE_PROFILES` in the root `.env` of the config directory and derives the address.
 It seeds `infra/me/.env` in the config directory and fills its generated values
 (`ME_OIDC_CLIENT_SECRET`, `ME_SESSION_SECRET`, `PREFS_DB_PASSWORD`); do not edit them by hand. The
 database password reaches `prefs` and `prefs-db` as a secret file, never as a variable. The other
@@ -3010,28 +3038,13 @@ example `https://me.example.org`; an address you set yourself in the root `.env`
 Add-ons reach the store `prefs` after they list it under `networks.attach` (add-on contract
 generation 8, see [`docs/architecture.md`](docs/architecture.md)); `prefs-db` is never attachable.
 
-**Disable.** Switch the profile off and remove its containers:
-
-```bash
-tools/papaia-ctl setup --no-me
-tools/papaia-ctl stop --clean-up --profiles=me
-```
-
-What stays on disk: the volume `prefs-pgdata` with every person's saved preferences,
-`infra/me/.env` in the config directory with its generated values, and `ME_PUBLIC_URL` in the
-root `.env`. Keep the `.env` as long as you keep the volume: the database was created with its
-`PREFS_DB_PASSWORD`. `setup --me` and a start find all of it again. A connection registry that
-is on keeps running without Mein Bereich: `papaia-me` leaves its person clients, and the pairing
-`papaia-me` -> `papaia-connect` stays inactive until `me` is on again. To delete the
-preferences as well, add `--volumes`:
-
-```bash
-tools/papaia-ctl stop --clean-up --profiles=me --volumes
-```
-
-This removes the volume and cannot be undone except from a backup; take a [backup](#backup)
-first if the preferences may be needed again. papaia-manager's Modules tab switches the profile
-the same way (see [`stop`](#stop)).
+**On disk.** The volume `prefs-pgdata` holds every person's saved preferences,
+`infra/me/.env` in the config directory its generated values, and the root `.env` its
+`ME_PUBLIC_URL`. Keep the `.env` as long as you keep the volume: the database was created with
+its `PREFS_DB_PASSWORD`. papaia-manager's Modules tab shows Mein Bereich as always on, with no
+switch and no delete. An installation whose stored profiles still lack `me` (set up with 1.10,
+not yet set up again) runs a connection registry without it: `papaia-me` is no person client
+there, and the pairing `papaia-me` -> `papaia-connect` stays inactive until the next `setup`.
 
 **Upgrade.** The image of `me-web` and `prefs` is pinned in `src/infra/me/docker-compose.yml`, so
 [`upgrade`](#upgrade) changes it together with the core in stage 2 (`core`) and starts the new
@@ -3058,7 +3071,8 @@ together with the bearer client of the audience `papaia-prefs` and the role `pre
 client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external identity provider
 (`--auth-provider=external_oidc`) you create these in the provider: `setup` lists them in its
 manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
-secret there. Mein Bereich may write to `prefs` only
+secret there; the token exchange of each client on the allow-list to `papaia-prefs` is set up
+there as well. Mein Bereich may write to `prefs` only
 after its pairing is confirmed and, as a write pairing, approved by a second host account:
 
 ```bash
@@ -3072,7 +3086,12 @@ tools/papaia-ctl start                                          # the realm sync
 The realm sync then writes the `azp` allow-list of `prefs`,
 `security/azp/azp-allowlist.json` in the config directory: the clients of the confirmed pairings
 with `papaia-prefs` and their effects, nothing else, replaced in one step; `prefs` re-reads it and
-refuses every token while it is missing. A pairing that waits for approval is not on it. The
+refuses every token while it is missing. A pairing that waits for approval is not on it. With
+an external identity provider there is no realm to compare: `setup`, `start` and the add-on
+commands write the list from the confirmed pairings with `papaia-prefs` whose two sides are
+installed, so the list is the second lock behind the exchange right in the provider, not proof
+that the exchange works. The manual steps that `setup` prints name the token exchange to allow
+for each confirmed pairing. The
 exchange right of Mein Bereich at the audit service (`papaia-me` -> `papaia-audit`, effect `x`,
 for a person's own read tickets) is set by the realm sync itself while the `audit` profile is
 on, like the manager's.
@@ -3116,6 +3135,62 @@ section of every active add-on whose section names the add-on itself; an inactiv
 entry, and `me-web` checks every entry again against the contract. For a module served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
 issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
+
+### Workplace (`work`)
+
+The workplace papaia-work is where persons work with the installation: conversations with the
+model, analyses of tables, mail, and the tools of the installed modules in one place. The
+profile has three services: `work-web` (the interface, the kit's files), `papaia-work-bff`
+(sign-in, conversations, tools, the model calls) and `work-db` (its PostgreSQL). The first two
+run from pinned images of `papaia-work`. No service of the profile publishes a host port.
+
+**Always on.** Like Mein Bereich, the workplace is a mandatory component: every `setup` adds
+`work` to `COMPOSE_PROFILES` and derives the address, and asks nothing about it. An installation
+of an earlier release gets it with its next `setup` or [`upgrade`](#upgrade). Its settings and
+its data are never deleted (`module-purge --module=work`, `stop --volumes --profiles=work` are
+refused). `setup` seeds `infra/work/.env` in the config directory and fills its generated
+values; do not edit them by hand. The other settings are listed under
+[Workplace variables](docs/configuration.md#workplace-variables). In a
+[distributed installation](#distributed-installations) the profile runs on the controller.
+
+**Address.** Browsers open `work-web` at `WORK_PUBLIC_URL`, which `setup` derives as
+`work.<domain>`, for example `https://work.example.org`; an address you set yourself is kept.
+
+- Bundled proxy (`internal_nginx`): `start` creates the proxy host `work.<domain>`.
+- External proxy (`external_proxy`): set up the forward that `tools/papaia-ctl proxy list`
+  prints for `work` (target `work-web`, port 8080).
+- `no_proxy` or `--allow-direct-port-access`: nothing is derived and the workplace has no
+  address. The platform catalog then leaves it out of the module switcher, with a note.
+
+**Sign-in.** While the profile is on, `start` creates the sign-in client `papaia-work` with the
+roles `work-user` (sign in, hold conversations) and `work-admin` (approve MCP servers and their
+tools). Assign `work-user` to the persons who use the workplace. The realm sync gives the client
+exactly its callback `<WORK_PUBLIC_URL>/auth/callback`, the kit's page and the start page after
+the sign-out, and the back-channel logout `http://papaia-work-bff:8000/auth/backchannel-logout`,
+so a sign-out in any module ends the workplace's session at once. With an external identity
+provider you create the client and its roles in the provider.
+
+**Models.** The workplace calls models with a key of its own, never with the gateway's master
+key: `start` issues it for the aliases its declaration needs (`papaia-chat`,
+`papaia-structured`, `src/infra/work/exposes.yaml`) and starts `papaia-work-bff` again when it
+changes, so the gateway's class guard judges every call
+([ADR 0031](docs/adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)).
+
+**Tools of the modules.** An add-on offers its MCP servers to the workplace by attaching
+`papaia-work-bff` (`networks.attach`); the workplace finds them in the platform catalog.
+`work-db` is never attachable. Persons with `work-admin` approve each server and its tools.
+
+**Mein Bereich.** The workplace's personal settings appear in Mein Bereich through its module
+API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
+pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
+azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
+
+**On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
+the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`
+as long as you keep the volume. [`backup`](#backup) archives `work-pgdata` under the module
+`work` (`restore --only=module:work` brings it back alone). The images are pinned in
+`src/infra/work/docker-compose.yml`, so [`upgrade`](#upgrade) changes them with the core in
+stage 2.
 
 ### Connection registry (`connect`)
 
@@ -3318,9 +3393,11 @@ made-up address (the seeded `*.lan` ones, say) cannot receive mail.
 the mail as `<name of the installation> <sender address>` and drops a `Sender` header, so a task
 from Flow and a reminder from the assistant arrive from the same sender. The name is `name` in
 `$PAPAIA_CONFIG_DIR/overlay/platform/branding.yaml` (the name the interfaces show; `papAIa`
-without it; `papaia-ctl settings set branding.name …` writes it); after renaming the
-installation, run `papaia-ctl setup` once so the relay takes the new name over. A name with characters beyond letters, digits, spaces, `-`, `_` and `+` is sent
-encoded (RFC 2047); `$`, `#`, quotes and backslashes cannot be part of it.
+without it; `papaia-ctl settings set branding.name …` writes it). After a rename the relay and
+Mein Bereich take the new name over with the next `papaia-ctl start` (or `setup`); the start
+recreates the relay. A name with characters beyond letters, digits, spaces, `-`, `_` and `+` is
+sent encoded (RFC 2047); `$`, `#`, quotes and backslashes cannot be part of it, and a start with
+such a name stops before anything is started.
 
 **Text and a link only.** Notifications of the modules are rendered with the mail template of
 papaia-kit (`dist/mail/notification.{html,txt}.j2`: subject `<kind>: <title>`, first line

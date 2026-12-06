@@ -644,6 +644,9 @@ def test_a_revocation_while_the_gateway_is_down_waits_for_the_next_sync(config_d
     assert outcome == "pending"
     assert token in gateway.keys
     assert [e["object_ref"] for e in _journal_lines(target)] == [token]
+    # A bundle kept by the uninstall hands out no key that is about to be deleted.
+    assert "PAPAIA_MODEL_KEY" not in _env(config_dir)
+    assert _env(config_dir)["FLOW_SETTING"] == "1"
 
     assert model_gateway.pending_revocations(config_dir) == [{"key_id": token, "module": "flow"}]
 
@@ -870,10 +873,25 @@ def test_addon_uninstall_revokes_the_module_key(repo_root, config_dir, tmp_path,
     assert cli_addon.cmd_addon_start(_addon_args(config_dir, repo_root)) == 0
     assert len(gateway.keys) == 1
 
+    old_key = common.parse_env_file(config_dir / "addons" / "flow" / ".env")["PAPAIA_MODEL_KEY"]
+
     args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), name="flow")
     assert cli_addon.cmd_addon_uninstall(args) == 0
     assert gateway.keys == {}
     assert any(r["event"] == "model_key_revoked" for r in _audit(config_dir))
+    # The bundle stays for a later install, without the revoked key.
+    assert common.parse_env_file(config_dir / "addons" / "flow" / ".env") == {
+        "FLOW_SETTING": "1", "FLOW_HOST": "https://flow.example.org"
+    }
+
+    # Installed again, the next start makes a new key.
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [{"name": "flow", "path": str(addon), "active": True}]
+    deployment.save(config_dir, deployed)
+    assert cli_addon.cmd_addon_start(_addon_args(config_dir, repo_root)) == 0
+    new_key = common.parse_env_file(config_dir / "addons" / "flow" / ".env")["PAPAIA_MODEL_KEY"]
+    assert new_key.startswith("sk-synthetic-") and new_key != old_key
+    assert len(gateway.keys) == 1
 
 
 def test_sync_goes_on_past_a_malformed_module_and_reports_it(

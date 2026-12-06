@@ -107,7 +107,9 @@ What it manages:
 - the `azp` allow-list of `prefs` (profile `me`, lib/me_area.py),
   `$PAPAIA_CONFIG_DIR/security/azp/azp-allowlist.json`: the clients of the confirmed
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
-  the profile is off. `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
+  the profile is off. With an external identity provider no realm is synced, and the list
+  follows the confirmed pairings whose sides are both installed (Fidonis/papaia#448).
+  `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, so a second person always approves it (`PAIRING_EFFECTS`, lib/me_connect.py).
@@ -501,6 +503,9 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
+    # papaia-work-me of its module API for Mein Bereich.
+    "work": ("papaia-work", "src/infra/work"),
 }
 
 
@@ -934,8 +939,11 @@ class Plan:
     # applied as the clients' configured hosts by the hardening step.
     client_addresses: dict[str, rh.ClientUris] = field(default_factory=dict)
     # Clients of the core that exist only while something needs them and are deleted
-    # otherwise: the chat relay without a confirmed opt-in (ADR 0029).
+    # otherwise: the chat relay without a confirmed opt-in or a chat (ADR 0029).
     retired: frozenset[str] = frozenset()
+    # The chat clients whose tokens the relay exchanges while it is planned (each carries
+    # the relay's audience mapper); empty while it is not.
+    chat_clients: tuple[str, ...] = ()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -1214,11 +1222,18 @@ def _policy(
     return policy
 
 
+def _one_of(names: tuple[str, ...]) -> str:
+    """An anchored pattern that matches exactly one of the names."""
+    escaped = [re.escape(name) for name in names]
+    return f"^{escaped[0]}$" if len(escaped) == 1 else f"^(?:{'|'.join(escaped)})$"
+
+
 def _client_policies(
     clients: dict[str, ClientSpec],
     exchange_scopes: dict[str, str],
     person_audiences: set[str],
     origins: tuple[str, ...],
+    chat_clients: tuple[str, ...] = (),
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The client policies and profiles the identity provider enforces (security 1.4,
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
@@ -1316,16 +1331,17 @@ def _client_policies(
             )
             profiles["data-handover"] = [_claim("azp", f"^{DATA_UI}$")]
 
-    if chat_relay.RELAY in clients:
+    if chat_relay.RELAY in clients and chat_clients:
         # The relay exchanges only the chat's tokens (ADR 0029): the subject token's `azp`
-        # is `librechat`. Named by its own attribute, which no other client carries.
+        # is a chat client that runs. Named by its own attribute, which no other client
+        # carries.
         policies[chat_relay.POLICY] = _policy(
             chat_relay.POLICY,
             "the chat relay exchanges only subject tokens issued to the chat",
             [_grant(TOKEN_EXCHANGE_GRANT), _attribute_condition(chat_relay.MARK, "true")],
             chat_relay.POLICY,
         )
-        profiles[chat_relay.POLICY] = [_claim("azp", f"^{chat_relay.CHAT_CLIENT}$")]
+        profiles[chat_relay.POLICY] = [_claim("azp", _one_of(chat_clients))]
 
     executors = {
         REJECT_PROFILE: [{"executor": "reject-request", "configuration": {}}],
@@ -1369,14 +1385,16 @@ def build_plan(
     platform_pairings: list[Pairing] | tuple[Pairing, ...] = (),
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
+    chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
     the audiences the core serves itself under its active profiles (persons only);
     `platform_pairings` the exchange rights the sync sets itself for them.
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
-    add-on}, lib/chat_relay.eligible) and `relay_jwks` the public keys of the relay's key
-    file (None: no file)."""
+    add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
+    file (None: no file) and `chat_clients` the chat clients that run (chat_relay.
+    chat_clients; none: the relay is not planned)."""
     clients: dict[str, ClientSpec] = {}
     own_roles: dict[str, set[str]] = {}
     visible: set[str] = set()
@@ -1490,7 +1508,14 @@ def build_plan(
         manage(audience, "papaia")
 
     _plan_chat_relay(
-        register, clients, pairings, audiences, relay_eligible or {}, relay_jwks, notes
+        register,
+        clients,
+        pairings,
+        audiences,
+        relay_eligible or {},
+        relay_jwks,
+        chat_clients,
+        notes,
     )
 
     exchange_scopes: dict[str, str] = {}
@@ -1604,8 +1629,9 @@ def build_plan(
                 f"module {', '.join(sorted(paperless_modules))} serves {PAPERLESS_AUDIENCE} but "
                 "declares no role: the Paperless name list stays empty, the gate admits no name"
             )
+    relay_chats = chat_clients if chat_relay.RELAY in clients else ()
     policies, profiles = _client_policies(
-        clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS
+        clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats
     )
     never = register.exchange_clients() - {CHAIN_HOLDER}
     return Plan(
@@ -1623,6 +1649,7 @@ def build_plan(
         template_scopes=template_scopes,
         client_addresses=client_addresses,
         retired=frozenset() if chat_relay.RELAY in clients else frozenset({chat_relay.RELAY}),
+        chat_clients=relay_chats,
     )
 
 
@@ -1633,12 +1660,14 @@ def _plan_chat_relay(
     audiences: set[str],
     eligible: dict[str, str],
     jwks: list[dict] | None,
+    chat_clients: tuple[str, ...],
     notes: list[str],
 ) -> None:
-    """The relay's client while at least one opt-in is confirmed (ADR 0029). An opt-in
-    is a pairing of the relay with an add-on's audience; one whose audience is served
-    here but not by an add-on outside the suite (a suite server, a core audience) is
-    refused, also while it waits. Its scopes are added with the other pairings."""
+    """The relay's client while at least one opt-in is confirmed and a chat runs (ADR
+    0029). An opt-in is a pairing of the relay with an add-on's audience; one whose
+    audience is served here but not by an add-on outside the suite (a suite server, a
+    core audience) is refused, also while it waits. Its scopes are added with the other
+    pairings. Without a chat the confirmed opt-ins wait: the relay serves no one."""
     relay = chat_relay.RELAY
     active = False
     for pairing in pairings:
@@ -1652,6 +1681,12 @@ def _plan_chat_relay(
             )
         active = active or (pairing.confirmed and pairing.audience in audiences)
     if not active:
+        return
+    if not chat_clients:
+        notes.append(
+            "chat relay: no chat runs (the profile librechat is off); its confirmed opt-ins "
+            "wait until the chat is switched on"
+        )
         return
     entry = register.clients[relay]
     spec = ClientSpec(relay, entry.owner, client_kind(register, relay), entry.token_exchange)
@@ -3718,26 +3753,32 @@ class _Reconciler(_Actions):
 
     # chat relay (ADR 0029) ------------------------------------------------
     def _relay_mapper(self, client_id: str, mapper: dict) -> bool:
-        """The one mapper that may name the relay: on the chat's client, while the relay
-        is planned, and exactly as the sync writes it."""
+        """The one mapper that may name the relay: on a chat client it serves, while the
+        relay is planned, and exactly as the sync writes it."""
         return (
             chat_relay.RELAY in self.plan.clients
-            and client_id == chat_relay.CHAT_CLIENT
+            and client_id in self.plan.chat_clients
             and _same_mapper(mapper, chat_servers.audience_mapper(chat_relay.RELAY))
         )
 
     def chat_relay_mapper(self, clients: dict[str, dict]) -> None:
-        """While the relay is planned, the chat's client carries the relay's audience
-        mapper, so the chat token reaches the relay; the never-audience step removes it
-        (and every other mapper naming the relay) once the last opt-in goes."""
-        chat = clients.get(chat_relay.CHAT_CLIENT)
-        if chat_relay.RELAY not in self.plan.clients or chat is None:
+        """While the relay is planned, every chat client it serves carries the relay's
+        audience mapper, so the chat token reaches the relay; the never-audience step
+        removes it (and every other mapper naming the relay) once the last opt-in goes or
+        no chat runs."""
+        if chat_relay.RELAY not in self.plan.clients:
             return
+        for client_id in self.plan.chat_clients:
+            chat = clients.get(client_id)
+            if chat is not None:
+                self._chat_relay_mapper(client_id, chat)
+
+    def _chat_relay_mapper(self, client_id: str, chat: dict) -> None:
         wanted = chat_servers.audience_mapper(chat_relay.RELAY)
         base = f"/clients/{chat['id']}/protocol-mappers/models"
         # Fresh when applying: the never-audience step may just have removed a mapper.
         if self.apply:
-            chat = self._clients().get(chat_relay.CHAT_CLIENT) or chat
+            chat = self._clients().get(client_id) or chat
         for mapper in chat.get("protocolMappers") or []:
             if mapper.get("name") != wanted["name"]:
                 continue
@@ -3746,7 +3787,7 @@ class _Reconciler(_Actions):
             self.do(
                 Change(
                     "client",
-                    chat_relay.CHAT_CLIENT,
+                    client_id,
                     f"mapper {wanted['name']} replaced (it differed)",
                     "remove_mapper",
                     "exchange_right_changed",
@@ -3758,7 +3799,7 @@ class _Reconciler(_Actions):
         self.do(
             Change(
                 "client",
-                chat_relay.CHAT_CLIENT,
+                client_id,
                 f"mapper {wanted['name']} added (chat token for the chat relay)",
                 "add_mapper",
                 "exchange_right_changed",
@@ -4158,7 +4199,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
-        return 0
+        return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
         register = load_register()
@@ -4182,12 +4223,14 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             + me_area.platform_pairings(tree),
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
+            chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
         plan.hardening = rh.with_declared(
             rh.load(
                 {**root, **keycloak},
                 tree.get("ai/librechat", {}),
                 lifetime=delegation_lifetime.stored(config_dir),
+                chat=chat_servers.chat_on(root),
             ),
             plan.client_addresses,
         )
@@ -4352,6 +4395,66 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         except (uninstall_journal.JournalError, OSError) as exc:
             print(f"WARNING: {exc}", file=sys.stderr, flush=True)
     print(f"Realm sync complete: {len(changes)} change(s).", flush=True)
+    return 0
+
+
+def sync_external_allowlist(
+    tree: dict, config_dir: Path, repo_root: Path, *, check: bool
+) -> int:
+    """With an external identity provider there is no realm to bring in line, but the
+    `azp` allow-list of `prefs` (Mein Bereich, a mandatory component) still follows the
+    confirmed pairings with `papaia-prefs` whose sides are both installed
+    (Fidonis/papaia#448): the same pairings, confirmed and, as write pairings, approved by
+    a second person, that the realm sync releases with the bundled Keycloak; only the check
+    that the realm assigned the scope has no counterpart. It runs on `setup`, on `start`
+    and on the add-on commands (both through this module's sync). Whether the
+    provider lets the client exchange for the audience is the operator's manual step (the
+    checklist of the external provider names each pairing); the core cannot read it, so
+    the list is the second lock behind the provider, not a statement that the exchange
+    works. 0: in line (or written), 1: --check found a deviation, 2: a declaration was
+    refused (nothing changed)."""
+    from . import audit_report_account, me_area, people_account  # they import this module
+
+    root = tree.get("", {})
+    try:
+        register = load_register()
+        pairings = load_pairings(pairings_path(config_dir), register)
+        relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
+        plan = build_plan(
+            register,
+            load_modules(config_dir, repo_root, root),
+            pairings,
+            core_audiences=people_account.core_audiences(tree)
+            | audit_report_account.core_audiences(tree),
+            platform_pairings=audit_report_account.platform_pairings(tree)
+            + me_area.platform_pairings(tree),
+            relay_eligible=relay_eligible,
+            relay_jwks=relay_jwks,
+            chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
+        )
+        audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())
+    except (RealmSyncError, OSError) as exc:
+        print(
+            f"Allow-list of prefs refused: {exc}. Nothing was changed.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+    with audit or contextlib.nullcontext():
+        changes = me_area.sync_allowlist(
+            plan,
+            pairings,
+            config_dir,
+            enabled=me_area.enabled(root),
+            apply=not check,
+            audit=audit,
+        )
+    if check:
+        print(
+            f"Allow-list of prefs: {'fail' if changes else 'ok'} ({len(changes)} deviation(s)).",
+            flush=True,
+        )
+        return 1 if changes else 0
     return 0
 
 

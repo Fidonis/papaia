@@ -47,6 +47,9 @@ class SetupArgs:
     external_reverse_proxy: bool | None = None  # None = unset / auto-detect (legacy alias)
     # None = sticky; "internal_nginx" | "external_proxy" | "no_proxy"
     reverse_proxy_provider: str | None = None
+    # The chat (profile librechat); None = sticky / no change, on in a first setup's
+    # default profiles (resolve_reverse_proxy)
+    enable_librechat: bool | None = None
     enable_web_search: bool | None = None  # None = sticky / no change
     enable_local_ai: bool | None = None  # None = sticky / no change
     # LocalAI accelerator image variant (gpu_detect.VARIANTS); None = sticky / no change
@@ -59,6 +62,8 @@ class SetupArgs:
     enable_knowledge_map: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
     enable_me: bool | None = None
+    # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
+    me_account_url: str | None = None
     enable_connect: bool | None = None  # None = sticky / no change
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
@@ -78,9 +83,6 @@ class SetupArgs:
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
     # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
     smtp_password_to_store: str | None = field(default=None, repr=False)
-    # Set by resolve_me: why a first setup without a choice left Mein Bereich off ("" when
-    # it did not), for the warning of `setup`.
-    me_left_off: str = ""
     reranker_model: str | None = None  # None = sticky / no change
     allow_direct_port_access: bool = False
     non_interactive: bool = False
@@ -156,6 +158,39 @@ def sticky_auth_host(
     return stored
 
 
+# The host name the bundled Keycloak shares with the plain-http ports of a local
+# installation with direct ports; see browser_host.
+_DOCKER_HOST = "host.docker.internal"
+
+
+def browser_host(app_host: str) -> str:
+    """The app host as a browser on this machine reaches a plain-http port of it.
+
+    host.docker.internal over plain HTTP becomes localhost. It is also the host name
+    of the bundled Keycloak, which is served there over https, and HSTS covers a host
+    name on every port: once a browser has learned it (Keycloak's admin console sends
+    it), a plain-http interface on the same name no longer loads. Only interfaces that
+    browsers alone reach take this host; containers reach them over the stack network.
+    Everything else stays as it is."""
+    parts = urlsplit(app_host)
+    if parts.scheme == "http" and parts.hostname == _DOCKER_HOST:
+        return app_host.replace(_DOCKER_HOST, "localhost", 1)
+    return app_host
+
+
+def earlier_port_address(stored: str, derive, port: str, *app_hosts: str) -> bool:
+    """True when a stored address is only what an earlier release derived for one of
+    these app hosts (the app host with the port) and the derivation is another one
+    now (browser_host): no choice of the operator's, so it follows the derivation. An
+    operator who typed exactly that address looks the same and follows as well."""
+    value = (stored or "").rstrip("/")
+    return any(
+        value == f"{host.rstrip('/')}:{port}" and derive(host, port) != value
+        for host in dict.fromkeys(app_hosts)
+        if host
+    )
+
+
 def derive_librechat_url_default(app_host: str, librechat_port: str) -> str:
     """Default browser-facing LibreChat URL (DOMAIN_SERVER/DOMAIN_CLIENT):
     the public host plus the external LibreChat port.
@@ -166,34 +201,38 @@ def derive_librechat_url_default(app_host: str, librechat_port: str) -> str:
     that cookie and OIDC login fails. Everything else keeps app_host as-is (the
     OIDC issuer still uses app_host so the container reaches the bundled
     Keycloak for discovery)."""
-    parts = urlsplit(app_host)
-    host = app_host
-    if parts.scheme == "http" and parts.hostname == "host.docker.internal":
-        host = app_host.replace("host.docker.internal", "localhost", 1)
-    return f"{host}:{librechat_port}"
+    return f"{browser_host(app_host)}:{librechat_port}"
 
 
 def derive_litellm_url_default(app_host: str, litellm_port: str) -> str:
-    """Default browser-facing LiteLLM proxy URL: the public host plus the external LiteLLM port."""
-    return f"{app_host}:{litellm_port}"
+    """Default browser-facing LiteLLM proxy URL: the browser host plus the external
+    LiteLLM port (its admin UI and sign-in; services call it over the stack network)."""
+    return f"{browser_host(app_host)}:{litellm_port}"
 
 
 def derive_localai_url_default(app_host: str, localai_port: str) -> str:
-    """Default browser-facing LocalAI URL: the public host plus the external LocalAI port."""
+    """Default LocalAI URL: the public host plus the external LocalAI port.
+
+    Not the browser host: LocalAI builds every link it returns from this address
+    (LOCALAI_BASE_URL), the links of generated files as well, which a container may
+    fetch; localhost would point that container at itself. While it shares the host
+    name of the bundled Keycloak over plain http, the realm sends no HSTS
+    (render_core._auth_host_shares_a_plain_http_hostname)."""
     return f"{app_host}:{localai_port}"
 
 
 def derive_manager_url_default(app_host: str, manager_port: str) -> str:
-    """Default browser-facing papaia-manager URL: the public host plus the external manager port."""
-    return f"{app_host}:{manager_port}"
+    """Default browser-facing papaia-manager URL: the browser host plus the external
+    manager port."""
+    return f"{browser_host(app_host)}:{manager_port}"
 
 
 def derive_qdrant_url_default(app_host: str, qdrant_port: str) -> str:
-    """Default browser-facing Qdrant URL: the public host plus the external Qdrant port.
+    """Default browser-facing Qdrant URL: the browser host plus the external Qdrant port.
 
-    Plain app_host:port, like the other services without a session cookie of their own:
-    the dashboard authenticates with the api-key per request."""
-    return f"{app_host}:{qdrant_port}"
+    The dashboard authenticates with the api-key per request; services reach Qdrant over
+    the stack network."""
+    return f"{browser_host(app_host)}:{qdrant_port}"
 
 
 def derive_npm_admin_host_default(app_host: str, npm_admin_ext_port: str) -> str:
@@ -204,11 +243,7 @@ def derive_npm_admin_host_default(app_host: str, npm_admin_ext_port: str) -> str
     same origin the browser uses. Without this, the callback from Keycloak
     (which uses the redirect_url hostname) doesn't match the origin that set
     the CSRF cookie, and browsers refuse to send it."""
-    parts = urlsplit(app_host)
-    host = app_host
-    if parts.scheme == "http" and parts.hostname == "host.docker.internal":
-        host = app_host.replace("host.docker.internal", "localhost", 1)
-    return f"{host}:{npm_admin_ext_port}"
+    return f"{browser_host(app_host)}:{npm_admin_ext_port}"
 
 
 # The core interfaces whose default moves onto the edge (E-35, BE-06): the bundled proxy
@@ -320,6 +355,13 @@ def _legacy(derive, port: str, *hosts: str) -> tuple[str, ...]:
     return tuple(derive(h, port) for h in dict.fromkeys(hosts) if h)
 
 
+def _legacy_before_browser_host(derive, port: str, *hosts: str) -> tuple[str, ...]:
+    """_legacy for an interface that moved to browser_host: also the app host with the
+    port, which releases before it derived."""
+    raw = tuple(f"{h.rstrip('/')}:{port}" for h in dict.fromkeys(hosts) if h)
+    return tuple(dict.fromkeys((*_legacy(derive, port, *hosts), *raw)))
+
+
 def _external_proxy_url(root: dict[str, str], label: str, *app_hosts: str) -> list[str]:
     """`<label>.<domain>` under an external proxy for each of these app hosts (the
     CORE-021 host scheme, no port of its own): what `papaia-ctl proxy list` names. An app
@@ -425,6 +467,30 @@ def _me_public_url(
     return current[0] if derived and current else stored
 
 
+def _work_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """WORK_PUBLIC_URL, the browser-facing address of the workplace (work-web,
+    src/infra/work/docker-compose.yml). Like Mein Bereich's address: work-web publishes no
+    port, so the only derivation is the host name `work.<domain>` on the edge and behind an
+    external proxy; a value the operator chose is kept."""
+    stored = "" if args.fresh_init else root.get("WORK_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "work", stored) or stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return stored
+    external = _external_proxy_url(root, "work", app_host, sticky_app_host)
+    derived = not stored or is_edge_derivation(stored, "work") or stored.rstrip("/") in external
+    current = _external_proxy_url(root, "work", app_host)
+    return current[0] if derived and current else stored
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -479,11 +545,17 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_litellm = "" if args.fresh_init else root.get("LITELLM_PUBLIC_URL", "")
     if sticky_litellm and common.is_placeholder(sticky_litellm):
         sticky_litellm = ""
+    if earlier_port_address(
+        sticky_litellm, derive_litellm_url_default, litellm_port, app_host, sticky_app_host
+    ):
+        sticky_litellm = ""
     edge_litellm = _edge_default(
         edge,
         "litellm",
         sticky_litellm,
-        _legacy(derive_litellm_url_default, litellm_port, app_host, sticky_app_host),
+        _legacy_before_browser_host(
+            derive_litellm_url_default, litellm_port, app_host, sticky_app_host
+        ),
     )
     if edge_litellm:
         derived_litellm, sticky_litellm = edge_litellm, ""
@@ -654,11 +726,17 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     sticky_manager = "" if args.fresh_init else root.get("MANAGER_PUBLIC_URL", "")
     if sticky_manager and common.is_placeholder(sticky_manager):
         sticky_manager = ""
+    if earlier_port_address(
+        sticky_manager, derive_manager_url_default, manager_port, app_host, sticky_app_host
+    ):
+        sticky_manager = ""
     edge_manager = _edge_default(
         edge,
         "manager",
         sticky_manager,
-        _legacy(derive_manager_url_default, manager_port, app_host, sticky_app_host),
+        _legacy_before_browser_host(
+            derive_manager_url_default, manager_port, app_host, sticky_app_host
+        ),
     )
     if edge_manager:
         derived_manager, sticky_manager = edge_manager, ""
@@ -672,6 +750,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Mein Bereich public URL (host name only, see _me_public_url) ---
     root["ME_PUBLIC_URL"] = _me_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- Workplace public URL (host name only, see _work_public_url) ---
+    root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
 
     # --- NPM admin public URL ---
     # Always derived regardless of REVERSE_PROXY_PROVIDER: resolve_reverse_proxy
@@ -806,6 +887,10 @@ def resolve_reverse_proxy(tree: EnvTree, args: SetupArgs) -> EnvTree:
     return tree
 
 
+# The chat: LibreChat with its stores and the chat relay (ADR 0029). An optional profile,
+# on by default: resolve_reverse_proxy puts it into a first setup's profiles, and an
+# installation that has it keeps it until `--no-librechat`.
+CHAT_PROFILE = "librechat"
 _WEB_SEARCH_PROFILE = "librechat-websearch"
 _WEB_SEARCH_LEGACY_PROFILES = {"searxng", "firecrawl", "jinaai"}
 
@@ -949,9 +1034,34 @@ def migrate_web_search_profiles(tree: EnvTree) -> EnvTree:
     return tree
 
 
+def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `librechat` Compose profile (the chat, its stores and the chat
+    relay) based on the operator's choice; None keeps what a prior run wrote (sticky), so
+    a first setup and an upgrade keep the chat on. A profile already listed keeps its
+    place. Switching the chat off keeps its data and settings and also switches off the
+    web search, which serves only the chat (resolve_web_search)."""
+    if args.enable_librechat is None:
+        return tree
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if args.enable_librechat:
+        if CHAT_PROFILE in profiles:
+            return tree
+        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+        # profile would move on every later run.
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, CHAT_PROFILE)
+    else:
+        dropped = {CHAT_PROFILE, _WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+        profiles = [p for p in profiles if p not in dropped]
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
 def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `librechat-websearch` Compose profile based on the
-    operator's web-search choice.
+    operator's web-search choice. Web search serves only the chat: switching it on while
+    the profile `librechat` is off is refused (resolve_librechat runs before).
 
     When `enable_web_search` is None the call is a no-op — whatever was
     already written to COMPOSE_PROFILES on a prior run is preserved (sticky)."""
@@ -959,6 +1069,11 @@ def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
         return tree
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if args.enable_web_search and CHAT_PROFILE not in profiles:
+        raise SetupError(
+            "web search serves the chat and needs it: switch the chat on with "
+            "--librechat or leave out --web-search"
+        )
     profiles = [
         p for p in profiles
         if p != _WEB_SEARCH_PROFILE and p not in _WEB_SEARCH_LEGACY_PROFILES
@@ -1084,7 +1199,8 @@ def sticky_service_url(value: str, derive, port: str) -> str:
     default on a host that is not host.docker.internal."""
     if not value or common.is_placeholder(value):
         return ""
-    return "" if value == derive(_SHIPPED_APP_HOST, port) else value
+    shipped = (derive(_SHIPPED_APP_HOST, port), f"{_SHIPPED_APP_HOST}:{port}")
+    return "" if value in shipped else value
 
 
 def resolve_rag_hosts(tree: EnvTree, args: SetupArgs) -> EnvTree:
@@ -1118,7 +1234,10 @@ def resolve_rag_hosts(tree: EnvTree, args: SetupArgs) -> EnvTree:
     # The sticky value, not the raw one: what sticky_service_url drops (the value
     # .env.example ships) is no choice of the operator's either.
     edge_qdrant = _edge_default(
-        edge, "qdrant", sticky, _legacy(derive_qdrant_url_default, port, app_host)
+        edge,
+        "qdrant",
+        sticky,
+        _legacy_before_browser_host(derive_qdrant_url_default, port, app_host),
     )
     if edge_qdrant:
         derived, sticky = edge_qdrant, ""
@@ -1172,6 +1291,23 @@ def resolve_core_profiles(tree: EnvTree) -> EnvTree:
         if name not in profiles:
             tree = _toggle_profile(tree, name, True)
     return tree
+
+
+def resolve_me_account(tree: EnvTree, args: SetupArgs) -> list[str]:
+    """ME_ACCOUNT_URL in infra/me/.env from `--me-account-url` (an empty value goes back to
+    `<issuer>/account`); without the option the stored value stays. Returns the warning
+    when an external identity provider leaves the account link of Mein Bereich without a
+    target (me_profile.account_url_warning)."""
+    if ME_ENV_DIR not in tree:
+        return []
+    me = tree.setdefault(ME_ENV_DIR, {})
+    if args.me_account_url is not None:
+        try:
+            me["ME_ACCOUNT_URL"] = me_profile.account_url(args.me_account_url)
+        except me_profile.MeProfileError as exc:
+            raise SetupError(f"Mein Bereich: {exc}") from None
+    warning = me_profile.account_url_warning(tree.get("", {}), me)
+    return [warning] if warning else []
 
 
 def resolve_me_mail(tree: EnvTree, args: SetupArgs) -> EnvTree:
@@ -1231,66 +1367,56 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
 ME_ENV_DIR = "infra/me"
 
 
-def _me_by_default(tree: EnvTree, args: SetupArgs) -> bool:
-    """Whether a first setup without a choice switches Mein Bereich on.
-
-    Yes, unless the checkout ships no settings of the profile, the installation signs in
-    with an external identity provider, or the mail relay is on and the settings of Me's
-    mail test cannot be derived (me_profile.mail_env): no https address of Mein Bereich, as
-    with `no_proxy`, a sender outside the relay's domains, a name of the installation the
-    relay cannot send under. With an external provider nothing writes the allow-list of
-    `prefs` yet (only the realm sync of the bundled Keycloak does), so Mein Bereich could
-    neither read nor write a preference (Fidonis/papaia#448); an explicit
-    `--enable-me=true` still switches it on. For the mail test it stops setup there with
-    the variable named. The default leaves the module off instead, and says why in
-    `args.me_left_off`."""
-    if ME_ENV_DIR not in tree:
-        return False
-    root = tree.get("", {})
-    if root.get("AUTH_PROVIDER", "internal_keycloak") == "external_oidc":
-        args.me_left_off = (
-            "with an external identity provider the preference service has no allow-list "
-            "yet, so it could neither read nor write a preference (Fidonis/papaia#448); "
-            "'papaia-ctl setup --me' switches it on anyway"
-        )
-        return False
-    try:
-        me_profile.mail_env(
-            profiles=common.cluster_profiles(root) | {me_profile.PROFILE},
-            public_url=root.get("ME_PUBLIC_URL", ""),
-            relay=tree.get(smtp.MODULE_DIR, {}),
-            installation_name=args.installation_name,
-        )
-    except me_profile.MeProfileError as exc:
-        variable = str(exc).split(":", 1)[0]
-        args.me_left_off = (
-            f"with the mail relay on, its mail test cannot be set up ({variable}); "
-            "'papaia-ctl setup --me' names what is missing"
-        )
-        return False
-    return True
-
-
 def resolve_me(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `me` Compose profile (Mein Bereich, ADR 0020) based on the
-    operator's choice. On by default: a first setup without a choice switches it on where it
-    can work (`_me_by_default`); a later one without a choice keeps what a prior run wrote
-    (sticky), so an installation set up without it keeps it off until it is asked for. Runs
-    after the profiles, the relay and the addresses are resolved. Its secrets are generated
-    with every module's secrets before, and `ME_PUBLIC_URL` is derived with the other
-    addresses whether the profile is on or not."""
-    enabled = args.enable_me
-    if enabled is None:
-        if not args.fresh_init:
-            return tree
-        enabled = _me_by_default(tree, args)
+    """Switch the `me` Compose profile (Mein Bereich, ADR 0020) on: it is a mandatory
+    component, like the single exit and the audit store. A first setup and an installation
+    set up without it alike get it, before the bundled proxy (a profile already listed
+    keeps its place, so a later run changes nothing); `--no-me` is refused and `--me`
+    changes nothing. Its secrets are generated with every module's secrets before, and
+    `ME_PUBLIC_URL` is derived with the other addresses. Without an https address the mail
+    channel of Mein Bereich is off (me_profile.mail_env); with an external identity
+    provider papaia-ctl writes the allow-list of `prefs` (realm_sync.sync,
+    Fidonis/papaia#448). A checkout that ships no settings of the profile is left as it
+    is."""
+    if args.enable_me is False:
+        raise SetupError(
+            "Mein Bereich is a mandatory component and cannot be switched off; leave out "
+            "--no-me"
+        )
+    if ME_ENV_DIR not in tree:
+        return tree
     root = tree.setdefault("", {})
-    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p and p != "me"]
-    if enabled:
-        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
-        # profile a first setup switches on by default would move on every later run.
-        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
-        profiles.insert(at, "me")
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if "me" in profiles:
+        return tree
+    # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
+    # profile would move on every later run.
+    at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+    profiles.insert(at, "me")
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+# The settings of the profile `work` (src/infra/work/.env.example).
+WORK_ENV_DIR = "infra/work"
+
+
+def resolve_work(tree: EnvTree) -> EnvTree:
+    """Switch the `work` Compose profile (the workplace papaia-work) on: a mandatory
+    component like Mein Bereich, with no option to switch it. A first setup and an
+    installation of an earlier release alike get it, before the bundled proxy (a profile
+    already listed keeps its place). Its secrets are generated with every module's secrets
+    before, `WORK_PUBLIC_URL` is derived with the other addresses, and its key of the model
+    gateway is issued on every start (lib/model_gateway.py). A checkout that ships no
+    settings of the profile is left as it is."""
+    if WORK_ENV_DIR not in tree:
+        return tree
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if "work" in profiles:
+        return tree
+    at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+    profiles.insert(at, "work")
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 

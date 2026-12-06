@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.10.1 |
-| **Manager** | papaia-manager 1.8.1 |
-| **Date** | 2026-12-05 |
-| **Status** | Active — describes the 1.10.1 release as built |
+| **Version** | 1.11.0 |
+| **Manager** | papaia-manager 1.9.0 |
+| **Date** | 2026-12-06 |
+| **Status** | Active — describes the 1.11.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |
@@ -323,9 +323,9 @@ env_prompts:                       # optional: metadata per .env.example key
                                    # rotates it, set the new value in this add-on's
                                    # $PAPAIA_CONFIG_DIR/addons/<name>/.env and run
                                    # `papaia-ctl addon start <name>`. Installing again
-                                   # keeps the old value; `addon uninstall` + `install`
-                                   # also regenerates this add-on's own GENERATE_*
-                                   # secrets while its volumes stay.
+                                   # keeps the old value, also after `addon uninstall`,
+                                   # which keeps the bundle; only `--purge-data`
+                                   # deletes it, with the add-on's volumes.
   AUTO_SECRET:
     secret: true                   # required for GENERATE_* values without _KEY suffix
     label:  "Database password"
@@ -516,6 +516,7 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md).
 | 18 | `client_addresses`: the realm sync sets the sign-in addresses of a client the add-on owns as exact paths on its own interface | 0028 |
 | 19 | `actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs before the add-on's containers and volumes are removed | — |
 | 20 | azp allow lists, module audit certificates and suite mode: the core writes the allow list of every audience an add-on declares in `exposes` (`security/addon-azp/<audience>/`), issues the audit client certificate of a module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`) | — |
+| 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -1295,8 +1296,8 @@ No Core changes required.
 | `papaia-ctl addon stop <name>` | `docker compose stop` (stop containers, do not remove) |
 | `papaia-ctl addon stop <name> --clean-up` | `docker compose down` (remove containers, keep volumes) |
 | `papaia-ctl addon remove <name>` | Remove override → re-render Core → `active: false` in manifest. **Containers untouched, config bundle kept.** |
-| `papaia-ctl addon uninstall <name>` | Remove override + deployment entry → delete config bundle → `docker compose down` |
-| `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + `docker compose down -v` (also delete volumes) |
+| `papaia-ctl addon uninstall <name>` | `docker compose down` → revoke the model key (it leaves the bundle `.env`) → remove override + deployment entry. **Config bundle and volumes kept**, so a later `install` uses both again. |
+| `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + `docker compose down -v` (also delete volumes) + delete config bundle |
 
 The Compose calls above run with `-p <project>`, the add-on's `docker-compose.yml` and the
 core `.env`. The project is the add-on's name, which `addon install` records in its entry of
@@ -2078,7 +2079,9 @@ The last two keep no second source of truth; both drive the core.
 
 **Modules.** The tab is the one place in the manager that switches the optional modules
 (LocalAI with its accelerator variant, web search, the RAG system, voice, the mail relay, the
-knowledge map, Mein Bereich and the connection registry) on and off.
+knowledge map and the connection registry) on and off. Mein Bereich is a mandatory component:
+`module-info` reports it with `mandatory: true`, the tab shows it as always on, and `setup
+--no-me` and `module-purge --module=me` are refused.
 It stores the choice with the core's own `setup`, so validation, sticky values and generated
 secrets stay in one implementation, and starts the module's profile. Which volumes a module owns,
 what its settings consist of and which questions `setup` still needs answered when the module is

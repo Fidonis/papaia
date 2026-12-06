@@ -14,6 +14,8 @@ SETUP_KNOWLEDGE_MAP_ARGS=()
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
+# The chat switch of the setup run in progress, same lifetime.
+SETUP_LIBRECHAT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
 SETUP_ANSWERS_ARGS=()
 # The address range of the Docker networks (lib/subnet_pool.py), same lifetime.
@@ -80,7 +82,7 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" me="" connect="" ca_bundle=""
+    local knowledge_map="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -94,6 +96,7 @@ cmd_setup() {
     SETUP_KNOWLEDGE_MAP_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
+    SETUP_LIBRECHAT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
 
@@ -129,6 +132,8 @@ cmd_setup() {
                 ;;
             --external-reverse-proxy) external_reverse_proxy="true" ;;
             --no-external-reverse-proxy) external_reverse_proxy="false" ;;
+            --librechat) librechat="true" ;;
+            --no-librechat) librechat="false" ;;
             --web-search) web_search="true" ;;
             --no-web-search) web_search="false" ;;
             --local-ai) local_ai="true" ;;
@@ -178,6 +183,7 @@ cmd_setup() {
             --no-knowledge-map) knowledge_map="false" ;;
             --me) me="true" ;;
             --no-me) me="false" ;;
+            --me-account-url=*) me_account_url="${1#*=}" ;;
             --connect) connect="true" ;;
             --no-connect) connect="false" ;;
             --smtp) smtp="true" ;;
@@ -372,7 +378,13 @@ cmd_setup() {
             [ "$REVERSE_PROXY_PROVIDER_STICKY" = "internal_nginx" ] && [ -n "${NPM_ADMIN_HOST_STICKY:-}" ] && \
                 info "  NPM admin URL     = $NPM_ADMIN_HOST_STICKY"
         fi
-        [ -n "${LIBRECHAT_HOST_STICKY:-}" ] && info "  LibreChat URL     = $LIBRECHAT_HOST_STICKY"
+        if [ -n "${LIBRECHAT_STICKY:-}" ]; then
+            local _chat_label="disabled"
+            [ "$LIBRECHAT_STICKY" = "true" ] && _chat_label="enabled"
+            info "  LibreChat         = $_chat_label"
+        fi
+        [ "${LIBRECHAT_STICKY:-true}" = "true" ] && [ -n "${LIBRECHAT_HOST_STICKY:-}" ] && \
+            info "  LibreChat URL     = $LIBRECHAT_HOST_STICKY"
         if [ -n "${WEB_SEARCH_STICKY:-}" ]; then
             local _ws_label="disabled"
             [ "$WEB_SEARCH_STICKY" = "true" ] && _ws_label="enabled"
@@ -423,11 +435,8 @@ cmd_setup() {
             [ "$KNOWLEDGE_MAP_STICKY" = "true" ] && _km_label="enabled"
             info "  Knowledge map     = $_km_label"
         fi
-        if [ -n "${ME_STICKY:-}" ]; then
-            local _me_label="disabled"
-            [ "$ME_STICKY" = "true" ] && _me_label="enabled"
-            info "  Mein Bereich      = $_me_label"
-        fi
+        info "  Mein Bereich      = enabled (mandatory)"
+        info "  Workplace         = enabled (mandatory)"
         if [ -n "${CONNECT_STICKY:-}" ]; then
             local _connect_label="disabled"
             [ "$CONNECT_STICKY" = "true" ] && _connect_label="enabled"
@@ -531,8 +540,27 @@ cmd_setup() {
                 "Where browsers reach the Nginx Proxy Manager admin interface." \
                 "NPM_ADMIN_HOST" "$npm_admin_default")"
         fi
+        if [ -z "$librechat" ]; then
+            # On by default, for a first setup and an upgrade alike; a previous opt-out
+            # stays the default on a re-run.
+            local chat_default="1"
+            [ "${LIBRECHAT_STICKY:-}" = "false" ] && chat_default="2"
+            printf '\n%sInstall the chat (LibreChat)%s\n' "$CYAN" "$NC" >&2
+            printf '  1) Yes  — the chat interface with its history and tool servers (default)\n' >&2
+            printf '  2) No   — skip the chat; web search goes with it\n' >&2
+            local chat_choice
+            chat_choice="$(prompt_with_default "  Choose" "$chat_default")"
+            case "$chat_choice" in
+                1|[Yy]|[Yy]es|YES) librechat="true" ;;
+                2|[Nn]|[Nn]o|NO)   librechat="false" ;;
+                *)
+                    warn "Unrecognized choice '$chat_choice'; defaulting to enabled."
+                    librechat="true"
+                    ;;
+            esac
+        fi
         # LibreChat is served for either auth provider, so ask in both cases.
-        if [ -z "$librechat_host" ]; then
+        if [ "$librechat" = "true" ] && [ -z "$librechat_host" ]; then
             local librechat_default="${LIBRECHAT_HOST_STICKY:-}"
             [ -z "$librechat_default" ] && librechat_default="$(_derive_librechat_default "$app_host")"
             librechat_host="$(prompt_field "Public URL of LibreChat" \
@@ -546,7 +574,8 @@ cmd_setup() {
                 "Where browsers and services reach the LiteLLM proxy." \
                 "LITELLM_PUBLIC_URL" "$litellm_default")"
         fi
-        if [ -z "$web_search" ]; then
+        # Web search serves only the chat.
+        if [ "$librechat" = "true" ] && [ -z "$web_search" ]; then
             local web_search_default="1"
             [ "${WEB_SEARCH_STICKY:-}" = "false" ] && web_search_default="2"
             printf '\n%sEnable Web Search%s\n' "$CYAN" "$NC" >&2
@@ -697,30 +726,6 @@ cmd_setup() {
                     ;;
             esac
         fi
-        if [ -z "$me" ]; then
-            # On for a fresh install (ADR 0020): every person's own settings and the
-            # preference store the modules read. A previous opt-out stays the default so a
-            # re-run does not flip it.
-            local me_default="1"
-            [ "${ME_STICKY:-}" = "false" ] && me_default="2"
-            printf '\n%sInstall Mein Bereich%s\n' "$CYAN" "$NC" >&2
-            printf '  1) Yes  — the personal settings page and the preference store the modules read (default)\n' >&2
-            printf '  2) No   — skip Mein Bereich\n' >&2
-            local me_choice
-            me_choice="$(prompt_with_default "  Choose" "$me_default")"
-            case "$me_choice" in
-                1|[Yy]|[Yy]es|YES) me="true" ;;
-                2|[Nn]|[Nn]o|NO)   me="false" ;;
-                *)
-                    warn "Unrecognized choice '$me_choice'; defaulting to enabled."
-                    me="true"
-                    ;;
-            esac
-            # On a fresh install a Yes is the default of the first setup: it is switched on
-            # unless the mail relay leaves its mail test without an https address, which
-            # setup then names instead of stopping (lib/resolve.py, resolve_me).
-            [ "$me" = "true" ] && [ -z "${ME_STICKY:-}" ] && me=""
-        fi
         if [ -z "$connect" ]; then
             # Off for a fresh install (ADR 0021): the registry serves modules that use
             # saved credentials. A previous opt-in stays the default on a re-run.
@@ -825,7 +830,9 @@ cmd_setup() {
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
+    [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")
     [ -n "$connect" ] && SETUP_CONNECT_ARGS+=(--enable-connect="$connect")
+    [ -n "$librechat" ] && SETUP_LIBRECHAT_ARGS+=(--enable-librechat="$librechat")
     # A variant is a property of the enabled profile: when voice ends up off
     # (an explicit --no-voice, a No at the prompt, or an untouched sticky
     # opt-out), no probed or flagged variant may be stored as a choice.
@@ -1110,15 +1117,25 @@ _derive_auth_default() {
     py_cli derive-auth-host "$1" "${KEYCLOAK_EXT_PORT:-8110}"
 }
 
+# The scheme and host of an app host as a browser on this machine reaches a plain-http
+# port of it: host.docker.internal over plain http becomes localhost, because the bundled
+# Keycloak serves https on that name and HSTS covers every port. The authoritative
+# derivation is resolve.browser_host.
+_browser_base() {
+    case "$1" in
+        http://host.docker.internal|http://host.docker.internal[:/]*) printf 'http://localhost' ;;
+        *) printf '%s' "$1" | sed -E 's#^(https?://[^:/]+).*#\1#' ;;
+    esac
+}
+
 _derive_litellm_default() {
-    local host="$1" port="${LITELLM_EXT_PORT:-8200}" base edge
+    local host="$1" port="${LITELLM_EXT_PORT:-8200}" edge
     edge="$(_derive_edge_default litellm "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_localai_default() {
@@ -1406,27 +1423,25 @@ _prompt_voice_variant() {
 _derive_manager_default() {
     # Best-effort bash-side prefill for the papaia-manager URL prompt; the
     # authoritative derivation lives in resolve.derive_manager_url_default.
-    local host="$1" port="${MANAGER_EXT_PORT:-8120}" base edge
+    local host="$1" port="${MANAGER_EXT_PORT:-8120}" edge
     edge="$(_derive_edge_default manager "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_qdrant_default() {
     # Best-effort bash-side prefill for the Qdrant URL prompt; the authoritative
     # derivation lives in resolve.derive_qdrant_url_default.
-    local host="$1" port="${QDRANT_EXT_PORT:-6333}" base edge
+    local host="$1" port="${QDRANT_EXT_PORT:-6333}" edge
     edge="$(_derive_edge_default qdrant "$host")"
     if [ -n "$edge" ]; then
         printf '%s' "$edge"
         return 0
     fi
-    base="$(printf '%s' "$host" | sed -E 's#^(https?://[^:/]+).*#\1#')"
-    printf '%s:%s' "$base" "$port"
+    printf '%s:%s' "$(_browser_base "$host")" "$port"
 }
 
 _derive_librechat_default() {
@@ -1497,6 +1512,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_LIBRECHAT_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_LIBRECHAT_ARGS[@]+"${SETUP_LIBRECHAT_ARGS[@]}"})
     fi
     if [ "${#SETUP_ANSWERS_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_ANSWERS_ARGS[@]+"${SETUP_ANSWERS_ARGS[@]}"})

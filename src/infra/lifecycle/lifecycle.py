@@ -3971,6 +3971,21 @@ def _https_base(url: object) -> str:
     return url.rstrip("/")
 
 
+def upstream_context(trust_bundle: Path | None) -> ssl.SSLContext:
+    """The TLS context of the calls to the upstream directory: the system's trust store
+    and, on top, the installation's trust bundle (the platform CA and the company roots
+    of `setup --ca-bundle`, docs/pki.md), so a provider with a certificate of the company
+    PKI is trusted. Host names are checked. A bundle that cannot be read leaves the
+    system's trust store alone, and the log says so."""
+    ctx = ssl.create_default_context()
+    if trust_bundle is not None:
+        try:
+            ctx.load_verify_locations(cafile=str(trust_bundle))
+        except OSError as exc:
+            _log(f"trust bundle not read ({exc.__class__.__name__}); the system's roots only")
+    return ctx
+
+
 def mtls_context(ca_file: Path, cert_file: Path, key_file: Path) -> ssl.SSLContext:
     ctx = ssl.create_default_context(cafile=str(ca_file))
     ctx.load_cert_chain(str(cert_file), str(key_file))
@@ -4267,6 +4282,9 @@ def _parser() -> argparse.ArgumentParser:
             # Federation (docs/federation.md): the status sync folder, the mail relay and
             # the operations address for the warning mail.
             cmd.add_argument("--federation-dir", type=Path)
+            # The installation's trust bundle, trusted for the upstream directory on top
+            # of the system's roots (docs/pki.md "Company CA certificates").
+            cmd.add_argument("--trust-bundle", type=Path)
             cmd.add_argument("--mail-relay")
             cmd.add_argument("--alert-to")
             cmd.add_argument("--alert-from")
@@ -4471,9 +4489,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.mail_relay and args.alert_to and args.alert_from:
         mailer = Mailer(args.mail_relay, args.alert_to, args.alert_from)
     if args.federation_dir is not None:
-        # The upstream directory is outside the stack: the system's trust store.
+        # The upstream directory is outside the stack: the system's trust store and the
+        # installation's trust bundle.
         federation = StatusSync(
-            UpstreamDirectory(args.federation_dir, ssl.create_default_context()), mailer=mailer
+            UpstreamDirectory(args.federation_dir, upstream_context(args.trust_bundle)),
+            mailer=mailer,
         )
     service = Lifecycle(
         AccountClient(args.keycloak_url, ctx, args.account_dir),

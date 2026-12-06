@@ -13,7 +13,16 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import chat_servers, common, envtree, hosted_model, keycloak_role_sync, secrets, smtp
+from . import (
+    chat_servers,
+    common,
+    envtree,
+    hosted_model,
+    keycloak_role_sync,
+    me_profile,
+    secrets,
+    smtp,
+)
 
 # The operator notice when the model server is outside the installation (betrieb BE-05),
 # in the operator's language as specified.
@@ -43,6 +52,33 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     print(f"  {MODEL_OUTSIDE_NOTICE}")
 
 
+def _prefs_pairing_lines(config_dir: Path) -> list[str]:
+    """One line per pairing with `papaia-prefs` in `security/pairings.yaml`, for the
+    checklist of an external provider (Fidonis/papaia#448): the confirmed ones are on the
+    allow-list of prefs and need the token exchange in the provider; the others wait."""
+    from . import me_area, realm_sync  # both import the render path, which imports this
+
+    try:
+        pairings = realm_sync.load_pairings(
+            realm_sync.pairings_path(config_dir), realm_sync.load_register()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
+    lines = []
+    for pairing in sorted(pairings, key=lambda p: p.client):
+        if pairing.audience != me_area.PREFS_AUDIENCE:
+            continue
+        effects = ",".join(pairing.effects)
+        if pairing.confirmed:
+            lines.append(f"token exchange '{pairing.client}' -> 'papaia-prefs' ({effects})")
+        else:
+            lines.append(
+                f"'{pairing.client}' -> 'papaia-prefs' ({effects}) waits for its confirmation"
+                " and is not on the list yet"
+            )
+    return lines or ["(no pairing yet; 'papaia-ctl pairing list' shows the requested ones)"]
+
+
 def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> None:
     """Print a step-by-step operator checklist for completing an external OIDC
     setup. Called after persist_tree so all resolved values are available."""
@@ -61,12 +97,17 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     rag_active = "rag" in active_profiles
     knowledge_map_active = "knowledge-map" in active_profiles
     me_active = "me" in active_profiles
+    work_active = "work" in active_profiles
+    # The chat is optional (addon_api 21): while it is off its client is no manual step.
+    chat_active = chat_servers.chat_on(root)
     # The .env of a core profile's sign-in client that is off asks for nothing.
     unused = {
         node
         for profile, (_, node, _) in keycloak_role_sync.CORE_PROFILE_SIGN_IN.items()
         if profile not in active_profiles
     }
+    if not chat_active:
+        unused.add("ai/librechat")
 
     # Collect env files that still contain REPLACE_WITH_VALID_SECRET
     placeholder = secrets._EXTERNAL_SECRET_PLACEHOLDER
@@ -84,10 +125,16 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         ("litellm", litellm_redirect or f"{app_host}/sso/callback"),
         ("oauth2-proxy", f"{oauth2_url}/oauth2/callback"),
     ]
+    if not chat_active:
+        clients = clients[1:]
     # Mein Bereich names its exact callback (realm_hardening: `<ME_PUBLIC_URL>/auth/callback`).
     me_url = (root.get("ME_PUBLIC_URL") or "").rstrip("/") or "<ME_PUBLIC_URL>"
     if me_active:
         clients.append(("papaia-me", f"{me_url}/auth/callback"))
+    # The workplace too (realm_hardening: `<WORK_PUBLIC_URL>/auth/callback`).
+    work_url = (root.get("WORK_PUBLIC_URL") or "").rstrip("/") or "<WORK_PUBLIC_URL>"
+    if work_active:
+        clients.append(("papaia-work", f"{work_url}/auth/callback"))
 
     sep = "─" * 65
     print()
@@ -102,8 +149,14 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
     print()
     if rag_active:
         print("   RAG system (profile rag), in the same provider:")
-        print("   - resource-server clients 'mcp-qdrant' and 'mcp-qdrant-ingest' (no login flows),")
-        print("     and an audience mapper for each on the 'librechat' client's access tokens")
+        mcp = "   - resource-server clients 'mcp-qdrant' and 'mcp-qdrant-ingest' (no login flows)"
+        if chat_active:
+            print(f"{mcp},")
+            print("     and an audience mapper for each on the 'librechat' client's access tokens")
+        else:
+            print(mcp)
+            print("   - with the chat off, their audience mappers on the 'librechat' client")
+            print("     follow when the chat is switched on")
         print("   - the realm roles 'qdrant-ingest-operator' (required for the ingest MCP tools)")
         print("     and 'qdrant-admin'")
         print()
@@ -119,16 +172,45 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("     mapper for it on the exchanged token")
         print("   - the realm role 'prefs-read' for the service accounts that read a person's")
         print("     notification preferences")
+        print("   - prefs accepts a client only once its pairing with 'papaia-prefs' is")
+        print("     confirmed ('papaia-ctl pairing confirm', a write pairing also 'pairing")
+        print("     approve' by a second person); papaia-ctl writes that list on setup, start")
+        print("     and the add-on commands (security/azp/azp-allowlist.json). For each")
+        print("     confirmed pairing, allow the token exchange in the provider as well:")
+        for line in _prefs_pairing_lines(config_dir):
+            print(f"     {line}")
+        warning = me_profile.account_url_warning(root, me)
+        if warning:
+            print(f"   - {warning}")
+        print()
+    if work_active:
+        print("   Workplace (profile work), in the same provider:")
+        print("   - 'papaia-work' is a confidential client: authorization code flow with PKCE")
+        print(f"     (S256), web origin {_origin(work_url)}; its secret goes into")
+        print("     infra/work/.env as WORK_OIDC_CLIENT_SECRET")
+        print("   - the realm roles 'work-user' (use the workplace) and 'work-admin' (approve")
+        print("     the MCP servers of the modules and their tools)")
+        print("   - token exchange for 'papaia-work' to 'papaia-prefs' and to the MCP servers")
+        print("     it calls, for each confirmed pairing, as for Mein Bereich")
+        print("   - a resource-server client 'papaia-work-me' (no login flows) for the")
+        print("     workplace's settings in Mein Bereich, reached by exchange from 'papaia-me'")
         print()
     if knowledge_map_active:
         print("   Knowledge map (profile knowledge-map), in the same provider:")
-        print("   - a resource-server client 'mcp-knowledge-map' (no login flows), and an")
-        print("     audience mapper for it on the 'librechat' client's access tokens")
-        print("   - the 'librechat' access tokens must carry the realm roles in a flat")
-        print("     'roles' claim ('realm_access' is not read) for the role-based map")
-        print("     trimming, and a session id ('sid'): the map serves persons only")
-        print("   - the map accepts the chat client 'librechat' only")
-        print("     (security/knowledge-map/azp-allowlist.json, written by papaia-ctl)")
+        if chat_active:
+            print("   - a resource-server client 'mcp-knowledge-map' (no login flows), and an")
+            print("     audience mapper for it on the 'librechat' client's access tokens")
+            print("   - the 'librechat' access tokens must carry the realm roles in a flat")
+            print("     'roles' claim ('realm_access' is not read) for the role-based map")
+            print("     trimming, and a session id ('sid'): the map serves persons only")
+            print("   - the map accepts the chat client 'librechat' only")
+            print("     (security/knowledge-map/azp-allowlist.json, written by papaia-ctl)")
+        else:
+            print("   - a resource-server client 'mcp-knowledge-map' (no login flows)")
+            print("   - with the chat off, the map accepts no chat client yet; its audience")
+            print("     mapper on the 'librechat' client and the chat's place on the map's")
+            print("     list (security/knowledge-map/azp-allowlist.json) follow when the chat")
+            print("     is switched on")
         print()
     if needs_edit:
         print("2. Replace REPLACE_WITH_VALID_SECRET in:")
@@ -293,6 +375,16 @@ def print_keycloak_checklist(
         if kept:
             mappers[chat_servers.LIBRECHAT_CLIENT] = kept
     missing = sorted(own - shipped) if not internal else []
+    # The chat is optional (addon_api 21): while it is off, what the add-on needs only for
+    # the chat is no step before it starts; it is named for the day the chat is switched on.
+    deferred: list[str] = []
+    if not chat_servers.chat_on(root):
+        if isinstance(mappers, dict) and chat_servers.LIBRECHAT_CLIENT in mappers:
+            later = mappers.get(chat_servers.LIBRECHAT_CLIENT)
+            deferred += [str(addon_path / rel) for rel in later] if isinstance(later, list) else []
+            mappers = {k: v for k, v in mappers.items() if k != chat_servers.LIBRECHAT_CLIENT}
+        deferred += [f"an audience mapper for {audience}" for audience in missing]
+        missing = []
     replace_secret_cfg = manifest.get("env_replace_secrets") or {}
 
     bundle_env = config_dir / "addons" / name / ".env"
@@ -322,6 +414,7 @@ def print_keycloak_checklist(
             print(f"   {addon_path / rel}")
 
     if not clients and not mappers and not missing and not replace_keys and not notes:
+        _print_deferred_chat_steps(deferred)
         return
 
     sep = "─" * 65
@@ -373,3 +466,18 @@ def print_keycloak_checklist(
         print(f"{step}. " + str(note).rstrip().replace("\n", "\n   "))
         print()
         step += 1
+    _print_deferred_chat_steps(deferred)
+
+
+def _print_deferred_chat_steps(deferred: list[str]) -> None:
+    """The add-on's mappers for the chat while the chat is off: no step now, named for the
+    day it is switched on."""
+    if not deferred:
+        return
+    print()
+    print("LibreChat is off, so the add-on's parts for the chat stay unused. When it is")
+    print("switched on, add to the access tokens of the 'librechat' client:")
+    print()
+    for item in deferred:
+        print(f"   {item}")
+    print()

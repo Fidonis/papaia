@@ -201,6 +201,7 @@ def test_an_addon_without_a_clean_up_action_uninstalls_as_before(tmp_path: Path)
     assert done.returncode == 0, done.stderr
     assert not any(" run " in c for c in calls)
     assert any(" down -v" in c for c in calls)
+    assert "are kept" not in done.stdout
 
 
 def test_without_clean_up_no_action_runs(tmp_path: Path) -> None:
@@ -209,6 +210,10 @@ def test_without_clean_up_no_action_runs(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert not any("addon-uninstall-action" in c for c in calls)
     assert not any(" run " in c for c in calls)
+    assert "py_cli addon-uninstall --name=importer" in calls
+    assert not any(" down -v" in c for c in calls)
+    # What stays is named: the settings with the generated secrets and the volumes.
+    assert "/config/addons/importer/) and the volumes of importer are kept" in done.stdout
 
 
 def test_a_malformed_actions_block_stops_the_uninstall(tmp_path: Path) -> None:

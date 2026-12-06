@@ -1,21 +1,23 @@
-"""The `me` choice of `papaia-ctl setup`: Mein Bereich (ADR 0020) as an optional module that is
-on by default.
+"""Mein Bereich (ADR 0020) in `papaia-ctl setup`: a mandatory component.
 
-A first setup without a choice switches the profile on where it can work, `--enable-me=true|false`
-switches it either way, and a later setup without a choice keeps what is stored, so an
-installation set up without Mein Bereich stays without it. Where it cannot work -- the mail relay
-is on and Me's mail test has no https address, as with `no_proxy` -- the default leaves it off
-with a warning instead of stopping setup; asked for, it stops setup with the variable named. The
-Bash front end turns `--me` / `--no-me` and its question (default on, a stored opt-out stays the
-default) into that option.
+Every setup switches the profile `me` on, a first one and one of an installation set up
+without it alike; `--enable-me=false` (`--no-me`) is refused and nothing is written. Without
+an https address of Mein Bereich (plain http, `no_proxy`) it is on all the same, with the mail
+channel off (`PREFS_NOTIFICATIONS_URL` empty, prefs reports `no_address`). With an external
+identity provider it is on as well (Fidonis/papaia#448): `--me-account-url` names the account
+page of the provider, and setup warns while the issuer is no Keycloak realm and none is named.
+The Bash front end asks no question about it and passes `--me` / `--no-me` and
+`--me-account-url` on.
 
-With the profile off and the connection registry on, the registry runs on its own: nothing puts
-`me-web` on its network, `papaia-me` is no person client of it, no client certificate is
-issued for `me-web`, and the pairing of Me with the registry stays inactive.
+An installation whose stored profiles lack `me` (one set up with 1.10 and not yet again) runs
+the connection registry on its own: nothing puts `me-web` on its network, `papaia-me` is no
+person client of it, no client certificate is issued for `me-web`, and the pairing of Me with
+the registry stays inactive.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -67,12 +69,15 @@ def _resolved(
     return resolve.resolve_me(tree, args)[""]["COMPOSE_PROFILES"]
 
 
-def test_a_first_setup_without_a_choice_switches_it_on(repo_root):
-    assert _resolved(repo_root, "keycloak,librechat", None, first=True) == (
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("choice", [None, True])
+def test_every_setup_switches_it_on(repo_root, first, choice):
+    assert _resolved(repo_root, "keycloak,librechat", choice, first=first) == (
         "keycloak,librechat,me"
     )
-    assert _resolved(repo_root, "keycloak,me,librechat", None, first=True) == (
-        "keycloak,librechat,me"
+    # Already on: it keeps its place, so a later run changes nothing.
+    assert _resolved(repo_root, "keycloak,me,librechat", choice, first=first) == (
+        "keycloak,me,librechat"
     )
 
 
@@ -82,22 +87,10 @@ def test_a_checkout_without_the_profile_has_nothing_to_switch_on(repo_root):
     )
 
 
-@pytest.mark.parametrize("profiles", ["keycloak,librechat", "keycloak,me,librechat"])
-def test_a_later_setup_without_a_choice_keeps_what_is_stored(repo_root, profiles):
-    assert _resolved(repo_root, profiles, None, first=False) == profiles
-
-
 @pytest.mark.parametrize("first", [True, False])
-def test_the_choice_switches_only_the_profile(repo_root, first):
-    assert _resolved(repo_root, "keycloak,librechat", True, first=first) == (
-        "keycloak,librechat,me"
-    )
-    assert _resolved(repo_root, "keycloak,librechat,me", True, first=first) == (
-        "keycloak,librechat,me"
-    )
-    assert _resolved(repo_root, "keycloak,me,librechat", False, first=first) == (
-        "keycloak,librechat"
-    )
+def test_switching_it_off_is_refused(repo_root, first):
+    with pytest.raises(resolve.SetupError, match="mandatory component"):
+        _resolved(repo_root, "keycloak,librechat,me", False, first=first)
 
 
 @pytest.mark.parametrize(("choice", "first"), [(None, True), (True, False)])
@@ -171,46 +164,36 @@ def test_a_repeated_setup_leaves_the_root_env_as_it_is(real_repo, config_dir):
     assert (config_dir / ".env").read_bytes() == before
 
 
-def test_switching_off_and_on_through_setup_keeps_the_secrets(real_repo, config_dir):
+def test_setup_refuses_to_switch_it_off_and_keeps_everything(real_repo, config_dir, capsys):
     assert _setup(real_repo, config_dir) == 0
     secrets = _secrets(config_dir)
+    before = (config_dir / ".env").read_bytes()
+    capsys.readouterr()
 
-    assert _setup(real_repo, config_dir, "--enable-me=false") == 0
-    assert "me" not in _profiles(config_dir)
-    assert _secrets(config_dir) == secrets
-    # A re-run without the option keeps the choice: the default applies to a first setup only.
-    assert _setup(real_repo, config_dir) == 0
-    assert "me" not in _profiles(config_dir)
-    assert defaults.compute_defaults(config_dir, real_repo)["ME_STICKY"] == "false"
-
-    assert _setup(real_repo, config_dir, "--enable-me=true") == 0
-    assert "me" in _profiles(config_dir)
-    assert _setup(real_repo, config_dir) == 0
-    assert "me" in _profiles(config_dir)
+    assert _setup(real_repo, config_dir, "--enable-me=false") == 3
+    assert "mandatory component" in capsys.readouterr().err
+    assert (config_dir / ".env").read_bytes() == before
     assert _secrets(config_dir) == secrets
 
 
-def test_a_first_setup_can_leave_it_off(real_repo, config_dir):
-    assert _setup(real_repo, config_dir, "--enable-me=false") == 0
-
-    assert "me" not in _profiles(config_dir)
-    assert _setup(real_repo, config_dir) == 0
-    assert "me" not in _profiles(config_dir)
+def test_a_first_setup_cannot_leave_it_off(real_repo, config_dir, capsys):
+    assert _setup(real_repo, config_dir, "--enable-me=false") == 3
+    assert "mandatory component" in capsys.readouterr().err
 
 
-def test_an_installation_set_up_without_it_stays_without_it(real_repo, config_dir):
-    """An installation whose stored profiles lack `me` (one set up before the module could be
-    switched, for one) is no first setup: a later setup or upgrade leaves it off."""
+def test_an_installation_set_up_without_it_gets_it_on_the_next_setup(real_repo, config_dir):
+    """An installation whose stored profiles lack `me` (set up with 1.10, where it could be
+    left off) gets it with the next setup or upgrade, with its secrets generated."""
     assert _setup(real_repo, config_dir) == 0
     env = config_dir / ".env"
     root = common.parse_env_file(env)
     stored = ",".join(p for p in root["COMPOSE_PROFILES"].split(",") if p != "me")
     common.write_env_file(env, {"COMPOSE_PROFILES": stored})
 
-    assert _setup(real_repo, config_dir) == 0
-    assert "me" not in _profiles(config_dir)
     assert cli.main(["--repo-root", str(real_repo), "--config-dir", str(config_dir), "setup"]) == 0
-    assert "me" not in _profiles(config_dir)
+    assert "me" in _profiles(config_dir)
+    for name, value in _secrets(config_dir).items():
+        assert value and not value.startswith("GENERATE_"), name
 
 
 def test_a_synthetic_checkout_without_the_profile_sets_up_without_it(repo_root, config_dir):
@@ -235,58 +218,110 @@ _MAIL = (
     ],
     ids=["http", "no_proxy"],
 )
-def test_without_an_https_address_the_relay_keeps_the_default_off(
+def test_without_an_https_address_it_is_on_with_the_mail_channel_off(
     real_repo, config_dir, capsys, host, flags
 ):
-    """With the mail relay on, Me's mail test needs an https address of Mein Bereich. A first
-    setup without a choice leaves the module off and says why; asked for, it stops setup and
-    names the way out."""
+    """With the mail relay on and no https address of Mein Bereich, prefs gets the relay but
+    no link to the page "Benachrichtigungen": it starts with the mail channel off
+    (`no_address`) instead of setup stopping."""
     assert _setup(real_repo, config_dir, *_MAIL, *flags, host=host) == 0
-    assert "me" not in _profiles(config_dir)
-    assert "smtp" in _profiles(config_dir)
-    err = capsys.readouterr().err
-    assert "Mein Bereich is left off" in err
-    assert "PREFS_NOTIFICATIONS_URL" in err and "setup --me" in err
-    assert defaults.compute_defaults(config_dir, real_repo)["ME_STICKY"] == "false"
-
-    assert _setup(real_repo, config_dir, "--enable-me=true", host=host) == 3
-    err = capsys.readouterr().err
-    assert "PREFS_NOTIFICATIONS_URL" in err and "setup --no-me" in err
-    assert "me" not in _profiles(config_dir)
+    assert {"me", "smtp"} <= set(_profiles(config_dir))
+    mail = common.parse_env_file(config_dir / "infra" / "me" / ".env")
+    assert mail["PREFS_SMTP_HOST"]
+    assert mail["PREFS_NOTIFICATIONS_URL"] == ""
+    assert "PREFS_NOTIFICATIONS_URL" not in capsys.readouterr().err
 
 
 _EXTERNAL = ("--auth-provider=external_oidc", "--oidc-issuer=https://login.papaia.test/realms/x")
 
 
-def test_an_external_identity_provider_keeps_the_default_off(real_repo, config_dir, capsys):
-    """With an external provider nothing writes the allow-list of `prefs` yet, so Mein Bereich
-    could neither read nor write a preference (#448): a first setup without a choice leaves
-    it off and says why; asked for, it is switched on anyway."""
+def test_an_external_identity_provider_has_it_on(real_repo, config_dir, capsys):
+    """#448: papaia-ctl writes the allow-list of `prefs` with an external provider too
+    (realm_sync), so a first setup switches Mein Bereich on. A Keycloak realm serves the
+    account page Mein Bereich links by default: no warning."""
     assert _setup(real_repo, config_dir, *_EXTERNAL) == 0
-    assert "me" not in _profiles(config_dir)
-    err = capsys.readouterr().err
-    assert "Mein Bereich is left off" in err
-    assert "external identity provider" in err and "#448" in err and "setup --me" in err
-    assert defaults.compute_defaults(config_dir, real_repo)["ME_STICKY"] == "false"
-
-    assert _setup(real_repo, config_dir, "--enable-me=true") == 0
     assert "me" in _profiles(config_dir)
-    assert "Mein Bereich is left off" not in capsys.readouterr().err
+    assert "--me-account-url" not in capsys.readouterr().err
+    assert common.parse_env_file(config_dir / "infra" / "me" / ".env")["ME_ACCOUNT_URL"] == ""
 
 
-def test_with_an_https_address_the_relay_keeps_the_default_on(real_repo, config_dir, capsys):
+_OTHER_PROVIDER = ("--auth-provider=external_oidc", "--oidc-issuer=https://login.example.org/oauth2")
+
+
+def test_setup_writes_the_allow_list_of_prefs_only_with_an_external_provider(
+    real_repo, config_dir, monkeypatch
+):
+    """#448: no realm sync runs against an external provider, so setup writes the list
+    itself; start and the add-on commands write it through the realm sync."""
+    calls = []
+    monkeypatch.setattr(
+        cli.realm_sync,
+        "sync_external_allowlist",
+        lambda tree, config, repo, *, check: calls.append((tree[""]["AUTH_PROVIDER"], check)) or 0,
+    )
+    assert _setup(real_repo, config_dir) == 0
+    assert calls == []
+    other = config_dir.parent / "external-config"
+    assert _setup(real_repo, other, *_EXTERNAL) == 0
+    assert calls == [("external_oidc", False)]
+
+
+def test_a_refused_allow_list_fails_the_setup(real_repo, config_dir, monkeypatch):
+    monkeypatch.setattr(cli.realm_sync, "sync_external_allowlist", lambda *a, **k: 2)
+    assert _setup(real_repo, config_dir, *_EXTERNAL) == 3
+
+
+def test_an_external_setup_writes_an_empty_list_until_a_pairing_is_confirmed(
+    real_repo, config_dir
+):
+    assert _setup(real_repo, config_dir, *_EXTERNAL) == 0
+    path = config_dir / "security" / "azp" / "azp-allowlist.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "version": 1,
+        "audiences": {"papaia-prefs": {}},
+    }
+
+
+def test_an_external_provider_without_an_account_page_is_named(real_repo, config_dir, capsys):
+    assert _setup(real_repo, config_dir, *_OTHER_PROVIDER) == 0
+    err = capsys.readouterr().err
+    assert "https://login.example.org/oauth2/account" in err and "--me-account-url" in err
+
+    page = "https://login.example.org/profile"
+    assert _setup(real_repo, config_dir, f"--me-account-url={page}") == 0
+    assert "--me-account-url" not in capsys.readouterr().err
+    me = common.parse_env_file(config_dir / "infra" / "me" / ".env")
+    assert me["ME_ACCOUNT_URL"] == page
+    # Sticky: a later setup without the option keeps it.
+    assert _setup(real_repo, config_dir) == 0
+    assert common.parse_env_file(config_dir / "infra" / "me" / ".env")["ME_ACCOUNT_URL"] == page
+
+
+@pytest.mark.parametrize("page", ["http://login.example.org/profile", "https://a.example/$x"])
+def test_an_account_page_that_is_no_plain_https_link_is_refused(
+    real_repo, config_dir, capsys, page
+):
+    assert _setup(real_repo, config_dir, *_OTHER_PROVIDER, f"--me-account-url={page}") == 3
+    assert "ME_ACCOUNT_URL" in capsys.readouterr().err
+
+
+def test_with_an_https_address_the_relay_sends_the_link(real_repo, config_dir):
     assert _setup(real_repo, config_dir, *_MAIL) == 0
     assert {"me", "smtp"} <= set(_profiles(config_dir))
-    assert "Mein Bereich is left off" not in capsys.readouterr().err
     mail = common.parse_env_file(config_dir / "infra" / "me" / ".env")
     assert mail["PREFS_NOTIFICATIONS_URL"] == "https://me.papaia.test/notifications"
 
 
-# ── the connection registry without Mein Bereich ─────────────────────────────
+# ── the connection registry of an installation still without Mein Bereich ─────
 
 
 def test_the_registry_runs_without_mein_bereich(real_repo, config_dir):
-    assert _setup(real_repo, config_dir, "--enable-me=false", "--enable-connect=true") == 0
+    """Stored profiles without `me`, as an installation set up with 1.10 has them until its
+    next setup."""
+    assert _setup(real_repo, config_dir, "--enable-connect=true") == 0
+    env = config_dir / ".env"
+    stored = ",".join(p for p in _profiles(config_dir) if p != "me")
+    common.write_env_file(env, {"COMPOSE_PROFILES": stored})
     assert "connect" in _profiles(config_dir) and "me" not in _profiles(config_dir)
 
     root = common.parse_env_file(config_dir / ".env")
@@ -323,8 +358,8 @@ def test_the_approved_pairing_is_inactive_without_mein_bereich(tmp_path):
 # ── the Bash front end ───────────────────────────────────────────────────────
 
 
-# Every other question of the interactive setup answered by a switch: only the one of Mein
-# Bereich is left to ask.
+# Every question of the interactive setup answered by a switch: none is left to ask, and
+# none is asked about Mein Bereich.
 _ANSWERED = (
     "--app-host=https://papaia.example.com --auth-provider=internal_keycloak"
     " --auth-host=https://auth.papaia.example.com --reverse-proxy-provider=internal_nginx"
@@ -374,49 +409,31 @@ def _cmd_setup(
     ("flags", "expected"),
     [
         ("--me", "--enable-me=true"),
+        # Passed on for Python to refuse, with the reason.
         ("--no-me", "--enable-me=false"),
-        # No switch: Python decides (on for a first setup, the stored choice afterwards).
         ("", ""),
+        ("--me-account-url=https://login.example.org/profile",
+         "--me-account-url=https://login.example.org/profile"),
     ],
-)
+)  # fmt: skip
 def test_the_switches_reach_python(flags, expected):
     out = _cmd_setup(f"-y --app-host=https://papaia.example.com {flags}")
     assert f"SETUP_PY me=<{expected}>" in out
 
 
 @needs_bash
-@pytest.mark.parametrize(
-    ("sticky", "answer", "expected"),
-    [
-        # A fresh install: Yes is the default of the first setup, which Python applies.
-        ("", "", ""),
-        ("", "1", ""),
-        ("", "2", "--enable-me=false"),
-        # A re-run: the stored choice is the default, and the answer is passed on.
-        ("true", "", "--enable-me=true"),
-        ("false", "", "--enable-me=false"),
-        ("false", "1", "--enable-me=true"),
-    ],
-)
-def test_the_question_defaults_to_on_and_keeps_a_stored_opt_out(sticky, answer, expected):
-    out = _cmd_setup(_ANSWERED, sticky=sticky, interactive=True, answer=answer)
-    assert "Install Mein Bereich" in out
-    assert f"SETUP_PY me=<{expected}>" in out
-
-
-@needs_bash
-def test_a_switch_skips_the_question():
-    out = _cmd_setup(f"{_ANSWERED} --no-me", interactive=True)
+@pytest.mark.parametrize("sticky", ["", "true", "false"])
+def test_setup_asks_nothing_about_it(sticky):
+    out = _cmd_setup(_ANSWERED, sticky=sticky, interactive=True)
     assert "Install Mein Bereich" not in out
-    assert "SETUP_PY me=<--enable-me=false>" in out
+    assert "SETUP_PY me=<>" in out
 
 
 @needs_bash
-@pytest.mark.parametrize(("sticky", "label"), [("true", "enabled"), ("false", "disabled")])
-def test_a_bare_rerun_shows_the_stored_choice_and_passes_none(sticky, label):
+@pytest.mark.parametrize("sticky", ["true", "false"])
+def test_a_bare_rerun_shows_it_as_mandatory(sticky):
     out = _cmd_setup("", sticky=sticky, interactive=True)
-    assert f"Mein Bereich      = {label}" in out
-    # An empty answer to "Reconfigure?" re-renders: the stored choice stays as it is.
+    assert "Mein Bereich      = enabled (mandatory)" in out
     assert "SETUP_PY me=<>" in out
 
 
