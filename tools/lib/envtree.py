@@ -48,6 +48,18 @@ _SETUP_CHOICES = (
     ("", "COMPOSE_PROFILES"),
     ("", "LOCALAI_IMAGE_VARIANT"),
 )
+# Values the core owns, whatever a bundle holds: setup writes them with every tree and
+# start sets them in the bundle before it copies the bundle into the checkout. An
+# installation keeps every other value it has, so a changed template alone would not
+# reach one set up before. LibreChat signs people in through the identity provider
+# only: no local accounts, no sign-up with an e-mail address and a password.
+FIXED_VALUES: dict[str, dict[str, str]] = {
+    "ai/librechat": {
+        "ALLOW_EMAIL_LOGIN": "false",
+        "ALLOW_REGISTRATION": "false",
+        "ALLOW_UNVERIFIED_EMAIL_LOGIN": "false",
+    },
+}
 
 
 def discover_env_examples(repo_root: Path) -> dict[str, Path]:
@@ -418,7 +430,7 @@ def persist_tree(
     for rel_dir in sorted(tree, key=lambda name: name == ""):
         if rel_dir == "" and before_root is not None:
             before_root()
-        values = tree[rel_dir]
+        values = {**tree[rel_dir], **FIXED_VALUES.get(rel_dir, {})}
         template = seed.get(rel_dir)
         template_path = (
             (repo_root / "src" / rel_dir / ".env.example")
@@ -528,6 +540,18 @@ def sync_new_env_keys(config_dir: Path, repo_root: Path) -> dict[str, list[str]]
     return missing
 
 
+def hold_fixed_values(bundle_env: Path, fixed: dict[str, str]) -> None:
+    """Set the values the core owns (FIXED_VALUES) in one bundle .env: a line with
+    another value is rewritten, a missing key is appended, every other line stays as it
+    is. Writes nothing when the bundle is missing or already holds them."""
+    if not fixed or not bundle_env.is_file():
+        return
+    current = common.parse_env_file(bundle_env)
+    if all(current.get(key) == value for key, value in fixed.items()):
+        return
+    common.write_env_file(bundle_env, fixed)
+
+
 def materialize_core_env(config_dir: Path, repo_root: Path) -> None:
     """Copy each core .env from the config bundle into the checkout before compose up.
 
@@ -535,11 +559,13 @@ def materialize_core_env(config_dir: Path, repo_root: Path) -> None:
     bundle in config_dir is the single source of truth; the checkout copies
     under repo_root/src/ are derived and must be refreshed before every
     start so that a git-clean checkout or a manually deleted src/.env never
-    causes a silent stale-env start.
+    causes a silent stale-env start. The values the core owns (FIXED_VALUES)
+    are set in the bundle first.
     """
     seed = load_seed_tree(repo_root)
     for rel_dir in seed:
         bundle_env = config_dir / rel_dir / ".env" if rel_dir else config_dir / ".env"
+        hold_fixed_values(bundle_env, FIXED_VALUES.get(rel_dir, {}))
         checkout_env = (
             repo_root / "src" / rel_dir / ".env" if rel_dir else repo_root / "src" / ".env"
         )

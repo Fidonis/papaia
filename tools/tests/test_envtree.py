@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import envtree, semver
+from lib import common, envtree, semver
 
 
 def test_resolve_platform_version_prefers_version_file(repo_root):
@@ -289,6 +289,71 @@ def test_materialize_core_env_skips_missing_bundle_files(repo_root, config_dir):
 
     # Root .env should still be restored from its bundle copy
     assert (repo_root / "src" / ".env").is_file()
+
+
+# ── values the core owns ──────────────────────────────────────────────────────
+
+FIXED_LIBRECHAT = envtree.FIXED_VALUES["ai/librechat"]
+
+
+def _fixed_of(path: Path) -> dict[str, str | None]:
+    values = common.parse_env_file(path)
+    return {key: values.get(key) for key in FIXED_LIBRECHAT}
+
+
+def test_shipped_librechat_template_holds_the_fixed_values():
+    # The real checkout: a first setup writes the template, a later start the fixed
+    # values; both must say the same, and no local account may sign in.
+    repo = Path(__file__).resolve().parents[2]
+    template = repo / "src" / "ai" / "librechat" / ".env.example"
+    assert FIXED_LIBRECHAT == {
+        "ALLOW_EMAIL_LOGIN": "false",
+        "ALLOW_REGISTRATION": "false",
+        "ALLOW_UNVERIFIED_EMAIL_LOGIN": "false",
+    }
+    assert _fixed_of(template) == FIXED_LIBRECHAT
+
+
+def test_persist_tree_writes_the_fixed_values_over_the_tree(repo_root, config_dir):
+    tree = envtree.load_seed_tree(repo_root)
+    tree["ai/librechat"]["ALLOW_EMAIL_LOGIN"] = "true"
+    tree["ai/librechat"]["ALLOW_REGISTRATION"] = "true"
+
+    envtree.persist_tree(tree, config_dir, repo_root)
+
+    assert _fixed_of(_bundle(config_dir, "ai/librechat")) == FIXED_LIBRECHAT
+    assert _fixed_of(repo_root / "src" / "ai" / "librechat" / ".env") == FIXED_LIBRECHAT
+
+
+def test_materialize_core_env_sets_the_fixed_values_in_an_older_bundle(repo_root, config_dir):
+    # A bundle an earlier release wrote with local accounts on: start turns them off in
+    # the bundle and in the checkout copy, and keeps every other line.
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    bundle = _bundle(config_dir, "ai/librechat")
+    older = bundle.read_text(encoding="utf-8") + (
+        '# an operator\'s note\nALLOW_EMAIL_LOGIN=true\nALLOW_REGISTRATION="true"\n'
+    )
+    bundle.write_text(older, encoding="utf-8")
+
+    envtree.materialize_core_env(config_dir, repo_root)
+
+    assert _fixed_of(bundle) == FIXED_LIBRECHAT
+    assert _fixed_of(repo_root / "src" / "ai" / "librechat" / ".env") == FIXED_LIBRECHAT
+    after = bundle.read_text(encoding="utf-8")
+    kept = older.split("# an operator's note")[0]
+    assert after.startswith(kept + "# an operator's note\nALLOW_EMAIL_LOGIN=false\n")
+
+
+def test_materialize_core_env_leaves_a_bundle_with_the_fixed_values_alone(repo_root, config_dir):
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    bundle = _bundle(config_dir, "ai/librechat")
+    lines = "".join(f"{key}={value}\n" for key, value in FIXED_LIBRECHAT.items())
+    bundle.write_text(bundle.read_text(encoding="utf-8") + lines, encoding="utf-8")
+    before = bundle.read_bytes()
+
+    envtree.materialize_core_env(config_dir, repo_root)
+
+    assert bundle.read_bytes() == before
 
 
 # ── sync_new_env_keys ─────────────────────────────────────────────────────────
