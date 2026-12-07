@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   litellm:
     logging: *papaia-logging
-    image: ghcr.io/berriai/litellm:1.110.2@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035
+    image: ghcr.io/berriai/litellm:1.112.2@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f
     restart: unless-stopped
     env_file:
       - ./.env
