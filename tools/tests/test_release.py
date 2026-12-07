@@ -1,10 +1,12 @@
-"""The release 1.10.1: version, manager pin, modules, start check and notes.
+"""The release 1.10.2: version, manager pin, modules, start check and notes.
 
-The core is the release of suite 1.10.1, no candidate: it accepts no test trust anchor
+The core is the release of suite 1.10.2, no candidate: it accepts no test trust anchor
 (ADR 0030). Its compose files pin the manager of that suite, its matrix row and kit file
 name Studio, Data, Flow and the assistant again, the start check verifies the pinned
-manager against a signed bill of materials of suite 1.10.1, and the architecture
+manager against a signed bill of materials of suite 1.10.2, and the architecture
 document, the README and the changelog name the same versions (PLT-37-A4).
+A patch release keeps the compatibility of its line: core 1.10.2 belongs to the
+matrix row and the kit file of suite 1.10.1 (ROW), its bill of materials is suite 1.10.2.
 """
 
 from __future__ import annotations
@@ -19,8 +21,10 @@ from test_images import FakeRegistry, _bom, _core, _image, _new_keypair
 from lib import images, release_version, semver, suite
 
 REPO = Path(__file__).resolve().parents[2]
-RELEASE = "1.10.1"
-SUITE = "1.10.1"
+RELEASE = "1.10.2"
+SUITE = "1.10.2"
+# The matrix row and the kit file the patch release keeps.
+ROW = "1.10.1"
 MANAGER = "ghcr.io/fidonis/papaia-manager"
 MODULES = {"papaia-me", "papaia-studio", "papaia-data", "papaia-flow", "papaia-assist"}
 OWN_IMAGES = ("papaia-audit", "papaia-chat-relay", "papaia-docker-gate", "papaia-egress",
@@ -38,7 +42,7 @@ def _manager_version() -> str:
     return tag
 
 
-def test_the_core_is_the_release_of_suite_1_10_1():
+def test_the_core_is_the_release_of_suite_1_10_2():
     version = images.core_version(REPO)
 
     assert version == RELEASE
@@ -48,7 +52,7 @@ def test_the_core_is_the_release_of_suite_1_10_1():
     assert images.bom_path(REPO, version) == REPO / "compat" / f"suite-{SUITE}.yaml"
 
 
-def test_the_tag_v1_10_1_passes_the_release_version_check():
+def test_the_tag_v1_10_2_passes_the_release_version_check():
     """The job release-version of the tag run (.github/workflows/images.yml) accepts it."""
     assert release_version.check(REPO, f"v{RELEASE}") == RELEASE
 
@@ -60,7 +64,7 @@ def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_10_1():
 
     assert images.pin_problem(pin) is None
     assert ref.registry == "ghcr.io" and ref.repository == "fidonis/papaia-manager"
-    assert row is not None and row["suite"] == SUITE and row["status"] == "released"
+    assert row is not None and row["suite"] == ROW and row["status"] == "released"
     assert semver.satisfies(_manager_version(), row["versions"]["manager"])
     assert not semver.parse_version(_manager_version()).prerelease
 
@@ -69,16 +73,16 @@ def test_the_row_and_the_kit_file_of_suite_1_10_1_name_the_modules():
     row, before = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
     kit = yaml.safe_load((REPO / "compat" / "suite-kit.yaml").read_text("utf-8"))
 
-    assert row is not None and row["suite"] == SUITE and row["addon_api"]["current"] == 20
+    assert row is not None and row["suite"] == ROW and row["addon_api"]["current"] == 20
     assert MODULES <= set(row["versions"])
     assert before is not None and before["suite"] == "1.10.0"
     assert MODULES & set(before["versions"]) == {"papaia-me"}
-    assert kit["suite"] == SUITE
+    assert kit["suite"] == ROW
     assert {r["name"] for r in kit["repos"] if r["role"] == "module"} == MODULES
 
 
 def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Path:
-    """A release checkout whose signed bill of materials of suite 1.10.1 lists
+    """A release checkout whose signed bill of materials of suite 1.10.2 lists
     `manager` (a pinned reference) as the image of the manager."""
     ref = images.parse_ref(manager)
     bom = _bom(keypair[1], [], version=SUITE)
@@ -91,7 +95,7 @@ def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Pa
     return root
 
 
-def test_the_start_check_accepts_the_pinned_manager_under_suite_1_10_1(tmp_path):
+def test_the_start_check_accepts_the_pinned_manager_under_suite_1_10_2(tmp_path):
     keypair = _new_keypair(tmp_path)
     pin = _manager_pin()
     ref = images.parse_ref(pin)
@@ -166,5 +170,5 @@ def test_the_release_entry_follows_unreleased_and_no_candidate_is_listed():
     text = (REPO / "CHANGELOG.md").read_text("utf-8")
     headings = re.findall(r"^## \[([^\]]+)\]", text, re.M)
 
-    assert headings[:3] == ["Unreleased", RELEASE, "1.10.0"]
+    assert headings[:3] == ["Unreleased", RELEASE, "1.10.1"]
     assert not any("-rc." in heading for heading in headings)
