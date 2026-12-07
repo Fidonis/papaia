@@ -12,6 +12,60 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.10.2] - 2026-12-07
+
+Release of suite 1.10.2: a security release of the core 1.10.1, with papaia-manager 1.8.1.
+Please upgrade.
+
+### Security
+
+- The chat signs people in through the identity provider only, with the role
+  `librechat-user`. LibreChat's own accounts are now off: sign-in with an e-mail address
+  and a password, sign-up, and sign-in without a confirmed address. `setup` and `start`
+  keep them off, also in an installation set up before, whatever its configuration holds.
+  After the upgrade, follow the steps of the advisory GHSA-5hcr-7ww7-j8xx to check the
+  chat's accounts.
+- Before the upgrade, check that people can sign in to the chat through the identity
+  provider: after the upgrade the chat has no other sign-in. Where that sign-in fails (see
+  the known issue below), the chat cannot be used after the upgrade until a follow-up
+  release corrects the sign-in.
+
+### Release
+
+- `VERSION` is `1.10.2`. The own images papaia-audit, papaia-chat-relay,
+  papaia-docker-gate, papaia-egress, papaia-lifecycle, papaia-people and papaia-replay are
+  rebuilt reproducibly with `tools/build-images build` for linux/amd64 and linux/arm64 and
+  pinned as `<name>:1.10.2@sha256:<digest>`; the tag run publishes them to
+  `ghcr.io/fidonis/` and signs them.
+- The signed bill of materials `compat/suite-1.10.2.yaml` lists every image of the
+  delivery, and each digest is signed with the release key in
+  `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade` check every image without
+  `--insecure-images`. Apart from the core and its own images it names the same components
+  as suite 1.10.1.
+- The suite matrix is unchanged: core 1.10.2 belongs to the row of suite 1.10.1 and
+  accepts the same manager, module and add-on versions, and `compat/suite-kit.yaml` keeps
+  describing suite 1.10.1. papaia-manager 1.8.1 stays pinned, and papaia-studio,
+  papaia-data, papaia-flow and papaia-assist keep their ranges.
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+
+### Known issue: the chat's sign-in through the identity provider fails behind the bundled proxy
+
+Since 1.10.0 an installation behind the bundled proxy (the default) and without
+`--allow-direct-port-access` gives the identity provider an address on the edge: locally
+`https://auth.<env>.papaia.localhost:<edge port>`, with a domain `https://auth.<domain>`.
+The chat fetches the provider's configuration from this address from inside its
+container. A local name does not resolve there, and the chat trusts the platform CA and
+public CAs but not the edge CA of `tls: internal` (`certs/edge-ca.crt`). The sign-in
+through the identity provider then fails with an error, and since this release the chat
+has no other sign-in. With a domain, the sign-in works only where the chat's container
+reaches that address and the edge serves a certificate of a public CA. Not affected are
+installations with `--reverse-proxy-provider=no_proxy` or `--allow-direct-port-access`:
+there the chat reaches the identity provider at `https://host.docker.internal:8110`. A
+follow-up release corrects the sign-in.
+
+The known issues of 1.10.1 still apply.
+
 ## [1.10.1] - 2026-12-05
 
 Release of suite 1.10.1: the core with what it adds for the modules (add-on contract
