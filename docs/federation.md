@@ -202,6 +202,11 @@ at the provider too.
   (delta queries with throttling, the `tid`/`oid` pair, the two application permissions
   and their consent, group overage) is the target and not yet proven against a real
   tenant.
+- The status sync reaches the directory only at a public address: papaia-egress refuses
+  private addresses for its source `lifecycle`, and
+  `security/egress-internal-targets.yaml` cannot open a range for it yet
+  ([#561](https://github.com/Fidonis/papaia/issues/561)). Sign-in through the
+  provider is not affected.
 - The group limit is the provider's: papaia refuses the overage reference and a missing
   claim, it does not count the entries of the claim.
 - LDAP or Active Directory directly is not tested.

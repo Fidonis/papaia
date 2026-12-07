@@ -107,7 +107,11 @@ Bei diesen Zeilen gilt der Weg der Tabelle in dieser Version noch nicht:
   sendet direkt.
 - K-11: Der Export an ein SIEM ist nicht Teil dieser Version.
 - K-16: Die Föderation läuft in dieser Version nicht über `papaia-egress`.
-- K-17: Der Statusabgleich mit dem Verzeichnis ist nicht Teil dieser Version.
+- K-17: Der Statusabgleich erreicht das Verzeichnis nur unter einer öffentlichen Adresse:
+  `papaia-egress` lehnt für die Quelle `lifecycle` private Adressen ab, und
+  `security/egress-internal-targets.yaml` kann für sie noch keinen Bereich öffnen
+  ([#561](https://github.com/Fidonis/papaia/issues/561)). Die Anmeldung über den
+  vorgelagerten Anmeldedienst ist nicht betroffen.
 
 ## Ausgangsliste
 
