@@ -20,6 +20,10 @@ Ein Volume, das sich von selbst wieder füllt (Modell-Zwischenspeicher wie
 die Daten nicht zurück, `restore --restart-clean` und ein `rollback` löschen das Volume, und der
 Dienst lädt neu. Das Manifest führt es unter `excluded`; `restore` und `rollback` nennen es vor
 dem Ersetzen. `upgrade` läuft nie auf einem unvollständigen R0 weiter (auch nicht mit `-y`).
+Das gilt für Upgrades, deren erste Phase aus 1.12.0 oder neuer läuft. Beim ersten Upgrade von
+1.11.x auf 1.12.0 läuft die erste Phase der installierten Version: Sie kennt weder den Halt
+noch `--exclude-volume` (unbekannte Option, Exit-Code 2). Führen Sie vorher `papaia-ctl backup`
+aus und fahren Sie nur fort, wenn es ohne `backup completed with errors` endet.
 
 ## Sicherung durch den Hypervisor
 
