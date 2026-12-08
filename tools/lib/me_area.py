@@ -18,12 +18,13 @@ While the profile is on:
   the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
   pairing of the manager (effect read) and the service accounts that declare the audience
   (effect read, never more); nothing else. A write pairing is confirmed only after the
-  second person's approval, so it is listed only then. The render prepares an empty list before the start (Compose must not create
-  the folder as root); the realm sync writes the list after the realm is in line and
-  removes it when the profile is off. With an external identity provider it writes the
-  list from the confirmed pairings whose sides are both installed, without a realm to
-  compare (realm_sync.sync_external_allowlist, Fidonis/papaia#448). `prefs` re-reads it
-  when it is replaced and refuses every token while it is missing or unreadable.
+  second person's approval, so it is listed only then. The render prepares an empty list
+  before the start (Compose must not create the folder as root); the realm sync writes the
+  list after the realm is in line and removes it when the profile is off. With an external
+  identity provider it writes the list from the confirmed pairings whose sides are both
+  installed, without a realm to compare (realm_sync.sync_external_allowlist,
+  Fidonis/papaia#448). `prefs` re-reads it when it is replaced and refuses every token
+  while it is missing or unreadable.
 
 Every file is written beside its target and renamed into place (a reader sees the old or
 the new file, never a part), owned by the user running papaia-ctl, mode 0644 in 0755

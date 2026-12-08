@@ -133,19 +133,72 @@ def test_a_waiting_write_pairing_assigns_nothing(tmp_path):
     assert "aud-papaia-prefs" not in plan.clients["papaia-me"].optional_scopes
 
 
+def _platform(tree: dict) -> set[tuple[str, str, tuple[str, ...]]]:
+    return {(p.client, p.audience, p.effects) for p in me_area.platform_pairings(tree)}
+
+
 def test_the_audit_pairing_is_set_by_the_platform_only_with_both_profiles():
-    (pairing,) = me_area.platform_pairings(_tree("keycloak,audit,me"))
+    both = me_area.platform_pairings(_tree("keycloak,audit,me"))
+    (pairing,) = [p for p in both if p.audience == "papaia-audit"]
     assert (pairing.client, pairing.audience, pairing.effects) == (
         "papaia-me",
         "papaia-audit",
         ("x",),
     )
     assert pairing.confirmed and pairing.requested_by == rs.PLATFORM_PERSON
-    assert me_area.platform_pairings(_tree("keycloak,me")) == []
+    assert ("papaia-me", "papaia-audit", ("x",)) not in _platform(_tree("keycloak,me"))
     assert me_area.platform_pairings(_tree("keycloak,audit")) == []
     # pairings.yaml still cannot name the audit service.
     with pytest.raises(rs.RealmSyncError, match="paired by the realm sync itself"):
         _pairings(("papaia-me", "papaia-audit", ["x"], "confirmed"))
+
+
+def test_the_manager_reads_preferences_by_a_platform_pairing_while_me_is_on():
+    # Read only: writing the choices of its footer is a write pairing like that of papaia-me.
+    assert ("papaia-manager", "papaia-prefs", ("r",)) in _platform(_tree("keycloak,me"))
+    assert ("papaia-manager", "papaia-prefs", ("r",)) in _platform(_tree("keycloak,audit,me"))
+    assert not any(a == "papaia-prefs" for _, a, _ in _platform(_tree("keycloak,audit")))
+    (pairing,) = [
+        p for p in me_area.platform_pairings(_tree("keycloak,me")) if p.audience == "papaia-prefs"
+    ]
+    assert pairing.confirmed and pairing.requested_by == pairing.confirmed_by == rs.PLATFORM_PERSON
+
+
+def test_the_plan_gives_the_template_manager_the_scope_of_prefs_and_nothing_else(tmp_path):
+    config_dir = _config(tmp_path, "keycloak,me")
+    tree = _tree("keycloak,me")
+    plan = _plan(config_dir, [], tree)
+    assert plan.template_scopes == {"papaia-manager": {"aud-papaia-prefs"}}
+    assert plan.exchange_scopes["aud-papaia-prefs"] == "papaia-prefs"
+    assert "papaia-manager" not in plan.clients
+    # Without the profile the audience is not served: no scope.
+    plan = _plan(_config(tmp_path / "off", "keycloak"), [], _tree("keycloak"))
+    assert plan.template_scopes == {}
+    # The operator may still name the pair for the write: it uses the same scope.
+    write = ("papaia-manager", "papaia-prefs", ["w"], "confirmed", "host:anna", "host:dora")
+    plan = _plan(config_dir, _pairings(write), tree)
+    assert plan.template_scopes == {"papaia-manager": {"aud-papaia-prefs"}}
+    # A pair the platform does not set stays inactive for a client the plan does not manage.
+    other = ("papaia-studio-gateway", "papaia-prefs", ["r"], "confirmed")
+    plan = _plan(config_dir, _pairings(other), tree)
+    assert "papaia-studio-gateway" not in plan.template_scopes
+    assert any("inactive until both sides are installed" in n for n in plan.notes)
+
+
+def test_the_sync_assigns_the_scope_of_prefs_to_the_template_manager_and_keeps_it(tmp_path):
+    from tests.realm_fake import FakeRealm
+
+    fake = FakeRealm()
+    fake._add_client(
+        {"clientId": "papaia-manager", "publicClient": False, "directAccessGrantsEnabled": False}
+    )
+    config_dir = _config(tmp_path, "keycloak,me")
+    plan = _plan(config_dir, [], _tree("keycloak,me"))
+    rs.reconcile(fake.call, plan, apply=True)
+    assert fake.scope_names("papaia-manager", "optional") >= {"aud-papaia-prefs"}
+    # The next run (exchange_elsewhere included) does not take it away again.
+    assert rs.reconcile(fake.call, plan, apply=False) == []
+    assert fake.scope_names("papaia-manager", "optional") >= {"aud-papaia-prefs"}
 
 
 # ── the client and its secret, the redirect ──────────────────────────────────
@@ -201,6 +254,106 @@ def test_the_allow_list_holds_only_the_confirmed_pairings_of_prefs(tmp_path):
     assert {e.value for e in parsed.effects("papaia-prefs", "papaia-me")} == {"read", "write"}
     # The audit pairing is no pairing of prefs.
     assert parsed.effects("papaia-prefs", "papaia-audit") is None
+
+
+def _with_platform(pairings: list[rs.Pairing], tree: dict) -> list[rs.Pairing]:
+    return pairings + me_area.platform_pairings(tree)
+
+
+def test_the_manager_is_released_with_read_by_the_platform_pairing(tmp_path):
+    config_dir = _config(tmp_path, "keycloak,audit,me")
+    tree = _tree("keycloak,audit,me")
+    pairings = _pairings(PREFS_RW)
+    plan = _plan(config_dir, pairings, tree)
+    doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+    assert doc["audiences"]["papaia-prefs"] == {
+        "papaia-manager": ["read"],
+        "papaia-me": ["read", "write"],
+    }
+    parsed = AzpAllowList.from_dict(doc)
+    assert {e.value for e in parsed.effects("papaia-prefs", "papaia-manager")} == {"read"}
+
+
+def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
+    config_dir = _config(tmp_path, "keycloak,me")
+    tree = _tree("keycloak,me")
+    waiting = ("papaia-manager", "papaia-prefs", ["r", "w"], "pending", "host:anna", "host:anna")
+    pairings = _pairings(waiting)
+    plan = _plan(config_dir, pairings, tree)
+    doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+    assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read"]}
+
+    confirmed = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:dora")
+    pairings = _pairings(confirmed)
+    plan = _plan(config_dir, pairings, tree)
+    doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+    assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", "write"]}
+    # pairings.yaml cannot confirm the write without two accounts.
+    same = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:anna")
+    with pytest.raises(rs.RealmSyncError, match="without a second person"):
+        _pairings(same)
+
+
+def _flow_with_notify(effects: list[str], audiences: list[str]) -> rs.Module:
+    account = {
+        "id": "svc-flow-notify",
+        "purpose": {"en": "Notification preferences"},
+        "owner_sub": "dora",
+        "deputy_sub": "anna",
+        "roles": ["prefs-read"],
+        "audiences": audiences,
+        "effects": effects,
+        "credential": "private_key_jwt",
+    }
+    entry = {
+        "id": "flow.runs",
+        "kind": "rest",
+        "audience": "flow",
+        "identity": ["person"],
+        "service_accounts": [account],
+    }
+    return rs.Module("papaia-flow", [entry], {})
+
+
+def _plan_with_flow(config_dir: Path, tree: dict, *flow: rs.Module) -> rs.Plan:
+    return rs.build_plan(
+        rs.load_register(),
+        [*rs.load_modules(config_dir, REPO), *flow],
+        [],
+        platform_pairings=me_area.platform_pairings(tree),
+    )
+
+
+@pytest.mark.parametrize("effects", [["read"], ["write", "send", "delete"], ["read", "write"]])
+def test_a_service_account_declaring_prefs_is_released_with_read_and_nothing_else(
+    tmp_path, effects
+):
+    config_dir = _config(tmp_path, "keycloak,me")
+    tree = _tree("keycloak,me")
+    plan = _plan_with_flow(config_dir, tree, _flow_with_notify(effects, ["papaia-prefs"]))
+    doc = me_area.allowlist(plan, _with_platform([], tree))
+    assert doc["audiences"]["papaia-prefs"] == {
+        "papaia-manager": ["read"],
+        "svc-flow-notify": ["read"],
+    }
+    parsed = AzpAllowList.from_dict(doc)  # the kit's reader, which prefs uses
+    assert {e.value for e in parsed.effects("papaia-prefs", "svc-flow-notify")} == {"read"}
+
+
+def test_a_service_account_that_does_not_declare_prefs_is_not_released(tmp_path):
+    config_dir = _config(tmp_path, "keycloak,me")
+    tree = _tree("keycloak,me")
+    plan = _plan_with_flow(config_dir, tree, _flow_with_notify(["read"], ["papaia-data"]))
+    assert "svc-flow-notify" not in me_area.allowlist(plan, [])["audiences"]["papaia-prefs"]
+
+
+def test_a_service_account_waits_while_the_audience_is_not_installed(tmp_path):
+    # Without the profile `me` nobody serves papaia-prefs: the account has no scope for it.
+    config_dir = _config(tmp_path, "keycloak")
+    tree = _tree("keycloak")
+    plan = _plan_with_flow(config_dir, tree, _flow_with_notify(["read"], ["papaia-prefs"]))
+    assert plan.clients["svc-flow-notify"].optional_scopes == set()
+    assert me_area.allowlist(plan, [])["audiences"]["papaia-prefs"] == {}
 
 
 def test_a_waiting_write_pairing_is_not_on_the_allow_list(tmp_path):
@@ -312,7 +465,13 @@ def test_with_an_external_provider_the_list_follows_the_confirmed_pairings(
 
     assert rs.sync(tree, config_dir, REPO) == 0
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc == {"version": 1, "audiences": {"papaia-prefs": {"papaia-me": ["read", "write"]}}}
+    # The manager's platform pairing (read) is on the list as well.
+    assert doc == {
+        "version": 1,
+        "audiences": {
+            "papaia-prefs": {"papaia-manager": ["read"], "papaia-me": ["read", "write"]}
+        },
+    }
     # One audit row for the write, none for the realm.
     rows = [json.loads(line) for line in rs.audit_path(config_dir).read_text().splitlines()]
     assert [r["operation"] for r in rows] == ["realm_sync.prefs_azp_allowlist.write"]
@@ -324,7 +483,7 @@ def test_with_an_external_provider_a_waiting_write_pairing_is_not_on_the_list(tm
     config_dir, tree = _external(tmp_path, "audit,me", waiting)
     assert rs.sync(tree, config_dir, REPO) == 0
     doc = json.loads(_allowlist_file(config_dir).read_text(encoding="utf-8"))
-    assert doc == {"version": 1, "audiences": {"papaia-prefs": {}}}
+    assert doc == {"version": 1, "audiences": {"papaia-prefs": {"papaia-manager": ["read"]}}}
 
 
 def test_with_an_external_provider_the_list_goes_with_the_profile(tmp_path):
