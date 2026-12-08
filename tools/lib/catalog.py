@@ -74,6 +74,7 @@ MAX_BYTES = 1024 * 1024
 # exposes.yaml and the docker-compose.yml its `address.service` names.
 CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
+    "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
 }

@@ -1194,6 +1194,7 @@ read-only; the core is their only writer.
 - **Declarations.** An add-on declares its surfaces in `exposes:` of its
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
+  `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
   `src/infra/connect/exposes.yaml`). Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
