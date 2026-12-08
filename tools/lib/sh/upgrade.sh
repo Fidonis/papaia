@@ -546,7 +546,7 @@ cmd_upgrade() {
         # An R0 that lacks an artifact cannot bring everything back: the upgrade stops here,
         # with -y as well, before the write lock, the stop and the checkout. Nothing has been
         # changed; the stack runs as before. cmd_backup replaced the EXIT trap.
-        if [ "$LAST_BACKUP_RESULT" != "ok" ] && [ "${LAST_BACKUP_FAILED:-0}" != "0" ]; then
+        if [ "${LAST_BACKUP_RESULT:-ok}" != "ok" ] && [ "${LAST_BACKUP_FAILED:-0}" != "0" ]; then
             _upgrade_cleanup
             error "Restore point $restore_point is incomplete${LAST_BACKUP_FAILED_LIST:+: it lacks $LAST_BACKUP_FAILED_LIST}."
             error "The upgrade does not go on with a restore point that cannot bring everything"
