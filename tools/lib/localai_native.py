@@ -332,7 +332,11 @@ def run_script(home: Path, binary: Path, config_dir: Path, listen_port: str) -> 
     image and reads the registry credentials Docker's way. Docker Desktop's
     ~/.docker/config.json names the `osxkeychain` helper, which lies in /usr/local/bin,
     outside the PATH launchd gives a job, so the pull failed and LocalAI ran without a
-    backend. The backend images are public; an empty configuration pulls them anonymously."""
+    backend. The backend images are public; an empty configuration pulls them anonymously.
+
+    From LocalAI 5 on, the add-on owner, the server-side chats and the collections stay off
+    (the same three settings as the container's compose file): the process is the inference
+    engine behind LiteLLM, and the key protects only the API."""
     q = shlex.quote
     env_file = config_dir / "ai" / "localai" / ".env"
     return (
@@ -351,9 +355,13 @@ def run_script(home: Path, binary: Path, config_dir: Path, listen_port: str) -> 
         f"LOCALAI_MODELS_PATH={q(str(home / 'models'))}\n"
         f"LOCALAI_BACKENDS_PATH={q(str(home / 'backends'))}\n"
         "LOCALAI_EXTERNAL_BACKENDS=llama-cpp\n"
+        "LOCALAI_ADDONS_ENABLED=false\n"
+        "LOCALAI_DISABLE_CHATS=true\n"
+        "LOCALAI_DISABLE_COLLECTIONS=true\n"
         f"DOCKER_CONFIG={q(str(home / 'docker'))}\n"
         "export LOCALAI_API_KEY LOCALAI_ADDRESS LOCALAI_MODELS_PATH LOCALAI_BACKENDS_PATH"
-        " LOCALAI_EXTERNAL_BACKENDS DOCKER_CONFIG\n"
+        " LOCALAI_EXTERNAL_BACKENDS LOCALAI_ADDONS_ENABLED LOCALAI_DISABLE_CHATS"
+        " LOCALAI_DISABLE_COLLECTIONS DOCKER_CONFIG\n"
         f"exec {q(str(binary))} run\n"
     )
 
