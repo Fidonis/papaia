@@ -15,14 +15,16 @@ While the profile is on:
   holds anything but certificates is never copied.
 - `security/azp/azp-allowlist.json`, the `azp` allow-list of `prefs` (kit format
   `{"version": 1, "audiences": {"papaia-prefs": {"<azp>": [effects]}}}`): the clients of
-  the confirmed pairings with `papaia-prefs` that the realm sync assigned, nothing else.
-  A write pairing is confirmed only after the second person's approval, so it is listed
-  only then. The render prepares an empty list before the start (Compose must not create
-  the folder as root); the realm sync writes the list after the realm is in line and
-  removes it when the profile is off. With an external identity provider it writes the
-  list from the confirmed pairings whose sides are both installed, without a realm to
-  compare (realm_sync.sync_external_allowlist, Fidonis/papaia#448). `prefs` re-reads it
-  when it is replaced and refuses every token while it is missing or unreadable.
+  the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
+  pairing of the manager (effect read) and the service accounts that declare the audience
+  (effect read, never more); nothing else. A write pairing is confirmed only after the
+  second person's approval, so it is listed only then. The render prepares an empty list
+  before the start (Compose must not create the folder as root); the realm sync writes the
+  list after the realm is in line and removes it when the profile is off. With an external
+  identity provider it writes the list from the confirmed pairings whose sides are both
+  installed, without a realm to compare (realm_sync.sync_external_allowlist,
+  Fidonis/papaia#448). `prefs` re-reads it when it is replaced and refuses every token
+  while it is missing or unreadable.
 
 Every file is written beside its target and renamed into place (a reader sees the old or
 the new file, never a part), owned by the user running papaia-ctl, mode 0644 in 0755
@@ -33,7 +35,11 @@ folders (read-only). None of them holds a secret. Every write and every removal 
 The realm sync pairs `papaia-me` with `papaia-audit` itself (effect x, the person's own
 read tickets at `GET /v1/me/reads`) while the profiles `me` and `audit` are both on, like
 the manager's pairing (lib/audit_report_account.py): `pairings.yaml` cannot name the
-audit service.
+audit service. It also pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r)
+while `me` is on: the manager reads the language and appearance of the signed-in account
+and shows them in its pages. Writing them from its footer and account menu is a write
+pairing like that of `papaia-me`: confirmed in `pairings.yaml` and approved by a second
+person (`pairing approve`), the effects joining the read.
 """
 
 from __future__ import annotations
@@ -56,6 +62,11 @@ CLIENT = "papaia-me"
 PREFS_AUDIENCE = "papaia-prefs"
 AUDIT_AUDIENCE = "papaia-audit"
 AUDIT_EFFECTS = ("x",)
+# The manager reads the preferences of the signed-in account at `prefs` (platform pairing).
+MANAGER_CLIENT = "papaia-manager"
+PREFS_PLATFORM_EFFECTS = ("r",)
+# A service account that declares the audience reads notification preferences, nothing else.
+ACCOUNT_PREFS_EFFECTS = ("r",)
 WRITER = "papaia-ctl/me-area"
 
 REGISTRY_DIR = "personal-settings"
@@ -90,20 +101,33 @@ def enabled(root_env: dict[str, str]) -> bool:
 
 
 def platform_pairings(tree: dict) -> list[rs.Pairing]:
-    """`papaia-me` -> `papaia-audit` (effect x) while `me` and `audit` are both on."""
+    """`papaia-manager` -> `papaia-prefs` (effect r) while `me` is on and `papaia-me` ->
+    `papaia-audit` (effect x) while `me` and `audit` are both on."""
     profiles = common.cluster_profiles(tree.get("", {}))
-    if PROFILE not in profiles or "audit" not in profiles:
+    if PROFILE not in profiles:
         return []
-    return [
+    pairings = [
         rs.Pairing(
-            CLIENT,
-            AUDIT_AUDIENCE,
-            AUDIT_EFFECTS,
+            MANAGER_CLIENT,
+            PREFS_AUDIENCE,
+            PREFS_PLATFORM_EFFECTS,
             True,
             rs.PLATFORM_PERSON,
             rs.PLATFORM_PERSON,
         )
     ]
+    if "audit" in profiles:
+        pairings.append(
+            rs.Pairing(
+                CLIENT,
+                AUDIT_AUDIENCE,
+                AUDIT_EFFECTS,
+                True,
+                rs.PLATFORM_PERSON,
+                rs.PLATFORM_PERSON,
+            )
+        )
+    return pairings
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -202,18 +226,32 @@ def _json(doc: object) -> bytes:
 
 def allowlist(plan: rs.Plan, pairings: list[rs.Pairing]) -> dict:
     """The allow-list of `prefs`: per client of a confirmed pairing with `papaia-prefs`
-    that the plan assigns (both sides installed), its effects."""
+    that the plan assigns (both sides installed), its effects, the union of every
+    pairing of the client (the manager has a platform pairing for the read and, once a
+    second person approved it, a write pairing). `pairings` holds the pairings of
+    `pairings.yaml` and the platform pairings. A service account that declares the
+    audience, while it is installed, is released with the effect read and no other: it
+    never writes preferences, whatever it declares."""
     scope = rs.exchange_scope(PREFS_AUDIENCE)
-    released: dict[str, list[str]] = {}
+    letters: dict[str, set[str]] = {}
     for pairing in pairings:
         if pairing.audience != PREFS_AUDIENCE or not pairing.confirmed:
             continue
         spec = plan.clients.get(pairing.client)
-        if spec is None or scope not in spec.optional_scopes:
-            continue
-        released[pairing.client] = [
-            EFFECT_NAMES[e] for e in rs.EFFECTS if e in pairing.effects
-        ]
+        assigned = (
+            scope in spec.optional_scopes
+            if spec is not None
+            else scope in plan.template_scopes.get(pairing.client, ())
+        )
+        if assigned:
+            letters.setdefault(pairing.client, set()).update(pairing.effects)
+    for client_id, spec in plan.clients.items():
+        if spec.service_account and scope in spec.optional_scopes:
+            letters.setdefault(client_id, set()).update(ACCOUNT_PREFS_EFFECTS)
+    released = {
+        client: [EFFECT_NAMES[e] for e in rs.EFFECTS if e in effects]
+        for client, effects in letters.items()
+    }
     return {
         "version": ALLOWLIST_VERSION,
         "audiences": {PREFS_AUDIENCE: dict(sorted(released.items()))},

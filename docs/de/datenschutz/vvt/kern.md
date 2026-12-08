@@ -14,6 +14,10 @@ Aufbewahrung insgesamt: bis die Person die Daten löscht
 
 Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
+- firecrawl (core:librechat-websearch)
+
+Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
+
 - qdrant.collections (core:rag)
 
 ### Arbeitsplatz (work, core:work)

@@ -48,7 +48,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 
 | Module | Profile | Port | Purpose |
 |---|---|---|---|
-| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; its data and settings stay, its client signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
+| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; the next `start` removes its containers and its proxy host, its data and settings stay, its client is disabled and signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
 | LocalAI | `localai` | 8080 | Local model inference, chat-completions API. Native OIDC, gated by the `localai-access` realm role. |
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
@@ -483,7 +483,8 @@ papaia-ctl upgrade   --resume [--identity=FILE|-] [--stage=NAME[,NAME]] | --rele
 papaia-ctl rollback  [--restore-point=R0] [--identity=FILE|-] [--accept-data-loss] [-y]
 papaia-ctl uninstall [--clean-up] [--addons] [-y] [--config-dir=PATH]
 papaia-ctl backup    [--backup-dir=PATH] [--retention-period-days=N]
-                     [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+                     [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+                     [--config-dir=PATH]
 papaia-ctl backup-delete --restore-point=ID [--restore-point=ID ...] [--backup-dir=PATH]
                      [-y] [--config-dir=PATH]
 papaia-ctl restore   [--from=PATH] [--restore-point=ID|latest] [--list]
@@ -682,6 +683,14 @@ Without a switch `start` brings up the core and every active add-on (the modules
 the question round or installed since). `--no-addons` starts the core only; with
 `--profiles` the add-ons start only when `--addons` is given as well.
 
+A start without `--profiles` runs exactly the profiles that are on: before `up`, it removes
+the containers of a core service whose profiles are all off (after `setup --no-librechat`,
+the chat, its stores and the relay, and the web search) and names them. Their volumes stay,
+so the data is there when the profile is switched on again. `npm-provision` removes the
+proxy host of such an interface, and the realm sync disables the chat's client while the
+chat is off, which ends its open sessions. `status` and `doctor` name a container that runs
+although its profile is off. A start with `--profiles` leaves the other profiles as they are.
+
 Adds any variable the checkout's `.env.example` files ship and the config directory's
 `.env` lacks (existing values are never changed), copies the `.env` files from the config
 directory into the checkout, re-renders the configuration, then runs `docker compose up -d`.
@@ -786,7 +795,8 @@ holds a copy; for the others the module's generated values stay as they are.
 
 ```bash
 tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
-  [--insecure-images] [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
+  [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
+  [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--config-dir=PATH]
 tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 tools/papaia-ctl upgrade --release-lock [-y]
@@ -821,7 +831,15 @@ The run, in order:
 4. Creates restore point R0 (`backup`, encrypted to the backup recipients and to the
    rollback key), switches
    the write lock on and stops the stack. A restore point is mandatory; `--no-backup`
-   is refused.
+   is refused. R0 has to be complete: when an archive could not be written (the backup
+   target full, a volume that cannot be read), the upgrade stops there, names what R0 lacks
+   and the cause, and changes nothing: the stack keeps running, and `-y` does not lift the
+   stop. A volume that fills itself again, such as the model cache `papaia_localai-models`,
+   can be left out on purpose with `--exclude-volume=NAME[,NAME]` (also known from `backup`):
+   R0 then does not hold it, a `rollback` deletes the volume with `--restart-clean`, and the
+   service downloads it again; `rollback` names such volumes before it asks. A name that is
+   not a volume of the installation is refused. The incomplete point stays at the target;
+   `backup-delete` removes it.
 5. Checks out the release tag and re-executes itself from the new tree, so the
    migrations, the render logic and the setup pass of the target release are the ones
    that run.
@@ -838,7 +856,7 @@ key. `-y` skips the confirmation prompt; without a TTY it is required.
 
 | Stage | What happens |
 |---|---|
-| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due) |
+| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due), and an `external_proxy` installation that crosses the 1.10 removal of the core ports (a proxy that forwards to them would answer 502 for every core host; `--external-proxy-checked` acknowledges it, see [External reverse proxy](#external-reverse-proxy)) |
 | 1 `restore-point` | restore point R0; from here on the write lock is on |
 | 2 `core` | core and manager: tag change, migrations, render, start |
 | 3 `me` | nothing for the core profile `me`: its image is pinned in the core's compose file and changes with the core in stage 2. Only an installation that still runs Me as an add-on gets an `addon upgrade` here, from `--addon-path=papaia-me=DIR`; otherwise the plan lists the stage as `absent` |
@@ -1009,7 +1027,8 @@ papaia checkout.
 
 ```bash
 tools/papaia-ctl backup [--backup-dir=PATH] [--keep=N] [--retention-period-days=N]
-                        [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+                        [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+                        [--config-dir=PATH]
 tools/papaia-ctl backup recipients list|add|remove [--name=NAME] [--key=age1...]
 tools/papaia-ctl backup keys generate [--names=betrieb,notfall]
 tools/papaia-ctl backup target init|check [--backup-dir=PATH]
@@ -1066,7 +1085,18 @@ The manifest lists what was left out under `excluded`, with the reason.
 | `--keep=N` | _(no pruning)_ | Keep the N newest usable restore points and delete older ones; failed runs never push a good point out. `--keep=7` with a daily run keeps a week |
 | `--retention-period-days=N` | _(no pruning)_ | Delete restore points older than N days and drop their catalogue entries |
 | `--only=SELECTOR[,SELECTOR]` | _(whole installation)_ | Archive only the selected units: the volumes and writable data directories owned by `addon:NAME`, the volumes of `module:NAME`, or one `volume:NAME`; the prefix is mandatory. In a distributed installation `node:NAME` selects everything of one node. The config directory is not part of it. A selector that matches nothing exits with code 2 and writes no archive |
+| `--exclude-volume=NAME[,NAME]` | _(none)_ | Leave named volumes out of this restore point on purpose, for data that fills itself again, such as the model cache `papaia_localai-models`. The name is the one the backup prints (`volume papaia_localai-models (core)`); a name that is not a volume of this backup is refused (exit code 2, nothing written). The restore point does not hold these volumes: `restore` does not bring their data back, `restore --restart-clean` and so a `rollback` delete them, and their service downloads again. The manifest lists them under `excluded`, and `restore` and `rollback` name them before they replace anything. Not in a distributed installation |
 | `--config-dir=PATH` | `../papaia-config` | Config directory location |
+
+**When an archive fails.** The run goes on with the other archives and ends with `backup
+completed with errors`, naming the archives the point lacks (exit code 0, result `partial`, which
+`restore --list` shows). The cause is named on the line of the failed archive: an archive is
+written to the backup target only (`<archive>.part`, renamed when it is complete); nothing of it
+passes through a temporary directory of the host. `cannot write …: No space left on device` means
+the file system of the target is full or its quota is used up, and the message names the path and
+the room left. The `broken pipe` that `tar` reports in the same breath is only the consequence.
+Before the first archive, the backup warns when the volumes it is about to read hold more than the
+target has room for. `upgrade` does not go on with such a point (see [`upgrade`](#upgrade)).
 
 In a distributed installation the restore point is written on the controller as well: every
 node's volumes, the state a remote node keeps (the proxy's database and certificates) and the
@@ -1867,6 +1897,12 @@ several modules (`librechat-websearch`), and the `oauth2-proxy` profile is the m
 It costs one `docker ps -a`, plus one `docker inspect` for exited containers only, and starts,
 stops and writes nothing, so it is cheap enough to run on a short interval.
 
+A container of the core that runs although every profile of its service is off (a profile
+that `setup` switched off since the last `start`) is named below the table, and `--json` lists
+it under the optional key `inactive` (`name`, `service`, `profiles`). `papaia-ctl start`
+removes such containers and keeps their data; `doctor` reports them as a warning of the check
+`container_health`.
+
 | Flag | Purpose |
 |---|---|
 | `--json` | Print the report as JSON; nothing else is written to stdout. The format is described by [`tools/schemas/status.schema.json`](tools/schemas/status.schema.json), and `schema_version` increases on a breaking change. |
@@ -2594,6 +2630,12 @@ only). The test suite fails on any other published port, and the list only ever 
 > Scripts that called a port directly (for example Qdrant on 6333) use the host name or run on
 > `papaia-net`.
 >
+> `external_proxy` forwarded to those ports, on the same host or on another one. After the
+> upgrade a proxy on the same host reaches the services by name on `papaia-net`; a proxy on
+> another host needs the bundled edge ([External reverse proxy](#external-reverse-proxy)).
+> `papaia-ctl upgrade` therefore stops in stage 0 for an `external_proxy` installation that
+> crosses 1.10, until the proxy no longer uses the ports and `--external-proxy-checked` says so.
+>
 > Earlier releases published 80/443 on every interface regardless of `HOST_IP`. The edge
 > follows `HOST_IP`: an installation with the bundled proxy and `HOST_IP=127.0.0.1` answers on
 > loopback only. Set `INGRESS_HOST_IP=0.0.0.0` (or the host's address) in `.env` to keep the
@@ -2646,7 +2688,7 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
 
 - The edge CA is `$PAPAIA_CONFIG_DIR/certs/edge-ca.crt`; its key `pki/edge/ca.key` and the
   certificates with their keys (`pki/edge/leaves/`) stay on the host (mode `0600`, in a
-  directory no service mounts; `certs/` holds only the public root). It is neither the platform CA of internal TLS
+  directory no service mounts; `certs/` holds only public certificates). It is neither the platform CA of internal TLS
   nor the Keycloak CA. Distribute `edge-ca.crt` to the browsers and hosts that use the
   installation: it is name-constrained to the base domain and the app domain (locally
   `<env>.papaia.localhost` and `<env>.papaia-apps.localhost`) and cannot sign any other name.
@@ -2658,6 +2700,23 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
 - A certificate you set on a host in Nginx Proxy Manager stays, also where no edge
   certificate applies; forcing https and HSTS are
   left as you set them.
+- The services that read the identity provider's configuration at its public address from
+  inside their containers (the chat, LocalAI, the RAG tool server and its ingest service, the connection registry,
+  the knowledge map and the work area's server) have to resolve and trust that name, which
+  is a name on the edge. `setup` and `render` write the override
+  `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml` for the active ones:
+  a local issuer name (below `localhost`) points to the host (`extra_hosts: <name>:host-gateway`),
+  and the variable each service reads its extra roots from names `certs/edge-trust.crt`, the
+  platform CA and the edge CA in one file (public certificates only; the edge CA is created
+  at `setup`/`start` if there is none yet). The chat's sign-in needs no
+  `--allow-direct-port-access` for it. The edge has to answer on the host's address that
+  `host-gateway` stands for: with the default `HOST_IP=0.0.0.0` it does; with `HOST_IP=127.0.0.1`
+  it does on Docker Desktop but **not on Docker Engine on Linux**, where a container reaches
+  only a listener on the bridge's address, not one bound to 127.0.0.1. There the services
+  cannot sign in through the identity provider: bind the edge to `0.0.0.0` (`--host-ip`) or
+  to the host's address. A distributed installation is not covered by the override; with
+  `no_proxy` or direct port access the services use `https://host.docker.internal:<port>`
+  and need none of this.
 - Check a name: `openssl s_client -connect 127.0.0.1:<edge port> -servername
   auth.<env>.papaia.localhost -CAfile "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt"
   -verify_return_error`. `doctor certs` and `certs status` list the edge CA and its
@@ -2893,7 +2952,38 @@ list at its end. A target is a service name and port inside a Docker network on 
 - **Proxy on another host:** do not choose `external_proxy`; keep the bundled proxy
   (`internal_nginx`) as the edge and let your proxy forward every host name to it
   (`HOST_IP:INGRESS_HTTPS_EXT_PORT`) with the original `Host` header. There is no port per
-  service to forward to.
+  service to forward to, and direct port access is no way back to one: `setup` refuses it
+  while `me-web`, a module with a header identity or a module with delegation is part of
+  the installation, and it would publish the services as `<host>:<port>` without TLS
+  instead of under the host names your proxy serves. An installation that used the ports
+  of an earlier release (every core host answers 502 after the 1.10 upgrade) moves to the
+  edge in these steps:
+
+  1. List the names the proxy has to serve: `tools/papaia-ctl hostnames` (or
+     `tools/papaia-ctl proxy list` for the names with their targets).
+  2. Switch the installation: `tools/papaia-ctl setup --reverse-proxy-provider=internal_nginx`
+     with the same `--app-host` and `--auth-host` as before, so the public URLs stay the
+     ones your proxy serves. The edge listens on `HOST_IP` (`INGRESS_HOST_IP` for the edge
+     alone) on `INGRESS_HTTP_EXT_PORT` and `INGRESS_HTTPS_EXT_PORT` (80 and 443): the
+     address must be one the other host reaches, so not `127.0.0.1`.
+  3. Start it: `tools/papaia-ctl start --addons`. Check one name against the edge from the
+     other host with `openssl s_client -connect <HOST_IP>:443 -servername auth.<domain>`.
+  4. On the other proxy, forward every name of step 1 to `https://<HOST_IP>:443` (the
+     value of `INGRESS_HTTPS_EXT_PORT`): keep the original `Host` header (and send it as
+     the server name to the upstream), set `X-Forwarded-For`, `X-Forwarded-Proto` and
+     `X-Forwarded-Host`, and pass WebSocket upgrades (LibreChat). The edge serves a
+     certificate of its own CA: trust `$PAPAIA_CONFIG_DIR/certs/edge-ca.crt` on that hop,
+     or skip the verification there. Your proxy keeps the public certificate. The edge
+     answers `/admin` of the Keycloak host with 403 itself.
+  5. Remove the forwards to `HOST_IP:<service>_EXT_PORT`; no core service listens there
+     any more. `tools/papaia-ctl doctor` checks the rest.
+
+  Do this before the upgrade from a release that published the ports. Otherwise
+  `upgrade` stops in its preflight, before the stack is backed up or stopped: it names the
+  installation (`REVERSE_PROXY_PROVIDER=external_proxy` across the 1.10 line) and the
+  `*_EXT_PORT` values set. Run it again with `--external-proxy-checked` once the proxy no
+  longer uses the ports, or to upgrade first and move the proxy right after (the core
+  hosts answer 502 in between).
 
 Do not route `/admin` of the Keycloak host: the admin API stays on the stack network. Include
 the app host's second domain with its subdomains.
@@ -3085,7 +3175,9 @@ tools/papaia-ctl start                                          # the realm sync
 
 The realm sync then writes the `azp` allow-list of `prefs`,
 `security/azp/azp-allowlist.json` in the config directory: the clients of the confirmed pairings
-with `papaia-prefs` and their effects, nothing else, replaced in one step; `prefs` re-reads it and
+with `papaia-prefs` and their effects, the manager (`papaia-manager`, effect read, see below) and
+the service accounts that declare the audience `papaia-prefs` (effect read, never more: a service
+account does not write preferences), nothing else, replaced in one step; `prefs` re-reads it and
 refuses every token while it is missing. A pairing that waits for approval is not on it. With
 an external identity provider there is no realm to compare: `setup`, `start` and the add-on
 commands write the list from the confirmed pairings with `papaia-prefs` whose two sides are
@@ -3095,6 +3187,16 @@ for each confirmed pairing. The
 exchange right of Mein Bereich at the audit service (`papaia-me` -> `papaia-audit`, effect `x`,
 for a person's own read tickets) is set by the realm sync itself while the `audit` profile is
 on, like the manager's.
+
+**The manager and the preferences.** While the profile `me` runs, the realm sync also pairs the
+manager with `papaia-prefs` itself (effect `r`; `pairings.yaml` may still name the pair): the
+client `papaia-manager` gets the optional scope `aud-papaia-prefs` and `prefs` releases it with
+the effect read, so the manager renders its pages in the language and appearance a person chose
+in Mein Bereich. The manager's footer and account menu change them through the same exchange,
+which is a write: that effect is a pairing like Mein Bereich's, confirmed and approved by a
+second host account (`pairing approve --client=papaia-manager --audience=papaia-prefs
+--effects=rw`), and joins the read on the list. Until then the manager only reads, and a
+change from its menus is refused.
 
 **Connection registry.** With the profile [`connect`](#connection-registry-connect)
 on as well, Mein Bereich lists a person's accounts, mandates and uses at the registry and lets

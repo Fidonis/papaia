@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -55,6 +56,7 @@ from . import (
     doctor,
     envtree,
     erasure_mirror,
+    external_proxy,
     federation,
     gen_override,
     gpu_detect,
@@ -1963,6 +1965,8 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         if args.if_external:
             print("Forwards to set up at the external proxy (papaia-ctl proxy list):")
         print(ingress.format_table(provider, found, entry), end="")
+        if args.if_external:
+            print(external_proxy.proxy_list_note())
     return 0
 
 
@@ -2033,6 +2037,9 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
+    # The same warning as at `addon start`, for the workplace: its key is judged by the
+    # classes it declares, so a route below them refuses every request.
+    cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
     for name in changed:
         services = model_gateway.core_services(name)
         if services:
@@ -2290,6 +2297,9 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         )
         if args.only:
             plan = backup.scope_plan(plan, args.only)
+        left_out = backup.parse_exclusions(args.exclude_volume)
+        if left_out:
+            plan = backup.exclude_volumes(plan, left_out)
         # Before anything is written: no recipient, no confirmed target or no room means
         # no snapshot directory at all (BE-14, RE-33).
         plan.recipients = backup_crypt.require_recipients(config_dir)
@@ -2305,6 +2315,11 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
             plan.recipients = [*plan.recipients, extra]
         backup_crypt.check_target(config_dir, backup_dir)
         backup_crypt.check_free_space(backup_dir)
+        space_notes = backup.space_warnings(
+            plan,
+            backup.read_volume_sizes(Path(args.volume_sizes) if args.volume_sizes else None),
+            shutil.disk_usage(backup_dir).free,
+        )
         common.ensure_dir(plan.snapshot / "volumes")
         common.ensure_dir(plan.snapshot / "binds")
         backup.write_plan(plan)
@@ -2319,6 +2334,16 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         return _fail(exc)
     for name in plan.skipped:
         print(f"WARNING: declared volume does not exist, skipping: {name}", file=sys.stderr)
+    for entry in plan.excluded:
+        if entry["reason"] == backup.OPERATOR_EXCLUSION:
+            print(
+                f"WARNING: volume {entry['volume']} is {backup.OPERATOR_EXCLUSION}: it is not "
+                "part of this restore point, and a restore does not bring its data back "
+                "(restore --restart-clean and a rollback delete the volume).",
+                file=sys.stderr,
+            )
+    for note in space_notes:
+        print(f"WARNING: {note}", file=sys.stderr)
     _sweep_rollback_keys(config_dir, keep=args.rollback_key)
     if len(plan.recipients) == 1:
         print(
@@ -2662,6 +2687,7 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         manifest = backup.read_manifest(snapshot)
         if not args.only:
             backup.require_whole_stack(manifest)
+            warnings.extend(backup.operator_exclusion_notes(manifest, entry.get("id")))
         # The release and the installation of the point, before the key is asked for and
         # before anything is touched (BE-18a, RE-88).
         # `restore` asks for the comparison; the key check of `rollback` runs before the
@@ -3033,16 +3059,35 @@ def cmd_upgrade_plan(args: argparse.Namespace) -> int:
 
 
 def upgrade_preflight_findings(
-    config_dir: Path, repo_root: Path, *, kept_restore_point: bool, migrations_due: bool
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    kept_restore_point: bool,
+    migrations_due: bool,
+    external_proxy_checked: bool = False,
 ) -> tuple[list[str], list[str]]:
     """What stage 1 and the render of stage 2 would refuse, as (findings, warnings).
 
     `repo_root` is the target's tree. The render is a dry one of every file target with
     the overlays as they are now; with migrations due a refusal is only a warning, since a
     migration may change the overlay first. Stage 1 writes R0 unless a retry keeps it: it
-    needs a backup recipient, a confirmed backup target and room for twice the last point."""
+    needs a backup recipient, a confirmed backup target and room for twice the last point.
+    An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
+    here unless the operator acknowledged it (lib/external_proxy.py)."""
     findings: list[str] = []
     warnings: list[str] = []
+    try:
+        root_env = common.parse_env_file(config_dir / ".env")
+        reason = external_proxy.upgrade_finding(
+            root_env,
+            upgrade.resolve_current_version(config_dir, repo_root),
+            envtree.resolve_platform_version(repo_root),
+            acknowledged=external_proxy_checked,
+        )
+    except (OSError, ValueError):
+        reason = None
+    if reason:
+        findings.append(reason)
     try:
         layers = render_core._active_layers(config_dir)
     except (render_core.RenderError, OSError, ValueError) as exc:
@@ -3082,6 +3127,7 @@ def cmd_upgrade_preflight(args: argparse.Namespace) -> int:
         Path(args.repo_root),
         kept_restore_point=args.kept_restore_point,
         migrations_due=args.migrations_due,
+        external_proxy_checked=args.external_proxy_checked,
     )
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
@@ -4312,6 +4358,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_plan.add_argument("--existing-volumes", default=None)
     p_backup_plan.add_argument("--only", default=None)
     p_backup_plan.add_argument("--rollback-key", default=None)
+    p_backup_plan.add_argument("--exclude-volume", default=None)
+    p_backup_plan.add_argument("--volume-sizes", default=None)
     p_backup_plan.set_defaults(func=cmd_backup_plan)
 
     p_rollback_key = sub.add_parser("rollback-key")
@@ -4378,6 +4426,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_preflight = sub.add_parser("upgrade-preflight")
     p_upgrade_preflight.add_argument("--kept-restore-point", action="store_true")
     p_upgrade_preflight.add_argument("--migrations-due", action="store_true")
+    p_upgrade_preflight.add_argument("--external-proxy-checked", action="store_true")
     p_upgrade_preflight.set_defaults(func=cmd_upgrade_preflight)
 
     p_upgrade_plan = sub.add_parser("upgrade-plan")
