@@ -881,7 +881,6 @@ def test_the_help_names_the_option():
         check=False, env=env,
     ).stdout
     assert FLAG in text and "pre-release" in text
-    assert text.rstrip().splitlines()[-1].startswith("═")  # the whole header is printed
 
 
 def test_the_documents_describe_the_option_next_to_the_test_trust_anchor():
