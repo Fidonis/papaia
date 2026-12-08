@@ -138,8 +138,8 @@ Unknown fields, wildcards and malformed entries stop the render, so a typo never
 missing protection.
 
 Host names are resolved by the proxy in the background, every 30 seconds and right after a new
-configuration (each lookup gives up after five seconds, so a slow resolver never holds up a
-request). Every address a name was seen with stays protected until the configuration changes.
+configuration, every 3 seconds while a name has no answer (each lookup gives up after five
+seconds, so a slow resolver never holds up a request). Every address a name was seen with stays protected until the configuration changes.
 While a protected name has no answer (not yet resolved, resolver failing), the proxy uses no
 opened internal range for any add-on, since the host may sit inside it under an address not
 known yet; global targets are not affected. List a protected system by its addresses or ranges
