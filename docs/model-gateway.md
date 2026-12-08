@@ -177,7 +177,35 @@ before this rule, is replaced like a key whose aliases changed (revocation journ
 the class of its route (module, alias, both classes), each needed alias without a route and
 each need without a declared class; the key is made all the same. `papaia-ctl doctor
 model_gateway_classes` reports the same as `warn` and fails when the route file is missing,
-malformed or differs from the rendered configuration.
+malformed or differs from the rendered configuration. Both cover the core modules as well:
+`papaia-ctl start` prints the warning for the workplace (`core module 'papaia-work'`) after
+it made or checked the keys, and the doctor check names it like an add-on.
+
+**The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
+`papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
+person puts in. Its model calls name no class of their own yet, so the gateway judges each
+request as `professional_secret`, and on a route that takes less (the default is `internal`)
+it answers `403 class_exceeded`. The workplace gets an answer only after the operator gives
+the two routes that class, in the overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
+
+```yaml
+model_list:
+  - model_name: papaia-chat
+    litellm_params:
+      model: hosted_vllm/my-model
+      api_base: http://localai:8080/v1
+      api_key: os.environ/LOCALAI_API_KEY
+    model_info:
+      papaia_max_class: professional_secret
+```
+
+(one entry like it for `papaia-structured`), or for every alias with
+`PAPAIA_MODEL_MAX_CLASS=professional_secret` in the root `.env`, then `papaia-ctl start`.
+Do this only for a model that may receive such data, a model that runs inside the
+installation, for example; the class of a route is the operator's decision and is not
+raised by a module. `papaia-ctl doctor model_gateway_classes` shows whether the routes
+take what the workplace declares.
 
 ## Refusal above the route class
 

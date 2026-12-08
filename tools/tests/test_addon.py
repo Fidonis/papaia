@@ -175,6 +175,60 @@ def test_install_requires_path_for_new_addon(repo_root, config_dir):
     assert result == 2
 
 
+def _bundles(config_dir: Path) -> list[str]:
+    folder = config_dir / "addons"
+    return sorted(p.name for p in folder.glob("*")) if folder.exists() else []
+
+
+def test_install_refuses_a_name_that_is_not_the_manifest_name_before_writing(
+    repo_root, config_dir, capsys
+):
+    _setup(repo_root, config_dir)
+    before = (config_dir / "deployment.yaml").read_text(encoding="utf-8")
+    bundles_before = _bundles(config_dir)
+
+    result = cmd_addon_install(_install_args(config_dir, repo_root, name="pl"))
+
+    assert result == 2
+    err = capsys.readouterr().err
+    assert "is the manifest of 'paperless', not of 'pl'" in err
+    assert (config_dir / "deployment.yaml").read_text(encoding="utf-8") == before
+    assert not (config_dir / "addons" / "pl").exists()
+    assert not (config_dir / "addons" / "paperless").exists()
+    bundles_after = _bundles(config_dir)
+    assert bundles_after == bundles_before
+
+
+def test_install_with_the_manifest_name_is_unchanged_and_silent(repo_root, config_dir, capsys):
+    _setup(repo_root, config_dir)
+
+    assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+    err = capsys.readouterr().err
+    assert "is the manifest of" not in err and "registered under a name" not in err
+
+
+def test_install_of_an_entry_under_another_name_warns_and_keeps_one_bundle(
+    repo_root, config_dir, capsys
+):
+    """An entry an earlier core registered under a name other than the manifest's keeps
+    working, with a warning that names the manifest name; the bundle seeded is the one every
+    later step reads, the registered name's."""
+    _setup(repo_root, config_dir)
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed.setdefault("addons", []).append(
+        {"name": "pl", "path": str(ADDON_PAPERLESS), "active": True}
+    )
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+    assert cmd_addon_install(_install_args(config_dir, repo_root, name="pl")) == 0
+
+    err = capsys.readouterr().err
+    assert "WARNING: addon 'pl' is registered under a name other than its manifest's" in err
+    assert "is the manifest of 'paperless'" in err
+    assert (config_dir / "addons" / "pl" / ".env").is_file()
+    assert not (config_dir / "addons" / "paperless").exists()
+
+
 # ── compatibility gate ────────────────────────────────────────────────────────
 
 

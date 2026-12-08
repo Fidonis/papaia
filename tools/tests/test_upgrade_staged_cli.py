@@ -60,7 +60,14 @@ _topology_mode() { echo single; }
 _verify_images() { echo "verify-images" >> "@LOG@"; }
 _addon_image_flags() { :; }
 _addon_image_files_remove() { :; }
-cmd_backup() { echo "backup lock=$(_lock)" >> "@LOG@"; LAST_BACKUP_ID="@R0@"; }
+cmd_backup() {
+    echo "backup lock=$(_lock)" >> "@LOG@"
+    if [ -n "${LOG_BACKUP_FLAGS:-}" ]; then echo "backup-flags $*" >> "@LOG@"; fi
+    LAST_BACKUP_ID="@R0@"
+    LAST_BACKUP_RESULT="${BACKUP_RESULT:-ok}"
+    LAST_BACKUP_FAILED="${BACKUP_FAILED:-0}"
+    LAST_BACKUP_FAILED_LIST="${BACKUP_FAILED_LIST:-}"
+}
 cmd_stop() { echo "stop lock=$(_lock) $*" >> "@LOG@"; }
 cmd_setup() { echo "setup lock=$(_lock)" >> "@LOG@"; }
 cmd_start() { echo "start lock=$(_lock) $*" >> "@LOG@"; }
@@ -397,6 +404,47 @@ def test_a_dry_run_names_every_stage_and_changes_nothing(clone: dict):
     assert _calls(clone) == ["verify-images"]
     assert _head(clone) == before
     assert _state(clone) is None
+
+
+def test_an_incomplete_restore_point_stops_the_upgrade_before_the_stack_is_touched(clone: dict):
+    before = _head(clone)
+    result = _run(
+        clone, "--version=1.9.0", "-y", "--insecure-images", f"--identity={clone['identity']}",
+        env={"BACKUP_RESULT": "partial", "BACKUP_FAILED": "1",
+             "BACKUP_FAILED_LIST": "volumes/papaia_localai-models.tar.gz.age"},
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert f"Restore point {R0} is incomplete" in result.stderr
+    assert "volumes/papaia_localai-models.tar.gz.age" in result.stderr
+    assert "-y does not change that" in result.stderr
+    assert "--exclude-volume=NAME" in result.stderr
+    calls = _calls(clone)
+    assert "backup lock=off" in calls
+    assert not any(c.startswith(("stop", "setup", "start", "addon-upgrade")) for c in calls)
+    assert _head(clone) == before
+    assert us.load_state(clone["config"]) is None
+    assert not us.read_lock(clone["config"]).active
+
+
+def test_a_partial_point_without_a_failed_archive_does_not_stop_the_upgrade(clone: dict):
+    """A partial result from an erasure mirror that did not answer lacks no archive."""
+    result = _run(
+        clone, "--version=1.9.0", "-y", "--insecure-images", f"--identity={clone['identity']}",
+        env={"BACKUP_RESULT": "partial", "BACKUP_FAILED": "0"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(c.startswith("stop") for c in _calls(clone))
+
+
+def test_excluded_volumes_reach_the_backup_of_r0(clone: dict):
+    _run(
+        clone, "--version=1.9.0", "-y", "--insecure-images", f"--identity={clone['identity']}",
+        "--exclude-volume=papaia_localai-models,papaia_x", "--exclude-volume=flow_cache",
+        env={"LOG_BACKUP_FLAGS": "1"},
+    )
+    flags = [c for c in _calls(clone) if c.startswith("backup-flags")]
+    assert len(flags) == 1
+    assert "--exclude-volume=papaia_localai-models,papaia_x,flow_cache" in flags[0].split()
 
 
 def test_an_upgrade_without_a_restore_point_is_refused(clone: dict):

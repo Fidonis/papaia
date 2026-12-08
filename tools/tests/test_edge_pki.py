@@ -184,11 +184,13 @@ def test_keys_stay_private_and_only_the_ca_certificate_is_readable(config):
 
 def test_only_the_public_ca_certificate_is_below_certs(config):
     """`certs/` is mounted into services; the CA key, the leaves and their state are not
-    (they live in `pki/edge/`, as the platform CA's key lives in `pki/ca/`)."""
+    (they live in `pki/edge/`, as the platform CA's key lives in `pki/ca/`). Next to the
+    CA's certificate is the bundle of it and the platform CA, for the services that trust
+    the edge (lib/edge_reach.py); it holds certificates only."""
     _issue(config)
-    assert sorted(p.relative_to(config).as_posix() for p in (config / "certs").rglob("*")) == [
-        "certs/edge-ca.crt"
-    ]
+    below = sorted(p.relative_to(config).as_posix() for p in (config / "certs").rglob("*"))
+    assert below == ["certs/edge-ca.crt", "certs/edge-trust.crt"]
+    assert "PRIVATE KEY" not in (config / "certs" / "edge-trust.crt").read_text()
     private = edge_pki.private_dir(config)
     assert private == config / "pki" / "edge"
     assert edge_pki.ca_paths(config)[1].parent == private

@@ -5,6 +5,22 @@ sie einspielt, steht in [Wiederherstellung](../wiederherstellung.md). Dieses Kap
 zwei Fälle, die außerhalb von `papaia-ctl` entstehen: die Sicherung durch den Hypervisor und
 Kopien des Sicherungsziels außer Haus.
 
+## Große Volumes und volles Sicherungsziel
+
+`papaia-ctl backup` schreibt jedes Archiv nur in das Sicherungsziel (`<Archiv>.part`, nach dem
+Schreiben umbenannt); ein Zwischenverzeichnis des Hosts wird nicht gebraucht. Meldet ein Archiv
+`cannot write …: No space left on device`, ist das Dateisystem oder die Quote des Ziels voll; die
+Meldung nennt den Pfad und den freien Platz, das `broken pipe` von `tar` ist nur die Folge. Vor
+dem ersten Archiv warnt die Sicherung, wenn die Volumes mehr belegen, als das Ziel aufnimmt. Das
+Ergebnis bei fehlenden Archiven ist `partial`, mit der Liste dessen, was dem Punkt fehlt.
+
+Ein Volume, das sich von selbst wieder füllt (Modell-Zwischenspeicher wie
+`papaia_localai-models`), lässt sich mit `--exclude-volume=<Name>` ausdrücklich auslassen, bei
+`backup` wie bei `upgrade`. Der Wiederherstellungspunkt enthält es dann nicht: `restore` bringt
+die Daten nicht zurück, `restore --restart-clean` und ein `rollback` löschen das Volume, und der
+Dienst lädt neu. Das Manifest führt es unter `excluded`; `restore` und `rollback` nennen es vor
+dem Ersetzen. `upgrade` läuft nie auf einem unvollständigen R0 weiter (auch nicht mit `-y`).
+
 ## Sicherung durch den Hypervisor
 
 Eine VM- oder Volume-Sicherung durch den Hypervisor ist zulässig, aber kein Ersatz für

@@ -179,6 +179,9 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("     confirmed pairing, allow the token exchange in the provider as well:")
         for line in _prefs_pairing_lines(config_dir):
             print(f"     {line}")
+        print("     The manager ('papaia-manager', read only) is on the list without a")
+        print("     pairing: allow its exchange to 'papaia-prefs' too if it shows a person's")
+        print("     language and appearance. Its write is a pairing like Mein Bereich's.")
         warning = me_profile.account_url_warning(root, me)
         if warning:
             print(f"   - {warning}")

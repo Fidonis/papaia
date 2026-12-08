@@ -262,6 +262,15 @@ class Group:
 
 
 @dataclass(frozen=True)
+class InactiveContainer:
+    """A container of the core that runs although every profile of its service is off."""
+
+    name: str
+    service: str
+    profiles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class DockerState:
     reachable: bool
     reason: str | None = None
@@ -277,6 +286,8 @@ class StatusReport:
     addons: list[Module] = field(default_factory=list)
     groups: list[Group] = field(default_factory=list)
     include_addons: bool = False
+    # Containers of the core whose profile is off and that still run (`start` removes them).
+    inactive: list[InactiveContainer] = field(default_factory=list)
     # Aggregates: None when the section was not asked for or has nothing in it.
     aggregate_core: Health | None = None
     aggregate_addons: Health | None = None
@@ -296,7 +307,7 @@ class StatusReport:
         return ports
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "generated_at": self.generated_at,
             "platform_version": self.platform_version,
@@ -317,6 +328,12 @@ class StatusReport:
                 "addons": self.aggregate_addons.value if self.aggregate_addons else None,
             },
         }
+        if self.inactive:  # optional: absent when nothing of a switched-off profile runs
+            document["inactive"] = [
+                {"name": c.name, "service": c.service, "profiles": list(c.profiles)}
+                for c in self.inactive
+            ]
+        return document
 
 
 def _module_dict(module: Module) -> dict[str, Any]:
@@ -636,6 +653,34 @@ def native_skip(config_dir: Path) -> set[str]:
     return {"localai"} if env.get("LOCALAI_RUNTIME", "").strip() == "native" else set()
 
 
+def inactive_running(
+    live: Iterable[tuple[str, Container]], expected: Iterable[ExpectedService], repo_root: Path
+) -> list[InactiveContainer]:
+    """The containers of the core that run although every profile of their service is
+    off. `docker compose up` leaves them alone (the service is still declared), so after
+    a profile was switched off they went on running until `start` removed them."""
+    on = {item.service for item in expected}
+    root = repo_root / "src" / "docker-compose.yml"
+    try:
+        files = compat.compose_files(root)
+    except (OSError, yaml.YAMLError):
+        return []
+    declared: dict[str, tuple[str, ...]] = {}
+    for path in files:
+        for service, body in _services(_load_yaml(path)).items():
+            profiles = _profiles_of(body)
+            if profiles:
+                declared[service] = tuple(sorted(profiles))
+    found = [
+        InactiveContainer(container.name, container.service, declared[container.service])
+        for _, container in live
+        if container.service in declared
+        and container.service not in on
+        and container.state in ("running", "restarting")
+    ]
+    return sorted(found, key=lambda c: c.name)
+
+
 def addon_inventory(addon_path: Path, fallback_module: str) -> list[ExpectedService]:
     """Every service of one add-on's Compose file (`addon.sh` reads the same).
 
@@ -849,6 +894,7 @@ def collect(
         return report
 
     by_project = parse_ps_output(output)
+    report.inactive = inactive_running(by_project.get(project, []), expected_core, repo_root)
     core = assemble_modules(
         by_project.get(project, []), expected_core, kind="core", project=project
     )
@@ -921,6 +967,11 @@ def format_table(report: StatusReport) -> str:
         return "\n".join(lines)
     lines.append("")
     lines.extend(_section_lines("CORE", report.core, report.aggregate_core))
+    if report.inactive:
+        lines.append("")
+        lines.append("Running although their profile is off (a start removes them, data kept):")
+        for item in report.inactive:
+            lines.append(f"  {item.service} ({item.name}): profile {','.join(item.profiles)}")
     if report.include_addons:
         lines.append("")
         lines.extend(_section_lines("ADD-ONS", report.addons, report.aggregate_addons))
