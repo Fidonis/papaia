@@ -237,7 +237,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   `/run/papaia/audit`). A row leaves the outbox only after `papaia-audit` acknowledged it;
   until then it waits, and the gateway logs the reason code only.
 
-Behaviour of the pinned LiteLLM (`1.110.2`), checked with the image and covered by
+Behaviour of the pinned LiteLLM (`1.112.3`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
@@ -251,6 +251,12 @@ Behaviour of the pinned LiteLLM (`1.110.2`), checked with the image and covered 
 - The text completion route (`/v1/completions`) would answer a refusal without the
   headers above, its code only in the message; no feature of the kit needs it, so it is
   not on the route list of module keys.
+- The image starts as uid 65532 from 1.112 on (up to 1.110 as root). The outbox, its
+  counter and the client key of the audit source are 0600 files of the account that runs
+  `papaia-ctl`, which that uid cannot open: the hook would refuse a request and log
+  `audit_unavailable` without writing its row. The Compose file therefore sets
+  `user: "0:0"` for the gateway, and `tools/tests/test_model_gateway_docker.py` and
+  `test_model_gateway_audit_docker.py` run the service with that setting.
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
 request within its declared class, never raise it above). Requests of the chat with the

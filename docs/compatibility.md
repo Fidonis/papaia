@@ -64,6 +64,14 @@ matrix is always an error. A core without `compat/suite.yaml` (1.9.0 and older
 tags) is checked as before, without the matrix. With `--target-core` the matrix
 of the candidate is used.
 
+The bill of materials of a suite must agree with its row: `suite.bom_outside_row`
+(`tools/lib/suite.py`) reports every repo whose version lies outside its cell (the repo
+with role `manager` is judged by the cell `manager`, any other repo by the cell of its
+own name), and a bill of materials whose suite has no row is an error. Row components
+without a repo in the bill of materials, such as the add-ons that ship inside
+`papaia-addons`, are no error. The test suite runs the check on every shipped
+`compat/suite-<version>.yaml`.
+
 Edge cases:
 
 - A prerelease core (`1.10.0-rc.1`) is judged by the row of its release
