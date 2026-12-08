@@ -208,6 +208,14 @@ def test_the_script_is_private_and_holds_no_key(tmp_path):
     assert "LOCALAI_AUTH" not in text
     assert "LOCALAI_ADDRESS=127.0.0.1:8200" in text
     assert "LOCALAI_EXTERNAL_BACKENDS=llama-cpp" in text
+    exported = text.split("export ", 1)[1]
+    for line in (
+        "LOCALAI_ADDONS_ENABLED=false",
+        "LOCALAI_DISABLE_CHATS=true",
+        "LOCALAI_DISABLE_COLLECTIONS=true",
+    ):
+        assert line in text
+        assert line.split("=")[0] in exported
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="sh is not available")

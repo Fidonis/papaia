@@ -88,6 +88,15 @@ variable reference is in [`docs/configuration.md`](../../docs/configuration.md).
 - The models to download are listed in `localai/models.txt`; per-model YAML
   lives next to it in `localai/models/`. Both are render targets, so an
   `overlay/` copy survives every upgrade.
+- LocalAI 5 adds an add-on owner, server-side chats, connectors and collections to the
+  engine. The stack runs LocalAI as the inference engine behind LiteLLM, with LibreChat as
+  the chat surface, so it starts with `LOCALAI_ADDONS_ENABLED=false`,
+  `LOCALAI_DISABLE_CHATS=true` and `LOCALAI_DISABLE_COLLECTIONS=true` (the native runtime
+  on a Mac too). The web UI keeps the model management; the endpoints `/v1` are unchanged.
+- A person signs in to LocalAI through the OIDC login. LocalAI 5 refuses a first OIDC
+  sign-in whose verified email is already the email of a local LocalAI account
+  (`LOCALAI_AUTH_LINK_VERIFIED_EMAIL`, off by default): sign in with the account that owns
+  that email, or remove the local account.
 
 ### voice — local speech-to-text and text-to-speech
 
