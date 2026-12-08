@@ -48,7 +48,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 
 | Module | Profile | Port | Purpose |
 |---|---|---|---|
-| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; its data and settings stay, its client signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
+| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; the next `start` removes its containers and its proxy host, its data and settings stay, its client is disabled and signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
 | LocalAI | `localai` | 8080 | Local model inference, chat-completions API. Native OIDC, gated by the `localai-access` realm role. |
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
@@ -681,6 +681,14 @@ tools/papaia-ctl start [--addons|--no-addons] [--profiles=LIST] [--insecure-imag
 Without a switch `start` brings up the core and every active add-on (the modules chosen in
 the question round or installed since). `--no-addons` starts the core only; with
 `--profiles` the add-ons start only when `--addons` is given as well.
+
+A start without `--profiles` runs exactly the profiles that are on: before `up`, it removes
+the containers of a core service whose profiles are all off (after `setup --no-librechat`,
+the chat, its stores and the relay, and the web search) and names them. Their volumes stay,
+so the data is there when the profile is switched on again. `npm-provision` removes the
+proxy host of such an interface, and the realm sync disables the chat's client while the
+chat is off, which ends its open sessions. `status` and `doctor` name a container that runs
+although its profile is off. A start with `--profiles` leaves the other profiles as they are.
 
 Adds any variable the checkout's `.env.example` files ship and the config directory's
 `.env` lacks (existing values are never changed), copies the `.env` files from the config

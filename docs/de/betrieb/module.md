@@ -189,6 +189,13 @@ ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
   --profiles=librechat --volumes` die Daten löscht.
 - Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
   außerhalb der Suite warten, bis er wieder an ist.
+- Das Ausschalten wirkt mit dem nächsten `papaia-ctl start`: es entfernt die Container des
+  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso die Websuche) und nennt sie;
+  die Daten bleiben. Derselbe Lauf nimmt den Proxy-Host des Chats samt Zertifikat aus dem
+  Nginx Proxy Manager und deaktiviert den Client des Chats im Realm, sodass früher
+  begonnene Sitzungen enden. Ein Host, den ein Betreiber auf ein anderes Ziel gelegt hat,
+  bleibt. `papaia-ctl status` und `papaia-ctl doctor` nennen einen Container, der läuft,
+  obwohl sein Profil aus ist. Dasselbe gilt für jedes andere Profil, das `setup` ausschaltet.
 - Add-ons, die an den Chat andocken, bleiben verträglich (Generation 21 des
   Add-on-Vertrags); was sie für den Chat mitbringen, liegt bis zum Einschalten ungenutzt.
 - Der Chat ruft die Modelle mit dem Hauptschlüssel des Modell-Gateways auf. Die
