@@ -967,7 +967,7 @@ def format_table(report: StatusReport) -> str:
     lines.extend(_section_lines("CORE", report.core, report.aggregate_core))
     if report.inactive:
         lines.append("")
-        lines.append("Running although their profile is off (a start removes them, keeping their data):")
+        lines.append("Running although their profile is off (a start removes them, data kept):")
         for item in report.inactive:
             lines.append(f"  {item.service} ({item.name}): profile {','.join(item.profiles)}")
     if report.include_addons:
