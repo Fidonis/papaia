@@ -465,7 +465,7 @@ def test_the_host_of_a_profile_that_is_off_is_removed_with_an_audit_row(stack):
     assert all(CHAT not in h["domain_names"] for h in npm.hosts)
     assert ("DELETE", "/api/nginx/proxy-hosts/50") in npm.writes
     rows = [r for r in _rows(stack) if r["operation"] == "npm_provision.delete_proxy_host"]
-    assert [r["target"] for r in rows] == [CHAT]
+    assert [r["object_ref"]["id"] for r in rows] == [CHAT]
     assert rows[0]["result"] == "allowed"
 
 
