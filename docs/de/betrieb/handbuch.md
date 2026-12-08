@@ -83,6 +83,19 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   die Rand-CA und ihre Zertifikate mit Ablaufdatum. Ein Hostname lässt sich mit
   `openssl s_client -connect 127.0.0.1:<Randport> -servername <Hostname> -CAfile
   "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt" -verify_return_error` prüfen.
+- **Dienste, die den Anmeldedienst über seine öffentliche Adresse lesen.** Chat, LocalAI,
+  der RAG-Werkzeugserver, die Verbindungsregistry, die Wissenskarte und der Server des
+  Arbeitsbereichs holen die Konfiguration des Anmeldedienstes in ihrem Container unter dessen
+  Adresse am Rand. `setup` und `render` schreiben dafür für die aktiven Dienste das Override
+  `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name
+  (unterhalb von `localhost`) zeigt auf den Host (`extra_hosts` mit `host-gateway`), und die
+  Variable für zusätzliche Stammzertifikate nennt `certs/edge-trust.crt` (Plattform-CA und
+  Rand-CA in einer Datei, nur öffentliche Zertifikate). Die Anmeldung im Chat braucht dafür
+  kein `--allow-direct-port-access`. Der Rand muss auf der Adresse antworten, für die
+  `host-gateway` steht: mit dem Standard `HOST_IP=0.0.0.0` tut er das; mit `HOST_IP=127.0.0.1`
+  auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
+  nur Listener an der Adresse der Bridge). Dann `--host-ip` auf `0.0.0.0` oder die Adresse des
+  Hosts setzen. Eine verteilte Installation deckt das Override nicht ab.
 - **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
   Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
 - **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer

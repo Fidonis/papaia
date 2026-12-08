@@ -2,7 +2,7 @@
   "connect": {
     "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
     "compose": {
-      "config": "b7f08791ca737836a225ecfb626020ef528fef1955a69a08654e81fa686f266c",
+      "config": "e84e1fea740bd90e720e02cbfab245fff2dfe290a3f4a5a330cf0d01c4f64760",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.papaia.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.papaia.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://litellm.papaia.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.papaia.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.papaia.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=true\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.papaia.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,connect,nginx\nPLATFORM_VERSION=1.11.1\nCONFIG_SEEDED=true\n",
@@ -74,6 +74,7 @@
       "infra/smtp-relay/.env": "260afbd44f16bf46214c80d2f5f11c1c6aa3c11fe881f80175a5eff5ce43d531",
       "infra/work/.env": "e4157acb79b13bb23a6493db321fa881d4827431609b03f6a967bfc88ddc223a",
       "manager/.env": "c20d28a2e375c0df4708b191f54b7ab4d939ee76b1b0e1f18c553520dd8d40a5",
+      "overrides/docker-compose.edge-reach.override.yml": "1248d7220948e020e5502fcf1ac99ae8d128a3a65f24aaff211e6f5823c581ac",
       "overrides/docker-compose.litellm-config.override.yml": "6f8fc8643b1102db6e8a1ed5db50ac06ffb7b25972f198dbea756c3226666f5a",
       "overrides/docker-compose.me-connect.override.yml": "3c9b5274d830361f23522b7f649fa87bd9cc6a8debf12104033a337238feeb32",
       "personal-settings/registry.yaml": "dddf3fc4eafdd5a5270531ff00c0d749749f94e0bb740a5d36db0b5335db6aa6",
@@ -95,7 +96,7 @@
   "default": {
     "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
     "compose": {
-      "config": "a07c8ef6b16b2d0a771e1431f2e06fe941df3d63e50622ccb0b53825831ca96d",
+      "config": "0d084e72a313990b5015a2e6ffea2f24fce59801d00ca234d94a7505aa64c60d",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.papaia.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.papaia.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://litellm.papaia.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.papaia.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.papaia.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.papaia.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,nginx\nPLATFORM_VERSION=1.11.1\nCONFIG_SEEDED=true\n",
@@ -165,6 +166,7 @@
       "infra/smtp-relay/.env": "260afbd44f16bf46214c80d2f5f11c1c6aa3c11fe881f80175a5eff5ce43d531",
       "infra/work/.env": "e4157acb79b13bb23a6493db321fa881d4827431609b03f6a967bfc88ddc223a",
       "manager/.env": "c20d28a2e375c0df4708b191f54b7ab4d939ee76b1b0e1f18c553520dd8d40a5",
+      "overrides/docker-compose.edge-reach.override.yml": "3e9e3ec31e7ed787cad2117935922f1691f6b810abae0f10e0624399f70c3370",
       "overrides/docker-compose.litellm-config.override.yml": "6f8fc8643b1102db6e8a1ed5db50ac06ffb7b25972f198dbea756c3226666f5a",
       "personal-settings/registry.yaml": "dddf3fc4eafdd5a5270531ff00c0d749749f94e0bb740a5d36db0b5335db6aa6",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
@@ -276,7 +278,7 @@
   "full": {
     "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
     "compose": {
-      "config": "9268d512edc7af44e0c8669b5a7610403000d6da413934258bd7a58909c23291",
+      "config": "69e34af39918419de3cda1ce44deefbc4f7fc0da41f96711b2c8805e66eeb84f",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.11.1\nCONFIG_SEEDED=true\n",
@@ -349,6 +351,7 @@
       "infra/smtp-relay/upstream-password": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "infra/work/.env": "e4157acb79b13bb23a6493db321fa881d4827431609b03f6a967bfc88ddc223a",
       "manager/.env": "c20d28a2e375c0df4708b191f54b7ab4d939ee76b1b0e1f18c553520dd8d40a5",
+      "overrides/docker-compose.edge-reach.override.yml": "2cff8518aeaf9967e254be95be2d339c9fd580ddaf730f8f9b7fa48e9c1734c1",
       "overrides/docker-compose.litellm-config.override.yml": "33cc92e0de0b2f44dab67b9e327b583bc1e19869ec3890b0ac4ee3949550d866",
       "personal-settings/registry.yaml": "dddf3fc4eafdd5a5270531ff00c0d749749f94e0bb740a5d36db0b5335db6aa6",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",

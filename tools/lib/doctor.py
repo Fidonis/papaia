@@ -65,6 +65,7 @@ from . import (
     direct_ports,
     edge_guard,
     edge_pki,
+    edge_reach,
     egress,
     envtree,
     erasure_journal,
@@ -1675,7 +1676,31 @@ def check_ports(ctx: Context) -> CheckResult:
         summary = f"{len(items)} port(s) free or held by this installation" + (
             f" ({held} held)" if held else ""
         )
-    return CheckResult(name, overall, summary, {"ports": items})
+    details: dict[str, Any] = {"ports": items}
+    unreachable = _loopback_edge_finding(ctx)
+    if unreachable:
+        details["edge_reach"] = unreachable
+        if overall == PASS:
+            overall, summary = WARN, unreachable
+    return CheckResult(name, overall, summary, details)
+
+
+def _loopback_edge_finding(ctx: Context) -> str:
+    """The sentence for an edge bound to 127.0.0.1 on Docker Engine for Linux, where the
+    services that read the identity provider at its edge name cannot reach it (lib/edge_reach.py);
+    "" where that does not apply. Docker Desktop forwards to the host's loopback."""
+    address = edge_reach.loopback_edge(ctx.env, ctx.active_profiles)
+    if not address or not sys.platform.startswith("linux"):
+        return ""
+    info = ctx.run(["docker", "info", "--format", "{{.OperatingSystem}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    if info.returncode != 0 or "docker desktop" in info.stdout.lower():
+        return ""
+    return (
+        f"the edge is bound to {address}, which a container on Docker Engine does not reach"
+        " through host-gateway: the chat and the services that read the identity provider at"
+        " its address cannot sign in; set HOST_IP (--host-ip) to 0.0.0.0 or the host's address"
+    )
 
 
 def check_direct_ports(ctx: Context) -> CheckResult:

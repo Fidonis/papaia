@@ -2646,7 +2646,7 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
 
 - The edge CA is `$PAPAIA_CONFIG_DIR/certs/edge-ca.crt`; its key `pki/edge/ca.key` and the
   certificates with their keys (`pki/edge/leaves/`) stay on the host (mode `0600`, in a
-  directory no service mounts; `certs/` holds only the public root). It is neither the platform CA of internal TLS
+  directory no service mounts; `certs/` holds only public certificates). It is neither the platform CA of internal TLS
   nor the Keycloak CA. Distribute `edge-ca.crt` to the browsers and hosts that use the
   installation: it is name-constrained to the base domain and the app domain (locally
   `<env>.papaia.localhost` and `<env>.papaia-apps.localhost`) and cannot sign any other name.
@@ -2658,6 +2658,23 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
 - A certificate you set on a host in Nginx Proxy Manager stays, also where no edge
   certificate applies; forcing https and HSTS are
   left as you set them.
+- The services that read the identity provider's configuration at its public address from
+  inside their containers (the chat, LocalAI, the RAG tool server, the connection registry,
+  the knowledge map and the work area's server) have to resolve and trust that name, which
+  is a name on the edge. `setup` and `render` write the override
+  `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml` for the active ones:
+  a local issuer name (below `localhost`) points to the host (`extra_hosts: <name>:host-gateway`),
+  and the variable each service reads its extra roots from names `certs/edge-trust.crt`, the
+  platform CA and the edge CA in one file (public certificates only; the edge CA is created
+  at `setup`/`start` if there is none yet). The chat's sign-in needs no
+  `--allow-direct-port-access` for it. The edge has to answer on the host's address that
+  `host-gateway` stands for: with the default `HOST_IP=0.0.0.0` it does; with `HOST_IP=127.0.0.1`
+  it does on Docker Desktop but **not on Docker Engine on Linux**, where a container reaches
+  only a listener on the bridge's address, not one bound to 127.0.0.1. There the services
+  cannot sign in through the identity provider: bind the edge to `0.0.0.0` (`--host-ip`) or
+  to the host's address. A distributed installation is not covered by the override; with
+  `no_proxy` or direct port access the services use `https://host.docker.internal:<port>`
+  and need none of this.
 - Check a name: `openssl s_client -connect 127.0.0.1:<edge port> -servername
   auth.<env>.papaia.localhost -CAfile "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt"
   -verify_return_error`. `doctor certs` and `certs status` list the edge CA and its
