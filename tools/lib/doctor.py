@@ -2106,7 +2106,15 @@ def check_container_health(ctx: Context) -> CheckResult:
         )
     else:
         summary = f"all {len(items)} module(s) healthy"
-    return CheckResult(name, overall, summary, {"modules": items})
+    details: dict = {"modules": items}
+    if report.inactive:
+        # A profile switched off does not stop what ran before: nothing but `start` does.
+        overall = _worst([overall, WARN])
+        summary += "; running although their profile is off: " + ", ".join(
+            f"{c.service} ({','.join(c.profiles)})" for c in report.inactive
+        ) + " (run 'papaia-ctl start' to remove them)"
+        details["inactive"] = [c.service for c in report.inactive]
+    return CheckResult(name, overall, summary, details)
 
 
 _IMAGE_INSPECT_FORMAT = "{{.Name}}\t{{.Config.Image}}\t{{.Image}}"

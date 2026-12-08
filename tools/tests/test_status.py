@@ -609,3 +609,42 @@ def test_core_inventory_skips_the_named_services(stack):
     skipped = {e.service for e in status.core_inventory(stack["repo"], active, {"localai"})}
     assert "localai" in names
     assert names - skipped == {"localai"}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# containers of a profile that is off
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _localai_lines() -> list[str]:
+    return [
+        ps_line(
+            "papaia-localai-1", "running", "Up 2 hours (healthy)", "localai",
+            "papaia-localai", "inference-engine",
+        ),
+        ps_line(
+            "papaia-localai-model-init-1", "exited", "Exited (0) 2 days ago",
+            "localai-model-init", "papaia-localai", "model-init",
+        ),
+    ]  # fmt: skip
+
+
+def test_a_running_container_of_a_profile_that_is_off_is_named(stack):
+    # `localai` is not in COMPOSE_PROFILES of the stack, but its container still runs.
+    report = collect(stack, FakeDocker(healthy_core() + _localai_lines()))
+
+    assert [(c.service, c.profiles) for c in report.inactive] == [("localai", ("localai",))]
+    assert_schema_valid(report)
+    assert json.loads(status.to_json(report))["inactive"] == [
+        {"name": "papaia-localai-1", "service": "localai", "profiles": ["localai"]}
+    ]
+    text = status.format_table(report)
+    assert "Running although their profile is off" in text
+    assert "localai (papaia-localai-1): profile localai" in text
+
+
+def test_nothing_is_named_while_every_running_container_belongs_to_a_profile_that_is_on(stack):
+    report = collect(stack, FakeDocker(healthy_core()))
+
+    assert report.inactive == []
+    assert "Running although" not in status.format_table(report)
