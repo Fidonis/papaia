@@ -257,7 +257,9 @@ Sicherungsziel.
   `upgrade --exclude-volume=<Name>` aus. R0 enthält es dann nicht: `rollback` löscht das Volume
   mit `--restart-clean`, der Dienst lädt seine Daten neu, und die Ausgabe von `rollback` (und von
   `restore`) nennt jedes so ausgenommene Volume, bevor etwas ersetzt wird. Ein Name, der kein
-  Volume der Installation ist, wird abgelehnt.
+  Volume der Installation ist, wird abgelehnt. Der Halt und die Option gehören zur ersten
+  Phase des Upgrades und gelten ab dem Upgrade, dessen erste Phase aus 1.12.0 oder neuer läuft;
+  beim Upgrade von 1.11.x auf 1.12.0 fehlen sie (siehe [Sicherung](betrieb/sicherung.md)).
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“

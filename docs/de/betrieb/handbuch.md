@@ -141,8 +141,8 @@ Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 Kerndienste je einen Port (`KEYCLOAK_EXT_PORT`, `MANAGER_EXT_PORT` und so fort), auf den ein
 eigener Proxy auf demselben oder einem anderen Rechner weiterleitete. Ab 1.10 veröffentlicht
 nur noch der Rand einen Port; ein Proxy, der auf `HOST_IP:<Port>` weiterleitet, antwortet
-danach für jeden Kern-Hostnamen mit 502. `papaia-ctl upgrade` hält deshalb in Stufe 0 an,
-bevor es etwas sichert oder stoppt, und nennt die gesetzten `*_EXT_PORT`-Werte. Der Weg:
+danach für jeden Kern-Hostnamen mit 502. `papaia-ctl upgrade` ab 1.12.0 hält deshalb in Stufe 0
+an, bevor es etwas sichert oder stoppt, und nennt die gesetzten `*_EXT_PORT`-Werte. Der Weg:
 
 - **Proxy auf demselben Rechner:** den Proxy-Container an `papaia-net` hängen
   (`docker network connect papaia-net <proxy>`) und auf die Ziele aus `papaia-ctl proxy list`
@@ -160,6 +160,11 @@ bevor es etwas sichert oder stoppt, und nennt die gesetzten `*_EXT_PORT`-Werte. 
 Erst wenn der Proxy die Ports nicht mehr nutzt, läuft das Upgrade mit
 `--external-proxy-checked` weiter. Das ist die ausdrückliche Bestätigung des Betriebs; ohne sie
 bricht das Upgrade ab.
+
+Dieser Halt gehört zur ersten Phase des Upgrades, und die läuft immer aus der installierten
+Version. Ein Sprung über 1.10 beginnt bei einer Version vor 1.10; deren erste Phase kennt
+weder den Halt noch `--external-proxy-checked` (unbekannte Option, Exit-Code 2) und hält nicht
+an. Stellen Sie den Proxy vor einem solchen Upgrade selbst um.
 
 ## Vorabversionen testen (Test-Vertrauensanker)
 

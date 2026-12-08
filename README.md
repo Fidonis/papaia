@@ -840,7 +840,9 @@ The run, in order:
    R0 then does not hold it, a `rollback` deletes the volume with `--restart-clean`, and the
    service downloads it again; `rollback` names such volumes before it asks. A name that is
    not a volume of the installation is refused. The incomplete point stays at the target;
-   `backup-delete` removes it.
+   `backup-delete` removes it. This stop and the option belong to the first phase, so they
+   act in upgrades that start from 1.12.0 or later (see [First upgrade into the staged
+   release](#upgrade)).
 5. Checks out the release tag and re-executes itself from the new tree, so the
    migrations, the render logic and the setup pass of the target release are the ones
    that run.
@@ -942,6 +944,26 @@ with `--no-backup`, there is no R0: the second phase stops before any migration,
 stack stopped and the configuration unchanged, and names the way back (`git checkout` of
 the previous tag, `start --addons`); run the upgrade again without `--no-backup`. Every
 later upgrade runs all stages, the key check included, from its first phase.
+
+**Checks that act from the upgrade after the one that adds them.** The first phase is the
+installed release's, so a check or an option added to the first phase works only in upgrades
+that start from the release that has it. The upgrade from 1.11.x to 1.12.0 starts from the
+installed first phase and therefore lacks these; check them by hand beforehand:
+
+- The stop at an incomplete restore point R0, and `--exclude-volume` of `upgrade` and
+  `backup`. An installed first phase without them takes R0 as before: an archive that could
+  not be written (the backup target is full) does not stop the upgrade, and the option is
+  refused as an unknown option (exit code 2). Run `papaia-ctl backup` first, with room for
+  the volumes at the target, and go on only when it ends without `backup completed with
+  errors` (`restore --list` shows the result `partial`).
+- The preflight for `REVERSE_PROXY_PROVIDER=external_proxy` across the 1.10 line and
+  `--external-proxy-checked`. Only an upgrade that starts from a release older than 1.10
+  crosses that line, and the installed first phase of such a release neither stops nor
+  accepts the option (unknown option, exit code 2). Before that upgrade, move the proxy off
+  the core ports as described under [External reverse proxy](#external-reverse-proxy).
+
+The stop at an incomplete R0 and `--exclude-volume` apply from the first upgrade that starts
+from 1.12.0 on.
 
 **Migrations.** A release may ship scripts in `tools/migrations/` that adapt an
 existing config bundle to a change the render pass cannot express on its own. Every
@@ -2634,8 +2656,11 @@ only). The test suite fails on any other published port, and the list only ever 
 > `external_proxy` forwarded to those ports, on the same host or on another one. After the
 > upgrade a proxy on the same host reaches the services by name on `papaia-net`; a proxy on
 > another host needs the bundled edge ([External reverse proxy](#external-reverse-proxy)).
-> `papaia-ctl upgrade` therefore stops in stage 0 for an `external_proxy` installation that
-> crosses 1.10, until the proxy no longer uses the ports and `--external-proxy-checked` says so.
+> `papaia-ctl upgrade` of 1.12.0 or later therefore stops in stage 0 for an `external_proxy`
+> installation that crosses 1.10, until the proxy no longer uses the ports and
+> `--external-proxy-checked` says so. An upgrade that crosses 1.10 starts from an older
+> release, whose first phase has no such stop: move the proxy before it (see [First upgrade
+> into the staged release](#upgrade)).
 >
 > Earlier releases published 80/443 on every interface regardless of `HOST_IP`. The edge
 > follows `HOST_IP`: an installation with the bundled proxy and `HOST_IP=127.0.0.1` answers on
@@ -2979,12 +3004,14 @@ list at its end. A target is a service name and port inside a Docker network on 
   5. Remove the forwards to `HOST_IP:<service>_EXT_PORT`; no core service listens there
      any more. `tools/papaia-ctl doctor` checks the rest.
 
-  Do this before the upgrade from a release that published the ports. Otherwise
-  `upgrade` stops in its preflight, before the stack is backed up or stopped: it names the
-  installation (`REVERSE_PROXY_PROVIDER=external_proxy` across the 1.10 line) and the
-  `*_EXT_PORT` values set. Run it again with `--external-proxy-checked` once the proxy no
-  longer uses the ports, or to upgrade first and move the proxy right after (the core
-  hosts answer 502 in between).
+  Do this before the upgrade from a release that published the ports; nothing stops that
+  upgrade. The first phase of an upgrade is the installed release's: a release older than
+  1.10 has no preflight for the proxy and refuses `--external-proxy-checked` as an unknown
+  option. Where the first phase has the preflight, `upgrade` stops before the stack is backed
+  up or stopped: it names the installation (`REVERSE_PROXY_PROVIDER=external_proxy` across
+  the 1.10 line) and the `*_EXT_PORT` values set. Run it again with
+  `--external-proxy-checked` once the proxy no longer uses the ports, or to upgrade first
+  and move the proxy right after (the core hosts answer 502 in between).
 
 Do not route `/admin` of the Keycloak host: the admin API stays on the stack network. Include
 the app host's second domain with its subdomains.
