@@ -277,11 +277,10 @@ def test_a_range_opened_for_another_source_does_not_reach_lifecycle(config):
 
 def test_a_range_opened_for_lifecycle_is_refused_inside_the_address_pool(config):
     with (config / ".env").open("a", encoding="utf-8") as fh:
-        fh.write("PAPAIA_SUBNET_POOL=10.200.0.0/16
-")
+        fh.write("PAPAIA_SUBNET_POOL=10.200.0.0/16\n")
     _federated(config)
     _open_range(config, ["10.200.1.0/24"], [fd.EGRESS_SOURCE])
-    with pytest.raises(egress.EgressError):
+    with pytest.raises(egress.EgressError, match="overlaps"):
         egress.render(config)
 
 
