@@ -576,6 +576,28 @@ def test_a_symbolic_link_is_refused_and_its_target_is_never_written(tmp_path, ta
     assert not (tmp_path / "nowhere").exists()
 
 
+def test_a_file_that_appears_after_the_check_is_still_never_opened(monkeypatch, tmp_path, target):
+    # The creation itself is exclusive and does not follow a link, so nothing between the
+    # check and the open can make the command write into a file that is not its own.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("keep\n", encoding="ascii")
+    real = os.lstat
+
+    def blind(path, *args, **kwargs):
+        if Path(path) == target:
+            raise FileNotFoundError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(bg.os, "lstat", blind)
+    for make in (lambda: target.write_text("mine\n", encoding="ascii"),
+                 lambda: target.symlink_to(elsewhere)):
+        make()
+        with pytest.raises(bg.BreakglassError, match="exists already"):
+            bg.PasswordFile.create(target)
+        target.unlink()
+    assert elsewhere.read_text(encoding="ascii") == "keep\n"
+
+
 def test_a_missing_folder_or_a_malformed_name_is_refused(tmp_path):
     for bad in (tmp_path / "no" / "such" / "pw", "", "a\nb", "a\0b", "x" * 5000, 5, None):
         with pytest.raises(bg.BreakglassError, match="--test-password-file"):
