@@ -120,7 +120,7 @@ _upgrade_addon_check() {
 
 cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
-    local assume_yes=0 dry_run=0 insecure_images=0
+    local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
     local -a addon_paths=()
     local resume_from="" resume_target="" resume_restore_point=""
@@ -142,6 +142,7 @@ cmd_upgrade() {
             --finalize) finalize=1 ;;
             --no-rollback-key) no_rollback_key=1 ;;
             --force) force=1 ;;
+            --external-proxy-checked) external_proxy_checked=1 ;;
             --dry-run) dry_run=1 ;;
             --insecure-images) insecure_images=1 ;;
             -y|--yes) assume_yes=1 ;;
@@ -443,6 +444,7 @@ cmd_upgrade() {
     local -a preflight_flags=()
     [ -n "$kept_point" ] && preflight_flags+=(--kept-restore-point)
     [ "$migrations_due" -eq 1 ] && preflight_flags+=(--migrations-due)
+    [ "$external_proxy_checked" -eq 1 ] && preflight_flags+=(--external-proxy-checked)
     info "Checking the restore point and the target's configuration..."
     if ! _py_cli_at "$worktree" upgrade-preflight \
             ${preflight_flags[@]+"${preflight_flags[@]}"}; then
