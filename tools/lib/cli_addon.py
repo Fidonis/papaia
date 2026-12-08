@@ -790,35 +790,52 @@ def route_class_findings(config_dir: Path, name: str, manifest: dict
     return model_routes.above_route(classes, aliases, routes)
 
 
-def report_route_classes(config_dir: Path, name: str, manifest: dict) -> None:
-    """Warn about the model needs of a started add-on that the gateway will judge above
-    their route. The key is made all the same: the module may filter its content itself,
-    and the gateway refuses each request above the route."""
+def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
+                         kind: str = "addon") -> None:
+    """Warn about the model needs of a started module (an add-on, or a core module with
+    kind="core module") that the gateway will judge above their route. The key is made all
+    the same: the module may filter its content itself, and the gateway refuses each
+    request above the route."""
     if not model_routes.gateway_on(config_dir):
         return
+    who = f"{kind} '{name}'"
     try:
         above, missing, undeclared = route_class_findings(config_dir, name, manifest)
     except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
-        print(f"WARNING: addon '{name}': the data classes of its model routes are unknown: "
+        print(f"WARNING: {who}: the data classes of its model routes are unknown: "
               f"{exc}", file=sys.stderr)
         return
     for item in above:
         print(
-            f"WARNING: addon '{name}': its model need {item['alias']} declares max_class "
+            f"WARNING: {who}: its model need {item['alias']} declares max_class "
             f"{item['need_class']}, above the class of the route ({item['route_class']}); "
             f"the gateway refuses its requests above {item['route_class']} "
             "(docs/model-gateway.md)",
             file=sys.stderr,
         )
     for alias in missing:
-        print(f"WARNING: addon '{name}': its model need {alias} has no route in the gateway",
+        print(f"WARNING: {who}: its model need {alias} has no route in the gateway",
               file=sys.stderr)
     for alias in undeclared:
         print(
-            f"WARNING: addon '{name}': its model need {alias} declares no max_class; the "
+            f"WARNING: {who}: its model need {alias} declares no max_class; the "
             "gateway judges its requests without a class header as the highest class",
             file=sys.stderr,
         )
+
+
+def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
+    """The same warning for the core modules of a profile that is on (the workplace)."""
+    for module in model_gateway.active_core_modules(config_dir):
+        try:
+            manifest = model_gateway.core_manifest(
+                Path(repo_root), model_gateway.CORE_MODULES[module][1]
+            )
+        except model_gateway.ModelGatewayError as exc:
+            print(f"WARNING: core module '{module}': its model needs are unknown: {exc}",
+                  file=sys.stderr)
+            continue
+        report_route_classes(config_dir, module, manifest, kind="core module")
 
 
 def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: dict) -> int:

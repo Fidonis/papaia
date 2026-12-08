@@ -124,6 +124,30 @@ Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Eigener Proxy (`external_proxy`) beim Sprung über 1.10.** Bis 1.9 veröffentlichten die
+Kerndienste je einen Port (`KEYCLOAK_EXT_PORT`, `MANAGER_EXT_PORT` und so fort), auf den ein
+eigener Proxy auf demselben oder einem anderen Rechner weiterleitete. Ab 1.10 veröffentlicht
+nur noch der Rand einen Port; ein Proxy, der auf `HOST_IP:<Port>` weiterleitet, antwortet
+danach für jeden Kern-Hostnamen mit 502. `papaia-ctl upgrade` hält deshalb in Stufe 0 an,
+bevor es etwas sichert oder stoppt, und nennt die gesetzten `*_EXT_PORT`-Werte. Der Weg:
+
+- **Proxy auf demselben Rechner:** den Proxy-Container an `papaia-net` hängen
+  (`docker network connect papaia-net <proxy>`) und auf die Ziele aus `papaia-ctl proxy list`
+  weiterleiten.
+- **Proxy auf einem anderen Rechner:** auf den mitgelieferten Rand wechseln
+  (`papaia-ctl setup --reverse-proxy-provider=internal_nginx` mit denselben `--app-host` und
+  `--auth-host`) und am anderen Proxy jeden Namen aus `papaia-ctl hostnames` auf
+  `https://<HOST_IP>:<INGRESS_HTTPS_EXT_PORT>` weiterleiten, mit dem ursprünglichen
+  `Host`-Header und den `X-Forwarded-*`-Headern. Der Direktzugriff auf Ports
+  (`--allow-direct-port-access`) ist dafür kein Weg: `setup` verweigert ihn, solange `me-web`
+  oder ein Modul mit Header-Identität oder Vollmacht dabei ist, und er veröffentlichte die
+  Dienste ohne TLS unter `<Rechner>:<Port>`. Die Schritte stehen im README unter
+  „External reverse proxy“.
+
+Erst wenn der Proxy die Ports nicht mehr nutzt, läuft das Upgrade mit
+`--external-proxy-checked` weiter. Das ist die ausdrückliche Bestätigung des Betriebs; ohne sie
+bricht das Upgrade ab.
+
 ## Vorabversionen testen (Test-Vertrauensanker)
 
 Nur für Testinstallationen einer Vorabversion, nie im Produktivbetrieb. Ein Kern, dessen

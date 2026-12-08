@@ -38,8 +38,8 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-21 | intern | `papaia-audit` | `papaia-audit-idp-net` | `keycloak` | 8443/tcp | Berechtigungsbericht: Lesen des Realms als `svc-papaia-audit-report` (nur GET); das Netz teilen nur Keycloak und `papaia-audit`, ohne Weg nach außen | immer (Profil `audit`, mitgelieferter Keycloak) | Pflicht | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
-SIEM) gibt `papaia-ctl topology firewall` aus, als Tabelle, JSON oder CSV
-(`--format=table|json|csv`). Diese Ausgabe ist die Vorlage für die Freigaben in der Firewall
+SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
+aus, als Tabelle, JSON oder CSV (`--format=table|json|csv`). Diese Ausgabe ist die Vorlage für die Freigaben in der Firewall
 und für die Liste der DNS-Namen vor der Installation (`papaia-ctl hostnames`).
 `papaia-ctl doctor network` prüft den direkten Weg K-14 und seine Host-Regeln,
 `papaia-ctl doctor egress` den einzigen Ausgang.
@@ -105,13 +105,7 @@ Bei diesen Zeilen gilt der Weg der Tabelle in dieser Version noch nicht:
   `papaia-docker-gate`.
 - K-10: SMTP lässt sich nicht durch `papaia-egress` leiten (nur CONNECT); das Mail-Relais
   sendet direkt.
-- K-11: Der Export an ein SIEM ist nicht Teil dieser Version.
 - K-16: Die Föderation läuft in dieser Version nicht über `papaia-egress`.
-- K-17: Der Statusabgleich erreicht das Verzeichnis nur unter einer öffentlichen Adresse:
-  `papaia-egress` lehnt für die Quelle `lifecycle` private Adressen ab, und
-  `security/egress-internal-targets.yaml` kann für sie noch keinen Bereich öffnen
-  ([#561](https://github.com/Fidonis/papaia/issues/561)). Die Anmeldung über den
-  vorgelagerten Anmeldedienst ist nicht betroffen.
 
 ## Ausgangsliste
 

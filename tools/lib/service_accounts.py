@@ -128,10 +128,34 @@ def rotate_key(
         keys.discard(account_id, sak.OLD_FILE)
 
 
+def _issuer(base_url: str, ctx) -> str:
+    """The realm's issuer from its discovery document, read where papaia-ctl reaches
+    Keycloak. Keycloak builds it from its configured host name (`KC_HOSTNAME`), whatever
+    address the document was asked at."""
+    url = f"{base_url}/realms/{kcs._REALM}/.well-known/openid-configuration"
+    try:
+        with urllib.request.urlopen(url, timeout=10, context=ctx) as resp:  # noqa: S310
+            document = json.loads(resp.read(256 * 1024))
+    except ValueError:
+        raise RotationError("the discovery document of the realm is not JSON") from None
+    issuer = document.get("issuer") if isinstance(document, dict) else None
+    if not isinstance(issuer, str) or not issuer:
+        raise RotationError("the discovery document of the realm names no issuer")
+    return issuer
+
+
 def _sign_in_check(base_url: str, ctx):
     """A `try_sign_in` against Keycloak's token endpoint: a client_credentials grant
-    with a client assertion signed by the key. The token is not kept."""
+    with a client assertion signed by the key. The token is not kept.
+
+    The assertion's `aud` is the realm's issuer from the discovery document, as the
+    services that sign in with a client assertion take it (papaia_audit.idp): Keycloak
+    accepts only the issuer or the token endpoint under its configured host name, and the
+    address papaia-ctl reaches it at (the published port on the host, `keycloak:8443` in
+    the manager's container) is not that name unless the two happen to match. The
+    document is read once, before the key is replaced."""
     token_url = f"{base_url}/realms/{kcs._REALM}/protocol/openid-connect/token"
+    audience = _issuer(base_url, ctx)
 
     def try_sign_in(client_id: str, key_path: Path, jwk: dict) -> bool:
         form = urllib.parse.urlencode(
@@ -139,7 +163,7 @@ def _sign_in_check(base_url: str, ctx):
                 "grant_type": "client_credentials",
                 "client_id": client_id,
                 "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                "client_assertion": sak.client_assertion(key_path, jwk, client_id, token_url),
+                "client_assertion": sak.client_assertion(key_path, jwk, client_id, audience),
             }
         ).encode()
         req = urllib.request.Request(token_url, data=form, method="POST")
