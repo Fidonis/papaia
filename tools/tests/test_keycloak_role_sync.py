@@ -624,7 +624,10 @@ def test_sync_adds_the_client_role_composites_to_an_existing_realm(tmp_path, mon
     assert {m for m in members if isinstance(m, str)} == {"librechat-admin", "litellm-admin"}
     out = capsys.readouterr().out
     assert "realm-management/manage-users" in out
-    assert "8 composite edge(s) added" in out
+    assert "realm-management/view-clients" in out
+    # Three realm-role edges (two on papaia-admin, librechat-user on librechat-admin) plus
+    # every right of realm-management on papaia-admin.
+    assert f"{3 + len(_USER_RIGHTS)} composite edge(s) added" in out
 
 
 def test_sync_adds_nothing_the_second_time(tmp_path, monkeypatch, capsys):
