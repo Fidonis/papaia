@@ -2025,6 +2025,21 @@ def test_a_never_started_module_is_only_a_warning(stack):
     assert "auth (missing)" in check.summary
 
 
+def test_a_container_of_a_profile_that_is_off_is_a_warning(stack):
+    # `localai` is not among the stack's profiles, but its container still runs.
+    live = healthy_core() + [
+        ps_line(
+            "papaia-localai-1", "running", "Up 2 hours", "localai", "papaia-localai",
+            "inference-engine",
+        )  # fmt: skip
+    ]
+    check = result(run_doctor(stack, docker=FakeDocker(live + healthy_addon())), "container_health")
+
+    assert check.status == WARN
+    assert "running although their profile is off: localai (localai)" in check.summary
+    assert "papaia-ctl start" in check.summary
+
+
 def test_docker_unreachable_is_a_warning_not_an_outage(stack):
     docker = healthy_docker(ps_result=CommandResult(1, "", "Cannot connect to the Docker daemon"))
     check = result(run_doctor(stack, docker=docker), "container_health")

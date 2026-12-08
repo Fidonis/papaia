@@ -260,6 +260,8 @@ def test_a_removed_names_certificate_is_deleted_once_its_host_is_gone(stack):
     env = stack["config"] / ".env"
     env.write_text(env.read_text().replace("keycloak,nginx", "keycloak"))
     _issue(stack)
+    # Not the host setup created (it forwards elsewhere), so it stays when its profile goes.
+    npm.host(NPM)["forward_host"] = "their-admin"
 
     # The host still uses it: kept.
     _provision(stack)
@@ -436,3 +438,62 @@ def test_an_unreadable_leaf_is_an_error_row_of_the_file_and_creates_no_entry(sta
     assert ("upload_certificate", "error", "file") in rows
     assert not any(r[2] == "transport" for r in rows)
     assert all(c["nice_name"] != f"papaia edge {AUTH}" for c in stack["npm"].certificates)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the host of an interface whose profile is off
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _chat_host(host_id: int = 50, **fields) -> dict:
+    return {
+        "id": host_id,
+        "domain_names": [CHAT],
+        "forward_host": "librechat",
+        "forward_port": 3080,
+        "certificate_id": 0,
+        **fields,
+    }
+
+
+def test_the_host_of_a_profile_that_is_off_is_removed_with_an_audit_row(stack):
+    npm = stack["npm"]
+    npm.hosts.append(_chat_host())  # the chat profile is not in COMPOSE_PROFILES
+
+    assert _provision(stack) is True
+
+    assert all(CHAT not in h["domain_names"] for h in npm.hosts)
+    assert ("DELETE", "/api/nginx/proxy-hosts/50") in npm.writes
+    rows = [r for r in _rows(stack) if r["operation"] == "npm_provision.delete_proxy_host"]
+    assert [r["object_ref"]["id"] for r in rows] == [CHAT]
+    assert rows[0]["result"] == "allowed"
+
+
+def test_a_host_an_operator_pointed_elsewhere_stays_when_its_profile_is_off(stack):
+    npm = stack["npm"]
+    npm.hosts.append(_chat_host(forward_host="their-chat"))
+
+    assert _provision(stack) is True
+
+    assert any(CHAT in h["domain_names"] for h in npm.hosts)
+    assert not any(method == "DELETE" for method, _ in npm.writes)
+
+
+def test_a_host_stays_while_an_interface_that_is_on_serves_its_name(stack):
+    npm = stack["npm"]
+    npm.hosts.append(_chat_host(domain_names=[AUTH]))  # AUTH is the identity provider's name
+
+    _provision(stack)
+
+    assert not any(method == "DELETE" and path.endswith("/50") for method, path in npm.writes)
+
+
+def test_without_a_profile_list_nothing_counts_as_off(stack):
+    npm = stack["npm"]
+    npm.hosts.append(_chat_host())
+    env = stack["config"] / ".env"
+    env.write_text(env.read_text().replace("COMPOSE_PROFILES=keycloak,nginx\n", ""))
+
+    _provision(stack)
+
+    assert any(CHAT in h["domain_names"] for h in npm.hosts)
