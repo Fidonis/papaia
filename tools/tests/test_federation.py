@@ -248,6 +248,43 @@ def test_the_rendered_exit_lists_lifecycle_while_the_federation_is_on(config):
     assert source["allow"] == [{"host": "login.firma.example", "ports": [443]}]
 
 
+def _open_range(config: Path, ranges: list[str], addons: list[str]) -> None:
+    _write(
+        config / egress.INTERNAL_TARGETS_FILE,
+        [{"name": "company-directory", "ranges": ranges, "addons": addons}],
+    )
+
+
+def test_a_range_opened_for_lifecycle_reaches_the_egress_source(config):
+    _federated(config, _idp(status_sync={
+        "kind": "keycloak", "url": "https://10.20.30.40:8443", "realm": "firma",
+        "client_id": "papaia-status-sync"}))
+    _open_range(config, ["10.20.30.40/32"], [fd.EGRESS_SOURCE])
+    source = fd.egress_source(config)
+    assert source["allow"] == [{"host": "10.20.30.40", "ports": [8443]}]
+    assert source["internal"] == ["10.20.30.40/32"]
+    egress.render(config)
+    rendered = json.loads((config / egress.CONFIG_FILE).read_text(encoding="utf-8"))
+    [rendered_source] = rendered["sources"]
+    assert rendered_source["internal"] == ["10.20.30.40/32"]
+
+
+def test_a_range_opened_for_another_source_does_not_reach_lifecycle(config):
+    _federated(config)
+    _open_range(config, ["10.20.30.0/24"], ["papaia-audit", "my-addon"])
+    assert fd.egress_source(config)["internal"] == []
+
+
+def test_a_range_opened_for_lifecycle_is_refused_inside_the_address_pool(config):
+    with (config / ".env").open("a", encoding="utf-8") as fh:
+        fh.write("PAPAIA_SUBNET_POOL=10.200.0.0/16
+")
+    _federated(config)
+    _open_range(config, ["10.200.1.0/24"], [fd.EGRESS_SOURCE])
+    with pytest.raises(egress.EgressError):
+        egress.render(config)
+
+
 def test_the_override_puts_lifecycle_behind_egress_with_the_folder_read_only(config):
     with (config / ".env").open("a", encoding="utf-8") as fh:
         fh.write("PAPAIA_OPERATIONS_MAIL=betrieb@firma.example\n")
