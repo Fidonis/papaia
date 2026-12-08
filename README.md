@@ -1875,6 +1875,12 @@ several modules (`librechat-websearch`), and the `oauth2-proxy` profile is the m
 It costs one `docker ps -a`, plus one `docker inspect` for exited containers only, and starts,
 stops and writes nothing, so it is cheap enough to run on a short interval.
 
+A container of the core that runs although every profile of its service is off (a profile
+that `setup` switched off since the last `start`) is named below the table, and `--json` lists
+it under the optional key `inactive` (`name`, `service`, `profiles`). `papaia-ctl start`
+removes such containers and keeps their data; `doctor` reports them as a warning of the check
+`container_health`.
+
 | Flag | Purpose |
 |---|---|
 | `--json` | Print the report as JSON; nothing else is written to stdout. The format is described by [`tools/schemas/status.schema.json`](tools/schemas/status.schema.json), and `schema_version` increases on a breaking change. |
