@@ -13,8 +13,13 @@ x-papaia-logging: &papaia-logging
 services:
   litellm:
     logging: *papaia-logging
-    image: ghcr.io/berriai/litellm:1.110.2@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035
+    image: ghcr.io/berriai/litellm:1.112.3@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
     restart: unless-stopped
+    # Root, as the image ran up to 1.110. From 1.112 it starts as uid 65532, which can
+    # neither append to the audit outbox and its counter nor read the client key of the
+    # audit source litellm (0600, owned by whoever started the stack); the class guard
+    # then refuses without writing its audit row (docs/model-gateway.md, docs/audit.md).
+    user: "0:0"
     env_file:
       - ./.env
     environment:
