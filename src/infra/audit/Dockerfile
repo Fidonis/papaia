@@ -19,6 +19,9 @@
 #   the version the repositories of the base serve.
 # - busybox, busybox-binsh and ssl_client 1.37.0-r32: the base carries 1.37.0-r31 with
 #   CVE-2026-140044, fixed in 1.37.0-r32, the version the repositories of the base serve.
+# - sqlite-libs 3.54.1-r0: the base carries 3.53.4-r0 with CVE-2026-119373,
+#   CVE-2026-119374 and CVE-2026-119379, fixed in 3.54.1-r0, the version the repositories
+#   of the base serve.
 # The alpine-fixes stage runs on the build platform: apk fetches exactly these versions
 # for the target architecture from the Alpine repositories of the base, checks them with
 # the base's signing keys and installs them into a copy of the target base without
@@ -40,9 +43,10 @@ RUN set -eu; \
     test "$(cat /target/etc/apk/arch)" = "$arch"; \
     apk add --root=/target --arch="$arch" --no-scripts --no-cache --no-interactive \
         "krb5-libs=1.22.3-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
-        "busybox=1.37.0-r32" "busybox-binsh=1.37.0-r32" "ssl_client=1.37.0-r32"; \
+        "busybox=1.37.0-r32" "busybox-binsh=1.37.0-r32" "ssl_client=1.37.0-r32" \
+        "sqlite-libs=3.54.1-r0"; \
     mkdir /out; \
-    for package in krb5-libs libcrypto3 libssl3 busybox busybox-binsh ssl_client; do \
+    for package in krb5-libs libcrypto3 libssl3 busybox busybox-binsh ssl_client sqlite-libs; do \
         apk info --root=/target -L "$package" > "/tmp/$package.files"; \
         { \
             read -r _header; \
