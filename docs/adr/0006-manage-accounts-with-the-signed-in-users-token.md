@@ -97,8 +97,37 @@ template, and the only code that calls the Admin API on a live realm,
   revisited if a lower tier should manage accounts, or if `manage-realm` turns out
   to be too much.
 
+## Amendment 1 (2026-12-08): reading the delegations of the modules
+
+The Modules page of the manager shows how many delegations each person has granted to
+Flow and to the assistant, and revokes them per person. It finds the holder clients
+`flow-engine` and `assist-gate` (`GET /clients?clientId=…`) and counts their offline
+sessions (`GET /clients/{id}/offline-sessions`), with the signed-in account's token as
+above. Keycloak 26.7.0 refuses both to the rights of the decision:
+
+- with admin permissions switched on (`adminPermissionsEnabled`), listing clients needs
+  `query-clients` or a view right on clients; without them `query-users` is enough to
+  list, but a client that cannot be viewed is left out of the answer;
+- the offline sessions of a client need a view right on that client in every mode.
+
+`papaia-admin` therefore also carries `query-clients` and `view-clients` of
+`realm-management`, from the realm template for a new install and from the role sync
+for an existing one, as before.
+
+- **Negative**: `view-clients` covers every client of the realm, not only the two
+  holders. It shows their configuration (redirect URIs, mappers, scopes) and reads their
+  secrets (`GET /clients/{id}/client-secret`). Accepted for the same reason as
+  `manage-realm`: `papaia-admin` is the highest role in the stack and can already change
+  the login flows and identity providers of the realm.
+- **Alternative considered**: `query-clients` plus an admin permission that grants
+  `view` on the two holder clients alone, kept by the realm sync. That is narrower, but it
+  only works with admin permissions switched on, has to follow the clients as modules come
+  and go, and limits a role that is the highest in the stack anyway. It can be revisited
+  together with the other fine-grained limits above.
+
 ## References
 
 - [ADR 0003](./0003-per-service-admin-roles.md), per-service admin roles
 - `Fidonis/papaia-manager#134`, the Users page
 - `Fidonis/papaia#230`, the rights on `papaia-admin`
+- `Fidonis/papaia#606`, the client rights for the delegation overview

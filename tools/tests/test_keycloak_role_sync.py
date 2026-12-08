@@ -565,7 +565,17 @@ def test_sync_returns_false_when_an_api_call_fails_midway(tmp_path, monkeypatch,
     assert "HTTP 403" in capsys.readouterr().err
 
 
-_USER_RIGHTS = ["manage-users", "view-users", "query-users", "view-realm", "manage-realm"]
+_USER_RIGHTS = [
+    "manage-users",
+    "view-users",
+    "query-users",
+    "view-realm",
+    "manage-realm",
+    # The delegation overview of the manager: the holder clients and their offline
+    # sessions (ADR 0006, amendment 1).
+    "query-clients",
+    "view-clients",
+]
 
 
 def _realm_def_with_user_rights() -> dict:

@@ -28,7 +28,7 @@
     "realm": [
       {
         "name": "papaia-admin",
-        "description": "Full administrator access across every service — composite of every per-service admin role, and of Keycloak's user and role administration rights",
+        "description": "Full administrator access across every service — composite of every per-service admin role, of Keycloak's user and role administration rights and of its right to view clients",
         "composite": true,
         "composites": {
           "realm": [
@@ -46,7 +46,9 @@
               "view-users",
               "query-users",
               "view-realm",
-              "manage-realm"
+              "manage-realm",
+              "query-clients",
+              "view-clients"
             ]
           }
         }
