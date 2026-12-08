@@ -201,6 +201,7 @@ def _override(st: Stack, own_services: list[str]) -> dict:
             **{name: {"image": IMAGE} for name in own_services},
             "litellm": {
                 "image": real["image"],
+                "user": real["user"],
                 "environment": environment,
                 "command": ["--config=/app/config.yaml"],
                 "volumes": [

@@ -221,12 +221,13 @@ tools/papaia-ctl topology firewall [--format=table|json|csv]
 ```
 
 On one host it prints the rows of the matrix that leave the host: the ones that always apply,
-and the configured targets of the mail relay (K-10), the SQL sources (K-14, one line per
-address), the corporate proxy (K-18) and a model server outside the stack (K-20). Rows still
-pending in this release are left out. Below the table come the host rules of the SQL source
-and the command that loads them; `--format=json` gives `routes`, `host_rules` and
-`rules_file`. In a distributed installation it lists the connections between the nodes
-([distributed.md](distributed.md#the-firewall)).
+and the configured targets of the mail relay (K-10), the SIEM (K-11, while
+`PAPAIA_AUDIT_SIEM_TARGET` is set), the SQL sources (K-14, one line per address), the
+directory of the upstream provider (K-17, while federation is on), the corporate proxy (K-18)
+and a model server outside the stack (K-20). Rows still pending in this release are left
+out. Below the table come the host rules of the SQL source and the command that loads them;
+`--format=json` gives `routes`, `host_rules` and `rules_file`. In a distributed installation it
+lists the connections between the nodes ([distributed.md](distributed.md#the-firewall)).
 
 Limits: the uplink is IPv4 only; IPv6 addresses of a SQL source are refused. The host rules
 cover containers; the host's own processes are not filtered.
