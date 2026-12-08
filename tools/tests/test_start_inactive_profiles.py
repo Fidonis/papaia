@@ -49,7 +49,10 @@ docker() {
     case "$verb" in
         config)
             case " $* " in
-                *" --profiles "*) printf 'librechat\\nrag\\n'; [ "@FAIL_PROFILES@" = 1 ] && return 1 ;;
+                *" --profiles "*)
+                    [ "@FAIL_PROFILES@" = 1 ] && return 1
+                    printf 'librechat\\nrag\\n'
+                    ;;
                 *" --services "*)
                     printf 'keycloak\\nlitellm\\n'
                     on=",${COMPOSE_PROFILES:-@ACTIVE@},"
