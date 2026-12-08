@@ -508,6 +508,7 @@ papaia-ctl report    permissions --by=person|system [--format=json|csv] --token-
                      [--config-dir=PATH]   (docs/permission-report.md)
 papaia-ctl report    confirm --key=KEY --digest=SHA256 --token-file=PATH|- [--config-dir=PATH]
 papaia-ctl breakglass <create --address=EMAIL|rotate|status> [--config-dir=PATH]
+                     [--test-password-file=FILE]   (create, rotate; pre-release cores only)
 papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB --confirmed-by=SUB
                      [--config-dir=PATH]   (docs/lifecycle.md#core-start-gate)
 papaia-ctl startgate acknowledge --reason=TEXT --by=SUB [--config-dir=PATH]
@@ -3948,6 +3949,36 @@ tools/papaia-ctl pairing confirm --approve-pairings=SHA256 --test-trust-anchor=/
 tools/papaia-ctl addon install papaia-flow --path=/path/to/papaia-flow --test-trust-anchor=/path/to/test-key.pub
 tools/papaia-ctl addon start papaia-flow --test-trust-anchor=/path/to/test-key.pub
 ```
+
+**`--test-password-file=FILE`: the emergency account in a test.** An end-to-end test of a
+release candidate runs on a fresh installation without an operator at a terminal, but
+`breakglass create` and `breakglass rotate` show the password on `/dev/tty` and nowhere else.
+On a pre-release core the two commands take `--test-password-file=FILE`, which hands the new
+password to a file as well. It is limited the same way as the test trust anchor
+([ADR 0030](docs/adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)):
+
+- A release `VERSION` refuses the option, and so does any doubt about the version, before
+  Keycloak is called or anything is written. `breakglass status` and every other command do
+  not take it.
+- Only the command line sets it: no environment variable, `.env` entry or stored state.
+- `FILE` must not exist and must not be a symbolic link. It is created with mode `0600`,
+  holds the password and one line feed and nothing else, and is removed again when the
+  command fails. The account, its rights, the required action `CONFIGURE_TOTP`, the record
+  and the audit row `breakglass_change` stay as they are: the second factor is set up at the
+  first sign-in, as for any operator. A terminal that is attached still shows the password
+  as before, but the command no longer needs one.
+- A banner on standard error opens and closes the command. One `papaia.audit/1` row (event
+  `test_password_file_used`: command, operator, core version, correlation id; never the
+  password or the file) is written to `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` before
+  Keycloak is called, under the correlation id of the `breakglass_change` row.
+- Without the option nothing differs: the password is shown on the terminal only.
+
+```bash
+tools/papaia-ctl breakglass create --address=ops@example.org --test-password-file=/path/to/new-file
+tools/papaia-ctl breakglass rotate --test-password-file=/path/to/another-new-file
+```
+
+See [Emergency account](docs/permission-report.md#emergency-account) for the account itself.
 
 **Mirror registry.** `PAPAIA_IMAGE_MIRROR` in the root `.env` (for example
 `registry.example.com/papaia/`, ending in `/`) pulls every core image through a mirror. The

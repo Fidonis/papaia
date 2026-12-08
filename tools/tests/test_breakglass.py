@@ -621,7 +621,9 @@ def test_a_release_version_refuses_the_option_before_anything_is_called_or_writt
     assert not target.exists() and not (config / "audit").exists()
 
 
-def test_a_core_without_a_readable_version_refuses_the_option(ctl, tmp_path, config, target, capsys):
+def test_a_core_without_a_readable_version_refuses_the_option(
+    ctl, tmp_path, config, target, capsys
+):
     assert ctl.run("create", _repo(tmp_path, None), test_file=target) == 2
     assert "pre-release cores only" in capsys.readouterr().err
     assert ctl.events == [] and not target.exists() and not (config / "audit").exists()
@@ -817,7 +819,9 @@ def _breakglass(tmp_path: Path, *args: str):
 def test_the_shell_hands_the_option_to_create_and_rotate_only(tmp_path):
     done, calls = _breakglass(tmp_path, "create", "--address=a@b.test", f"{FLAG}=/tmp/x pw")
     assert done.returncode == 0, done.stderr
-    assert calls == ["breakglass|--action|create|--address|a@b.test|--test-password-file|/tmp/x pw|"]
+    assert calls == [
+        "breakglass|--action|create|--address|a@b.test|--test-password-file|/tmp/x pw|"
+    ]
     done, calls = _breakglass(tmp_path, "rotate", f"{FLAG}=/tmp/x")
     assert done.returncode == 0, done.stderr
     assert calls == ["breakglass|--action|rotate|--test-password-file|/tmp/x|"]
@@ -856,3 +860,14 @@ def test_the_help_names_the_option():
     ).stdout
     assert FLAG in text and "pre-release" in text
     assert text.rstrip().splitlines()[-1].startswith("═")  # the whole header is printed
+
+
+def test_the_documents_describe_the_option_next_to_the_test_trust_anchor():
+    repo = TOOLS.parent
+    for doc in ("README.md", "docs/permission-report.md", "docs/de/betrieb/handbuch.md"):
+        text = (repo / doc).read_text(encoding="utf-8")
+        assert FLAG in text and bg.TEST_EVENT in text, doc
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    assert readme.index("`--test-trust-anchor=FILE`: release candidates") < readme.index(
+        "`--test-password-file=FILE`: the emergency account in a test"
+    )

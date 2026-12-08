@@ -4,7 +4,8 @@ realm (security 1.15, OPS-20).
 `create` adds the local account `breakglass` once:
 
 - sealed: a password of 32 random characters, shown once on the terminal (`/dev/tty`)
-  and nowhere else (no output stream, no log, no audit row, no file), and the required
+  and nowhere else (no output stream, no log, no audit row, no file; the test path below
+  is the one exception), and the required
   action `CONFIGURE_TOTP`, so the first sign-in sets up the second factor and every later
   one asks for it;
 - rights to administer Keycloak (`realm-management` `realm-admin`) and the platform
