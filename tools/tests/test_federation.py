@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import egress
+from lib import comm_matrix, egress
 from lib import federation as fd
 from lib import realm_sync as rs
 from tests.test_lifecycle import (
@@ -1191,3 +1191,32 @@ def test_the_warning_mail_goes_to_the_relay(monkeypatch):
     assert (sender, to) == ("papaia@firma.example", ["betrieb@firma.example"])
     assert message["Subject"] == "Betreff"
     assert message.get_content() == "Text\n"
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the firewall list names the directory (K-17)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _k17(config: Path) -> list[dict]:
+    return [r for r in comm_matrix.routes(config, REPO) if r["id"] == "K-17"]
+
+
+def test_topology_firewall_names_the_directory_while_the_status_sync_is_on(config):
+    assert _k17(config) == []
+    _federated(config)
+    [route] = _k17(config)
+    assert route["to_address"] == "login.firma.example"
+    assert route["ports"] == [443]
+    assert route["from"] == "papaia-lifecycle"
+    assert route["from_network"] == fd.network({})
+    assert route["via"] == "egress"
+    assert route["pending"] == ""
+
+
+def test_the_directory_port_of_the_status_sync_url_is_named(config):
+    _federated(config, _idp(status_sync={
+        "kind": "keycloak", "url": "https://login.firma.example:8443", "realm": "firma",
+        "client_id": "papaia-status-sync"}))
+    [route] = _k17(config)
+    assert route["ports"] == [8443]
