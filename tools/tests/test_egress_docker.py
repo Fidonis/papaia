@@ -266,10 +266,9 @@ def _diagnostics(stack: dict, address: str, proxy_log: str) -> str:
     host, both networks with their containers, and the proxy's own log. Printed before the
     assertions, so pytest shows it for a failing run (Fidonis/papaia#527)."""
     block = ipaddress.ip_network(stack["outside"].supernet())
-    fixed = os.environ.get("PAPAIA_EGRESS_TEST_SUBNET", "")
-    pool = os.environ.get("PAPAIA_TEST_SUBNET_POOL", "")
+    pool = os.environ.get("PAPAIA_TEST_SUBNET_POOL") or "unset"
     lines = [
-        f"block: {block} (PAPAIA_EGRESS_TEST_SUBNET={fixed!r}, PAPAIA_TEST_SUBNET_POOL={pool!r})",
+        f"block: {block} (PAPAIA_TEST_SUBNET_POOL={pool})",
         f"outside half (exit network, the servers): {stack['outside']}",
         f"inside half (the add-on's egress network): {stack['inside']}",
         f"allowed.example.test has the address {address}"
