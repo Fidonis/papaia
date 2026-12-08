@@ -582,6 +582,26 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         print(f"ERROR: {manifest_error}", file=sys.stderr)
         return 2
 
+    # The name is the manifest's `name`: the bundle, the clients, the audit certificate and
+    # the realm sync all go by it, and `addon upgrade` refuses any other. A new entry is
+    # refused before anything is written; an existing one keeps running and gets a warning.
+    if manifest.get("name") != name:
+        if existing is None:
+            print(
+                f"ERROR: the directory {addon_path} is the manifest of "
+                f"'{manifest.get('name')}', not of '{name}'. Install it as "
+                f"'{manifest.get('name')}'.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"WARNING: addon '{name}' is registered under a name other than its manifest's: "
+            f"{addon_path} is the manifest of '{manifest.get('name')}'. Steps that go by the "
+            f"manifest name (the audit client certificate, the realm sync, 'addon upgrade') "
+            f"refuse or skip it. Remove it and install it as '{manifest.get('name')}'.",
+            file=sys.stderr,
+        )
+
     if _gate_refuses(name, addon_path, repo_root):
         return 2
 
@@ -668,7 +688,7 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     except (uninstall_journal.JournalError, OSError) as exc:
         print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
         return 2
-    addons.seed_addon_env(addon_path, config_dir)
+    addons.seed_addon_env(addon_path, config_dir, name)
 
     bundle_env_path = config_dir / "addons" / name / ".env"
     updates = addons.prompt_change_me_vars(bundle_env_path, manifest, config_dir, addon_defaults)

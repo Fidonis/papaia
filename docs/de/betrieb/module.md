@@ -161,9 +161,12 @@ papaia-ctl doctor
 - `<modul>` in den Befehlen `addon install`, `start`, `stop`, `remove`, `uninstall` und
   `upgrade` von `papaia-ctl` ist der Manifestname des Moduls (`name` in `papaia-app.yaml`): `papaia-studio`
   (Studio), `papaia-data` (Data), `papaia-flow` (Flow), `papaia-assist` (Assistant) und
-  `paperless` (Paperless). `addon install` trägt das Modul unter dem angegebenen Namen ein;
-  `addon upgrade`, die Reihenfolge beim Start und die Hinweise beim Entfernen gelten nur, wenn
-  dieser Name der Manifestname ist.
+  `paperless` (Paperless). `addon install` lehnt einen neuen Eintrag ab, dessen Name
+  nicht der Manifestname ist (`… is the manifest of 'papaia-flow', not of 'flow'.`), bevor etwas
+  geschrieben wird. Ein bereits eingetragenes Modul unter einem anderen Namen läuft weiter;
+  `addon install` warnt dann mit dem Manifestnamen, und `addon upgrade`, das Auditzertifikat, der
+  Abgleich der Anmeldeclients, die Reihenfolge beim Start und die Hinweise beim Entfernen gelten
+  nur, wenn dieser Name der Manifestname ist. Zum Beheben `addon uninstall` und neu installieren.
 - `addon install` prüft vor jeder Änderung die Verträglichkeit mit dem Kern und der Suite und
   die Images gegen die signierte Stückliste.
 - Sind zwei Module mit „erweitert um …“ beide vorhanden, startet und hebt der Kern sie in der
