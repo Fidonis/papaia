@@ -250,6 +250,14 @@ Sicherungsziel.
 - **Datenverlust.** War das Upgrade schon abgeschlossen, hat die Installation seither
   Änderungen angenommen; sie gehen verloren. `rollback` sagt das und verlangt
   `--accept-data-loss` oder die Eingabe „ja“; `-y` ersetzt diese Bestätigung nicht.
+- **R0 ist vollständig oder das Upgrade beginnt nicht.** Kann ein Archiv von R0 nicht
+  geschrieben werden (Sicherungsziel voll, Volume nicht lesbar), hält `upgrade` an, nennt, was R0
+  fehlt, und ändert nichts; `-y` hebt den Halt nicht auf. Ein Volume, das sich von selbst wieder
+  füllt (der Modell-Zwischenspeicher `papaia_localai-models`), nimmt der Betrieb ausdrücklich mit
+  `upgrade --exclude-volume=<Name>` aus. R0 enthält es dann nicht: `rollback` löscht das Volume
+  mit `--restart-clean`, der Dienst lädt seine Daten neu, und die Ausgabe von `rollback` (und von
+  `restore`) nennt jedes so ausgenommene Volume, bevor etwas ersetzt wird. Ein Name, der kein
+  Volume der Installation ist, wird abgelehnt.
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“
