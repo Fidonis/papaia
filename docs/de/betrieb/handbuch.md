@@ -84,7 +84,7 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   `openssl s_client -connect 127.0.0.1:<Randport> -servername <Hostname> -CAfile
   "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt" -verify_return_error` prüfen.
 - **Dienste, die den Anmeldedienst über seine öffentliche Adresse lesen.** Chat, LocalAI,
-  der RAG-Werkzeugserver, die Verbindungsregistry, die Wissenskarte und der Server des
+  der RAG-Werkzeugserver mit seinem Ingest-Dienst, die Verbindungsregistry, die Wissenskarte und der Server des
   Arbeitsbereichs holen die Konfiguration des Anmeldedienstes in ihrem Container unter dessen
   Adresse am Rand. `setup` und `render` schreiben dafür für die aktiven Dienste das Override
   `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name

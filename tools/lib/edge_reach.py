@@ -2,10 +2,10 @@
 
 With the bundled proxy, the identity provider's address is a name on the edge: locally
 `https://auth.<env>.papaia.localhost:<edge port>`, with a domain `https://auth.<domain>`.
-The chat, LocalAI, the RAG tool server, the connection registry, the knowledge map and the
-work area's server read the provider's configuration from this address, from inside their
-own containers (`OIDC_ISSUER`; the issuer in its tokens is this address, so an internal
-address cannot stand in for it). Inside a container two things were missing:
+The chat, LocalAI, the RAG tool server and its ingest service, the connection registry, the
+knowledge map and the work area's server read the provider's configuration from this
+address, from inside their own containers (`OIDC_ISSUER`; the issuer in its tokens is this
+address, so an internal address cannot stand in for it). Inside a container two things were missing:
 
 - the name. A name below `localhost` is in no DNS; only `host.docker.internal` points to
   the host. The override maps the name to the host (`host-gateway`), where the edge's port
@@ -41,6 +41,7 @@ SERVICES: dict[str, tuple[str, str]] = {
     "librechat": ("librechat", "NODE_EXTRA_CA_CERTS"),
     "localai": ("localai", "SSL_CERT_FILE"),
     "qdrant-mcp": ("rag", "SSL_CERT_FILE"),
+    "qdrant-ingest": ("rag", "SSL_CERT_FILE"),
     "connect": ("connect", "SSL_CERT_FILE"),
     "knowledge-map-mcp": ("knowledge-map", "SSL_CERT_FILE"),
     "papaia-work-bff": ("work", "WORK_OIDC_CA_FILE"),

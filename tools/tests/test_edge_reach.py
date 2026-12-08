@@ -154,6 +154,7 @@ def test_the_trust_variables_are_the_ones_the_compose_files_use():
         "librechat": "ai/librechat",
         "localai": "ai/localai",
         "qdrant-mcp": "ai/rag",
+        "qdrant-ingest": "ai/rag",
         "connect": "infra/connect",
         "knowledge-map-mcp": "ai/knowledge-map",
         "papaia-work-bff": "infra/work",

@@ -2659,7 +2659,7 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   certificate applies; forcing https and HSTS are
   left as you set them.
 - The services that read the identity provider's configuration at its public address from
-  inside their containers (the chat, LocalAI, the RAG tool server, the connection registry,
+  inside their containers (the chat, LocalAI, the RAG tool server and its ingest service, the connection registry,
   the knowledge map and the work area's server) have to resolve and trust that name, which
   is a name on the edge. `setup` and `render` write the override
   `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml` for the active ones:
