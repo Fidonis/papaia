@@ -2178,7 +2178,10 @@ def cmd_report_confirm(args: argparse.Namespace) -> int:
 def cmd_breakglass(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
-    return breakglass.main(args.action, tree, config_dir, address=args.address)
+    return breakglass.main(
+        args.action, tree, config_dir, address=args.address,
+        test_password_file=args.test_password_file, repo_root=Path(args.repo_root),
+    )
 
 
 def cmd_startgate_open(args: argparse.Namespace) -> int:
@@ -4283,6 +4286,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_breakglass = sub.add_parser("breakglass")
     p_breakglass.add_argument("--action", choices=("create", "rotate", "status"), required=True)
     p_breakglass.add_argument("--address", default=None)
+    p_breakglass.add_argument("--test-password-file", default=None)
     p_breakglass.set_defaults(func=cmd_breakglass)
 
     p_startgate = sub.add_parser("startgate-open")

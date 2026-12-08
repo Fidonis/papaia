@@ -212,6 +212,36 @@ papaia-ctl addon start papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.
 
 Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.
 
+### Notfallkonto in einer Testinstallation (`--test-password-file`)
+
+Ein Test einer Vorabversion läuft auf einer frischen Installation ohne Person am Terminal.
+`papaia-ctl breakglass create` und `breakglass rotate` zeigen das Passwort sonst nur auf dem
+Terminal (`/dev/tty`). Auf einer Vorabversion nehmen beide Befehle die Option
+`--test-password-file=<Datei>` an, die das neue Passwort zusätzlich in eine neue Datei schreibt.
+Für sie gelten dieselben Grenzen wie für den Test-Vertrauensanker:
+
+- Ein Kern mit Release-Version lehnt die Option ab, ebenso jeder Zweifel an der Version, bevor
+  Keycloak aufgerufen oder irgendetwas geschrieben wird.
+- Nur die Kommandozeile schaltet sie ein: keine Umgebungsvariable, kein Eintrag in der `.env`
+  und kein gespeicherter Zustand.
+- Die Datei darf nicht existieren und kein symbolischer Link sein. Sie wird mit dem Modus `0600`
+  angelegt und enthält das Passwort und einen Zeilenumbruch, sonst nichts. Scheitert der Befehl,
+  wird sie wieder entfernt. Das Konto, seine Rechte, die Pflichtaktion `CONFIGURE_TOTP`, der
+  Kontoeintrag und die Audit-Zeile `breakglass_change` bleiben wie ohne die Option; der zweite
+  Faktor wird bei der ersten Anmeldung eingerichtet. Ist ein Terminal angeschlossen, zeigt es das
+  Passwort wie bisher; nötig ist es nicht mehr.
+- Am Anfang und am Ende des Befehls steht ein Warnhinweis auf der Fehlerausgabe. Eine Zeile
+  `test_password_file_used` im Audit-Log `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` hält die
+  Benutzung fest (Befehl, ausführende Person, Kernversion, Korrelationskennung, nie das Passwort
+  oder die Datei).
+
+```bash
+papaia-ctl breakglass create --address=betrieb@example.org --test-password-file=/pfad/zur/neuen-datei
+papaia-ctl breakglass rotate --test-password-file=/pfad/zu/einer-anderen-neuen-datei
+```
+
+Ohne die Option ändert sich nichts: das Passwort erscheint nur auf dem Terminal.
+
 ## Begriffe
 
 Das Handbuch schreibt die Begriffe wie die Oberflächen: „Upgrade“, „Löschjournal“,

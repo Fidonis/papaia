@@ -135,6 +135,7 @@
 #                            [--config-dir=PATH] — recertify one row (role papaia-admin)
 #   papaia-ctl breakglass create|rotate|status [--address=EMAIL] [--config-dir=PATH]
 #                            — the emergency account; its password is shown once
+#                            (create and rotate on a pre-release core: --test-password-file=FILE)
 #   papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
 #                            --confirmed-by=SUB [--config-dir=PATH] — open the core start
 #                            gate without the erasure journal (two persons with papaia-admin)
@@ -224,7 +225,9 @@
 # module offer), restore and restore-scoped (their image checks), addon install and addon
 # start (their image checks) accepts a bill of materials of scope test signed with the
 # public key in FILE; banner and audit row, refused on a release core (ADR 0030). Never
-# read from the environment or a file.
+# read from the environment or a file. Likewise --test-password-file=FILE on breakglass
+# create and rotate also writes the new password to that new file (mode 0600), for a test
+# without a terminal; banner and audit row, refused on a release core.
 #
 # Internal, set by papaia-ctl when 'upgrade' re-executes itself from the
 # release it just checked out:
@@ -241,7 +244,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,234p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,237p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
