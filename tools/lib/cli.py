@@ -2033,6 +2033,9 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
+    # The same warning as at `addon start`, for the workplace: its key is judged by the
+    # classes it declares, so a route below them refuses every request.
+    cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
     for name in changed:
         services = model_gateway.core_services(name)
         if services:

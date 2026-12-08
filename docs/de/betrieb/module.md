@@ -332,6 +332,19 @@ oberhalb der Klasse ab.
 angibt, als die Route zulässt; das Modul startet trotzdem. `papaia-ctl doctor
 model_gateway_classes` meldet dieselben Fälle als Warnung und schlägt fehl, wenn die
 Routendatei fehlt oder nicht zur Konfiguration passt; dann hilft `papaia-ctl start`.
+Beides gilt auch für den Arbeitsplatz (`papaia-work`): `papaia-ctl start` warnt für ihn, und
+die Prüfung nennt ihn wie ein Add-on.
+
+Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
+`professional_secret` an, denn ein Gespräch kann beliebige Inhalte enthalten, und nennt für
+seine Anfragen noch keine eigene Klasse. Das Gateway beurteilt deshalb jede Anfrage als
+`professional_secret` und antwortet auf einer Route mit der Standardklasse `internal` mit
+`403` und `class_exceeded`. Der Arbeitsplatz erhält erst dann Antworten, wenn der Betreiber
+beiden Routen diese Klasse gibt: im Overlay mit `model_info.papaia_max_class:
+professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
+`PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
+Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
+innerhalb der Installation.
 
 ### Ablehnung am Modell-Gateway
 
