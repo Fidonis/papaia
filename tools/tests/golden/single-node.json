@@ -278,7 +278,7 @@
   "full": {
     "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
     "compose": {
-      "config": "fabda92fe966505f693a5dfc96bc1b24dd3319ec96fd6a7aa446ab1321ac7a56",
+      "config": "86f543997253997f1b7caf98c7a9f805ae0dff62ec1dde24bd14d4eebf229512",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.11.1\nCONFIG_SEEDED=true\n",
@@ -351,7 +351,7 @@
       "infra/smtp-relay/upstream-password": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "infra/work/.env": "e4157acb79b13bb23a6493db321fa881d4827431609b03f6a967bfc88ddc223a",
       "manager/.env": "c20d28a2e375c0df4708b191f54b7ab4d939ee76b1b0e1f18c553520dd8d40a5",
-      "overrides/docker-compose.edge-reach.override.yml": "2cff8518aeaf9967e254be95be2d339c9fd580ddaf730f8f9b7fa48e9c1734c1",
+      "overrides/docker-compose.edge-reach.override.yml": "957e53b12f6efdd218285521b19281b380965ad8615eab2bff6163071c6f35aa",
       "overrides/docker-compose.litellm-config.override.yml": "33cc92e0de0b2f44dab67b9e327b583bc1e19869ec3890b0ac4ee3949550d866",
       "personal-settings/registry.yaml": "dddf3fc4eafdd5a5270531ff00c0d749749f94e0bb740a5d36db0b5335db6aa6",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
