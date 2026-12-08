@@ -4,8 +4,9 @@
 it strictly (unknown fields, a missing `via` on a row that leaves the stack and a
 direct route other than K-12, K-14 and K-15 are errors) and turns its outbound and host
 rows into the routes of this installation for `papaia-ctl topology firewall`: the
-addresses of the SQL source (K-14), the mail server (K-10), the corporate proxy (K-18)
-and a model server outside the stack (K-20) where they are configured.
+addresses of the SQL source (K-14), the mail server (K-10), the SIEM (K-11), the
+directory of the upstream provider (K-17), the corporate proxy (K-18) and a model server
+outside the stack (K-20) where they are configured.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from . import egress, hosted_model, smtp, sql_uplink
+from . import audit, egress, federation, hosted_model, smtp, sql_uplink
 
 MATRIX_FILE = Path("security") / "comm-matrix.yaml"
 VERSION = 1
@@ -44,7 +45,7 @@ _MAX_TEXT = 1000
 _MAX_ROWS = 200
 
 # Rows whose target this installation names in its configuration; listed only where set.
-_CONFIGURED = ("K-10", "K-14", "K-18", "K-20")
+_CONFIGURED = ("K-10", "K-11", "K-14", "K-17", "K-18", "K-20")
 
 
 class MatrixError(ValueError):
@@ -155,6 +156,19 @@ def _configured(row: dict, config_dir: Path, repo_root: Path) -> list[dict]:
             return []
         port = relay.port or smtp.DEFAULT_PORTS[relay.security]
         return [_route(row, row["to"], relay.host, [port], row["from_network"])]
+    if row["id"] in ("K-11", "K-17"):
+        # Taken from the source as it is rendered for papaia-egress, so the output cannot
+        # drift from what the exit lets through.
+        if row["id"] == "K-11":
+            source, network = audit.egress_source(config_dir), audit.siem_network(env)
+        else:
+            source, network = federation.egress_source(config_dir), federation.network(env)
+        if source is None:
+            return []
+        return [
+            _route(row, row["to"], entry["host"], entry["ports"], network)
+            for entry in source["allow"]
+        ]
     if row["id"] == "K-18":
         upstream = egress.upstream_proxy(env, config_dir)
         if upstream is None:
@@ -172,7 +186,7 @@ def _configured(row: dict, config_dir: Path, repo_root: Path) -> list[dict]:
 
 def routes(config_dir: Path, repo_root: Path) -> list[dict]:
     """The outbound and host rows of this installation: the configured targets of K-10,
-    K-14, K-18 and K-20 where they are set, the rows that always apply, and none of the
+    K-11, K-14, K-17, K-18 and K-20 where they are set, the rows that always apply, and none of the
     rows still pending in this release."""
     found: list[dict] = []
     for row in load(repo_root):

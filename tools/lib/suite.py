@@ -630,6 +630,53 @@ def evaluate_matrix(
     )
 
 
+def _bom_row(bom: dict, matrix: dict) -> dict:
+    """The matrix row of a validated bill of materials, found through its suite version
+    like the row of a core (suite 1.11.1 is delivered under the row of suite 1.11.0)."""
+    row, _ = matrix_rows(matrix, bom["suite"])
+    if row is None:
+        raise SuiteError(f"matrix: no row holds the suite {bom['suite']} of the bill of materials")
+    return row
+
+
+def _bom_cells(bom: dict, row: dict) -> list[tuple[str, str, str, str]]:
+    """(component, repo, version, cell) for every repo of the bill of materials that the
+    row names: the repo with role `manager` is the component `manager`, any other repo is
+    the component of its own name."""
+    cells = []
+    for repo in bom["repos"]:
+        component = "manager" if repo["role"] == "manager" else repo["name"]
+        if component in row["versions"]:
+            cells.append((component, repo["name"], repo["version"], row["versions"][component]))
+    return cells
+
+
+def bom_outside_row(bom: dict, matrix: dict) -> list[str]:
+    """The repos of a validated bill of materials whose version lies outside their cell in
+    the matrix row of the suite, one message each (empty when the two agree).
+
+    A suite without a row raises SuiteError. Row components the bill of materials does
+    not carry as a repo are no error (the add-ons ship inside `papaia-addons`, and a row
+    may allow a module the delivery leaves out); `bom_row_notes` lists them."""
+    row = _bom_row(bom, matrix)
+    return [
+        f"{repo} {version} is outside {cell} of the row of suite {row['suite']}"
+        for _, repo, version, cell in _bom_cells(bom, row)
+        if not semver.satisfies(version, cell)
+    ]
+
+
+def bom_row_notes(bom: dict, matrix: dict) -> list[str]:
+    """Row components without a repo in the bill of materials, for information only."""
+    row = _bom_row(bom, matrix)
+    carried = {component for component, _, _, _ in _bom_cells(bom, row)}
+    return [
+        f"{component} {cell}: not a repo of the bill of materials"
+        for component, cell in row["versions"].items()
+        if component not in carried
+    ]
+
+
 _TITLES = {
     "manager": "Manager", "papaia-me": "Me", "papaia-studio": "Studio", "papaia-data": "Data",
     "papaia-flow": "Flow", "papaia-assist": "Assistant", "paperless": "Paperless",
