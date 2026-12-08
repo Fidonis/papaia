@@ -38,14 +38,20 @@ of one installation; the modules read it.
    core profile declares the same list in an `exposes.yaml` next to its compose file;
    the catalog reads the profiles named in `CORE_PROFILES` of `tools/lib/catalog.py`
    while they are active. Today these are `rag` (`src/ai/rag/exposes.yaml`, the tool
-   server `qdrant.collections`) and `connect` (`src/infra/connect/exposes.yaml`, the
+   server `qdrant.collections`), `librechat-websearch` (`src/ai/mcp-firecrawl/exposes.yaml`,
+   the tool server `firecrawl`) and `connect` (`src/infra/connect/exposes.yaml`, the
    connection registry `connect`, ADR 0021). The profile `me` keeps an `exposes.yaml`
    for the realm sync only and is not in the catalog. The schemas are those of
    papaia-kit 0.1.0, vendored under `tools/schemas/kit` with the sha256 of every file in
    `snapshot.json`.
-2. **Firecrawl and the knowledge map follow with papaia-work.** Their core profiles have
-   no `exposes.yaml` and are not in `CORE_PROFILES`, so the catalog does not list them.
-   Their entries come with papaia-work (Fidonis/papaia#435).
+2. **Firecrawl is listed, the knowledge map follows.** The Firecrawl tool server enters
+   the catalog with the profile `librechat-websearch`, which starts it. It checks no token
+   (the internal network is its boundary), so its entry has `identity: [service]`: the
+   chat generates no audience mapper and no server entry for it, and keeps its own
+   `FirecrawlMCP`. The entry of the knowledge map (`knowledge-map-mcp`, audience
+   `mcp-knowledge-map`, identity `person`) needs the standard operations `describe_access`
+   and `check_access` that `exposes.v1` demands of every tool server that accepts persons,
+   and the pinned image does not offer them yet (Fidonis/papaia#435).
 3. **One writer.** `papaia-ctl catalog render` writes
    `$PAPAIA_CONFIG_DIR/platform/services.json`, and so do every render of the
    configuration (`setup`, `start`, the `addon` commands), `addon stop` and
@@ -129,8 +135,8 @@ of one installation; the modules read it.
 - **Negative**: one invalid declaration stops every render. The add-on commands
   therefore check the prospective catalog before they save the registration.
 - **Negative**: a core profile enters the catalog only with an `exposes.yaml` and an
-  entry in `CORE_PROFILES`. Firecrawl and the knowledge map are not listed in the 1.10.0
-  release line.
+  entry in `CORE_PROFILES`. The knowledge map is not listed until its tool server offers
+  the standard operations.
 
 ## Alternatives considered
 
