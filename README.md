@@ -786,7 +786,7 @@ holds a copy; for the others the module's generated values stay as they are.
 
 ```bash
 tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
-  [--insecure-images] [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
+  [--insecure-images] [--external-proxy-checked] [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--config-dir=PATH]
 tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 tools/papaia-ctl upgrade --release-lock [-y]
@@ -838,7 +838,7 @@ key. `-y` skips the confirmation prompt; without a TTY it is required.
 
 | Stage | What happens |
 |---|---|
-| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due) |
+| 0 `preflight` | add-on check against the target and its suite matrix, image check, backup key check; then, all at once and before anything is backed up or stopped, what stage 1 and the render of stage 2 would refuse: a backup recipient, a confirmed backup target and room for twice the last restore point (not on a retry that keeps R0), and a dry render of the target's configuration with the overlays as they are (a refusal is only a warning while migrations are due), and an `external_proxy` installation that crosses the 1.10 removal of the core ports (a proxy that forwards to them would answer 502 for every core host; `--external-proxy-checked` acknowledges it, see [External reverse proxy](#external-reverse-proxy)) |
 | 1 `restore-point` | restore point R0; from here on the write lock is on |
 | 2 `core` | core and manager: tag change, migrations, render, start |
 | 3 `me` | nothing for the core profile `me`: its image is pinned in the core's compose file and changes with the core in stage 2. Only an installation that still runs Me as an add-on gets an `addon upgrade` here, from `--addon-path=papaia-me=DIR`; otherwise the plan lists the stage as `absent` |
@@ -2594,6 +2594,12 @@ only). The test suite fails on any other published port, and the list only ever 
 > Scripts that called a port directly (for example Qdrant on 6333) use the host name or run on
 > `papaia-net`.
 >
+> `external_proxy` forwarded to those ports, on the same host or on another one. After the
+> upgrade a proxy on the same host reaches the services by name on `papaia-net`; a proxy on
+> another host needs the bundled edge ([External reverse proxy](#external-reverse-proxy)).
+> `papaia-ctl upgrade` therefore stops in stage 0 for an `external_proxy` installation that
+> crosses 1.10, until the proxy no longer uses the ports and `--external-proxy-checked` says so.
+>
 > Earlier releases published 80/443 on every interface regardless of `HOST_IP`. The edge
 > follows `HOST_IP`: an installation with the bundled proxy and `HOST_IP=127.0.0.1` answers on
 > loopback only. Set `INGRESS_HOST_IP=0.0.0.0` (or the host's address) in `.env` to keep the
@@ -2893,7 +2899,38 @@ list at its end. A target is a service name and port inside a Docker network on 
 - **Proxy on another host:** do not choose `external_proxy`; keep the bundled proxy
   (`internal_nginx`) as the edge and let your proxy forward every host name to it
   (`HOST_IP:INGRESS_HTTPS_EXT_PORT`) with the original `Host` header. There is no port per
-  service to forward to.
+  service to forward to, and direct port access is no way back to one: `setup` refuses it
+  while `me-web`, a module with a header identity or a module with delegation is part of
+  the installation, and it would publish the services as `<host>:<port>` without TLS
+  instead of under the host names your proxy serves. An installation that used the ports
+  of an earlier release (every core host answers 502 after the 1.10 upgrade) moves to the
+  edge in these steps:
+
+  1. List the names the proxy has to serve: `tools/papaia-ctl hostnames` (or
+     `tools/papaia-ctl proxy list` for the names with their targets).
+  2. Switch the installation: `tools/papaia-ctl setup --reverse-proxy-provider=internal_nginx`
+     with the same `--app-host` and `--auth-host` as before, so the public URLs stay the
+     ones your proxy serves. The edge listens on `HOST_IP` (`INGRESS_HOST_IP` for the edge
+     alone) on `INGRESS_HTTP_EXT_PORT` and `INGRESS_HTTPS_EXT_PORT` (80 and 443): the
+     address must be one the other host reaches, so not `127.0.0.1`.
+  3. Start it: `tools/papaia-ctl start --addons`. Check one name against the edge from the
+     other host with `openssl s_client -connect <HOST_IP>:443 -servername auth.<domain>`.
+  4. On the other proxy, forward every name of step 1 to `https://<HOST_IP>:443` (the
+     value of `INGRESS_HTTPS_EXT_PORT`): keep the original `Host` header (and send it as
+     the server name to the upstream), set `X-Forwarded-For`, `X-Forwarded-Proto` and
+     `X-Forwarded-Host`, and pass WebSocket upgrades (LibreChat). The edge serves a
+     certificate of its own CA: trust `$PAPAIA_CONFIG_DIR/certs/edge-ca.crt` on that hop,
+     or skip the verification there. Your proxy keeps the public certificate. The edge
+     answers `/admin` of the Keycloak host with 403 itself.
+  5. Remove the forwards to `HOST_IP:<service>_EXT_PORT`; no core service listens there
+     any more. `tools/papaia-ctl doctor` checks the rest.
+
+  Do this before the upgrade from a release that published the ports. Otherwise
+  `upgrade` stops in its preflight, before the stack is backed up or stopped: it names the
+  installation (`REVERSE_PROXY_PROVIDER=external_proxy` across the 1.10 line) and the
+  `*_EXT_PORT` values set. Run it again with `--external-proxy-checked` once the proxy no
+  longer uses the ports, or to upgrade first and move the proxy right after (the core
+  hosts answer 502 in between).
 
 Do not route `/admin` of the Keycloak host: the admin API stays on the stack network. Include
 the app host's second domain with its subdomains.

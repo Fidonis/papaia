@@ -171,7 +171,8 @@ def test_a_kept_restore_point_skips_the_backup_checks(clean, monkeypatch):
 def test_the_preflight_command_exits_3_with_findings(clean, monkeypatch, capsys):
     monkeypatch.setattr(backup_crypt, "require_recipients", _missing)
     args = argparse.Namespace(config_dir=str(clean), repo_root=str(clean),
-                              kept_restore_point=False, migrations_due=False)
+                              kept_restore_point=False, migrations_due=False,
+                              external_proxy_checked=False)
     assert cli.cmd_upgrade_preflight(args) == 3
     assert "ERROR: No backup recipient" in capsys.readouterr().err
 

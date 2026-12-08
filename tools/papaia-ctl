@@ -47,6 +47,7 @@
 #   papaia-ctl stop          [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--node=NAME]
 #                            [--config-dir=PATH]
 #   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run] [--force] [-y] [--insecure-images]
+#                            [--external-proxy-checked]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
 #                            [--addon-path=NAME=DIR] [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point

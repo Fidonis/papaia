@@ -55,6 +55,7 @@ from . import (
     doctor,
     envtree,
     erasure_mirror,
+    external_proxy,
     federation,
     gen_override,
     gpu_detect,
@@ -1963,6 +1964,8 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         if args.if_external:
             print("Forwards to set up at the external proxy (papaia-ctl proxy list):")
         print(ingress.format_table(provider, found, entry), end="")
+        if args.if_external:
+            print(external_proxy.proxy_list_note())
     return 0
 
 
@@ -3033,16 +3036,35 @@ def cmd_upgrade_plan(args: argparse.Namespace) -> int:
 
 
 def upgrade_preflight_findings(
-    config_dir: Path, repo_root: Path, *, kept_restore_point: bool, migrations_due: bool
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    kept_restore_point: bool,
+    migrations_due: bool,
+    external_proxy_checked: bool = False,
 ) -> tuple[list[str], list[str]]:
     """What stage 1 and the render of stage 2 would refuse, as (findings, warnings).
 
     `repo_root` is the target's tree. The render is a dry one of every file target with
     the overlays as they are now; with migrations due a refusal is only a warning, since a
     migration may change the overlay first. Stage 1 writes R0 unless a retry keeps it: it
-    needs a backup recipient, a confirmed backup target and room for twice the last point."""
+    needs a backup recipient, a confirmed backup target and room for twice the last point.
+    An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
+    here unless the operator acknowledged it (lib/external_proxy.py)."""
     findings: list[str] = []
     warnings: list[str] = []
+    try:
+        root_env = common.parse_env_file(config_dir / ".env")
+        reason = external_proxy.upgrade_finding(
+            root_env,
+            upgrade.resolve_current_version(config_dir, repo_root),
+            envtree.resolve_platform_version(repo_root),
+            acknowledged=external_proxy_checked,
+        )
+    except (OSError, ValueError):
+        reason = None
+    if reason:
+        findings.append(reason)
     try:
         layers = render_core._active_layers(config_dir)
     except (render_core.RenderError, OSError, ValueError) as exc:
@@ -3082,6 +3104,7 @@ def cmd_upgrade_preflight(args: argparse.Namespace) -> int:
         Path(args.repo_root),
         kept_restore_point=args.kept_restore_point,
         migrations_due=args.migrations_due,
+        external_proxy_checked=args.external_proxy_checked,
     )
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
@@ -4378,6 +4401,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_preflight = sub.add_parser("upgrade-preflight")
     p_upgrade_preflight.add_argument("--kept-restore-point", action="store_true")
     p_upgrade_preflight.add_argument("--migrations-due", action="store_true")
+    p_upgrade_preflight.add_argument("--external-proxy-checked", action="store_true")
     p_upgrade_preflight.set_defaults(func=cmd_upgrade_preflight)
 
     p_upgrade_plan = sub.add_parser("upgrade-plan")
