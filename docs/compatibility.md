@@ -528,7 +528,9 @@ CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
 `3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
 and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r32`: the base carries
 `1.37.0-r31` with CVE-2026-140044, fixed in `1.37.0-r32`, the version the
-repositories of the base serve.
+repositories of the base serve, and `sqlite-libs` `3.54.1-r0`: the base carries
+`3.53.4-r0` with CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in
+`3.54.1-r0`, the version the repositories of the base serve.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.
