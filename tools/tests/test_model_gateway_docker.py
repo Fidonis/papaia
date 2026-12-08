@@ -209,6 +209,7 @@ def _compose_file(tmp_path: Path, config_dir: Path, master_key: str, local_key: 
         "services": {
             "litellm": {
                 "image": real["litellm"]["image"],
+                "user": real["litellm"]["user"],
                 "environment": environment,
                 "command": ["--config=/app/config.yaml"],
                 "volumes": [
