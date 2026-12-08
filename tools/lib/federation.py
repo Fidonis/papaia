@@ -368,7 +368,9 @@ def render(config_dir: Path) -> dict | None:
 
 def egress_source(config_dir: Path) -> dict | None:
     """papaia-lifecycle at papaia-egress while the status sync is on: the host of the
-    directory, on its port, nothing else."""
+    directory, on its port, nothing else. A directory at a private address is reached only
+    once the operator opened its range for the source `lifecycle` in
+    `security/egress-internal-targets.yaml`, as for `papaia-audit` and an add-on."""
     from . import egress
 
     fed = load(config_dir)
@@ -380,7 +382,7 @@ def egress_source(config_dir: Path) -> dict | None:
         "name": EGRESS_SOURCE,
         "alias": egress.alias(EGRESS_SOURCE),
         "allow": [{"host": egress.allowed_host(parts.hostname), "ports": [port]}],
-        "internal": [],
+        "internal": egress.load_internal_targets(config_dir).get(EGRESS_SOURCE, []),
     }
 
 

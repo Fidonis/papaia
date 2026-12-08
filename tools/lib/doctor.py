@@ -65,6 +65,7 @@ from . import (
     direct_ports,
     edge_guard,
     edge_pki,
+    edge_reach,
     egress,
     envtree,
     erasure_journal,
@@ -1675,7 +1676,31 @@ def check_ports(ctx: Context) -> CheckResult:
         summary = f"{len(items)} port(s) free or held by this installation" + (
             f" ({held} held)" if held else ""
         )
-    return CheckResult(name, overall, summary, {"ports": items})
+    details: dict[str, Any] = {"ports": items}
+    unreachable = _loopback_edge_finding(ctx)
+    if unreachable:
+        details["edge_reach"] = unreachable
+        if overall == PASS:
+            overall, summary = WARN, unreachable
+    return CheckResult(name, overall, summary, details)
+
+
+def _loopback_edge_finding(ctx: Context) -> str:
+    """The sentence for an edge bound to 127.0.0.1 on Docker Engine for Linux, where the
+    services that read the identity provider at its edge name cannot reach it (lib/edge_reach.py);
+    "" where that does not apply. Docker Desktop forwards to the host's loopback."""
+    address = edge_reach.loopback_edge(ctx.env, ctx.active_profiles)
+    if not address or not sys.platform.startswith("linux"):
+        return ""
+    info = ctx.run(["docker", "info", "--format", "{{.OperatingSystem}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    if info.returncode != 0 or "docker desktop" in info.stdout.lower():
+        return ""
+    return (
+        f"the edge is bound to {address}, which a container on Docker Engine does not reach"
+        " through host-gateway: the chat and the services that read the identity provider at"
+        " its address cannot sign in; set HOST_IP (--host-ip) to 0.0.0.0 or the host's address"
+    )
 
 
 def check_direct_ports(ctx: Context) -> CheckResult:
@@ -2106,7 +2131,15 @@ def check_container_health(ctx: Context) -> CheckResult:
         )
     else:
         summary = f"all {len(items)} module(s) healthy"
-    return CheckResult(name, overall, summary, {"modules": items})
+    details: dict = {"modules": items}
+    if report.inactive:
+        # A profile switched off does not stop what ran before: nothing but `start` does.
+        overall = _worst([overall, WARN])
+        summary += "; running although their profile is off: " + ", ".join(
+            f"{c.service} ({','.join(c.profiles)})" for c in report.inactive
+        ) + " (run 'papaia-ctl start' to remove them)"
+        details["inactive"] = [c.service for c in report.inactive]
+    return CheckResult(name, overall, summary, details)
 
 
 _IMAGE_INSPECT_FORMAT = "{{.Name}}\t{{.Config.Image}}\t{{.Image}}"
@@ -3959,9 +3992,10 @@ def check_model_gateway_content(ctx: Context) -> CheckResult:
 def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> CheckResult:
     """The data class of every model route (`doctor model_gateway_classes`, ADR 0031):
     `fail` when the route file the gateway reads is missing, malformed or differs from the
-    rendered configuration, or a module declares a class outside the scale; `warn` for a
-    module need above the class of its route, an alias a module needs without a route and
-    a need without a declared class (module, alias, both classes)."""
+    rendered configuration, or a module declares a class outside the scale; the modules
+    are the active add-ons and the core modules of a profile that is on (the workplace);
+    `warn` for a module need above the class of its route, an alias a module needs without a
+    route and a need without a declared class (module, alias, both classes)."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -3994,6 +4028,7 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     missing: list[dict[str, str]] = []
     undeclared: list[dict[str, str]] = []
     invalid: list[str] = []
+    needs: list[tuple[str, list[str], dict[str, str]]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         module = str(addon.get("name"))
         manifest, _ = deployment.load_addon_manifest(
@@ -4002,11 +4037,20 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         if manifest is None:
             continue  # addon_compat reports a manifest that cannot be read
         try:
-            aliases = model_gateway.module_aliases(manifest)
-            classes = model_gateway.module_need_classes(manifest)
+            needs.append((module, model_gateway.module_aliases(manifest),
+                          model_gateway.module_need_classes(manifest)))
+        except model_gateway.ModelGatewayError as exc:
+            invalid.append(f"{module}: {exc}")
+    # The core modules of a profile that is on (the workplace) call the gateway with a key
+    # of their own, judged like the key of an add-on.
+    for module in model_gateway.active_core_modules(config_dir):
+        try:
+            aliases, classes = model_gateway.core_module_needs(repo_root, module)
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
             continue
+        needs.append((module, aliases, classes))
+    for module, aliases, classes in needs:
         found_above, found_missing, found_undeclared = model_routes.above_route(
             classes, aliases, routes
         )

@@ -24,6 +24,12 @@ _BACKUP_TMPFILES=()
 # ID of the restore point written by the last cmd_backup call in this process.
 # `upgrade` reads it to name the point an operator can fall back to.
 LAST_BACKUP_ID=""
+# How the last cmd_backup call ended: ok, partial or failed, and how many artifacts it could
+# not write (a partial point also arises from an erasure mirror that did not answer, with
+# none failed). `upgrade` does not go on with an R0 that lacks an artifact.
+LAST_BACKUP_RESULT=""
+LAST_BACKUP_FAILED=0
+LAST_BACKUP_FAILED_LIST=""
 
 _unpause_all() {
     local cid
@@ -150,11 +156,17 @@ cmd_backup() {
         recipients|keys|target|key-check|mirror) _backup_admin "$@"; return ;;
     esac
     local config_dir="$DEFAULT_CONFIG_DIR" backup_dir="" retention="" keep="" only="" only_given=0
-    local rollback_key=""
+    local rollback_key="" exclude_volumes=""
+    LAST_BACKUP_RESULT=""
+    LAST_BACKUP_FAILED=0
+    LAST_BACKUP_FAILED_LIST=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --backup-dir=*) backup_dir="${1#*=}" ;;
+            # Volumes that can be filled again (model caches), left out on purpose; the
+            # restore point does not hold them and says so (lib/backup.py).
+            --exclude-volume=*) exclude_volumes="${exclude_volumes:+$exclude_volumes,}${1#*=}" ;;
             # Set by `upgrade` for its restore point R0 (lib/rollback_key.py).
             --rollback-key=*) rollback_key="${1#*=}" ;;
             --retention-period-days=*) retention="${1#*=}" ;;
@@ -194,6 +206,10 @@ cmd_backup() {
             error "A rollback key is not available for a distributed installation."
             exit 2
         fi
+        if [ -n "$exclude_volumes" ]; then
+            error "--exclude-volume is not available for a distributed installation."
+            exit 2
+        fi
         _backup_distributed "$backup_dir" "$retention" "$only" "$only_given" "$keep"
         return
     fi
@@ -214,10 +230,17 @@ cmd_backup() {
     docker volume ls --format $'{{.Label "com.docker.compose.project"}}\t{{.Name}}' \
         > "$volumes_file" 2>/dev/null || true
 
+    # The sizes of the volumes, to say before the first byte is written that they will not
+    # fit; best effort, a docker that cannot tell leaves the file empty.
+    local sizes_file
+    sizes_file="$(_new_tmpfile)"
+    docker system df -v --format json > "$sizes_file" 2>/dev/null || true
+
     local plan_file
     plan_file="$(_new_tmpfile)"
-    local -a plan_extra=()
+    local -a plan_extra=(--volume-sizes="$sizes_file")
     [ "$only_given" -eq 1 ] && plan_extra+=(--only="$only")
+    [ -n "$exclude_volumes" ] && plan_extra+=(--exclude-volume="$exclude_volumes")
     [ -n "$rollback_key" ] && plan_extra+=(--rollback-key="$rollback_key")
     # `tr -d '\r'`: on Windows the Python interpreter emits CRLF, and IFS=$'\t'
     # leaves the CR attached to the last field -- a snapshot path ending in CR
@@ -256,6 +279,7 @@ cmd_backup() {
         else
             printf '%s\tfailed\n' "$archive" >> "$snapshot/results.tsv"
             failed=$((failed + 1))
+            LAST_BACKUP_FAILED_LIST="${LAST_BACKUP_FAILED_LIST:+$LAST_BACKUP_FAILED_LIST, }$archive"
             warn "  failed: $archive"
         fi
     done < "$plan_file"
@@ -299,6 +323,10 @@ cmd_backup() {
 
     # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
     LAST_BACKUP_ID="$backup_id"
+    # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
+    LAST_BACKUP_RESULT="$result"
+    # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
+    LAST_BACKUP_FAILED="$failed"
 
     _backup_log "$backup_dir" backup "$backup_id" "$result" \
         "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}"
@@ -327,7 +355,12 @@ cmd_backup() {
 
     case "$result" in
         ok)      success "backup complete: $backup_id ($artifacts artifacts, ${size_mb} MB)" ;;
-        partial) warn "backup completed with errors: $backup_id ($failed of $total artifacts failed)" ;;
+        partial)
+            warn "backup completed with errors: $backup_id ($failed of $total artifacts failed)"
+            if [ "$failed" -gt 0 ]; then
+                warn "  this restore point lacks: $LAST_BACKUP_FAILED_LIST"
+            fi
+            ;;
         failed)  error "backup failed: $backup_id (no artifact could be written)"; exit 3 ;;
     esac
 }
@@ -357,6 +390,11 @@ _backup_distributed() {
     [ "$rc" -eq 2 ] && exit 2
     # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
     LAST_BACKUP_ID="$backup_id"
+    # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
+    LAST_BACKUP_RESULT="$result"
+    # A partial point of a distributed installation lacks data of a node.
+    # shellcheck disable=SC2034  # read by cmd_upgrade in lib/sh/upgrade.sh
+    [ "$result" = ok ] || LAST_BACKUP_FAILED=1
     case "$result" in
         ok)      success "backup complete: $backup_id" ;;
         partial) warn "backup completed with errors: $backup_id" ;;

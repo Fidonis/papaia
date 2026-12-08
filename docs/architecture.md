@@ -822,6 +822,16 @@ wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
 `CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
 (`tools/lib/me_connect.py`).
 
+The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
+`papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
+with `papaia-audit`, set by the realm sync (`me_area.platform_pairings`; the manager's client
+belongs to the realm template, so the sync keeps this one optional scope `aud-papaia-prefs`
+on it and nothing else of the client). `pairings.yaml` may name the pair for further effects:
+the manager's write of its footer and account menu is a `w` pairing that waits for a second
+host account like any other write. `prefs` lists the manager with the union of both. Service
+accounts that declare the audience `papaia-prefs` while it is installed are listed with the
+effect `read` and no other, whatever effects they declare; they never write preferences.
+
 What the sync manages:
 
 | Object | Rule |

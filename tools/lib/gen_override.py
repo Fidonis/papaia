@@ -294,6 +294,13 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     tls = generate_module_tls_override(config_dir)
     if tls is not None:
         written.append(tls)
+    # The services that read the identity provider's configuration at its public address
+    # reach the bundled proxy's edge and trust its CA (lib/edge_reach.py).
+    from . import edge_reach  # edge_pki reaches this module through the render path
+
+    reach = edge_reach.generate_override(config_dir)
+    if reach is not None:
+        written.append(reach)
     # me-web as a person client of the connection registry while both profiles are on.
     registry = me_connect.generate_override(config_dir)
     if registry is not None:
