@@ -483,7 +483,8 @@ papaia-ctl upgrade   --resume [--identity=FILE|-] [--stage=NAME[,NAME]] | --rele
 papaia-ctl rollback  [--restore-point=R0] [--identity=FILE|-] [--accept-data-loss] [-y]
 papaia-ctl uninstall [--clean-up] [--addons] [-y] [--config-dir=PATH]
 papaia-ctl backup    [--backup-dir=PATH] [--retention-period-days=N]
-                     [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+                     [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+                     [--config-dir=PATH]
 papaia-ctl backup-delete --restore-point=ID [--restore-point=ID ...] [--backup-dir=PATH]
                      [-y] [--config-dir=PATH]
 papaia-ctl restore   [--from=PATH] [--restore-point=ID|latest] [--list]
@@ -794,7 +795,8 @@ holds a copy; for the others the module's generated values stay as they are.
 
 ```bash
 tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
-  [--insecure-images] [--external-proxy-checked] [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
+  [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
+  [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--config-dir=PATH]
 tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 tools/papaia-ctl upgrade --release-lock [-y]
@@ -829,7 +831,15 @@ The run, in order:
 4. Creates restore point R0 (`backup`, encrypted to the backup recipients and to the
    rollback key), switches
    the write lock on and stops the stack. A restore point is mandatory; `--no-backup`
-   is refused.
+   is refused. R0 has to be complete: when an archive could not be written (the backup
+   target full, a volume that cannot be read), the upgrade stops there, names what R0 lacks
+   and the cause, and changes nothing: the stack keeps running, and `-y` does not lift the
+   stop. A volume that fills itself again, such as the model cache `papaia_localai-models`,
+   can be left out on purpose with `--exclude-volume=NAME[,NAME]` (also known from `backup`):
+   R0 then does not hold it, a `rollback` deletes the volume with `--restart-clean`, and the
+   service downloads it again; `rollback` names such volumes before it asks. A name that is
+   not a volume of the installation is refused. The incomplete point stays at the target;
+   `backup-delete` removes it.
 5. Checks out the release tag and re-executes itself from the new tree, so the
    migrations, the render logic and the setup pass of the target release are the ones
    that run.
@@ -1017,7 +1027,8 @@ papaia checkout.
 
 ```bash
 tools/papaia-ctl backup [--backup-dir=PATH] [--keep=N] [--retention-period-days=N]
-                        [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+                        [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+                        [--config-dir=PATH]
 tools/papaia-ctl backup recipients list|add|remove [--name=NAME] [--key=age1...]
 tools/papaia-ctl backup keys generate [--names=betrieb,notfall]
 tools/papaia-ctl backup target init|check [--backup-dir=PATH]
@@ -1074,7 +1085,18 @@ The manifest lists what was left out under `excluded`, with the reason.
 | `--keep=N` | _(no pruning)_ | Keep the N newest usable restore points and delete older ones; failed runs never push a good point out. `--keep=7` with a daily run keeps a week |
 | `--retention-period-days=N` | _(no pruning)_ | Delete restore points older than N days and drop their catalogue entries |
 | `--only=SELECTOR[,SELECTOR]` | _(whole installation)_ | Archive only the selected units: the volumes and writable data directories owned by `addon:NAME`, the volumes of `module:NAME`, or one `volume:NAME`; the prefix is mandatory. In a distributed installation `node:NAME` selects everything of one node. The config directory is not part of it. A selector that matches nothing exits with code 2 and writes no archive |
+| `--exclude-volume=NAME[,NAME]` | _(none)_ | Leave named volumes out of this restore point on purpose, for data that fills itself again, such as the model cache `papaia_localai-models`. The name is the one the backup prints (`volume papaia_localai-models (core)`); a name that is not a volume of this backup is refused (exit code 2, nothing written). The restore point does not hold these volumes: `restore` does not bring their data back, `restore --restart-clean` and so a `rollback` delete them, and their service downloads again. The manifest lists them under `excluded`, and `restore` and `rollback` name them before they replace anything. Not in a distributed installation |
 | `--config-dir=PATH` | `../papaia-config` | Config directory location |
+
+**When an archive fails.** The run goes on with the other archives and ends with `backup
+completed with errors`, naming the archives the point lacks (exit code 0, result `partial`, which
+`restore --list` shows). The cause is named on the line of the failed archive: an archive is
+written to the backup target only (`<archive>.part`, renamed when it is complete); nothing of it
+passes through a temporary directory of the host. `cannot write …: No space left on device` means
+the file system of the target is full or its quota is used up, and the message names the path and
+the room left. The `broken pipe` that `tar` reports in the same breath is only the consequence.
+Before the first archive, the backup warns when the volumes it is about to read hold more than the
+target has room for. `upgrade` does not go on with such a point (see [`upgrade`](#upgrade)).
 
 In a distributed installation the restore point is written on the controller as well: every
 node's volumes, the state a remote node keeps (the proxy's database and certificates) and the

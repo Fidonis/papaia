@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import errno
 import getpass
 import hashlib
 import io
@@ -365,6 +366,12 @@ def check_free_space(backup_dir: Path, *, free_bytes: int | None = None) -> None
 # ─────────────────────────────────────────────────────────────────────────
 
 
+class _SinkError(Exception):
+    """Writing the sealed file failed; carries the OSError. Not an OSError itself, so the
+    reader of the stream cannot mistake it for a stream that is no tar.gz (the stream was
+    read fine; the target could not take what was made of it)."""
+
+
 class _Hashing:
     def __init__(self, handle: BinaryIO) -> None:
         self.handle = handle
@@ -372,7 +379,31 @@ class _Hashing:
 
     def write(self, data: bytes) -> int:
         self.digest.update(data)
-        return self.handle.write(data)
+        try:
+            return self.handle.write(data)
+        except OSError as exc:
+            raise _SinkError(exc) from exc
+
+
+def _write_failure(part: Path, exc: OSError) -> str:
+    """The sentence for a failed write of `part`: which file, which file system, how full."""
+    reason = exc.strerror or str(exc)
+    where = part.parent
+    try:
+        usage = shutil.disk_usage(where)
+        mb = 1024 * 1024
+        room = f"; {where} has {usage.free // mb} MB free of {usage.total // mb} MB"
+    except OSError:
+        room = ""
+    cause = ""
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        cause = (
+            " The file system or quota of the backup target is full, not the host's temporary"
+            " directory: the stream is never written anywhere else. Free room there, exclude a"
+            " volume that can be filled again (--exclude-volume=NAME) or choose another target."
+            " The 'broken pipe' that tar reports after this is only the consequence."
+        )
+    return f"cannot write {part}: {reason}{room}.{cause}"
 
 
 class _Tee:
@@ -448,6 +479,17 @@ def seal(stream: BinaryIO, target: Path, recipients: list[str]) -> str:
                 while tee.read(SCAN_BLOCK):
                     pass
         os.replace(part, target)
+    except _SinkError as exc:
+        part.unlink(missing_ok=True)
+        cause = exc.__cause__
+        raise BackupError(
+            f"{target.name}: "
+            + _write_failure(part, cause if isinstance(cause, OSError) else OSError(str(exc)))
+        ) from exc
+    except OSError as exc:
+        # Opening or renaming the file: the same target, the same answer.
+        part.unlink(missing_ok=True)
+        raise BackupError(f"{target.name}: {_write_failure(part, exc)}") from exc
     except BaseException:
         part.unlink(missing_ok=True)
         raise

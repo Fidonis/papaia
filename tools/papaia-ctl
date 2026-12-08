@@ -47,7 +47,7 @@
 #   papaia-ctl stop          [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--node=NAME]
 #                            [--config-dir=PATH]
 #   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run] [--force] [-y] [--insecure-images]
-#                            [--external-proxy-checked]
+#                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
 #                            [--addon-path=NAME=DIR] [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
@@ -59,7 +59,8 @@
 #                            [--config-dir=PATH] — back to R0 of the last upgrade
 #   papaia-ctl uninstall     [--clean-up] [--addons] [-y] [--config-dir=PATH]
 #   papaia-ctl backup        [--backup-dir=PATH] [--keep=N] [--retention-period-days=N]
-#                            [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+#                            [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+#                            [--config-dir=PATH]
 #   papaia-ctl backup recipients list|add|remove [--name=NAME] [--key=age1...]
 #   papaia-ctl backup keys generate [--names=A,B]
 #   papaia-ctl backup target init|check [--backup-dir=PATH]
@@ -240,7 +241,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,233p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,234p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

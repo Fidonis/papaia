@@ -27,6 +27,7 @@ catalogue is UTC so sorting and retention stay unambiguous across DST.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -738,6 +739,132 @@ def scope_plan(plan: BackupPlan, raw: str) -> BackupPlan:
         name for name in plan.skipped if any(name.startswith(f"{p}_") for p in projects)
     ]
     return plan
+
+
+# The reason a manifest carries for a volume the operator left out with `--exclude-volume`;
+# the restore names these, the key volumes and the declared ones it does not.
+OPERATOR_EXCLUSION = "left out at the operator's request (--exclude-volume)"
+MAX_OPERATOR_EXCLUSIONS = 32
+
+
+def parse_exclusions(raw: str | None) -> list[str]:
+    """The names of an `--exclude-volume` value: a comma list of volume names. A name that
+    is no volume name is refused, so a typo cannot leave something out unnoticed."""
+    names: list[str] = []
+    for item in (raw or "").split(","):
+        name = item.strip()
+        if not name:
+            continue
+        if not _VOLUME_NAME_RE.match(name):
+            raise SelectionError(f"--exclude-volume: {name!r} is not a volume name")
+        if name not in names:
+            names.append(name)
+    if len(names) > MAX_OPERATOR_EXCLUSIONS:
+        raise SelectionError(
+            f"--exclude-volume names {len(names)} volumes; at most {MAX_OPERATOR_EXCLUSIONS}"
+        )
+    return names
+
+
+def exclude_volumes(plan: BackupPlan, names: list[str]) -> BackupPlan:
+    """Leave the named volumes out of a plan, on the operator's explicit word.
+
+    The name is the one the backup prints (`papaia_localai-models`). A volume that is not
+    part of this plan is a refusal: it would otherwise look as if something had been left
+    out while the real volume, under another name, goes into the point. A key volume is
+    left out anyway and needs no word. Configuration directories and data directories of
+    modules never qualify; only a named volume does."""
+    volumes = {a.source: a for a in plan.artifacts if a.kind == "volume"}
+    already = {e["volume"] for e in plan.excluded}
+    unknown = [n for n in names if n not in volumes and n not in already]
+    if unknown:
+        known = ", ".join(sorted(volumes)) or "none"
+        raise SelectionError(
+            f"No volume named {', '.join(unknown)} is part of this backup: nothing to leave "
+            f"out. Volumes of this backup: {known}."
+        )
+    for name in names:
+        artifact = volumes.get(name)
+        if artifact is None:
+            continue
+        plan.artifacts.remove(artifact)
+        plan.excluded.append({"volume": name, "reason": OPERATOR_EXCLUSION})
+    return plan
+
+
+def operator_exclusion_notes(manifest: dict, point_id: object) -> list[str]:
+    """One sentence per volume the operator left out of a restore point, for the restore
+    and the rollback to say before anything is replaced."""
+    return [
+        f"restore point {point_id} does not hold volume {entry['volume']} (it was "
+        f"{OPERATOR_EXCLUSION}): the restore does not bring its data back, and "
+        "--restart-clean (which a rollback uses) deletes the volume, so its service fills "
+        "it again from scratch"
+        for entry in manifest.get("excluded") or []
+        if isinstance(entry, dict) and entry.get("reason") == OPERATOR_EXCLUSION
+        and entry.get("volume")
+    ]
+
+
+_SIZE_UNITS = {
+    "b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "tb": 1000**4, "pb": 1000**5,
+    "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4,
+}
+_SIZE_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$")
+
+
+def parse_size(text: str) -> int | None:
+    """`19.2GB` -> bytes, in the decimal units `docker system df` prints; None when the
+    text is no size (`N/A`)."""
+    match = _SIZE_RE.match(text or "")
+    if not match:
+        return None
+    unit = _SIZE_UNITS.get(match.group(2).lower())
+    if unit is None:
+        return None
+    return round(float(match.group(1)) * unit)
+
+
+def read_volume_sizes(path: Path | None) -> dict[str, int]:
+    """Volume name -> bytes from the output of `docker system df -v --format json`, which
+    bash saves to a file. A missing, empty or unreadable file gives no sizes: the check
+    built on them is a courtesy and never stops a backup."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    volumes = document.get("Volumes") if isinstance(document, dict) else None
+    sizes: dict[str, int] = {}
+    for entry in volumes if isinstance(volumes, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        size = parse_size(str(entry.get("Size") or ""))
+        if size is not None and entry.get("Name"):
+            sizes[str(entry["Name"])] = size
+    return sizes
+
+
+def space_warnings(plan: BackupPlan, sizes: dict[str, int], free_bytes: int) -> list[str]:
+    """What a plan is going to write, set against the room at the target. Volumes are
+    archived compressed, so the sum is an upper bound for most data and a good estimate for
+    data that is compressed already (model files); it is a warning, not a refusal."""
+    chosen = [(a.source, sizes[a.source]) for a in plan.artifacts
+              if a.kind == "volume" and a.source in sizes]
+    if not chosen:
+        return []
+    total = sum(size for _, size in chosen)
+    if total <= free_bytes:
+        return []
+    mb = 1024 * 1024
+    largest = sorted(chosen, key=lambda item: -item[1])[:3]
+    names = ", ".join(f"{name} ({size // mb} MB)" for name, size in largest)
+    return [
+        f"the volumes of this backup hold about {total // mb} MB, the target has "
+        f"{free_bytes // mb} MB free (largest: {names}). Free room there, or leave a volume "
+        "that can be filled again out with --exclude-volume=NAME."
+    ]
 
 
 # ─────────────────────────────────────────────────────────────────────────

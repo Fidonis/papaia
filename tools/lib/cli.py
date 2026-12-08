@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -2296,6 +2297,9 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         )
         if args.only:
             plan = backup.scope_plan(plan, args.only)
+        left_out = backup.parse_exclusions(args.exclude_volume)
+        if left_out:
+            plan = backup.exclude_volumes(plan, left_out)
         # Before anything is written: no recipient, no confirmed target or no room means
         # no snapshot directory at all (BE-14, RE-33).
         plan.recipients = backup_crypt.require_recipients(config_dir)
@@ -2311,6 +2315,11 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
             plan.recipients = [*plan.recipients, extra]
         backup_crypt.check_target(config_dir, backup_dir)
         backup_crypt.check_free_space(backup_dir)
+        space_notes = backup.space_warnings(
+            plan,
+            backup.read_volume_sizes(Path(args.volume_sizes) if args.volume_sizes else None),
+            shutil.disk_usage(backup_dir).free,
+        )
         common.ensure_dir(plan.snapshot / "volumes")
         common.ensure_dir(plan.snapshot / "binds")
         backup.write_plan(plan)
@@ -2325,6 +2334,16 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         return _fail(exc)
     for name in plan.skipped:
         print(f"WARNING: declared volume does not exist, skipping: {name}", file=sys.stderr)
+    for entry in plan.excluded:
+        if entry["reason"] == backup.OPERATOR_EXCLUSION:
+            print(
+                f"WARNING: volume {entry['volume']} is {backup.OPERATOR_EXCLUSION}: it is not "
+                "part of this restore point, and a restore does not bring its data back "
+                "(restore --restart-clean and a rollback delete the volume).",
+                file=sys.stderr,
+            )
+    for note in space_notes:
+        print(f"WARNING: {note}", file=sys.stderr)
     _sweep_rollback_keys(config_dir, keep=args.rollback_key)
     if len(plan.recipients) == 1:
         print(
@@ -2668,6 +2687,7 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         manifest = backup.read_manifest(snapshot)
         if not args.only:
             backup.require_whole_stack(manifest)
+            warnings.extend(backup.operator_exclusion_notes(manifest, entry.get("id")))
         # The release and the installation of the point, before the key is asked for and
         # before anything is touched (BE-18a, RE-88).
         # `restore` asks for the comparison; the key check of `rollback` runs before the
@@ -4338,6 +4358,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_plan.add_argument("--existing-volumes", default=None)
     p_backup_plan.add_argument("--only", default=None)
     p_backup_plan.add_argument("--rollback-key", default=None)
+    p_backup_plan.add_argument("--exclude-volume", default=None)
+    p_backup_plan.add_argument("--volume-sizes", default=None)
     p_backup_plan.set_defaults(func=cmd_backup_plan)
 
     p_rollback_key = sub.add_parser("rollback-key")
