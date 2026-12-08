@@ -4,7 +4,8 @@ realm (security 1.15, OPS-20).
 `create` adds the local account `breakglass` once:
 
 - sealed: a password of 32 random characters, shown once on the terminal (`/dev/tty`)
-  and nowhere else (no output stream, no log, no audit row, no file), and the required
+  and nowhere else (no output stream, no log, no audit row, no file; the test path below
+  is the one exception), and the required
   action `CONFIGURE_TOTP`, so the first sign-in sets up the second factor and every later
   one asks for it;
 - rights to administer Keycloak (`realm-management` `realm-admin`) and the platform
@@ -28,13 +29,36 @@ seen: every command then warns, and `status` reports `monitored: false`. `status
 the last sign-in and flags `rotation_due` from a sign-in until the next `rotate`, which
 sets a new password, shows it once and records the rotation. `create` and `rotate` are
 each one `papaia.audit/1` row `breakglass_change`, without the password.
+
+An unattended test of a release candidate has no terminal. On a pre-release core only,
+`create` and `rotate` therefore take `--test-password-file=FILE`, which hands the new
+password to a file as well (the test path, held to the gate of the test trust anchor, ADR
+0030):
+
+- **Pre-release cores only.** The core `VERSION` must carry a SemVer pre-release part. It is
+  read first; on a release version, or on any doubt about it, the option is refused before
+  Keycloak is called or anything is written.
+- **Never implicit.** Only the command line sets it: no environment variable, configuration
+  file or stored state is read for it.
+- **Only that file.** FILE must not exist and must not be a symbolic link; it is created
+  exclusively with mode 0600 and holds the password and one line feed. A command that fails
+  removes it again. The account, its rights, `CONFIGURE_TOTP`, the record and the row
+  `breakglass_change` are the same as without the option; a terminal that is attached still
+  shows the password as above, but none is required.
+- **Visible.** A banner on standard error opens and closes the command, and one
+  `papaia.audit/1` row (event `test_password_file_used`: command, operator, correlation id,
+  core version; never the password or the path) goes to the host's audit journal before
+  Keycloak is called, under the correlation id of the `breakglass_change` row.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import secrets
+import stat
 import string
 import sys
 import time
@@ -42,6 +66,7 @@ import urllib.parse
 from pathlib import Path
 from typing import TextIO
 
+from . import images, prerelease_anchor
 from . import realm_sync as rs
 from . import service_account_keys as sak
 
@@ -59,6 +84,14 @@ RECORD_FILE = "account.json"
 _MAX_RECORD = 512
 WRITER = "papaia-ctl/breakglass"
 EVENT = "breakglass_change"
+# The test path of a pre-release core. Its row goes to the host's audit journal, like the
+# rows of the test trust anchor (lib/prerelease_anchor.py), not to the outbox of papaia-audit.
+TEST_FLAG = "--test-password-file"
+TEST_EVENT = "test_password_file_used"
+MAX_PATH_CHARS = 4096
+NO_TERMINAL = (
+    "no terminal: the password is shown on the terminal only; run the command interactively"
+)
 PASSWORD_LENGTH = 32
 _ALPHABET = string.ascii_letters + string.digits
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
@@ -146,6 +179,111 @@ def _show(tty: TextIO, password: str, action: str) -> None:
     tty.flush()
 
 
+def _why(exc: OSError) -> str:
+    return exc.strerror or type(exc).__name__
+
+
+class PasswordFile:
+    """The file of `--test-password-file`.
+
+    It is created exclusively with mode 0600 before Keycloak is called, so a name that is
+    taken, a symbolic link or a folder that cannot be written stops the command first. The
+    password is written before Keycloak sets it, so a password that is in force is never
+    lost; `keep()` marks the file final once the account holds it. Every other end,
+    `close()` removes the file again (only the file this object created), so no password
+    stays behind that no account has. Use it as a context manager."""
+
+    def __init__(self, path: Path, fd: int, identity: tuple[int, int]) -> None:
+        self.path = path
+        self._fd: int | None = fd
+        self._identity = identity
+        self._kept = False
+
+    @classmethod
+    def create(cls, value: object) -> PasswordFile:
+        if isinstance(value, Path):
+            value = str(value)
+        if (
+            not isinstance(value, str)
+            or not value
+            or len(value) > MAX_PATH_CHARS
+            or any(ch in value for ch in "\0\n\r")
+        ):
+            raise BreakglassError(f"{TEST_FLAG}: a path for a new file is expected")
+        path = Path(value)
+        try:
+            taken = os.lstat(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise BreakglassError(f"{TEST_FLAG}: {path} cannot be checked: {_why(exc)}") from None
+        else:
+            kind = "is a symbolic link" if stat.S_ISLNK(taken.st_mode) else "exists already"
+            raise BreakglassError(f"{TEST_FLAG}: {path} {kind}; give the name of a new file")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise BreakglassError(
+                f"{TEST_FLAG}: {path} exists already; give the name of a new file"
+            ) from None
+        except OSError as exc:
+            raise BreakglassError(f"{TEST_FLAG}: {path} cannot be created: {_why(exc)}") from None
+        try:
+            # The umask may only have taken rights away; the mode is exactly 0600.
+            os.fchmod(fd, 0o600)
+            info = os.fstat(fd)
+        except OSError as exc:
+            os.close(fd)
+            _remove(path, None)
+            raise BreakglassError(f"{TEST_FLAG}: {path} cannot be prepared: {_why(exc)}") from None
+        return cls(path, fd, (info.st_dev, info.st_ino))
+
+    def write(self, password: str) -> None:
+        """The password and one line feed, flushed to disk; nothing else ever."""
+        if self._fd is None:
+            raise BreakglassError("the password file is closed")
+        pending = memoryview(f"{password}\n".encode("ascii"))
+        try:
+            while pending:
+                pending = pending[os.write(self._fd, pending):]
+            os.fsync(self._fd)
+        except OSError as exc:
+            raise BreakglassError(
+                f"the password cannot be written to {self.path}: {_why(exc)}"
+            ) from None
+
+    def keep(self) -> None:
+        """The account holds the password: the file stays when this object is closed."""
+        self._kept = True
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        if not self._kept:
+            _remove(self.path, self._identity)
+
+    def __enter__(self) -> PasswordFile:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def _remove(path: Path, identity: tuple[int, int] | None) -> None:
+    """Remove `path` again when it is still the regular file this run created: a file that
+    was put there since is not touched."""
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and (
+            identity is None or (info.st_dev, info.st_ino) == identity
+        ):
+            os.unlink(path)
+    except OSError:
+        pass
+
+
 def _by_name(call) -> list[dict]:
     query = urllib.parse.urlencode({"username": USERNAME, "exact": "true"})
     return [u for u in call("GET", f"/users?{query}") or [] if u.get("username") == USERNAME]
@@ -206,10 +344,14 @@ def _change(action: str, operation: str) -> rs.Change:
 
 
 def create(
-    call, audit, tty: TextIO, keys: sak.KeyStore, *, records: sak.KeyStore, address: str,
-    now=None,
+    call, audit, tty: TextIO | None, keys: sak.KeyStore, *, records: sak.KeyStore, address: str,
+    now=None, sink: PasswordFile | None = None,
 ) -> str:
-    """Create the account; BreakglassError when it exists. Returns its id."""
+    """Create the account; BreakglassError when it exists. Returns its id. `sink` is the
+    password file of the test path (it holds the password as well); without it a terminal
+    is needed."""
+    if tty is None and sink is None:
+        raise BreakglassError(NO_TERMINAL)
     if not isinstance(address, str) or len(address) > 254 or not _ADDRESS_RE.match(address):
         raise BreakglassError("--address must be the operator's e-mail address")
     if _find(call, records) is not None:
@@ -218,6 +360,10 @@ def create(
         )
     now = time.time() if now is None else now
     password = _password()
+    if sink is not None:
+        # Before Keycloak holds it, so a password in force is never lost; the file is
+        # removed again unless the account is complete (PasswordFile.close).
+        sink.write(password)
     change = _change("emergency account created (second factor at first sign-in)", "created")
     posted = False
     try:
@@ -252,23 +398,33 @@ def create(
             _discard(call)
         audit.write(change, "error", "keycloak", master=True)
         raise
+    if sink is not None:
+        sink.keep()
     audit.write(change, "allowed", master=True)
-    _show(tty, password, "created")
+    if tty is not None:
+        _show(tty, password, "created")
     _ids_file(keys, uid)
     return uid
 
 
 def rotate(
-    call, audit, tty: TextIO, keys: sak.KeyStore, *, records: sak.KeyStore, now=None
+    call, audit, tty: TextIO | None, keys: sak.KeyStore, *, records: sak.KeyStore, now=None,
+    sink: PasswordFile | None = None,
 ) -> None:
-    """A new password, shown once; the time of the rotation is recorded by papaia-ctl.
-    Only the password is reset: the account itself is not written."""
+    """A new password, shown once (and written to `sink`, the password file of the test
+    path); the time of the rotation is recorded by papaia-ctl. Only the password is reset:
+    the account itself is not written."""
+    if tty is None and sink is None:
+        raise BreakglassError(NO_TERMINAL)
     found = _find(call, records)
     if found is None:
         raise BreakglassError("there is no emergency account; run 'papaia-ctl breakglass create'")
     uid = found[0]["id"]
     now = time.time() if now is None else now
     password = _password()
+    if sink is not None:
+        # Before Keycloak sets it: the file is removed again when the reset fails.
+        sink.write(password)
     change = _change("emergency account password rotated", "rotated")
     try:
         call("PUT", f"/users/{uid}/reset-password",
@@ -276,15 +432,19 @@ def rotate(
     except Exception:
         audit.write(change, "error", "keycloak", master=True)
         raise
+    if sink is not None:
+        sink.keep()
     audit.write(change, "allowed", master=True)
     # The new password is in force: show it even if the rotation time cannot be recorded.
-    _show(tty, password, "rotated")
+    if tty is not None:
+        _show(tty, password, "rotated")
     _ids_file(keys, uid)
     try:
         _store(records, uid, now)
     except BreakglassError as exc:
+        handed = "was shown" if tty is not None else "was written to the file"
         raise BreakglassError(
-            f"the new password is set and was shown, but {exc}; run 'rotate' again"
+            f"the new password is set and {handed}, but {exc}; run 'rotate' again"
         ) from None
 
 
@@ -325,14 +485,75 @@ def open_tty() -> TextIO:
     try:
         return open("/dev/tty", "w", encoding="utf-8")  # noqa: SIM115 - closed by the caller
     except OSError:
-        raise BreakglassError(
-            "no terminal: the password is shown on the terminal only; run the command "
-            "interactively"
-        ) from None
+        raise BreakglassError(NO_TERMINAL) from None
 
 
-def main(action: str, tree: dict, config_dir, *, address: str | None = None) -> int:
-    """The shell command; 0 done, 1 Keycloak not reachable, 2 refused."""
+def _open_tty_if_any() -> TextIO | None:
+    """The terminal when there is one: the test path does not need it."""
+    try:
+        return open_tty()
+    except BreakglassError:
+        return None
+
+
+def _require_test_path(action: str, repo_root) -> str:
+    """The core version when the test path may be used; BreakglassError otherwise. Reads
+    `VERSION` and nothing else, before Keycloak is called or anything is written."""
+    if action == "status":
+        raise BreakglassError(f"{TEST_FLAG} goes with 'create' and 'rotate' only")
+    if repo_root is None:
+        raise BreakglassError(f"{TEST_FLAG} is accepted by pre-release cores only")
+    try:
+        return prerelease_anchor.require_prerelease(Path(repo_root), TEST_FLAG)
+    except prerelease_anchor.AnchorError as exc:
+        raise BreakglassError(str(exc)) from None
+
+
+def test_path_row(action: str, version: str, correlation: str) -> dict:
+    """The `papaia.audit/1` row of one use of the test path: command, flag, core version,
+    operator and correlation id. Neither the password nor the file is in it, not even the
+    file's name."""
+    return images._row(
+        f"breakglass-{action}",
+        TEST_EVENT,
+        {
+            "command": f"breakglass {action}",
+            "flag": TEST_FLAG,
+            "core_version": version,
+            "operator": images.confirming_user(),
+        },
+        correlation,
+    )
+
+
+_RULE = "=" * 74
+
+
+def begin_banner(action: str, version: str, correlation: str) -> str:
+    return "\n".join((
+        _RULE,
+        f" TEST PASSWORD FILE: {TEST_FLAG} is set for this 'breakglass {action}' only.",
+        " The new password of the emergency account is written to the file given (mode",
+        f" 0600), core {version}. A terminal that is attached still shows it.",
+        " NOT FOR PRODUCTION. The use is recorded in the audit journal",
+        f" (correlation id {correlation}). The next command is strict again.",
+        _RULE,
+    ))
+
+
+def end_banner(action: str, exit_code: int, correlation: str) -> str:
+    return "\n".join((
+        _RULE,
+        f" TEST PASSWORD FILE: 'breakglass {action}' ended with exit code {exit_code}.",
+        f" NOT FOR PRODUCTION. Audit correlation id {correlation}.",
+        _RULE,
+    ))
+
+
+def _run(
+    action: str, tree: dict, config_dir, address: str | None, correlation: str | None,
+    sink: PasswordFile | None,
+) -> int:
     from . import keycloak_role_sync as kcs
     from . import service_accounts
 
@@ -349,13 +570,18 @@ def main(action: str, tree: dict, config_dir, *, address: str | None = None) -> 
             print(json.dumps(status(call, keys, records=records), indent=2, sort_keys=True),
                   flush=True)
             return 0
-        tty = open_tty()
-        with tty, rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(),
-                              writer=WRITER) as audit:
+        tty = open_tty() if sink is None else _open_tty_if_any()
+        with contextlib.ExitStack() as stack:
+            if tty is not None:
+                stack.enter_context(tty)
+            audit = stack.enter_context(rs.AuditLog(
+                rs.audit_path(config_dir), correlation or rs.new_correlation_id(),
+                writer=WRITER))
             if action == "create":
-                create(call, audit, tty, keys, records=records, address=address or "")
+                create(call, audit, tty, keys, records=records, address=address or "",
+                       sink=sink)
             else:
-                rotate(call, audit, tty, keys, records=records)
+                rotate(call, audit, tty, keys, records=records, sink=sink)
     except BreakglassError as exc:
         print(f"Refused: {exc}", file=sys.stderr, flush=True)
         return 2
@@ -365,3 +591,33 @@ def main(action: str, tree: dict, config_dir, *, address: str | None = None) -> 
     if action != "status":
         print("Done. 'papaia-ctl breakglass status' shows the account.", flush=True)
     return 0
+
+
+def main(
+    action: str, tree: dict, config_dir, *, address: str | None = None,
+    test_password_file: str | None = None, repo_root=None,
+) -> int:
+    """The shell command; 0 done, 1 Keycloak not reachable, 2 refused. With
+    `test_password_file` (a pre-release core only) the password also goes to that file."""
+    if test_password_file is None:
+        return _run(action, tree, config_dir, address, None, None)
+    correlation = rs.new_correlation_id()
+    try:
+        # In this order, each step before the next one can change anything: the version
+        # gate, the new file (closed again unless the account holds its password), the
+        # audit row, the banner, and only then Keycloak.
+        version = _require_test_path(action, repo_root)
+        with PasswordFile.create(test_password_file) as sink:
+            try:
+                images.append_audit(Path(config_dir), test_path_row(action, version, correlation))
+            except OSError as exc:
+                raise BreakglassError(
+                    f"the audit row of the test path cannot be written: {_why(exc)}"
+                ) from None
+            print(begin_banner(action, version, correlation), file=sys.stderr, flush=True)
+            code = _run(action, tree, config_dir, address, correlation, sink)
+    except BreakglassError as exc:
+        print(f"Refused: {exc}", file=sys.stderr, flush=True)
+        return 2
+    print(end_banner(action, code, correlation), file=sys.stderr, flush=True)
+    return code

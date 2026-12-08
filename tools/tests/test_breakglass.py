@@ -15,6 +15,7 @@ import io
 import json
 import os
 import stat
+import sys
 import urllib.parse
 from pathlib import Path
 
@@ -42,6 +43,7 @@ class FakeAdmin:
         self.logins: list[dict] = []
         self.calls: list[tuple[str, str, object]] = []
         self.fail_client_roles = False
+        self.fail_reset = False
 
     def call(self, method: str, path: str, body: object = None):
         self.calls.append((method, path, body))
@@ -81,6 +83,8 @@ class FakeAdmin:
             self.client_roles.setdefault(uid, []).extend(r["name"] for r in body)
             return None
         if parts[2:] == ["reset-password"] and method == "PUT":
+            if self.fail_reset:
+                raise rs.RealmSyncError("HTTP 500")
             assert body["temporary"] is False
             self.passwords[uid] = body["value"]
             return None
@@ -360,3 +364,531 @@ def test_the_service_reads_the_account_ids_from_its_folder(tmp_path):
 def test_the_lifecycle_file_name_matches(tmp_path):
     assert bg.IDS_FILE == lc.BREAKGLASS_FILE
     assert Path(bg.__file__).name == "breakglass.py"
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# The test path of a pre-release core: --test-password-file
+# ─────────────────────────────────────────────────────────────────────────
+
+RC = "1.12.0-rc.1"
+FLAG = "--test-password-file"
+
+
+def _repo(tmp_path: Path, version: str | None = RC) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    if version is not None:
+        (repo / "VERSION").write_text(f"{version}\n", encoding="ascii")
+    return repo
+
+
+def _journal(config: Path) -> list[dict]:
+    path = config / "audit" / "papaia-ctl.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _outbox(config: Path) -> list[dict]:
+    path = config / "audit" / "outbox" / "papaia-ctl.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+@pytest.fixture
+def target(tmp_path) -> Path:
+    """A folder of its own for the password file (the file itself does not exist)."""
+    folder = tmp_path / "out"
+    folder.mkdir()
+    return folder / "breakglass.pw"
+
+
+class Ctl:
+    """`breakglass.main` against the fake realm: what the command line reaches without a
+    Keycloak. `events` lists, in order, what happened to Keycloak and the terminal."""
+
+    def __init__(self, monkeypatch, realm: FakeAdmin, config: Path, tty) -> None:
+        from lib import keycloak_role_sync as kcs
+        from lib import service_accounts
+
+        self.realm, self.config, self.tty = realm, config, tty
+        self.events: list[str] = []
+        self.journal_when_called: list[dict] = []
+        self.watch: Path | None = None
+        self.file_when_called: bool | None = None
+
+        def connection(tree, config_dir):
+            self.events.append("connection")
+            return "https://keycloak.test", None, "admin-secret", {}
+
+        def wait(base_url, ctx, timeout=90):
+            self.events.append("wait")
+            self.journal_when_called = _journal(config)
+            self.file_when_called = None if self.watch is None else self.watch.exists()
+
+        def master(base_url, ctx, password):
+            return type("Master", (), {"call": staticmethod(self._call)})()
+
+        def terminal():
+            self.events.append("tty")
+            if self.tty is None:
+                raise bg.BreakglassError(bg.NO_TERMINAL)
+            return self.tty
+
+        monkeypatch.setattr(service_accounts, "_connection", connection)
+        monkeypatch.setattr(kcs, "_wait_for_keycloak", wait)
+        monkeypatch.setattr(rs, "MasterAdmin", master)
+        monkeypatch.setattr(bg, "open_tty", terminal)
+        # The user running the tests, whoever that is: the row names this login.
+        monkeypatch.setattr(bg.images, "confirming_user", lambda: "ops")
+
+    def _call(self, method, path, body=None):
+        self.events.append(f"{method} {path.partition('?')[0]}")
+        return self.realm.call(method, path, body)
+
+    def run(self, action, repo, *, test_file=None, address="betrieb@example.test") -> int:
+        return bg.main(
+            action, {}, self.config, address=address if action == "create" else None,
+            test_password_file=None if test_file is None else str(test_file), repo_root=repo,
+        )
+
+
+@pytest.fixture
+def ctl(monkeypatch, realm, config, keys):
+    class Tty(io.StringIO):
+        def close(self) -> None:  # the command closes it; the test still reads it
+            pass
+
+    return Ctl(monkeypatch, realm, config, Tty())
+
+
+def test_the_password_file_gets_the_password_with_mode_0600_and_nothing_else(
+    realm, keys, records, target, capsys
+):
+    with bg.PasswordFile.create(target) as sink:
+        tty, audit = io.StringIO(), Audit()
+        bg.create(realm.call, audit, tty, keys, records=records,
+                  address="betrieb@example.test", now=1_800_000_000.0, sink=sink)
+
+    password = realm.passwords[GLASS]
+    assert target.read_text(encoding="ascii") == f"{password}\n"
+    assert _mode(target) == 0o600 and not target.is_symlink()
+    # The account is the one of a run without the option, and the terminal display is too.
+    user = realm.users[GLASS]
+    assert user["requiredActions"] == ["CONFIGURE_TOTP"]
+    assert realm.realm_roles[GLASS] == ["papaia-admin"]
+    assert realm.client_roles[GLASS] == ["realm-admin"]
+    assert bg.recorded_ids(records) == frozenset({GLASS})
+    assert tty.getvalue().count(password) == 1
+    ((change, result),) = audit.rows
+    assert change.event == "breakglass_change" and change.operation == "created"
+    assert result == "allowed"
+    # The password is in the file only: not in an output stream, the audit row or the records.
+    captured = capsys.readouterr()
+    assert password not in captured.out + captured.err
+    assert password not in repr(audit.rows)
+    assert password not in (records.read(bg.USERNAME, bg.RECORD_FILE) or b"").decode()
+    assert password not in (keys.read(la.CLIENT_ID, bg.IDS_FILE) or b"").decode()
+
+
+def test_the_password_file_does_not_need_a_terminal(realm, keys, records, target, capsys):
+    with bg.PasswordFile.create(target) as sink:
+        bg.create(realm.call, Audit(), None, keys, records=records,
+                  address="betrieb@example.test", now=1_800_000_000.0, sink=sink)
+    assert target.read_text(encoding="ascii") == f"{realm.passwords[GLASS]}\n"
+    assert realm.passwords[GLASS] not in "".join(capsys.readouterr())
+
+
+def test_neither_terminal_nor_file_is_refused_before_keycloak_is_called(realm, keys, records):
+    with pytest.raises(bg.BreakglassError, match="no terminal"):
+        bg.create(realm.call, Audit(), None, keys, records=records, address="a@b.test")
+    with pytest.raises(bg.BreakglassError, match="no terminal"):
+        bg.rotate(realm.call, Audit(), None, keys, records=records)
+    assert realm.calls == []
+
+
+def test_rotate_writes_the_new_password_to_the_file(realm, keys, records, target):
+    _create(realm, keys, records)
+    first = realm.passwords[GLASS]
+    with bg.PasswordFile.create(target) as sink:
+        tty, audit = io.StringIO(), Audit()
+        bg.rotate(realm.call, audit, tty, keys, records=records, now=1_800_000_100.0, sink=sink)
+
+    assert realm.passwords[GLASS] != first
+    assert target.read_text(encoding="ascii") == f"{realm.passwords[GLASS]}\n"
+    assert _mode(target) == 0o600
+    assert tty.getvalue().count(realm.passwords[GLASS]) == 1
+    assert audit.rows[0][0].operation == "rotated" and audit.rows[0][1] == "allowed"
+    assert json.loads(records.read(bg.USERNAME, bg.RECORD_FILE))["rotated_at"] == 1_800_000_100
+
+
+def test_a_create_that_fails_leaves_no_password_file(realm, keys, records, target):
+    realm.fail_client_roles = True
+    with pytest.raises(rs.RealmSyncError), bg.PasswordFile.create(target) as sink:
+        bg.create(realm.call, Audit(), io.StringIO(), keys, records=records,
+                  address="betrieb@example.test", sink=sink)
+    assert not target.exists() and realm.users == {}
+
+
+def test_a_rotation_that_fails_leaves_no_password_file(realm, keys, records, target):
+    _create(realm, keys, records)
+    realm.fail_reset = True
+    with pytest.raises(rs.RealmSyncError), bg.PasswordFile.create(target) as sink:
+        bg.rotate(realm.call, Audit(), io.StringIO(), keys, records=records, sink=sink)
+    assert not target.exists()
+
+
+def test_a_refused_create_leaves_no_password_file(realm, keys, records, target):
+    _create(realm, keys, records)
+    with pytest.raises(bg.BreakglassError, match="exists"), bg.PasswordFile.create(target) as sink:
+        bg.create(realm.call, Audit(), io.StringIO(), keys, records=records,
+                  address="betrieb@example.test", sink=sink)
+    assert not target.exists()
+
+
+def test_a_file_that_exists_is_never_opened_or_changed(tmp_path, target):
+    target.write_text("mine\n", encoding="ascii")
+    target.chmod(0o640)
+    with pytest.raises(bg.BreakglassError, match="exists already"):
+        bg.PasswordFile.create(target)
+    assert target.read_text(encoding="ascii") == "mine\n" and _mode(target) == 0o640
+    with pytest.raises(bg.BreakglassError, match="exists already"):
+        bg.PasswordFile.create(tmp_path)  # a folder is not a new file either
+
+
+def test_a_symbolic_link_is_refused_and_its_target_is_never_written(tmp_path, target):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("keep\n", encoding="ascii")
+    target.symlink_to(elsewhere)
+    with pytest.raises(bg.BreakglassError, match="symbolic link"):
+        bg.PasswordFile.create(target)
+    assert elsewhere.read_text(encoding="ascii") == "keep\n" and target.is_symlink()
+    # A link that points nowhere is refused the same way: the file is not created behind it.
+    target.unlink()
+    target.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(bg.BreakglassError, match="symbolic link"):
+        bg.PasswordFile.create(target)
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_file_that_appears_after_the_check_is_still_never_opened(monkeypatch, tmp_path, target):
+    # The creation itself is exclusive and does not follow a link, so nothing between the
+    # check and the open can make the command write into a file that is not its own.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("keep\n", encoding="ascii")
+    real = os.lstat
+
+    def blind(path, *args, **kwargs):
+        if Path(path) == target:
+            raise FileNotFoundError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(bg.os, "lstat", blind)
+    for make in (lambda: target.write_text("mine\n", encoding="ascii"),
+                 lambda: target.symlink_to(elsewhere)):
+        make()
+        with pytest.raises(bg.BreakglassError, match="exists already"):
+            bg.PasswordFile.create(target)
+        target.unlink()
+    assert elsewhere.read_text(encoding="ascii") == "keep\n"
+
+
+def test_a_missing_folder_or_a_malformed_name_is_refused(tmp_path):
+    for bad in (tmp_path / "no" / "such" / "pw", "", "a\nb", "a\0b", "x" * 5000, 5, None):
+        with pytest.raises(bg.BreakglassError, match="--test-password-file"):
+            bg.PasswordFile.create(bad)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_mode_is_exactly_0600_whatever_the_umask(target):
+    for umask in (0o000, 0o077, 0o277):
+        old = os.umask(umask)
+        try:
+            with bg.PasswordFile.create(target) as sink:
+                sink.write("secret")
+                sink.keep()
+        finally:
+            os.umask(old)
+        assert _mode(target) == 0o600, oct(umask)
+        target.unlink()
+
+
+def test_closing_removes_only_the_file_this_run_created(target):
+    with bg.PasswordFile.create(target):
+        assert target.exists() and target.stat().st_size == 0
+        target.unlink()
+        target.write_text("theirs\n", encoding="ascii")  # put there since
+    assert target.read_text(encoding="ascii") == "theirs\n"
+
+
+# main(): what the command line reaches
+
+
+def test_a_release_version_refuses_the_option_before_anything_is_called_or_written(
+    ctl, tmp_path, config, target, capsys
+):
+    for version in ("1.12.0", "1.11.1", "1.12.0+build.5", "01.2.3-rc.1", "1.12.0-", "garbage"):
+        repo = _repo(tmp_path, version)
+        for action in ("create", "rotate"):
+            assert ctl.run(action, repo, test_file=target) == 2, (version, action)
+    err = capsys.readouterr().err
+    assert err.count("is not a pre-release") == 12 and FLAG in err
+    assert "TEST PASSWORD FILE" not in err
+    assert ctl.events == [] and ctl.realm.calls == []
+    assert not target.exists() and not (config / "audit").exists()
+
+
+def test_a_core_without_a_readable_version_refuses_the_option(
+    ctl, tmp_path, config, target, capsys
+):
+    assert ctl.run("create", _repo(tmp_path, None), test_file=target) == 2
+    assert "pre-release cores only" in capsys.readouterr().err
+    assert ctl.events == [] and not target.exists() and not (config / "audit").exists()
+
+
+def test_the_option_does_not_go_with_status(ctl, tmp_path, config, target, capsys):
+    assert ctl.run("status", _repo(tmp_path), test_file=target) == 2
+    assert "'create' and 'rotate' only" in capsys.readouterr().err
+    assert ctl.events == [] and not target.exists()
+
+
+def test_a_taken_name_is_refused_before_keycloak_is_called(ctl, tmp_path, config, target):
+    target.write_text("mine\n", encoding="ascii")
+    link = target.parent / "link"
+    link.symlink_to(target)
+    for name in (target, link):
+        assert ctl.run("create", _repo(tmp_path), test_file=name) == 2
+    assert target.read_text(encoding="ascii") == "mine\n"
+    assert ctl.events == [] and ctl.realm.calls == []
+    # Nothing happened, so nothing is on record either.
+    assert _journal(config) == [] and _outbox(config) == []
+
+
+def test_create_on_a_pre_release_core_writes_the_file_a_banner_and_one_audit_row(
+    ctl, tmp_path, config, target, capsys
+):
+    assert ctl.run("create", _repo(tmp_path), test_file=target) == 0
+    password = ctl.realm.passwords[GLASS]
+    captured = capsys.readouterr()
+
+    assert target.read_text(encoding="ascii") == f"{password}\n" and _mode(target) == 0o600
+    assert ctl.tty.getvalue().count(password) == 1  # the display is as it was
+    assert password not in captured.out + captured.err
+    assert "Done." in captured.out
+    # A banner on standard error opens and closes the command.
+    assert captured.err.count("TEST PASSWORD FILE") == 2 and "NOT FOR PRODUCTION" in captured.err
+    assert "ended with exit code 0" in captured.err
+
+    (row,) = _journal(config)
+    assert row["format"] == "papaia.audit/1" and row["event"] == bg.TEST_EVENT
+    assert row["operation"] == "breakglass-create" and row["result"] == "allowed"
+    assert row["detail"] == {
+        "command": "breakglass create", "flag": FLAG, "core_version": RC, "operator": "ops",
+    }
+    assert password not in json.dumps(row) and str(target) not in json.dumps(row)
+    assert row["correlation_id"] in captured.err
+    # The row of the account itself is the one of a run without the option, and links to it.
+    (change,) = _outbox(config)
+    assert change["event"] == bg.EVENT and change["operation"] == "breakglass.created"
+    assert change["correlation_id"] == row["correlation_id"]
+    assert password not in json.dumps(change)
+    assert _mode(config / "audit" / "papaia-ctl.jsonl") == 0o600
+
+
+def test_the_row_and_the_file_are_there_before_keycloak_is_called(ctl, tmp_path, config, target):
+    ctl.watch = target
+    assert ctl.run("create", _repo(tmp_path), test_file=target) == 0
+    assert [r["event"] for r in ctl.journal_when_called] == [bg.TEST_EVENT]
+    assert ctl.file_when_called is True
+    assert ctl.events.index("wait") < ctl.events.index("POST /users")
+
+
+def test_rotate_on_a_pre_release_core_writes_the_file_and_one_audit_row(
+    ctl, tmp_path, config, target, capsys
+):
+    assert ctl.run("create", _repo(tmp_path), test_file=target.parent / "first") == 0
+    first = ctl.realm.passwords[GLASS]
+    capsys.readouterr()
+
+    assert ctl.run("rotate", _repo(tmp_path), test_file=target) == 0
+    second = ctl.realm.passwords[GLASS]
+    assert second != first
+    assert target.read_text(encoding="ascii") == f"{second}\n" and _mode(target) == 0o600
+    rows = [r for r in _journal(config) if r["operation"] == "breakglass-rotate"]
+    (row,) = rows
+    assert row["event"] == bg.TEST_EVENT and row["detail"]["command"] == "breakglass rotate"
+    assert second not in json.dumps(_journal(config)) + json.dumps(_outbox(config))
+    assert "TEST PASSWORD FILE" in capsys.readouterr().err
+    assert len(_journal(config)) == 2  # one row for each command that used the option
+
+
+def test_the_option_works_in_an_unattended_run_without_a_terminal(
+    ctl, tmp_path, config, target, capsys
+):
+    ctl.tty = None
+    assert ctl.run("create", _repo(tmp_path), test_file=target) == 0
+    password = ctl.realm.passwords[GLASS]
+    assert target.read_text(encoding="ascii") == f"{password}\n"
+    assert password not in "".join(capsys.readouterr())
+    # The same run without the option still needs one, as before.
+    ctl.events.clear()
+    assert ctl.run("rotate", _repo(tmp_path)) == 2
+    assert "no terminal" in capsys.readouterr().err
+    assert ctl.realm.passwords[GLASS] == password
+
+
+def test_a_run_that_fails_in_keycloak_leaves_no_file_but_its_row(
+    ctl, tmp_path, config, target, capsys
+):
+    ctl.realm.fail_client_roles = True
+    assert ctl.run("create", _repo(tmp_path), test_file=target) == 1
+    assert not target.exists() and ctl.realm.users == {}
+    assert "ended with exit code 1" in capsys.readouterr().err
+    # The use of the option is on record, and so is the failed change.
+    (row,) = _journal(config)
+    assert row["event"] == bg.TEST_EVENT
+    assert [(r["event"], r["result"]) for r in _outbox(config)] == [(bg.EVENT, "error")]
+
+
+def test_without_the_option_nothing_changes(ctl, tmp_path, config, target, capsys):
+    for repo in (_repo(tmp_path, "1.12.0"), _repo(tmp_path, RC)):
+        realm = ctl.realm
+        realm.users.clear()
+        ctl.tty.truncate(0)
+        ctl.tty.seek(0)
+        assert ctl.run("create", repo) == 0
+        password = realm.passwords[GLASS]
+        captured = capsys.readouterr()
+        assert ctl.tty.getvalue().count(password) == 1
+        assert password not in captured.out + captured.err
+        assert "TEST PASSWORD FILE" not in captured.err
+        assert captured.out == "Done. 'papaia-ctl breakglass status' shows the account.\n"
+        assert _journal(config) == []  # no row of the test path
+        assert not any(p.suffix == ".pw" for p in target.parent.iterdir())
+        (config / "audit" / "outbox" / "papaia-ctl.jsonl").unlink()
+        ctl.events.clear()
+    # And without a terminal it still refuses, with the message it always had.
+    ctl.tty = None
+    ctl.realm.users.clear()
+    assert ctl.run("create", _repo(tmp_path)) == 2
+    assert "Refused: no terminal: the password is shown on the terminal only" in (
+        capsys.readouterr().err
+    )
+
+
+# the command line: papaia-ctl breakglass, lib.cli
+
+
+def test_the_cli_hands_the_option_and_the_checkout_to_the_command(monkeypatch, tmp_path):
+    from lib import cli, envtree
+
+    seen: dict = {}
+
+    def fake_main(action, tree, config_dir, **kwargs):
+        seen.update(action=action, config_dir=config_dir, **kwargs)
+        return 0
+
+    monkeypatch.setattr(envtree, "load_config_dir_tree", lambda config_dir, repo_root: {})
+    monkeypatch.setattr(bg, "main", fake_main)
+    argv = ["--repo-root", str(tmp_path), "--config-dir", str(tmp_path / "cfg"), "breakglass"]
+    assert cli.main([*argv, "--action", "rotate", FLAG, "/tmp/pw"]) == 0
+    assert seen["test_password_file"] == "/tmp/pw" and seen["repo_root"] == tmp_path
+    assert cli.main([*argv, "--action", "create", "--address", "a@b.test"]) == 0
+    assert seen["test_password_file"] is None and seen["address"] == "a@b.test"
+
+
+TOOLS = Path(__file__).resolve().parents[1]
+_REPORT_HARNESS = """
+set -euo pipefail
+source "@REPORT@"
+DEFAULT_CONFIG_DIR="@CONFIG@"
+error() { echo "ERROR: $*" >&2; }
+usage() { echo USAGE; }
+_require_setup_done() { :; }
+_topology_mode() { echo single; }
+py_cli() { printf '%s|' "$@" >> "@LOG@"; echo >> "@LOG@"; }
+"""
+
+
+def _breakglass(tmp_path: Path, *args: str):
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    log = tmp_path / "py_cli.log"
+    log.write_text("", encoding="utf-8")
+    harness = (
+        _REPORT_HARNESS.replace("@REPORT@", (TOOLS / "lib" / "sh" / "report.sh").as_posix())
+        .replace("@CONFIG@", (tmp_path / "config").as_posix())
+        .replace("@LOG@", log.as_posix())
+    )
+    quoted = " ".join(f"'{a}'" for a in args)
+    done = subprocess.run(
+        [bash, "-c", f"{harness}\ncmd_breakglass {quoted}"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    calls = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+    return done, [c for c in calls if not c.startswith("join-stack-network")]
+
+
+def test_the_shell_hands_the_option_to_create_and_rotate_only(tmp_path):
+    done, calls = _breakglass(tmp_path, "create", "--address=a@b.test", f"{FLAG}=/tmp/x pw")
+    assert done.returncode == 0, done.stderr
+    assert calls == [
+        "breakglass|--action|create|--address|a@b.test|--test-password-file|/tmp/x pw|"
+    ]
+    done, calls = _breakglass(tmp_path, "rotate", f"{FLAG}=/tmp/x")
+    assert done.returncode == 0, done.stderr
+    assert calls == ["breakglass|--action|rotate|--test-password-file|/tmp/x|"]
+    # Without the option the call is what it always was.
+    done, calls = _breakglass(tmp_path, "create", "--address=a@b.test")
+    assert calls == ["breakglass|--action|create|--address|a@b.test|"]
+    done, calls = _breakglass(tmp_path, "rotate")
+    assert calls == ["breakglass|--action|rotate|"]
+
+
+def test_the_shell_refuses_a_malformed_option_before_anything_runs(tmp_path):
+    for args in (
+        ("status", f"{FLAG}=/tmp/x"),
+        ("create", "--address=a@b.test", FLAG),
+        ("create", "--address=a@b.test", f"{FLAG}="),
+        ("create", "--address=a@b.test", f"{FLAG}=/tmp/a", f"{FLAG}=/tmp/b"),
+    ):
+        done, calls = _breakglass(tmp_path, *args)
+        assert done.returncode == 2, args
+        assert calls == [], args
+    done, _ = _breakglass(tmp_path, "status", f"{FLAG}=/tmp/secret-name")
+    assert "secret-name" not in done.stderr  # an option is named without its value
+
+
+def test_the_help_names_the_option():
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
+    text = subprocess.run(
+        [bash, str(TOOLS / "papaia-ctl"), "help"], capture_output=True, text=True, timeout=60,
+        check=False, env=env,
+    ).stdout
+    assert FLAG in text and "pre-release" in text
+
+
+def test_the_documents_describe_the_option_next_to_the_test_trust_anchor():
+    repo = TOOLS.parent
+    for doc in ("README.md", "docs/permission-report.md", "docs/de/betrieb/handbuch.md"):
+        text = (repo / doc).read_text(encoding="utf-8")
+        assert FLAG in text and bg.TEST_EVENT in text, doc
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    assert readme.index("`--test-trust-anchor=FILE`: release candidates") < readme.index(
+        "`--test-password-file=FILE`: the emergency account in a test"
+    )

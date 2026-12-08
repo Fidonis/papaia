@@ -70,8 +70,11 @@ cmd_report() {
 }
 
 # papaia-ctl breakglass create --address=EMAIL | rotate | status
+# On a pre-release core only, create and rotate take --test-password-file=FILE: the new
+# password is also written to that new file (lib/breakglass.py). It is read from the command
+# line only; the core refuses it on a release version before anything else happens.
 cmd_breakglass() {
-    local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" address=""
+    local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" address="" test_file="" test_seen=0
     shift || true
     case "$sub" in
         create|rotate|status) ;;
@@ -82,6 +85,15 @@ cmd_breakglass() {
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --address=*) [ "$sub" = "create" ] || _report_unknown "breakglass $sub" "$1"; address="${1#*=}" ;;
+            --test-password-file=*)
+                [ "$sub" != "status" ] || _report_unknown "breakglass $sub" "$1"
+                test_seen=$((test_seen + 1))
+                test_file="${1#*=}"
+                ;;
+            --test-password-file)
+                error "--test-password-file needs the name of a new file: --test-password-file=FILE"
+                exit 2
+                ;;
             -h|--help) usage; exit 0 ;;
             *) _report_unknown "breakglass $sub" "$1" ;;
         esac
@@ -89,6 +101,10 @@ cmd_breakglass() {
     done
     if [ "$sub" = "create" ] && [ -z "$address" ]; then
         error "breakglass create needs --address=EMAIL: the operator address the account carries."
+        exit 2
+    fi
+    if [ "$test_seen" -gt 0 ] && { [ "$test_seen" -ne 1 ] || [ -z "$test_file" ]; }; then
+        error "--test-password-file=FILE is given once, with the name of a new file."
         exit 2
     fi
     # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
@@ -103,6 +119,7 @@ cmd_breakglass() {
     py_cli join-stack-network || true
     local -a args=(breakglass --action "$sub")
     [ -n "$address" ] && args+=(--address "$address")
+    [ -n "$test_file" ] && args+=(--test-password-file "$test_file")
     py_cli ${args[@]+"${args[@]}"}
 }
 
