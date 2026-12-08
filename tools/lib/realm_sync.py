@@ -107,8 +107,11 @@ What it manages:
 - the `azp` allow-list of `prefs` (profile `me`, lib/me_area.py),
   `$PAPAIA_CONFIG_DIR/security/azp/azp-allowlist.json`: the clients of the confirmed
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
-  the profile is off. With an external identity provider no realm is synced, and the list
-  follows the confirmed pairings whose sides are both installed (Fidonis/papaia#448).
+  the profile is off. The manager is on it by a platform pairing (`papaia-manager` ->
+  `papaia-prefs`, effect r; a write is a pairing a second person approves), and so is every
+  service account that declares the audience, with the effect read only. With an external
+  identity provider no realm is synced, and the list follows the confirmed pairings whose
+  sides are both installed (Fidonis/papaia#448).
   `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
@@ -334,6 +337,11 @@ PAIRING_EFFECTS = {("papaia-me", "papaia-connect"): ("r", "d")}
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
 # asked for and confirmed by `platform`.
 PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
+# Exchange rights the realm sync sets itself on top of that, for an audience `pairings.yaml`
+# may still name: the manager reads the signed-in account's own preferences at `prefs`
+# (lib/me_area.py). Only the pair is a platform pairing; a further effect of the same pair
+# (a write) stays an ordinary pairing that waits for a second person.
+PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs")})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -1519,22 +1527,36 @@ def build_plan(
     )
 
     exchange_scopes: dict[str, str] = {}
+    template_scopes: dict[str, set[str]] = {}
+    platform_pairs = {(p.client, p.audience) for p in platform_pairings}
     for pairing in pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
+        pair = (pairing.client, pairing.audience)
         if not pairing.confirmed:
             notes.append(f"pairing waiting for approval, not assigned: {text}")
-        elif pairing.client not in clients or pairing.audience not in audiences:
+        elif pairing.audience not in audiences or (
+            pairing.client not in clients and pair not in platform_pairs
+        ):
             notes.append(f"pairing inactive until both sides are installed: {text}")
         else:
             scope = exchange_scope(pairing.audience)
             exchange_scopes[scope] = pairing.audience
-            clients[pairing.client].optional_scopes.add(scope)
+            if pairing.client in clients:
+                clients[pairing.client].optional_scopes.add(scope)
+            else:
+                # A client of the realm template whose pair the platform sets as well:
+                # the scope is the one of that platform pairing.
+                template_scopes.setdefault(pairing.client, set()).add(scope)
 
-    template_scopes: dict[str, set[str]] = {}
     for pairing in platform_pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
         entry = register.clients.get(pairing.client)
-        if pairing.audience not in PLATFORM_AUDIENCES or entry is None or not entry.token_exchange:
+        if (
+            (pairing.audience not in PLATFORM_AUDIENCES
+             and (pairing.client, pairing.audience) not in PLATFORM_PAIRS)
+            or entry is None
+            or not entry.token_exchange
+        ):
             raise RealmSyncError(f"platform pairing {text}: not one the realm sync sets")
         if pairing.audience not in audiences:
             notes.append(f"platform pairing inactive, {pairing.audience} is not served: {text}")
@@ -4314,7 +4336,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             # only once its scope is assigned (and withdrawn on the same run it is revoked).
             changes += me_area.sync_allowlist(
                 plan,
-                pairings,
+                pairings + me_area.platform_pairings(tree),
                 config_dir,
                 enabled=me_area.enabled(root),
                 apply=not check,
@@ -4443,7 +4465,7 @@ def sync_external_allowlist(
     with audit or contextlib.nullcontext():
         changes = me_area.sync_allowlist(
             plan,
-            pairings,
+            pairings + me_area.platform_pairings(tree),
             config_dir,
             enabled=me_area.enabled(root),
             apply=not check,

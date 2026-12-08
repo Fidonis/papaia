@@ -3136,7 +3136,9 @@ tools/papaia-ctl start                                          # the realm sync
 
 The realm sync then writes the `azp` allow-list of `prefs`,
 `security/azp/azp-allowlist.json` in the config directory: the clients of the confirmed pairings
-with `papaia-prefs` and their effects, nothing else, replaced in one step; `prefs` re-reads it and
+with `papaia-prefs` and their effects, the manager (`papaia-manager`, effect read, see below) and
+the service accounts that declare the audience `papaia-prefs` (effect read, never more: a service
+account does not write preferences), nothing else, replaced in one step; `prefs` re-reads it and
 refuses every token while it is missing. A pairing that waits for approval is not on it. With
 an external identity provider there is no realm to compare: `setup`, `start` and the add-on
 commands write the list from the confirmed pairings with `papaia-prefs` whose two sides are
@@ -3146,6 +3148,16 @@ for each confirmed pairing. The
 exchange right of Mein Bereich at the audit service (`papaia-me` -> `papaia-audit`, effect `x`,
 for a person's own read tickets) is set by the realm sync itself while the `audit` profile is
 on, like the manager's.
+
+**The manager and the preferences.** While the profile `me` runs, the realm sync also pairs the
+manager with `papaia-prefs` itself (effect `r`; `pairings.yaml` may still name the pair): the
+client `papaia-manager` gets the optional scope `aud-papaia-prefs` and `prefs` releases it with
+the effect read, so the manager renders its pages in the language and appearance a person chose
+in Mein Bereich. The manager's footer and account menu change them through the same exchange,
+which is a write: that effect is a pairing like Mein Bereich's, confirmed and approved by a
+second host account (`pairing approve --client=papaia-manager --audience=papaia-prefs
+--effects=rw`), and joins the read on the list. Until then the manager only reads, and a
+change from its menus is refused.
 
 **Connection registry.** With the profile [`connect`](#connection-registry-connect)
 on as well, Mein Bereich lists a person's accounts, mandates and uses at the registry and lets
