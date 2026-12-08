@@ -941,6 +941,19 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
+def active_core_modules(config_dir: Path) -> list[str]:
+    """The core modules whose profile is on in the root `.env` (CORE_MODULES), sorted."""
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    return sorted(m for m, (profile, *_rest) in CORE_MODULES.items() if profile in profiles)
+
+
+def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str, str]]:
+    """The aliases and the declared classes of a core module's model needs. Raises
+    ModelGatewayError when its exposes.yaml cannot be read or declares a malformed need."""
+    manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    return module_aliases(manifest), module_need_classes(manifest)
+
+
 def core_services(module: str) -> tuple[str, ...]:
     """The core services that read the key of a core module (CORE_MODULES)."""
     return CORE_MODULES[module][4] if module in CORE_MODULES else ()
