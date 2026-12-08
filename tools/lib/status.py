@@ -307,7 +307,7 @@ class StatusReport:
         return ports
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "generated_at": self.generated_at,
             "platform_version": self.platform_version,
@@ -323,15 +323,17 @@ class StatusReport:
                 }
                 for g in self.groups
             ],
-            "inactive": [
-                {"name": c.name, "service": c.service, "profiles": list(c.profiles)}
-                for c in self.inactive
-            ],
             "aggregate": {
                 "core": self.aggregate_core.value if self.aggregate_core else None,
                 "addons": self.aggregate_addons.value if self.aggregate_addons else None,
             },
         }
+        if self.inactive:  # optional: absent when nothing of a switched-off profile runs
+            document["inactive"] = [
+                {"name": c.name, "service": c.service, "profiles": list(c.profiles)}
+                for c in self.inactive
+            ]
+        return document
 
 
 def _module_dict(module: Module) -> dict[str, Any]:

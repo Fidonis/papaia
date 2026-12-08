@@ -677,7 +677,7 @@ _remove_inactive_core_services() {
     done <<< "$running"
     [ "${#gone[@]}" -gt 0 ] || return 0
     info "Removing the containers of profiles that are off: ${gone[*]} (their volumes are kept)"
-    if ! COMPOSE_PROFILES="$declared" docker compose "$@" rm --stop --force "${gone[@]}"; then
+    if ! COMPOSE_PROFILES="$declared" docker compose "$@" rm --stop --force ${gone[@]+"${gone[@]}"}; then
         warn "Could not remove: ${gone[*]}. They are still running; 'papaia-ctl stop --clean-up --profiles=<profile>' removes them."
         return 0
     fi

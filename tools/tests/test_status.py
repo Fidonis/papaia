@@ -647,4 +647,5 @@ def test_nothing_is_named_while_every_running_container_belongs_to_a_profile_tha
     report = collect(stack, FakeDocker(healthy_core()))
 
     assert report.inactive == []
+    assert "inactive" not in json.loads(status.to_json(report))  # the key is optional
     assert "Running although" not in status.format_table(report)
