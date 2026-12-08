@@ -107,8 +107,11 @@ What it manages:
 - the `azp` allow-list of `prefs` (profile `me`, lib/me_area.py),
   `$PAPAIA_CONFIG_DIR/security/azp/azp-allowlist.json`: the clients of the confirmed
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
-  the profile is off. With an external identity provider no realm is synced, and the list
-  follows the confirmed pairings whose sides are both installed (Fidonis/papaia#448).
+  the profile is off. The manager is on it by a platform pairing (`papaia-manager` ->
+  `papaia-prefs`, effect r; a write is a pairing a second person approves), and so is every
+  service account that declares the audience, with the effect read only. With an external
+  identity provider no realm is synced, and the list follows the confirmed pairings whose
+  sides are both installed (Fidonis/papaia#448).
   `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
