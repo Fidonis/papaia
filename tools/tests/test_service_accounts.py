@@ -984,7 +984,8 @@ class _KeycloakServer:
                 registered = json.loads(
                     realm.by_client_id(form["client_id"][0])["attributes"]["jwks.string"]
                 )
-                if claims["aud"] == ISSUER and any(_verify(assertion, k) for k in registered["keys"]):
+                signed = any(_verify(assertion, k) for k in registered["keys"])
+                if claims["aud"] == ISSUER and signed:
                     self._send(200, {"access_token": "x"})
                 else:
                     self._send(400, {"error": "invalid_client"})
