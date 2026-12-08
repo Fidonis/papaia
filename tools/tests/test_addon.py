@@ -175,12 +175,17 @@ def test_install_requires_path_for_new_addon(repo_root, config_dir):
     assert result == 2
 
 
+def _bundles(config_dir: Path) -> list[str]:
+    folder = config_dir / "addons"
+    return sorted(p.name for p in folder.glob("*")) if folder.exists() else []
+
+
 def test_install_refuses_a_name_that_is_not_the_manifest_name_before_writing(
     repo_root, config_dir, capsys
 ):
     _setup(repo_root, config_dir)
     before = (config_dir / "deployment.yaml").read_text(encoding="utf-8")
-    bundles_before = sorted(p.name for p in (config_dir / "addons").glob("*"))         if (config_dir / "addons").exists() else []
+    bundles_before = _bundles(config_dir)
 
     result = cmd_addon_install(_install_args(config_dir, repo_root, name="pl"))
 
@@ -190,7 +195,7 @@ def test_install_refuses_a_name_that_is_not_the_manifest_name_before_writing(
     assert (config_dir / "deployment.yaml").read_text(encoding="utf-8") == before
     assert not (config_dir / "addons" / "pl").exists()
     assert not (config_dir / "addons" / "paperless").exists()
-    bundles_after = sorted(p.name for p in (config_dir / "addons").glob("*"))         if (config_dir / "addons").exists() else []
+    bundles_after = _bundles(config_dir)
     assert bundles_after == bundles_before
 
 
