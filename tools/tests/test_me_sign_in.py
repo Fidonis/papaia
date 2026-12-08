@@ -283,7 +283,9 @@ def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
     doc = me_area.allowlist(plan, _with_platform(pairings, tree))
     assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read"]}
 
-    confirmed = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:dora")
+    confirmed = (
+        "papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:dora"
+    )
     pairings = _pairings(confirmed)
     plan = _plan(config_dir, pairings, tree)
     doc = me_area.allowlist(plan, _with_platform(pairings, tree))
@@ -343,7 +345,15 @@ def test_a_service_account_declaring_prefs_is_released_with_read_and_nothing_els
 def test_a_service_account_that_does_not_declare_prefs_is_not_released(tmp_path):
     config_dir = _config(tmp_path, "keycloak,me")
     tree = _tree("keycloak,me")
-    plan = _plan_with_flow(config_dir, tree, _flow_with_notify(["read"], ["papaia-data"]))
+    paperless = rs.Module(
+        "paperless",
+        [{"id": "paperless.mcp", "kind": "mcp", "audience": "mcp-paperless",
+          "identity": ["person", "service"]}],
+        {},
+    )
+    plan = _plan_with_flow(
+        config_dir, tree, _flow_with_notify(["read"], ["mcp-paperless"]), paperless
+    )
     assert "svc-flow-notify" not in me_area.allowlist(plan, [])["audiences"]["papaia-prefs"]
 
 
