@@ -52,8 +52,9 @@ docker() {
                 *" --profiles "*) printf 'librechat\\nrag\\n'; [ "@FAIL_PROFILES@" = 1 ] && return 1 ;;
                 *" --services "*)
                     printf 'keycloak\\nlitellm\\n'
-                    case ",${COMPOSE_PROFILES:-@ACTIVE@}," in *,librechat,*) printf 'librechat\\nmongodb\\n' ;; esac
-                    case ",${COMPOSE_PROFILES:-@ACTIVE@}," in *,rag,*) printf 'rag-api\\n' ;; esac
+                    on=",${COMPOSE_PROFILES:-@ACTIVE@},"
+                    case "$on" in *,librechat,*) printf 'librechat\\nmongodb\\n' ;; esac
+                    case "$on" in *,rag,*) printf 'rag-api\\n' ;; esac
                     ;;
             esac
             ;;
@@ -113,9 +114,14 @@ def test_the_containers_of_a_profile_that_is_off_are_removed_with_their_volumes_
     removed = _rm(calls)
     assert len(removed) == 1, calls
     # Every declared profile, so Compose finds the services; the names are the off ones, once.
-    assert removed[0] == "docker[librechat,rag] -f c.yml rm --stop --force librechat mongodb", removed
+    assert removed[0] == (
+        "docker[librechat,rag] -f c.yml rm --stop --force librechat mongodb"
+    ), removed
     assert "-v" not in removed[0].split() and "--volumes" not in removed[0]
-    assert any("OK: Removed the containers of switched-off profiles: librechat mongodb" in c for c in calls)
+    assert any(
+        "OK: Removed the containers of switched-off profiles: librechat mongodb" in c
+        for c in calls
+    )
     assert any("volumes are kept" in c for c in calls)
 
 

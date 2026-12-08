@@ -442,6 +442,59 @@ def _uninstalled_hosts(
     return True
 
 
+def _inactive_core_hosts(
+    base_url: str, token: str, config_dir: Path, active: set[str], served: set[str]
+) -> bool:
+    """Delete the proxy hosts of core interfaces whose profile is off. Without this the
+    host of the chat kept forwarding to a running LibreChat after `setup --no-librechat`.
+    A host counts only when it is the one setup creates (it forwards to the interface's
+    service and port, ingress.CORE_PROXY_HOSTS) and no interface that is on serves one of
+    its names, so a host an operator pointed elsewhere stays. Each deletion is one
+    `papaia.audit/1` row. False when that failed."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if not active:
+        return True  # no profile list at all (before the first setup): nothing is "off"
+    on = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] in active}
+    off = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] not in active} - on
+    try:
+        stale = [
+            host
+            for host in _list_proxy_hosts(base_url, token)
+            if (host.get("forward_host"), host.get("forward_port")) in off
+            and not set(host.get("domain_names") or []) & served
+        ]
+        if not stale:
+            return True
+        with rs.AuditLog(
+            rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER
+        ) as audit:
+            for host in stale:
+                domains = sorted(host.get("domain_names") or [])
+                change = rs.Change(
+                    "proxy-host",
+                    domains[0] if domains else f"host {host.get('id')}",
+                    "removed, its profile is off",
+                    "delete_proxy_host",
+                    effect="delete",
+                )
+                try:
+                    _delete_proxy_host(base_url, token, host.get("id"))
+                except (urllib.error.URLError, OSError, ValueError):
+                    audit.write(change, "error", "transport", host=True)
+                    raise
+                audit.write(change, "allowed", host=True)
+                print(
+                    f"  removed proxy host: {', '.join(domains)} (profile of"
+                    f" {host.get('forward_host')} is off)",
+                    flush=True,
+                )
+    except (rs.RealmSyncError, urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"Proxy hosts of profiles that are off kept: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 def _send(
     base_url: str, token: str, path: str, method: str, body: dict | None = None,
     answer: bool = False,
@@ -1025,6 +1078,8 @@ def provision_npm_hosts(
             served |= {h for r in found for h in r.hostnames}
             ok = _uninstalled_hosts(base_url, token, Path(config_dir), served) and ok
     if config_dir is not None:
+        # After the interfaces that are on, so a name one of them serves is never deleted.
+        ok = _inactive_core_hosts(base_url, token, Path(config_dir), active_profiles, served) and ok
         try:
             block = _startgate_block(tree, Path(config_dir), found or [])
         except startgate.StartgateError as exc:
