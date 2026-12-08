@@ -933,3 +933,140 @@ def test_the_python_cli_dispatches_the_service_account_commands(
     )
     assert args.func(args) == 0
     assert calls == [expected]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the sign-in check of `rotate`: the audience of the client assertion
+# ─────────────────────────────────────────────────────────────────────────
+
+ISSUER = "https://host.docker.internal:8110/realms/papaia"
+
+
+class _KeycloakServer:
+    """A token endpoint as Keycloak guards it: a client assertion is accepted only when
+    its `aud` is the realm's issuer under the configured host name (`KC_HOSTNAME`), not
+    the address the caller used, and when a key the account has registered signed it. The
+    discovery document names that issuer, whatever address it is asked at."""
+
+    def __init__(self, realm: FakeRealm, discovery: dict | None = None) -> None:
+        import http.server
+        import threading
+        import urllib.parse
+
+        outer = self
+        self.audiences: list[str] = []
+        self.discovery = {"issuer": ISSUER} if discovery is None else discovery
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def _send(self, status: int, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/realms/papaia/.well-known/openid-configuration":
+                    self._send(200, outer.discovery)
+                else:
+                    self._send(404, {})
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers["Content-Length"])
+                form = urllib.parse.parse_qs(self.rfile.read(length).decode())
+                assertion = form["client_assertion"][0]
+                claims = json.loads(_b64(assertion.split(".")[1]))
+                outer.audiences.append(claims["aud"])
+                registered = json.loads(
+                    realm.by_client_id(form["client_id"][0])["attributes"]["jwks.string"]
+                )
+                if claims["aud"] == ISSUER and any(_verify(assertion, k) for k in registered["keys"]):
+                    self._send(200, {"access_token": "x"})
+                else:
+                    self._send(400, {"error": "invalid_client"})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def keycloak_hostname(tmp_path):
+    realm, keys = _synced(tmp_path)
+    server = _KeycloakServer(realm)
+    yield realm, keys, server
+    server.close()
+
+
+def test_the_check_signs_with_the_issuer_of_the_discovery_document(keycloak_hostname):
+    realm, keys, server = keycloak_hostname
+    jwk = keys.public_jwk("svc-flow-events")
+    # The address papaia-ctl reaches Keycloak at is not the one KC_HOSTNAME names.
+    assert not server.url.startswith("https://host.docker.internal")
+    check = sa._sign_in_check(server.url, None)
+    assert check("svc-flow-events", keys.key_path("svc-flow-events"), jwk) is True
+    assert server.audiences == [ISSUER]
+    # An unregistered key is still refused: only the audience changed.
+    other = keys.generate("svc-flow-events", sak.NEXT_FILE)
+    assert check("svc-flow-events", keys.folder("svc-flow-events") / sak.NEXT_FILE, other) is False
+
+
+@pytest.mark.parametrize("grace", [0, 3])
+def test_a_rotation_confirms_the_new_key_and_the_refusal_of_the_old_one(keycloak_hostname, grace):
+    """On the host and in the manager's container papaia-ctl reaches Keycloak at an address
+    other than `KC_HOSTNAME`; the check still ends with exit 0 semantics: the new key signs
+    in and the old key is refused, which needs an audience Keycloak accepts."""
+    realm, keys, server = keycloak_hostname
+    old = keys.public_jwk("svc-flow-events")
+    refused_after = sa.rotate_key(
+        realm.call,
+        keys,
+        "svc-flow-events",
+        audit=None,
+        grace=grace,
+        try_sign_in=sa._sign_in_check(server.url, None),
+        clock=_Clock(),
+    )
+    assert grace <= refused_after <= sa.MAX_REFUSAL_SECONDS
+    new = keys.public_jwk("svc-flow-events")
+    assert new["kid"] != old["kid"]
+    assert set(server.audiences) == {ISSUER}
+    assert len(server.audiences) >= 2  # the new key and the old one were both tried
+
+
+def test_the_rotate_command_exits_0_when_keycloak_names_its_own_issuer(
+    tmp_path, connected, monkeypatch, capsys
+):
+    config_dir, repo_root = _config(tmp_path, *_addons())
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    server = _KeycloakServer(connected)
+    try:
+        monkeypatch.setattr(rs.kcs, "_admin_connection", lambda *a: (server.url, None))
+        assert sa.rotate(_tree(), config_dir, "svc-flow-events", grace=0) == 0
+    finally:
+        server.close()
+    assert "refused" in capsys.readouterr().out
+    assert set(server.audiences) == {ISSUER}
+
+
+@pytest.mark.parametrize("document", [{}, {"issuer": ""}, {"issuer": 5}, {"issuer": None}])
+def test_a_discovery_document_without_an_issuer_stops_before_the_key_is_replaced(
+    tmp_path, document
+):
+    realm, keys = _synced(tmp_path)
+    server = _KeycloakServer(realm, document)
+    try:
+        before = keys.key_path("svc-flow-events").read_bytes()
+        with pytest.raises(sa.RotationError, match="names no issuer"):
+            sa._sign_in_check(server.url, None)
+        assert keys.key_path("svc-flow-events").read_bytes() == before
+    finally:
+        server.close()
