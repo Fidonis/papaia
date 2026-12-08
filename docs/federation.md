@@ -181,6 +181,35 @@ to `PAPAIA_OPERATIONS_MAIL` (an `alert_mail` row, sent or not) and its health be
 `fail`; `papaia-ctl doctor identity` then reports `fail` ("federation disturbed"). The
 first successful round clears it; a later failure is reported again after 300 s.
 
+### The directory at a private address
+
+`papaia-egress` refuses every address that is not global (private, shared, unique local and
+the like) unless the operator opened its range for the source. For the status sync the
+source is `lifecycle`, opened like an add-on or `papaia-audit` in
+`$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`:
+
+```yaml
+- name: company-directory
+  ranges: [10.20.30.40/32]
+  addons: [lifecycle]
+```
+
+Run `papaia-ctl start` to render it; `infra/egress/egress.json` then lists the range under
+the source `lifecycle`. The host of `status_sync.url` stays the only host and port the source
+may reach, the protected hosts still win, and the rule that the Docker host's own addresses are
+never a target stays ([egress.md](egress.md#internal-targets-operators)). An IP address in
+`status_sync.url` is judged like a name that resolves to it, so it needs its range too. Sign-in
+through the provider does not go through the exit and is not affected.
+
+With a corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`) `papaia-egress` checks the addresses a
+name resolves to inside the stack first and asks the corporate proxy for a tunnel to those
+addresses. Only a name that does not resolve inside the stack goes to the corporate proxy as a
+name, and then the address checks do not apply to its answer ([egress.md](egress.md#corporate-proxy)).
+So a directory whose name only the company's DNS knows is reached through the corporate proxy
+without an opened range, while a directory whose name resolves inside the stack, or that is
+given as an IP address, needs its range as above. This was found by reading the code and has
+not been tried against a real corporate proxy.
+
 ## When the provider is down
 
 Existing sessions stay valid up to their end; a new sign-in shows Keycloak's error page;
@@ -202,11 +231,11 @@ at the provider too.
   (delta queries with throttling, the `tid`/`oid` pair, the two application permissions
   and their consent, group overage) is the target and not yet proven against a real
   tenant.
-- The status sync reaches the directory only at a public address: papaia-egress refuses
-  private addresses for its source `lifecycle`, and
-  `security/egress-internal-targets.yaml` cannot open a range for it yet
-  ([#561](https://github.com/Fidonis/papaia/issues/561)). Sign-in through the
-  provider is not affected.
+- A directory at a private address (a realm in the company network) is reached only after
+  the operator opened its range for the source `lifecycle`
+  ([The directory at a private address](#the-directory-at-a-private-address)). With a
+  corporate proxy the answer depends on how the directory's name resolves; that case is
+  read from the code and not tried on a running installation.
 - The group limit is the provider's: papaia refuses the overage reference and a missing
   claim, it does not count the entries of the claim.
 - LDAP or Active Directory directly is not tested.
