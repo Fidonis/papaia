@@ -156,7 +156,7 @@ access.
 
 | Role | Description |
 |------|-------------|
-| `papaia-admin` | Composite: `librechat-admin`, `litellm-admin`, `manager-admin`, `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`, and the `realm-management` client roles `manage-users`, `view-users`, `query-users`, `view-realm`, `manage-realm` (Keycloak's user and role administration rights) |
+| `papaia-admin` | Composite: `librechat-admin`, `litellm-admin`, `manager-admin`, `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`, and the `realm-management` client roles `manage-users`, `view-users`, `query-users`, `view-realm`, `manage-realm` (Keycloak's user and role administration rights), `query-clients` and `view-clients` (reading clients and their offline sessions) |
 | `librechat-admin` | LibreChat administrator (composite: `librechat-user`) — grants LibreChat's internal ADMIN role |
 | `librechat-user` | Required to sign in to LibreChat at all |
 | `litellm-admin` | LiteLLM proxy administrator (Admin UI: models, teams, keys) |
@@ -175,6 +175,10 @@ or delete a role, and it covers the realm's settings too): the manager calls Key
 account's own token, so only a role that carries them can use the page, and
 `manager-admin` alone does not (see
 [ADR 0006](../../../docs/adr/0006-manage-accounts-with-the-signed-in-users-token.md)).
+`query-clients` and `view-clients` serve the delegation overview on the manager's
+Modules page: it finds the clients `flow-engine` and `assist-gate` and counts their
+offline sessions. `view-clients` also shows the configuration and the secrets of every
+client of the realm (amendment 1 of ADR 0006).
 
 LocalAI has no realm role of its own for admin *elevation* (only
 `localai-access` for login): its own admin promotion is a LocalAI-side

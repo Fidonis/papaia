@@ -1987,9 +1987,11 @@ claim.
 
 The Users page has no credential of its own: the manager calls Keycloak's Admin API with the
 access token of the signed-in account, so Keycloak applies that account's rights. That is why
-`papaia-admin` carries `manage-users`, `view-users`, `query-users`, `view-realm` and
-`manage-realm` of the `realm-management` client as composites (realm template for a new install, the role sync for an
-existing one). See [ADR 0006](adr/0006-manage-accounts-with-the-signed-in-users-token.md).
+`papaia-admin` carries `manage-users`, `view-users`, `query-users`, `view-realm`,
+`manage-realm`, `query-clients` and `view-clients` of the `realm-management` client as composites (realm template for a new install, the role sync for an
+existing one). The two client rights serve the delegation overview of the Modules page, which
+counts the offline sessions at `flow-engine` and `assist-gate`. See
+[ADR 0006](adr/0006-manage-accounts-with-the-signed-in-users-token.md) and its amendment 1.
 
 ### Integration with the 4 seams
 
