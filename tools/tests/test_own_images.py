@@ -108,16 +108,19 @@ def test_the_image_notice_lists_the_runtime_components():
 
 
 # Debian security fixes the pinned trixie base does not carry yet (CVE-2026-124851 in
-# libzstd1, CVE-2026-85091 in zlib1g, CVE-2026-107494 and CVE-2026-124709 in OpenSSL;
-# the base carries OpenSSL 3.5.7-1~deb13u3): every Debian-based own image takes them in
-# these exact versions. The live test (test_own_images_registry.py) reads them back from
-# the built image on both platforms.
+# libzstd1, CVE-2026-85091 in zlib1g, CVE-2026-107494 and CVE-2026-124709 in OpenSSL,
+# CVE-2026-136270 in glibc; the base carries OpenSSL 3.5.7-1~deb13u3 and glibc
+# 2.41-12+deb13u4): every Debian-based own image takes them in these exact versions. The
+# live test (test_own_images_registry.py) reads them back from the built image on both
+# platforms.
 DEBIAN_FIXES = {
     "libzstd1": "1.5.7+dfsg-1+deb13u1",
     "zlib1g": "1:1.3.dfsg+really1.3.1-1+deb13u1",
     "libssl3t64": "3.5.10-1~deb13u1",
     "openssl": "3.5.10-1~deb13u1",
     "openssl-provider-legacy": "3.5.10-1~deb13u1",
+    "libc6": "2.41-12+deb13u6",
+    "libc-bin": "2.41-12+deb13u6",
 }
 DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-egress",
