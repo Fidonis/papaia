@@ -25,6 +25,7 @@ from . import (
     edge_guard,
     edge_pki,
     ingress,
+    link,
     module_tls,
     paperless_gate,
     proxies,
@@ -1199,7 +1200,9 @@ def _startgate_block(
     keys = gate_host_keys(tree, routes)
     if mine is not None:
         keys = {host: key for host, key in keys.items() if mine.serves(host)}
-    return startgate.edge_block(keys, contact=text or None)
+    return startgate.edge_block(
+        keys, contact=text or None, check_port=link.gate_check_port(config_dir)
+    )
 
 
 def _gate_steps(

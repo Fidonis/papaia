@@ -21,6 +21,7 @@ from test_topology import (
     errors,
     full,
     project,
+    two_nodes,
 )
 
 from lib import envtree, link, npm_provision, proxies, realm_hardening, startgate, topology
@@ -320,7 +321,7 @@ def test_every_further_proxy_reaches_the_start_gate():
     assert topology.validate(topo, active_profiles=profiles, env=VALID_ENV).errors == []
     plan = link.plan(topo, profiles, URL_ENV)
     internal = {r.host: (r.port, r.target_node) for r in plan.for_node("internal").routes}
-    assert internal[startgate.CHECK_SERVICE] == (startgate.CHECK_PORT, "edge")
+    assert internal[startgate.CHECK_SERVICE] == (link.GATE_LINK_PORT, "edge")
     # The edge's proxy has it on its own node, and one proxy changes nothing.
     assert startgate.CHECK_SERVICE not in plan.for_node("edge").aliases
     single = dataclasses.replace(dmz_split(), placement={**topo.placement, "nginx": "edge"})
@@ -552,3 +553,80 @@ def test_the_wizard_takes_a_proxy_list_per_service():
     assert topo.nodes["edge"].npm_admin_host == "https://npm-edge.example.org"
     assert not topo.nodes["internal"].npm_admin_host
     assert errors(topo) == []
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the start gate of a proxy on another node than papaia-lifecycle
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _dmz_edge_with_lifecycle() -> tuple[Topology, list[str]]:
+    # dmz-edge keeps Keycloak, and with it papaia-lifecycle, inside; the one proxy is at
+    # the edge. LocalAI is published, so the edge reaches localai:8080 inside as well.
+    return two_nodes(**topology.preset_placement("dmz-edge", "edge")), [
+        *ALL_PROFILES,
+        "lifecycle",
+    ]
+
+
+def test_a_single_proxy_reaches_the_start_gate_on_lifecycles_node():
+    topo, profiles = _dmz_edge_with_lifecycle()
+    plan = link.plan(topo, profiles, URL_ENV)
+    routes = {r.host: r for r in plan.for_node("edge").routes}
+    gate = routes[startgate.CHECK_SERVICE]
+    assert (gate.port, gate.target_node) == (link.GATE_LINK_PORT, "internal")
+    # The check's node forwards to the port it listens on; LocalAI keeps 8080.
+    assert (gate.target_host, gate.target_port) == (startgate.CHECK_SERVICE, startgate.CHECK_PORT)
+    assert routes["localai"].port == 8080
+    assert plan.for_node("internal").inbound[startgate.CHECK_SERVICE] == (
+        startgate.CHECK_SERVICE, startgate.CHECK_PORT, ["edge"]
+    )
+    (rule,) = [
+        r for r in link.firewall_rules(plan) if (r.source, r.destination) == ("edge", "internal")
+    ]
+    assert f"{startgate.CHECK_SERVICE}:{link.GATE_LINK_PORT}" in rule.purpose
+
+
+def test_a_proxy_next_to_lifecycle_needs_no_route_to_the_gate():
+    # dmz-split: papaia-lifecycle runs with Keycloak at the edge, next to the proxy.
+    topo = dataclasses.replace(dmz_split(), placement={**dmz_split().placement,
+                                                      "lifecycle": "edge"})  # fmt: skip
+    profiles = [*ALL_PROFILES, "lifecycle"]
+    assert topology.validate(topo, active_profiles=profiles).errors == []
+    plan = link.plan(topo, profiles, URL_ENV)
+    assert all(startgate.CHECK_SERVICE not in n.aliases for n in plan.nodes.values())
+    # Without lifecycle there is no gate at all.
+    topo, _ = _dmz_edge_with_lifecycle()
+    plan = link.plan(topo, ALL_PROFILES, URL_ENV)
+    assert startgate.CHECK_SERVICE not in plan.for_node("edge").aliases
+
+
+def test_the_gate_block_dials_the_port_its_node_reaches_the_check_on(tmp_path: Path):
+    topo, profiles = _dmz_edge_with_lifecycle()
+    plan = link.plan(topo, profiles, URL_ENV)
+    # A remote node's config dir is its bundle, with the link summary in it.
+    (tmp_path / link.LINK_DIR).mkdir()
+    (tmp_path / link.LINK_DIR / "edges.json").write_text(
+        json.dumps(link.edge_summary(plan, "edge")), encoding="utf-8"
+    )
+    assert link.gate_check_port(tmp_path) == link.GATE_LINK_PORT
+    block = startgate.edge_block({}, contact=None, check_port=link.gate_check_port(tmp_path))
+    assert f'"http://{startgate.CHECK_SERVICE}:{link.GATE_LINK_PORT}"' in block
+    # A single host, or a node with the check next to its proxy: the check's own port.
+    assert link.gate_check_port(tmp_path / "single") == startgate.CHECK_PORT
+    assert f":{startgate.CHECK_PORT}\"" in startgate.edge_block({}, contact=None)
+
+
+def test_the_gateway_configuration_with_the_gate_check_is_valid_haproxy(tmp_path: Path):
+    import shutil
+    import subprocess
+
+    if shutil.which("haproxy") is None:
+        pytest.skip("haproxy is not installed")
+    topo, profiles = _dmz_edge_with_lifecycle()
+    plan = link.plan(topo, profiles, URL_ENV)
+    for node in ("edge", "internal"):
+        conf = tmp_path / f"{node}.cfg"
+        conf.write_text(link.haproxy_config(plan, node), encoding="utf-8")
+        done = subprocess.run(["haproxy", "-c", "-f", str(conf)], capture_output=True, text=True)
+        assert done.returncode == 0 or "ca.crt" in done.stderr or "node.pem" in done.stderr

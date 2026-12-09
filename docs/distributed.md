@@ -144,9 +144,7 @@ corrects and keeps only its own hosts and removes a core host another proxy now 
 proxy node publishes 80 and 443 on its own address (`INGRESS_HOST_IP`, see the firewall
 below). `status`, `doctor`, `backup` and `restore` cover the proxy data and certificates of
 every proxy node, since each runs the `nginx` service. An add-on can be installed on any proxy
-node and attaches to the proxy there. With the profile `lifecycle` on, each further proxy
-reaches the start gate (`papaia-startgate-check`, next to Keycloak) over the link, since every
-proxy asks it for every request.
+node and attaches to the proxy there.
 
 With a single proxy, a plain `nginx: edge` or a list of one node, nothing of this is written
 and every output stays as it was.
@@ -210,6 +208,11 @@ This lists every connection between the nodes. For `dmz-split`:
 
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
+
+With the profile `lifecycle` on, every proxy asks the start gate (`papaia-startgate-check`,
+which runs with Keycloak) for every request. A proxy on another node than Keycloak, as with
+`dmz-edge`, reaches it through the link as `papaia-startgate-check:8081`: the link port of the
+check, since `localai:8080` may take 8080 there already. The firewall row of that node lists it.
 
 With a second proxy on the internal node (`nginx: [edge, internal]`), the edge's link no longer
 carries the chat, the manager, Qdrant or LocalAI's public URL: the internal proxy serves them.

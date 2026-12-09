@@ -122,8 +122,12 @@ With a proxy on more than one node (ADR 0009, amendment), the edge table is read
   served by an internal proxy no longer passes through the edge node.
 - `nginx -> keycloak` crosses from every proxy node that has no Keycloak: each login sidecar
   redeems its codes there.
-- `nginx -> lifecycle` (the start gate check) crosses from every further proxy that has no
-  papaia-lifecycle on its node, while the profile is on.
+- `nginx -> lifecycle` (the start gate check, which every proxy asks for every request)
+  crosses from every proxy that has no papaia-lifecycle on its node, while the profile is
+  on. This holds for a single proxy too: before, a proxy at the edge with Keycloak inside
+  (`dmz-edge`) found no check and showed the maintenance page for every request. The check
+  travels on its own link port, 8081, since `localai:8080` may take 8080 on the same link;
+  the gateway on the check's node forwards to 8080.
 - The public auth host is carried to the proxy that serves it, and to no other: a name that
   resolves to two nodes from one caller is refused, as before.
 - `topology firewall` therefore lists only the routes the layout needs. With a single proxy

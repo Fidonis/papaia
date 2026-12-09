@@ -207,10 +207,17 @@ def _published(edge: Edge, env: dict[str, str]) -> bool:
 EVERY_PROXY_TARGETS = ("keycloak",)
 
 # The start gate of papaia-lifecycle (lib/startgate.py: CHECK_SERVICE, CHECK_PORT), which
-# every proxy asks for every request. Carried for the further proxies of an installation
-# with several, each of which needs an answer from it.
+# every proxy asks for every request. A proxy on another node than papaia-lifecycle reaches
+# it through the link, on a port of its own: the check listens on 8080, which LocalAI's
+# address takes on the link already, and the gateway carries one service per port. The
+# gateway on the check's node forwards to the real port (`_target_host`); the proxy's gate
+# block dials GATE_LINK_PORT where its node reaches the check that way (gate_check_port).
+GATE_CHECK_SERVICE = "papaia-startgate-check"
+GATE_CHECK_PORT = 8080
+GATE_LINK_PORT = 8081
 GATE_CHECK = Edge(
-    "nginx", "lifecycle", "papaia-startgate-check", 8080, "start gate check", required=False
+    "nginx", "lifecycle", GATE_CHECK_SERVICE, GATE_LINK_PORT, "start gate check",
+    required=False,
 )
 
 
@@ -248,10 +255,12 @@ def edges(topo: Topology, active: list[str], env: dict[str, str] | None = None) 
         for node in _proxy_nodes_of(topo, edge, env):
             if node != target_node:
                 found.append(replace(edge, caller_node=node) if topo.multi_proxy else edge)
-    if topo.multi_proxy and GATE_CHECK.target in active:
+    if GATE_CHECK.target in active and topology.PROXY_PROFILE in active:
         for node in topo.proxy_nodes:
             if node != topo.node_of(GATE_CHECK.target):
-                found.append(replace(GATE_CHECK, caller_node=node))
+                found.append(
+                    replace(GATE_CHECK, caller_node=node) if topo.multi_proxy else GATE_CHECK
+                )
     auth_host = _auth_host(env)
     if auth_host and "keycloak" in active and topology.PROXY_SERVICE in active:
         # The proxy that serves the public auth host; one in front of every proxy node
@@ -276,6 +285,8 @@ def _target_host(edge: Edge) -> tuple[str, int]:
     """Where the target node's gateway forwards the edge to."""
     if edge.target == "nginx" and edge.port == 443:
         return "nginx-proxy-manager", 443
+    if edge.host == GATE_CHECK_SERVICE:
+        return GATE_CHECK_SERVICE, GATE_CHECK_PORT
     return edge.host, edge.port
 
 
@@ -701,6 +712,31 @@ def write_node_files(
         staging / "overrides" / GATEWAY_OVERRIDE,
         yaml.safe_dump(gateway_override(plan_, node, bundle_root, image), sort_keys=False),
     )
+
+
+def gate_check_port(config_dir: Path) -> int:
+    """The port this node's proxy reaches the start gate check on: GATE_LINK_PORT where its
+    link gateway carries the check from another node (the node's `link/edges.json`), else
+    the check's own port. A single host has no link and always the latter."""
+    try:
+        topo = topology.load_config(config_dir)
+    except (topology.TopologyError, OSError, ValueError, AttributeError, TypeError):
+        topo = Topology()
+    if topo.distributed and topo.controller:
+        base = topology.bundle_dir(config_dir, topo.controller)
+    else:
+        base = config_dir
+    try:
+        summary = json.loads((base / LINK_DIR / "edges.json").read_text(encoding="utf-8"))
+        outgoing = summary.get("outgoing") or []
+    except (OSError, ValueError, AttributeError):
+        return GATE_CHECK_PORT
+    for route in outgoing if isinstance(outgoing, list) else []:
+        if isinstance(route, dict) and route.get("host") == GATE_CHECK_SERVICE:
+            port = route.get("port")
+            if isinstance(port, int) and not isinstance(port, bool):
+                return port
+    return GATE_CHECK_PORT
 
 
 def cert_not_after(path: Path) -> datetime | None:

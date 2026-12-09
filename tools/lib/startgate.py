@@ -469,7 +469,9 @@ def _host_rule(host: object, key: object) -> tuple[bool, str]:
     return False, f'if ($host = "{host}") {{ set $papaia_gate_service "{key}"; }}'
 
 
-def edge_block(host_keys: dict[str, str], *, contact: str | None) -> str:
+def edge_block(
+    host_keys: dict[str, str], *, contact: str | None, check_port: int = CHECK_PORT
+) -> str:
     """The managed block for `server_proxy.conf`: every request of a proxy host goes
     through the check service first; host names map to gate keys (`core` otherwise).
 
@@ -487,7 +489,9 @@ def edge_block(host_keys: dict[str, str], *, contact: str | None) -> str:
     contact_line = f'proxy_set_header X-Papaia-Gate-Contact "{header}";' if header else ""
     # Resolved per request: the proxy starts and reloads also while the check service
     # does not run, and every request then shows the maintenance page.
-    upstream = f"http://{CHECK_SERVICE}:{CHECK_PORT}"
+    # `check_port`: the link port where the proxy's node reaches the check over the link
+    # of a distributed installation (lib/link.py, gate_check_port).
+    upstream = f"http://{CHECK_SERVICE}:{check_port}"
     lines += [
         "resolver 127.0.0.11 valid=10s ipv6=off;",
         f'set $papaia_gate_upstream "{upstream}";',
