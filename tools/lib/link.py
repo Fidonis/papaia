@@ -35,7 +35,7 @@ import ipaddress
 import json
 import os
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -84,6 +84,10 @@ class Edge:
     port: int
     purpose: str
     required: bool = True
+    # Set where the service runs on more than one node (the proxy): the node the
+    # connection leaves from, or the node it goes to. Empty: the service's node.
+    caller_node: str = ""
+    target_node: str = ""
 
 
 # Every connection between catalogue services, by the address the caller uses. A
@@ -198,22 +202,72 @@ def _published(edge: Edge, env: dict[str, str]) -> bool:
     return public_url is not None and topology.is_public_url(env.get(public_url[1], ""))
 
 
+# What every proxy reaches, whether or not it serves the target's public URL: the login
+# sidecar of each proxy redeems its codes at Keycloak.
+EVERY_PROXY_TARGETS = ("keycloak",)
+
+# The start gate of papaia-lifecycle (lib/startgate.py: CHECK_SERVICE, CHECK_PORT), which
+# every proxy asks for every request. Carried for the further proxies of an installation
+# with several, each of which needs an answer from it.
+GATE_CHECK = Edge(
+    "nginx", "lifecycle", "papaia-startgate-check", 8080, "start gate check", required=False
+)
+
+
+def _public_host(service: str, env: dict[str, str]) -> str:
+    public_url = topology.CATALOGUE[service].public_url
+    if public_url is None:
+        return ""
+    try:
+        return (urlsplit(env.get(public_url[1], "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _proxy_nodes_of(topo: Topology, edge: Edge, env: dict[str, str]) -> tuple[str, ...]:
+    """The proxy nodes an edge from the proxy leaves from: every proxy for the targets all
+    of them need, else the one that serves the target's public URL."""
+    if edge.target in EVERY_PROXY_TARGETS or not topo.multi_proxy:
+        return topo.proxy_nodes
+    return (topo.proxy_of_host(_public_host(edge.target, env), edge.target),)
+
+
 def edges(topo: Topology, active: list[str], env: dict[str, str] | None = None) -> list[Edge]:
-    """The edges that cross a node boundary in this topology."""
-    found = [
-        edge
-        for edge in EDGES
-        if edge.caller in active
-        and edge.target in active
-        and topo.node_of(edge.caller) != topo.node_of(edge.target)
-        and _published(edge, env or {})
-    ]
-    auth_host = _auth_host(env or {})
-    if auth_host and "keycloak" in active and "nginx" in active:
+    """The edges that cross a node boundary in this topology. An edge of the proxy leaves
+    from the proxy node that needs it; with several proxies it carries that node."""
+    env = env or {}
+    found: list[Edge] = []
+    for edge in EDGES:
+        if edge.caller not in active or edge.target not in active or not _published(edge, env):
+            continue
+        target_node = topo.node_of(edge.target)
+        if edge.caller != topology.PROXY_SERVICE:
+            if topo.node_of(edge.caller) != target_node:
+                found.append(edge)
+            continue
+        for node in _proxy_nodes_of(topo, edge, env):
+            if node != target_node:
+                found.append(replace(edge, caller_node=node) if topo.multi_proxy else edge)
+    if topo.multi_proxy and GATE_CHECK.target in active:
+        for node in topo.proxy_nodes:
+            if node != topo.node_of(GATE_CHECK.target):
+                found.append(replace(GATE_CHECK, caller_node=node))
+    auth_host = _auth_host(env)
+    if auth_host and "keycloak" in active and topology.PROXY_SERVICE in active:
+        # The proxy that serves the public auth host; one in front of every proxy node
+        # would make the name resolve to two nodes.
+        auth_node = topo.proxy_of_host(auth_host, "keycloak")
         for caller in PUBLIC_AUTH_CALLERS:
-            if caller in active and topo.node_of(caller) != topo.node_of("nginx"):
+            if caller in active and topo.node_of(caller) != auth_node:
                 found.append(
-                    Edge(caller, "nginx", auth_host, 443, "OIDC discovery via the public auth host")
+                    Edge(
+                        caller,
+                        topology.PROXY_SERVICE,
+                        auth_host,
+                        443,
+                        "OIDC discovery via the public auth host",
+                        target_node=auth_node if topo.multi_proxy else "",
+                    )
                 )
     return found
 
@@ -247,8 +301,8 @@ def plan(topo: Topology, active_profiles: list[str], env: dict[str, str]) -> Lin
     nodes = {name: NodeLink(name) for name in topo.nodes}
     routes: dict[tuple[str, str, int], dict] = {}
     for edge in edges(topo, active, env):
-        caller_node = topo.node_of(edge.caller)
-        target_node = topo.node_of(edge.target)
+        caller_node = edge.caller_node or topo.node_of(edge.caller)
+        target_node = edge.target_node or topo.node_of(edge.target)
         key = (caller_node, edge.host, edge.port)
         entry = routes.setdefault(
             key,

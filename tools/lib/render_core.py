@@ -1227,6 +1227,11 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     env: dict[str, str] = {}
     env.update(common.parse_env_file(config_dir / ".env"))
     env.update(common.parse_env_file(config_dir / "infra/keycloak/.env"))
+    from . import topology  # it imports this module
+
+    admin_hosts = topology.admin_hosts_value(config_dir, env)
+    if admin_hosts:
+        env[topology.ADMIN_HOSTS_KEY] = admin_hosts
 
     def replace(match: re.Match) -> str:
         var = match.group(1)

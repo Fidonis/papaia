@@ -4247,9 +4247,13 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
+        from . import topology  # through render_core it imports this module
+
+        admin_hosts = topology.admin_hosts_value(config_dir, root)
         plan.hardening = rh.with_declared(
             rh.load(
-                {**root, **keycloak},
+                {**root, **keycloak, **({topology.ADMIN_HOSTS_KEY: admin_hosts}
+                                        if admin_hosts else {})},  # fmt: skip
                 tree.get("ai/librechat", {}),
                 lifetime=delegation_lifetime.stored(config_dir),
                 chat=chat_servers.chat_on(root),

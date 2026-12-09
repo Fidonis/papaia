@@ -21,7 +21,7 @@ system. Every other node is reached over SSH and holds only what its own service
 
 | Service | Runs | Must run |
 |---|---|---|
-| `nginx` | Nginx Proxy Manager, its auth sidecar, oauth2-proxy | anywhere |
+| `nginx` | Nginx Proxy Manager, its auth sidecar, oauth2-proxy | anywhere; also on several nodes, see [Several proxies](#several-proxies) |
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
@@ -39,6 +39,7 @@ Two presets cover the common split into an edge node and an internal node:
 
 **Public URLs.** The bundled proxy serves every public URL by host name from its node, so each
 URL is a host name without a port (`https://chat.example.org`, `https://auth.example.org`).
+With [several proxies](#several-proxies), each URL is served by exactly one of them.
 
 papaia-manager, Qdrant and LocalAI are **published only on request**. Without a public URL of
 their own (`--manager-host`, `--qdrant-host`, `--localai-host`), the proxy has no route to them,
@@ -81,6 +82,74 @@ topology:
 tools/papaia-ctl topology validate     # names every problem before anything changes
 tools/papaia-ctl topology show
 ```
+
+## Several proxies
+
+With one proxy at the edge, every add-on with a web UI runs at the edge too, since it attaches
+to the proxy over a Docker network: MediaWiki and n8n can only go there, and Paperless, which
+attaches to the proxy and to LibreChat, cannot be placed at all with `dmz-split`. Every
+internal URL also takes a detour through the edge node and back over the link.
+
+A second proxy on the internal node changes that. `nginx` is the one service that may name a
+list of nodes; the first is the **default proxy**:
+
+```yaml
+topology:
+  mode: distributed
+  controller: internal
+  nodes:
+    internal:
+      address: 10.0.2.10
+      executor: local
+      npm_admin_host: https://npm-internal.example.org
+    edge:
+      address: 10.0.1.10
+      executor: ssh
+  placement:
+    nginx: [edge, internal]
+    keycloak: edge
+    smtp: edge
+    litellm: edge
+  ingress:                          # optional: host name -> proxy node
+    llm.example.org: internal
+```
+
+**Which proxy serves which URL.** Every public host name is served by exactly one proxy:
+
+| Host name | Served by |
+|---|---|
+| a core URL (`--auth-host`, `--librechat-host`, ...) | the proxy on the node of its service; without a proxy there, the default proxy |
+| an add-on's web UI | the proxy on the add-on's node, the one it attaches to |
+| the Paperless route | the proxy on the node of the Paperless add-on |
+| the main address (entry page) | the proxy of Mein Bereich |
+| `NPM_ADMIN_HOST` | the default proxy's admin UI |
+| `nodes.<name>.npm_admin_host` | the admin UI of the proxy on that node |
+| a name listed under `ingress` | the proxy on the node it names (core URLs and the main address only) |
+
+`topology validate` and `topology show` list every host name with the proxy that serves it.
+Point each name's DNS record at the node of its proxy. TLS for a name ends there: the node
+holds that name's certificate and no other proxy does.
+
+**Admin UIs.** The default proxy keeps `NPM_ADMIN_HOST`. Every further proxy needs an admin
+URL of its own, `nodes.<name>.npm_admin_host` (`--node=internal=10.0.2.10,npm_admin_host=URL`
+on the command line); the realm gets a login callback for each.
+
+**Setup.** On the command line, `--place=nginx=edge,internal` lists the proxies. Interactively,
+choice 4 ("as 1, plus a second Nginx Proxy Manager here") is `dmz-split` with a second proxy on
+the controller, and "Choose per service" accepts `edge,internal` for `nginx`. Each further
+proxy is asked for its admin URL.
+
+**What follows.** `start` runs `npm-provision` on every proxy node; each proxy creates,
+corrects and keeps only its own hosts and removes a core host another proxy now serves. Each
+proxy node publishes 80 and 443 on its own address (`INGRESS_HOST_IP`, see the firewall
+below). `status`, `doctor`, `backup` and `restore` cover the proxy data and certificates of
+every proxy node, since each runs the `nginx` service. An add-on can be installed on any proxy
+node and attaches to the proxy there. With the profile `lifecycle` on, each further proxy
+reaches the start gate (`papaia-startgate-check`, next to Keycloak) over the link, since every
+proxy asks it for every request.
+
+With a single proxy, a plain `nginx: edge` or a list of one node, nothing of this is written
+and every output stays as it was.
 
 ## Setting it up
 
@@ -142,8 +211,14 @@ This lists every connection between the nodes. For `dmz-split`:
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
 
+With a second proxy on the internal node (`nginx: [edge, internal]`), the edge's link no longer
+carries the chat, the manager, Qdrant or LocalAI's public URL: the internal proxy serves them.
+What is left from the edge to the internal node is what the edge's own services call (LiteLLM
+reaching LocalAI); without such a call the row disappears. The internal node's link to the edge
+keeps `keycloak`, which its proxy's login sidecar needs as well.
+
 Plus 80 and 443 (`INGRESS_HTTP_EXT_PORT`/`INGRESS_HTTPS_EXT_PORT`) from the users to the
-proxy's node. That node's bundle binds the edge ports through `INGRESS_HOST_IP` to the
+node of each proxy. That node's bundle binds the edge ports through `INGRESS_HOST_IP` to the
 node's `ingress_ip` when set, otherwise to the node's address (every address when the node
 is known by name), while its `HOST_IP` keeps the other published ports on loopback. Set
 `ingress_ip` when users reach the node on another interface than the other nodes do; a node
@@ -253,7 +328,11 @@ tools/papaia-ctl addon install docs --path=../papaia-addons/docs [--node=NAME]
 
 Without `--node`, the add-on goes to the node of the services it attaches to (or the
 controller). An add-on that attaches to services on two nodes is **not placeable**. The
-compatibility gate refuses it, and no `--force` changes that. An add-on on a remote node travels
+compatibility gate refuses it, and no `--force` changes that. With
+[several proxies](#several-proxies), the proxy counts as being on every proxy node: an add-on
+that attaches to the proxy and LibreChat is placeable on LibreChat's node when a proxy runs
+there, and one that attaches to the proxy alone goes to the controller when the controller
+runs a proxy. An add-on on a remote node travels
 in that node's bundle, and `start --addons`, `addon start` and `addon stop` run it there.
 `ADDON_API` and the manifest contract are unchanged.
 
@@ -262,6 +341,10 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
 - **The edge is the trust anchor of whatever runs there.** With Keycloak at the edge, a
   compromised edge node can issue tokens for every service. Choose `dmz-edge` when identity has
   to stay internal.
+- **A second proxy keeps internal names inside.** With `nginx: [edge, internal]`, the names
+  the internal proxy serves, their certificates and the add-ons behind them never reach the
+  edge node. Each name is served from one node only, so a name you want reachable from the
+  internet has to be served by the edge's proxy (move it with `ingress` if needed).
 - **The manager stays internal unless you publish it.** It holds the Docker socket of the
   controller. Publishing it through a proxy at the edge opens a route from the edge to it, and
   with `dmz-split` the same edge node can issue tokens. A compromised edge node could then act

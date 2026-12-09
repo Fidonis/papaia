@@ -339,6 +339,13 @@ def load(
     if not _unset(npm):
         origin, path = _base("NPM_ADMIN_HOST", npm, https_only)
         add("oauth2-proxy", "NPM_ADMIN_HOST", npm, f"{origin}{path}/oauth2/callback")
+    # Every further proxy of a distributed installation has a login sidecar of its own,
+    # under its own admin URL (lib/topology.py, NPM_ADMIN_HOSTS).
+    for more in _value(env, "NPM_ADMIN_HOSTS").split(","):
+        more = more.strip()
+        if more and not _unset(more):
+            origin, path = _base("NPM_ADMIN_HOSTS", more, https_only)
+            add("oauth2-proxy", "NPM_ADMIN_HOSTS", more, f"{origin}{path}/oauth2/callback")
     return hardening
 
 
