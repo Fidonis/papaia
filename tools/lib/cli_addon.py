@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -637,6 +638,47 @@ def _revoke_audit_certificates(
     return 0
 
 
+def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the containers of an add-on that serves mcp-paperless start: the directory
+    of the Paperless gate's name list, which the gate mounts, with an empty list while the
+    realm sync has written none (realm_sync.ensure_paperless_users). On the first `start`
+    the add-ons come up before Keycloak is ready for the sync, and Docker refuses a bind
+    mount whose source does not exist. The gate admits no name until the sync runs. One
+    audit row when the list is written; exit 2 with the cause when it cannot be."""
+    exposes = manifest.get("exposes") if isinstance(manifest, dict) else None
+    serves = any(
+        isinstance(e, dict) and e.get("audience") == realm_sync.PAPERLESS_AUDIENCE
+        for e in exposes or []
+    )
+    if not serves or os.path.lexists(realm_sync.paperless_users_path(config_dir)):
+        return 0  # an existing list (or what stands there) is the sync's to judge
+    try:
+        log = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
+    change = realm_sync.Change(
+        "file", realm_sync.PAPERLESS_USERS_REF,
+        "Paperless name list written (0 name(s)) until the realm sync",
+        "paperless_users.write",
+    )
+    with log:
+        try:
+            written = realm_sync.ensure_paperless_users(config_dir)
+        except (realm_sync.RealmSyncError, OSError) as exc:
+            log.write(change, "error", "file", host=True)
+            print(f"ERROR: addon '{name}': the name list of the Paperless gate: {exc}",
+                  file=sys.stderr)
+            return 2
+        if written:
+            log.write(change, "allowed", host=True)
+            print(f"  {change.kind} {change.name}: {change.action}", flush=True)
+    return 0
+
+
 def cmd_addon_install(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -872,6 +914,8 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         return 2
     # Before `up` (bash, after this command): the add-on's audit client certificate.
     if _ensure_audit_certificate(config_dir, repo_root, name):
+        return 2
+    if _ensure_paperless_users(config_dir, name, manifest):
         return 2
     addons.materialize_addon_env(config_dir, addon_path, name)
     if state_before != catalog.RUNNING:

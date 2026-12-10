@@ -1009,7 +1009,14 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - A Paperless module that declares no role leaves the list empty (the gate then admits
   no name) and the run says so in a note. When no module serves `mcp-paperless` any
   more, the list is removed.
-- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync) holds
+- Before the first sync: `addon start` of the add-on serving `mcp-paperless` (also within
+  `start`, where the add-ons come up before Keycloak is ready for the sync) creates the
+  directory and, when it holds no list yet, an empty one in the same format, with one
+  audit row (`realm_sync.paperless_users.write`). The gate mounts the directory and Docker
+  refuses a bind source that does not exist; the empty list admits no name until the sync
+  writes the real one. An existing list is never touched there.
+- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync or the
+  step above) holds
   only `users.json` (mode 0644): the gate runs under a user of its own and must read it;
   only the user running `papaia-ctl` (or root) may be able to change the directory, a
   symbolic link or a directory writable by group or others stops the sync. The list is

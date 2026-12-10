@@ -4033,6 +4033,27 @@ def _replace_list(dfd: int, name: str, content: bytes) -> None:
     os.fsync(dfd)
 
 
+def ensure_paperless_users(config_dir: Path) -> bool:
+    """Before an add-on serving mcp-paperless starts: the list's directory and, when it
+    holds no list yet, an empty one in the format the sync writes. The gate mounts the
+    directory, so Docker would refuse to start it without one (it never creates a bind
+    source), and an empty list admits no name until the next sync writes the real one.
+    An existing list, or anything else at its place, is never touched here. Returns
+    whether the empty list was written."""
+    name = paperless_users_path(config_dir).name
+    dfd = _gate_directory(config_dir, create=True)
+    assert dfd is not None  # created above
+    try:
+        if _read_list(dfd, name) is not None:
+            return False
+        doc = {"format": PAPERLESS_USERS_FORMAT, "users": []}
+        _replace_list(dfd, name, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+        os.fsync(dfd)
+        return True
+    finally:
+        os.close(dfd)
+
+
 def sync_paperless_users(
     call, plan: Plan, config_dir: Path, *, apply: bool, audit: AuditLog | None = None
 ) -> list[Change]:

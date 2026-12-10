@@ -18,6 +18,7 @@ removed or uninstalled.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -423,3 +424,51 @@ def test_only_an_add_on_source_can_be_revoked(tmp_path):
         audit.revoke_source_certificate(config, "litellm")
     assert "litellm" in audit.load_sources(config)
     assert audit.revoke_source_certificate(config, "mcp-mssql") is None
+
+
+# ── the name list of the Paperless gate before the first realm sync ───────────
+
+
+def test_the_start_of_the_paperless_server_creates_the_gate_list_first(
+    tmp_path, repo_root, config_dir, capsys
+):
+    """On the first `start` the add-ons come up before the realm sync can write the list;
+    the gate bind-mounts its directory, and Docker refuses a missing bind source."""
+    from lib import realm_sync
+
+    server = _installed_server(tmp_path, repo_root, config_dir)
+    path = realm_sync.paperless_users_path(config_dir)
+    path.unlink(missing_ok=True)  # fresh: as before any sync
+    capsys.readouterr()
+
+    assert cli_addon.cmd_addon_start(_start(config_dir, repo_root, "paperless")) == 0
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "format": realm_sync.PAPERLESS_USERS_FORMAT, "users": [],
+    }
+    assert "Paperless name list written (0 name(s)) until the realm sync" in (
+        capsys.readouterr().out
+    )
+    row = [r for r in _rows(config_dir) if r["operation"] == "realm_sync.paperless_users.write"]
+    assert len(row) == 1 and row[0]["object_ref"]["id"] == "security/paperless-gate/users.json"
+
+    # A list the sync wrote is never touched, and no row is written for it.
+    path.write_text('{"format": "papaia.paperless-users/1", "users": ["anna"]}\n')
+    assert cli_addon.cmd_addon_start(_start(config_dir, repo_root, "paperless")) == 0
+    assert json.loads(path.read_text())["users"] == ["anna"]
+    assert len([r for r in _rows(config_dir)
+                if r["operation"] == "realm_sync.paperless_users.write"]) == 1  # fmt: skip
+    (server / ".env").unlink(missing_ok=True)
+
+
+def test_an_add_on_that_does_not_serve_the_archive_gets_no_gate_list(
+    tmp_path, repo_root, config_dir
+):
+    from lib import realm_sync
+
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    flow = _module(tmp_path, "papaia-flow")
+    assert cli_addon.cmd_addon_install(_install(config_dir, repo_root, "papaia-flow", flow)) == 0
+    assert cli_addon.cmd_addon_start(_start(config_dir, repo_root, "papaia-flow")) == 0
+
+    assert not realm_sync.paperless_users_path(config_dir).parent.exists()
