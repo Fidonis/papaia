@@ -59,6 +59,7 @@ QUARANTINE_STATUS = 422
 QUARANTINE_CODES = ("audit.invalid_submission",)
 QUARANTINE_LIMIT = 3
 QUARANTINE_WINDOW = 3600
+QUARANTINE_SKEW = 300
 # What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the
 # marker.
 ENTRY_RESERVE = 64 * 1024 * 6 + 4096
@@ -152,9 +153,10 @@ def quarantined(config_dir: Path, source: str) -> list[dict]:
 
 
 def recent(found: list[dict], now: float) -> int:
-    """How many of the entries `found` were made within the last QUARANTINE_WINDOW."""
-    since = now - QUARANTINE_WINDOW
-    return sum(1 for e in found if (_parse_time(e.get("time")) or 0) >= since)
+    """How many of the entries `found` were made within the last QUARANTINE_WINDOW; an
+    entry dated more than QUARANTINE_SKEW ahead of now does not count (as the gateway)."""
+    since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
+    return sum(1 for e in found if since <= (_parse_time(e.get("time")) or 0) <= until)
 
 
 def upgrade_underway(config_dir: Path) -> bool:

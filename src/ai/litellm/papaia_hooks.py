@@ -528,6 +528,10 @@ QUARANTINE_CODES = ("audit.invalid_submission",)
 # above _QUARANTINE_MAX_BYTES no entry is added; `papaia-ctl doctor` reports both.
 QUARANTINE_LIMIT = 3
 QUARANTINE_WINDOW = 3600
+# An entry counts only up to this many seconds after now: an entry dated further ahead
+# (a clock that was set back, or an entry made by hand) neither holds the breaker open
+# for longer than the window nor fills it.
+QUARANTINE_SKEW = 300
 _QUARANTINE_MAX_BYTES = 64 * 1024 * 1024
 _LOCK_MAX_BYTES = 64 * 1024
 # What one entry may take: the longest line JSON-escaped and the marker.
@@ -800,7 +804,8 @@ class _Delivery:
         if len(data) > _QUARANTINE_MAX_BYTES:
             raise OSError("the quarantine is too large")
         self._quarantine_size = len(data)
-        since = self._clock() - QUARANTINE_WINDOW
+        now = self._clock()
+        since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
         markers = {}
         for raw in data.split(b"\n")[:-1]:
             try:
@@ -810,7 +815,7 @@ class _Delivery:
             if not isinstance(entry, dict) or entry.get("format") != QUARANTINE_FORMAT:
                 continue
             stamp = _entry_time(entry.get("time"))
-            if stamp is not None and stamp >= since:
+            if stamp is not None and since <= stamp <= until:
                 self._recent += 1
             seq, marker = entry.get("source_seq"), entry.get("marker")
             if _positive(seq) and isinstance(marker, dict) and marker.get("source_seq") == seq:

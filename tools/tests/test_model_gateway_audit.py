@@ -477,6 +477,21 @@ def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(hoo
     assert len(_entries(gw)) == hooks.QUARANTINE_LIMIT + 1
 
 
+@pytest.mark.parametrize(("stamp", "held"), [
+    ("2026-12-10T12:04:00.000Z", True),   # within the skew: counts
+    ("2026-12-10T12:06:00.000Z", False),  # further ahead: a clock set back, never counts
+    ("2027-12-10T12:00:00.000Z", False),
+])
+def test_entries_dated_ahead_count_only_within_the_skew(hooks, gw, stamp, held):
+    now = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
+    _old_entries(gw, hooks.QUARANTINE_LIMIT, stamp)
+    _invalid_row(hooks, gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: now)
+
+    expected = (1, 0, f"quarantine_limit ({core.INVALID})") if held else (1, 1, None)
+    assert delivery.deliver_once() == expected
+
+
 def test_a_full_quarantine_holds_at_the_refused_row_and_delivers_the_rows_before(
     hooks, gw, monkeypatch
 ):

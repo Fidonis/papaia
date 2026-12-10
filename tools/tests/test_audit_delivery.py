@@ -253,6 +253,7 @@ def test_the_holds_are_the_ones_of_the_gateway(monkeypatch):
     assert audit_outbox.QUARANTINE_CODES == hooks.QUARANTINE_CODES == (core.INVALID,)
     assert audit_outbox.QUARANTINE_LIMIT == hooks.QUARANTINE_LIMIT
     assert audit_outbox.QUARANTINE_WINDOW == hooks.QUARANTINE_WINDOW
+    assert audit_outbox.QUARANTINE_SKEW == hooks.QUARANTINE_SKEW
     assert audit_outbox.ENTRY_RESERVE == hooks._ENTRY_RESERVE
     assert audit_outbox._MAX_BYTES == hooks._QUARANTINE_MAX_BYTES
 

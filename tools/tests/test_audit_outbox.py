@@ -179,6 +179,17 @@ def test_doctor_names_the_circuit_breaker(tmp_path):
     assert not any("within the hour" in text for text in problems)
 
 
+def test_the_breaker_counts_entries_dated_ahead_only_within_the_skew(tmp_path):
+    ahead = [{**_entry(seq), "time": _stamp(NOW + 3600 * 24)} for seq in range(1, 4)]
+    near = [{**_entry(seq), "time": _stamp(NOW + 60)} for seq in range(1, 4)]
+
+    assert audit_outbox.recent(ahead, NOW) == 0
+    assert audit_outbox.recent(near, NOW) == 3
+    _outbox(tmp_path, [])
+    _quarantine(tmp_path, ahead)
+    assert audit_outbox.hold_reason(tmp_path, "litellm", now=NOW) is None
+
+
 def test_doctor_skips_without_an_outbox(tmp_path):
     assert doctor.check_audit_outbox(_ctx(tmp_path)).status == doctor.SKIP
 
