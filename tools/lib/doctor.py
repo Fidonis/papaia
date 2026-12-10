@@ -54,6 +54,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    audit_outbox,
     backup,
     catalog,
     cli_addon,
@@ -4163,6 +4164,31 @@ def check_halt(ctx: Context) -> CheckResult:
     )
 
 
+# ─── audit_outbox ────────────────────────────────────────────────────────
+
+
+def check_audit_outbox(ctx: Context) -> CheckResult:
+    """The audit outboxes of the host's sources (`doctor audit_outbox`, docs/audit.md,
+    lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, and while a quarantine holds
+    rows papaia-audit refused. Reads the files only."""
+    name = "audit_outbox"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        problems, details = audit_outbox.findings(ctx.config_dir)
+    except audit_outbox.OutboxError as exc:
+        return CheckResult(name, WARN, str(exc))
+    if not details:
+        return CheckResult(name, SKIP, "no audit outbox on this host")
+    if problems:
+        return CheckResult(name, WARN, "; ".join(problems), details)
+    waiting = sum(d["rows"] for d in details.values())
+    return CheckResult(
+        name, PASS, f"{waiting} rows waiting, none for long, nothing in quarantine", details
+    )
+
+
 # ─── ctl_runtime ─────────────────────────────────────────────────────────
 
 
@@ -4297,6 +4323,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("startgate", check_startgate),
     ("state_epoch", check_state_epoch),
     ("siem", check_siem),
+    ("audit_outbox", check_audit_outbox),
     ("approvals", check_approvals),
     ("halt", check_halt),
     ("contact_point", check_contact_point),

@@ -1,0 +1,228 @@
+"""The audit outboxes on the host: `doctor audit_outbox` and `papaia-ctl audit quarantine`
+(lib/audit_outbox.py, docs/audit.md "Rows papaia-audit refuses").
+
+The quarantine entries here are the ones the gateway's delivery writes
+(test_model_gateway_audit.py makes them with the hook itself); the host only reads them,
+warns about them and files those whose marker papaia-audit took.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from lib import audit_outbox, cli, doctor, realm_sync, status
+
+NOW = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
+
+
+def _stamp(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(seconds))
+
+
+def _outbox(config: Path, rows: list[dict], source: str = "litellm") -> Path:
+    path = audit_outbox.outbox_path(config, source)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    audit_outbox.quarantine_path(config, source).touch()
+    return path
+
+
+def _row(seq: int, at: float = NOW) -> dict:
+    return {"format": "papaia.audit/1", "source_seq": seq, "time": _stamp(at)}
+
+
+def _entry(seq: int) -> dict:
+    return {
+        "format": audit_outbox.QUARANTINE_FORMAT, "time": _stamp(NOW), "source_seq": seq,
+        "reason": "audit.invalid_submission", "sha256": "a" * 64, "line": "{}",
+        "marker": {"source_seq": seq},
+    }
+
+
+def _quarantine(config: Path, entries: list[dict], tail: bytes = b"") -> Path:
+    path = audit_outbox.quarantine_path(config, "litellm")
+    path.write_bytes(b"".join(json.dumps(e).encode() + b"\n" for e in entries) + tail)
+    return path
+
+
+# ── state and doctor ──────────────────────────────────────────────────────────
+
+
+def test_an_installation_without_outbox_has_nothing_to_report(tmp_path):
+    assert audit_outbox.findings(tmp_path, now=NOW) == ([], {})
+
+
+def test_an_outbox_that_shrinks_is_fine(tmp_path):
+    _outbox(tmp_path, [_row(1, NOW - 120), _row(2, NOW - 60)])
+
+    problems, details = audit_outbox.findings(tmp_path, now=NOW, minutes=60)
+
+    assert problems == []
+    assert details == {"litellm": {"rows": 2, "quarantined": 0}}
+
+
+def test_an_outbox_whose_oldest_row_waits_too_long_is_reported(tmp_path):
+    _outbox(tmp_path, [_row(1, NOW - 3 * 3600), _row(2, NOW)])
+
+    problems, _ = audit_outbox.findings(tmp_path, now=NOW, minutes=60)
+
+    assert len(problems) == 1
+    assert "litellm: 2 rows wait" in problems[0] and "180 minutes" in problems[0]
+    # The threshold is the operator's.
+    assert audit_outbox.findings(tmp_path, now=NOW, minutes=240)[0] == []
+
+
+@pytest.mark.parametrize(("value", "minutes"), [("15", 15), ("", 60), ("0", 60), ("x", 60)])
+def test_the_threshold_comes_from_the_environment(value, minutes):
+    assert audit_outbox.warn_minutes({audit_outbox.WARN_MINUTES_ENV: value}) == minutes
+
+
+def test_a_quarantine_with_an_entry_is_reported_and_a_line_cut_short_is_not(tmp_path):
+    _outbox(tmp_path, [])
+    _quarantine(tmp_path, [_entry(4)], tail=b'{"format": "papaia.audit-quar')
+
+    problems, details = audit_outbox.findings(tmp_path, now=NOW)
+
+    assert details == {"litellm": {"rows": 0, "quarantined": 1}}
+    assert problems == [
+        "litellm: 1 rows papaia-audit refused are in quarantine; see "
+        "'papaia-ctl audit quarantine --source=litellm'"
+    ]
+
+
+def test_a_last_outbox_line_without_its_newline_is_not_counted(tmp_path):
+    path = _outbox(tmp_path, [_row(1)])
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"source_seq": 2')
+
+    assert audit_outbox.state(tmp_path, "litellm").rows == 1
+
+
+def test_an_outbox_that_is_a_link_is_refused(tmp_path):
+    real = _outbox(tmp_path, [_row(1)])
+    link = audit_outbox.outbox_path(tmp_path, "litellm")
+    moved = real.with_name("elsewhere.jsonl")
+    real.rename(moved)
+    link.symlink_to(moved)
+
+    with pytest.raises(audit_outbox.OutboxError):
+        audit_outbox.state(tmp_path, "litellm")
+
+
+def _ctx(config: Path) -> doctor.Context:
+    (config / ".env").write_text("COMPOSE_PROFILES=litellm\n", encoding="utf-8")
+    (config / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+    return doctor.Context(config, config, run=status.run_command, probes=doctor.Probes(),
+                          now=datetime.now(timezone.utc))  # fmt: skip
+
+
+def test_doctor_warns_on_the_quarantine_and_passes_otherwise(tmp_path, monkeypatch):
+    monkeypatch.delenv(audit_outbox.WARN_MINUTES_ENV, raising=False)
+    _outbox(tmp_path, [_row(1, time.time())])
+    ctx = _ctx(tmp_path)
+
+    result = doctor.check_audit_outbox(ctx)
+    assert result.status == doctor.PASS, result.summary
+
+    _quarantine(tmp_path, [_entry(1)])
+    result = doctor.check_audit_outbox(ctx)
+    assert result.status == doctor.WARN
+    assert "quarantine" in result.summary
+    assert result.details == {"litellm": {"rows": 1, "quarantined": 1}}
+
+
+def test_doctor_skips_without_an_outbox(tmp_path):
+    assert doctor.check_audit_outbox(_ctx(tmp_path)).status == doctor.SKIP
+
+
+# ── papaia-ctl audit quarantine ──────────────────────────────────────────────
+
+
+def _cli(config: Path, *extra: str) -> int:
+    return cli.main(["--repo-root", str(config), "--config-dir", str(config),
+                     "audit-quarantine", *extra])  # fmt: skip
+
+
+def test_the_list_names_seq_code_and_hash_never_the_row(tmp_path, capsys):
+    _outbox(tmp_path, [])
+    entry = _entry(3)
+    entry["line"] = '{"secret-looking": "content"}'
+    _quarantine(tmp_path, [entry])
+
+    assert _cli(tmp_path) == 0
+
+    out = capsys.readouterr().out
+    assert "litellm: 1 rows in quarantine" in out
+    assert "source_seq 3  audit.invalid_submission  sha256:" + "a" * 64 in out
+    assert "secret-looking" not in out
+    # Listing changes nothing.
+    assert len(audit_outbox.quarantined(tmp_path, "litellm")) == 1
+
+
+def test_archive_files_the_entries_whose_row_has_left_the_outbox(tmp_path, capsys):
+    # Row 5 still waits in the outbox: the delivery sends its marker from the quarantine.
+    _outbox(tmp_path, [_row(5), _row(6)])
+    path = _quarantine(tmp_path, [_entry(2), _entry(5)])
+    before = path.stat().st_ino
+
+    assert _cli(tmp_path, "--archive") == 0
+
+    out = capsys.readouterr().out
+    assert "archived 1 entries to" in out and "kept 1 entries" in out
+    assert [e["source_seq"] for e in audit_outbox.quarantined(tmp_path, "litellm")] == [5]
+    # Rewritten in place: the gateway's single-file mount keeps the same file.
+    assert path.stat().st_ino == before
+    (archived,) = (tmp_path / audit_outbox.ARCHIVE_DIR).iterdir()
+    assert archived.name.startswith("litellm-") and oct(archived.stat().st_mode)[-3:] == "600"
+    assert [json.loads(line)["source_seq"] for line in archived.read_text().splitlines()] == [2]
+    rows = [json.loads(line) for line in
+            realm_sync.audit_path(tmp_path).read_text().splitlines()]  # fmt: skip
+    (row,) = [r for r in rows if r["writer"] == audit_outbox.WRITER]
+    assert row["operation"] == "audit_quarantine.archive"
+    assert row["object_ref"] == {"type": "audit_quarantine", "id": "litellm"}
+
+    # The doctor no longer warns about the archived entry, only about the waiting one.
+    problems, _ = audit_outbox.findings(tmp_path, now=NOW)
+    assert "1 rows papaia-audit refused" in problems[0]
+
+
+def test_archive_with_nothing_to_move_writes_nothing(tmp_path):
+    _outbox(tmp_path, [_row(5)])
+    _quarantine(tmp_path, [_entry(5)])
+
+    assert _cli(tmp_path, "--archive") == 0
+
+    assert not (tmp_path / audit_outbox.ARCHIVE_DIR).exists()
+    assert not realm_sync.audit_path(tmp_path).exists()
+
+
+def test_archive_waits_for_the_lock_of_the_delivery(tmp_path):
+    import fcntl
+    import threading
+
+    _outbox(tmp_path, [])
+    path = _quarantine(tmp_path, [_entry(1)])
+    fd = os.open(path, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    done = threading.Event()
+    worker = threading.Thread(
+        target=lambda: (audit_outbox.archive(tmp_path, "litellm"), done.set())
+    )
+    worker.start()
+    assert not done.wait(0.3)
+    os.close(fd)
+    worker.join(5)
+    assert done.is_set()
+    assert audit_outbox.quarantined(tmp_path, "litellm") == []
+
+
+def test_an_unknown_source_is_refused(tmp_path, capsys):
+    assert _cli(tmp_path, "--source=papaia-flow") == 2
+    assert "has no outbox here" in capsys.readouterr().err

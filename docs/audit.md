@@ -69,6 +69,54 @@ is never closed by `papaia-audit`: it means that rows were removed from a source
 
 The service logs reason codes, sources and line counts only, never an event.
 
+### Rows papaia-audit refuses
+
+A row `papaia-audit` refuses with `422` and `audit.invalid_submission` or
+`audit.unsupported_format` can never be stored, and since the next row must carry its
+`source_seq`, it would hold every later row of the source for good. The delivery of the
+model gateway (`litellm`) therefore moves such a row out of the way, without rewriting the
+outbox:
+
+1. It appends one entry to the quarantine next to the outbox,
+   `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.quarantine.jsonl` (format
+   `papaia.audit-quarantine/1`: `source_seq`, the refusal code, the line, its SHA-256 and the
+   marker row), and syncs it.
+2. It sends the marker alone under the same `source_seq`: an `operation` row of the source
+   itself (writer `litellm/audit-delivery`, `sub`, `azp` and `service_account` the source,
+   `identity_kind` `service`, `catalog_id` `litellm.audit_outbox`, operation
+   `audit_outbox.quarantine`, effect `write`, `object_ref` `audit_row`/`<source_seq>`,
+   `result` `error`, `error_code` the refusal code, `detail.statement_hash` the SHA-256 of
+   the refused line and `detail.bytes` its length; the correlation id of the refused row
+   when it is a valid one). The chain stays gapless and records that a row was replaced,
+   never its content. The existing event `operation` and `detail` fields are used; the
+   schema is unchanged.
+3. Once `papaia-audit` took the marker, the delivery goes on with the next row. Until the
+   outbox is emptied, the marker is sent in place of the refused line, also after a
+   restart.
+
+When the marker is refused as well, the fault is not the row's (for example rows delivered
+with the certificate of another source): the entry is taken back and the rows wait as
+before. A marker that is refused later holds the delivery with `marker_refused`. A gap
+(`audit.source_seq_gap`), `403` and `503` never quarantine anything.
+
+**Recovery of a blocked installation.** Up to 1.11, a refusal of a key without a usable
+alias was written with `null` actor fields, which `papaia-audit` refuses, and the gateway
+held every later row (`papaia_audit_delivery: failed rejected (status 422
+audit.invalid_submission)`). After the upgrade to 1.12.0 nothing needs to be done by hand:
+at its next attempt the delivery quarantines that row, sends its marker and delivers the
+rows after it. No outbox file is edited.
+
+**Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
+while a quarantine holds an entry and while the oldest row of an outbox has waited longer
+than `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` (environment of `papaia-ctl`, default 60) for
+`papaia-audit`. `papaia-ctl audit quarantine [--source=litellm]` lists the entries
+(`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
+whose marker `papaia-audit` already took to
+`$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600), with one row
+(operation `audit_quarantine.archive`), and keeps those whose row still waits in the
+outbox; the warning then ends. Keep the archive as long as the audit rows of that period:
+its hash is the one in the marker.
+
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
 `papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite
 runs the kit's submission vectors against the ingest. Revision 1.1.0 adds the optional token
@@ -582,7 +630,9 @@ per request, with the retries of the platform kit's writer. A row leaves the out
 after `papaia-audit` acknowledged it; once every row of the file is acknowledged, the file
 is emptied in place and the counter `litellm.seq` next to it keeps the numbering. Without
 a usable certificate, or while `papaia-audit` is unreachable, the rows wait in the outbox
-and the gateway logs the reason code (`papaia_audit_delivery: failed …`), never a row.
+and the gateway logs the reason code (`papaia_audit_delivery: failed …`), never a row. A
+row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
+([Rows papaia-audit refuses](#rows-papaia-audit-refuses)).
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
@@ -693,6 +743,14 @@ Under `$PAPAIA_CONFIG_DIR/infra/audit/`:
 | `service/siem-ca.crt` | optional CA of the SIEM target | 0644 |
 | `heads-target` | the backup target `audit-heads/` was set up on | 0600 |
 | `clients/<source>/` | certificate and key of one source | dir 0700 (0711 and root's once handed over), key 0600 |
+
+Under `$PAPAIA_CONFIG_DIR/audit/`:
+
+| Path | Content | Mode |
+|---|---|---|
+| `outbox/litellm.jsonl`, `outbox/litellm.seq` | outbox and `source_seq` counter of the model gateway | 0600 |
+| `outbox/litellm.quarantine.jsonl` | rows `papaia-audit` refused, each with its marker | 0600 |
+| `quarantine/<source>-<time>.jsonl` | quarantine entries filed by `audit quarantine --archive` | dir 0700, 0600 |
 
 The database schema, function, triggers and roles are created by `papaia-audit-schema`
 from `schema.sql` in the image (`src/infra/audit/papaia_audit/schema.sql`), in one

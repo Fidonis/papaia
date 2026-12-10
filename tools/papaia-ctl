@@ -222,6 +222,8 @@
 #   papaia-ctl audit siem skip --source=NAME --until=SEQ --reason=TEXT [--target=TARGET]
 #   papaia-ctl audit idmap --ticket=ID (--pseud=P-XXXXXXXX | --tid=ID --oid=ID)
 #       (token of the auditor in PAPAIA_AUDIT_TOKEN) [--config-dir=PATH]
+#   papaia-ctl audit quarantine [--source=NAME] [--archive] [--config-dir=PATH] — rows
+#                            papaia-audit refused; --archive files those already replaced
 #   papaia-ctl help
 #
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
@@ -248,7 +250,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,241p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,243p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

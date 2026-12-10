@@ -44,8 +44,17 @@
 # call, over mutual TLS, and leave the outbox only after papaia-audit acknowledged them,
 # as the platform kit's audit writer does. The thread holds a lock on the outbox, so a
 # second worker process delivers nothing twice; it logs reason codes and counts only.
+#
+# A row papaia-audit refuses as invalid (422 audit.invalid_submission or
+# audit.unsupported_format) would otherwise hold every later row for good: the chain of
+# the source must stay gapless. The delivery moves such a row to the quarantine next to
+# the outbox (/run/papaia-audit/litellm.quarantine.jsonl: the line, its SHA-256 and a
+# marker row) and sends the marker in its place under the same source_seq, a schema-valid
+# row that names the refusal and the hash of the refused line, never its content. The
+# outbox is not rewritten; `papaia-ctl doctor` warns while the quarantine holds a line.
 
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -197,6 +206,12 @@ _KEY_SHAPED_RE = re.compile(
     r"xox[abeprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16})"
 )
 AUDIT_WRITER = "litellm/class-guard"
+# The actor of a key without a usable key_alias (papaia.audit/1 requires sub, azp and
+# service_account in a service operation row): the fixed name and 16 hex digits of a
+# domain-separated SHA-256 of LiteLLM's token hash, so the rows of one such key stay
+# together. The token hash itself is never written: it may act as a credential.
+FALLBACK_ACTOR = "unidentified-key"
+_ACTOR_DOMAIN = b"papaia.audit-actor/1\x00"
 CLASS_MESSAGES = {
     "class_exceeded": (
         "Die Datenklasse der Anfrage liegt über der Klasse der Modell-Route. "
@@ -289,6 +304,13 @@ def _correlation(headers):
     return _new_correlation()
 
 
+def _now():
+    """The time of a row: UTC with milliseconds (papaia.audit/1)."""
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+    return f"{stamp}.{int(now % 1 * 1000):03d}Z"
+
+
 def _new_correlation():
     """A UUIDv7 (RFC 9562)."""
     millis = time.time_ns() // 1_000_000 & ((1 << 48) - 1)
@@ -301,6 +323,19 @@ def _new_correlation():
 
 def _log(reason):
     print(f"papaia_class_guard: {reason}", file=sys.stderr, flush=True)
+
+
+def _actor(user_api_key_dict):
+    """The key alias as the actor of a row; for a key without a usable one (none, or not
+    an identifier papaia.audit/1 takes) FALLBACK_ACTOR with a digest of the key."""
+    alias = getattr(user_api_key_dict, "key_alias", None)
+    if isinstance(alias, str) and _ACTOR_RE.fullmatch(alias) and not _KEY_SHAPED_RE.search(alias):
+        return alias
+    token = getattr(user_api_key_dict, "api_key", None)
+    if not isinstance(token, str) or not token:
+        return FALLBACK_ACTOR
+    digest = hashlib.sha256(_ACTOR_DOMAIN + token.encode("utf-8", "replace")).hexdigest()
+    return f"{FALLBACK_ACTOR}:{digest[:16]}"
 
 
 class _Outbox:
@@ -399,16 +434,12 @@ class _ClassGuard(CustomLogger):
         return None
 
     def _row(self, user_api_key_dict, alias, data_class, code, correlation):
-        actor = getattr(user_api_key_dict, "key_alias", None)
-        if not isinstance(actor, str) or not _ACTOR_RE.fullmatch(actor):
-            actor = None
+        actor = _actor(user_api_key_dict)
         if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
             alias = "unknown"
-        now = time.time()
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         return {
             "format": "papaia.audit/1",
-            "time": f"{stamp}.{int(now % 1 * 1000):03d}Z",
+            "time": _now(),
             "correlation_id": correlation,
             "writer": AUDIT_WRITER,
             "role": "server",
@@ -474,6 +505,16 @@ _ROW_MAX_BYTES = 64 * 1024
 _READ_BYTES = 64 * 1024
 DELIVERY_THREAD = "papaia-audit-delivery"
 _INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
+# The quarantine of refused rows, next to the outbox (single-file mount like it).
+QUARANTINE_FILE = "litellm.quarantine.jsonl"
+QUARANTINE_FORMAT = "papaia.audit-quarantine/1"
+AUDIT_SOURCE = "litellm"
+DELIVERY_WRITER = "litellm/audit-delivery"
+# The refusals that say the row itself can never be stored. Any other refusal (a gap,
+# a certificate, a source that is locked) is no fault of the row and holds the delivery.
+QUARANTINE_STATUS = 422
+QUARANTINE_CODES = ("audit.invalid_submission", "audit.unsupported_format")
+_QUARANTINE_MAX_BYTES = 64 * 1024 * 1024
 
 
 def _delivery_log(reason):
@@ -484,9 +525,11 @@ class DeliveryError(Exception):
     """A batch was not acknowledged. `reason` is a code; `detail` a status or an
     exception name, never a body."""
 
-    def __init__(self, reason, detail=""):
+    def __init__(self, reason, detail="", *, status=None, code=None):
         super().__init__(reason)
         self.reason, self.detail = reason, detail
+        # A refusal of papaia-audit: its HTTP status and reason code (audit.*), if any.
+        self.status, self.code = status, code
 
     def text(self):
         return f"{self.reason} ({self.detail})" if self.detail else self.reason
@@ -580,15 +623,59 @@ class HttpsIngest:
             conn.close()
         if response.status != 200:
             # papaia-audit answers a refusal with its reason code alone (docs/audit.md).
-            code = ""
+            code = None
             try:
                 found = json.loads(payload.decode("utf-8")).get("error_code")
                 if isinstance(found, str) and _INGEST_CODE_RE.fullmatch(found):
-                    code = f" {found}"
+                    code = found
             except (UnicodeDecodeError, ValueError, AttributeError):
                 pass
-            raise DeliveryError("rejected", f"status {response.status}{code}")
+            detail = f"status {response.status}" + (f" {code}" if code else "")
+            raise DeliveryError("rejected", detail, status=response.status, code=code)
         return payload
+
+
+def quarantine_marker(source, writer, seq, line, code):
+    """The row sent in place of the refused outbox line `line` (source_seq `seq`): an
+    operation of the source itself that names the refusal `code` and the SHA-256 and
+    length of the line, never its content. The correlation id of the refused row is kept
+    when it is one papaia.audit/1 takes."""
+    try:
+        original = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        original = None
+    correlation = original.get("correlation_id") if isinstance(original, dict) else None
+    if not (
+        isinstance(correlation, str)
+        and _CORRELATION_RE.fullmatch(correlation)
+        and not _KEY_SHAPED_RE.search(correlation)
+    ):
+        correlation = _new_correlation()
+    return {
+        "format": "papaia.audit/1",
+        "time": _now(),
+        "source_seq": seq,
+        "correlation_id": correlation,
+        "writer": writer,
+        "role": "server",
+        "sub": source,
+        "identity_kind": "service",
+        "service_account": source,
+        "azp": source,
+        "aud": None,
+        "catalog_id": f"{source}.audit_outbox",
+        "operation": "audit_outbox.quarantine",
+        "effect": "write",
+        "object_ref": {"type": "audit_row", "id": str(seq)},
+        "data_class": None,
+        "result": "error",
+        "error_code": code,
+        "detail": {
+            "statement_hash": "sha256:" + hashlib.sha256(line).hexdigest(),
+            "bytes": len(line),
+        },
+        "event": "operation",
+    }
 
 
 def _row_seq(line):
@@ -610,12 +697,18 @@ class _Delivery:
     lock, the flock on the counter next to it. Until then the acknowledged rows are passed
     over by their offset; after a restart they are sent again, and papaia-audit
     acknowledges a repeat with the seq it already has. A row that is no row of this writer
-    holds the delivery at that row (papaia-audit would refuse every later one as a gap)."""
+    holds the delivery at that row (papaia-audit would refuse every later one as a gap).
+
+    A row papaia-audit refuses as invalid goes to the quarantine next to the outbox with
+    the marker that replaces it (quarantine_marker); from then on the marker is sent under
+    its source_seq, also after a restart, and the outbox itself is never rewritten. A
+    marker papaia-audit refuses as well holds the delivery (`marker_refused`)."""
 
     def __init__(self, outbox=OUTBOX_FILE, send=None, *, url=None, idle=1.0, base=1.0,
                  cap=60.0, rng=None):
         self.outbox = outbox
         self.seq_path = os.path.join(os.path.dirname(outbox), "litellm.seq")
+        self.quarantine_path = os.path.join(os.path.dirname(outbox), QUARANTINE_FILE)
         self._send = send if send is not None else HttpsIngest(url)
         self.idle, self.base, self.cap = idle, base, cap
         self._rng = rng or random.Random()  # noqa: S311 - jitter, not a secret
@@ -649,11 +742,104 @@ class _Delivery:
             os.close(self._fd)  # releases the lock
             self._fd = None
 
-    def _pending(self):
+    def quarantined(self):
+        """source_seq -> the marker line of every row in the quarantine. A line that is
+        no entry (a write cut short) is passed over; the first entry of a source_seq
+        counts."""
+        try:
+            fd = os.open(self.quarantine_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return {}
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise OSError("the quarantine is not a file")
+            # `papaia-ctl audit quarantine --archive` rewrites the file under this lock.
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            data = fh.read(_QUARANTINE_MAX_BYTES + 1)
+        if len(data) > _QUARANTINE_MAX_BYTES:
+            raise OSError("the quarantine is too large")
+        markers = {}
+        for raw in data.split(b"\n")[:-1]:
+            try:
+                entry = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if not isinstance(entry, dict) or entry.get("format") != QUARANTINE_FORMAT:
+                continue
+            seq, marker = entry.get("source_seq"), entry.get("marker")
+            if _positive(seq) and isinstance(marker, dict) and marker.get("source_seq") == seq:
+                markers.setdefault(seq, json.dumps(marker, sort_keys=True).encode("utf-8"))
+        return markers
+
+    def quarantine(self, seq, line, code):
+        """Move the refused row `seq` to the quarantine: one entry with the line, its
+        SHA-256 and its marker, appended and synced before the marker is sent. Only the
+        delivery that holds the outbox writes here, so entries never interleave. Returns
+        the size of the quarantine before the entry and the marker line."""
+        marker = quarantine_marker(AUDIT_SOURCE, DELIVERY_WRITER, seq, line, code)
+        entry = {
+            "format": QUARANTINE_FORMAT,
+            "time": marker["time"],
+            "source_seq": seq,
+            "reason": code,
+            "sha256": hashlib.sha256(line).hexdigest(),
+            "line": line.decode("utf-8", "replace"),
+            "marker": marker,
+        }
+        text = json.dumps(entry, sort_keys=True).encode("utf-8") + b"\n"
+        fd = os.open(self.quarantine_path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("the quarantine is not a file")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            info = os.fstat(fd)
+            if info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
+                text = b"\n" + text  # after a write cut short
+            os.write(fd, text)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return info.st_size, json.dumps(marker, sort_keys=True).encode("utf-8")
+
+    def _unquarantine(self, size):
+        """Take the entry just appended back (the quarantine shortened to `size`)."""
+        fd = os.open(self.quarantine_path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.ftruncate(fd, size)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _replace_refused(self, row, error):
+        """papaia-audit refused the first row of the batch as invalid. The row goes to the
+        quarantine and its marker is sent alone. Refused as well, the fault is not the
+        row's (rows of another source's certificate, say): the entry is taken back and
+        the delivery held as before. Taken, the row counts as delivered."""
+        seq, line, end = row
+        size, marker = self.quarantine(seq, line, error.code)
+        try:
+            acknowledged = parse_ack(self._send(marker + b"\n"), [seq])
+        except DeliveryError as again:
+            if again.status == QUARANTINE_STATUS and again.code in QUARANTINE_CODES:
+                self._unquarantine(size)
+                return 1, 0, error.text()
+            return 1, 0, again.text()
+        if not acknowledged:
+            return 1, 0, "not_acknowledged"
+        _delivery_log(f"quarantined source_seq {seq} ({error.code})")
+        self.offset = end
+        self.acknowledged = max(self.acknowledged, seq)
+        self._compact()
+        return 1, 1, None
+
+    def _pending(self, markers=None):
         """Up to MAX_BATCH complete rows after the acknowledged ones, each as (source_seq,
         line, offset after it), and `corrupt_row` when a line that is no row stops them.
         A last line without its newline is still being written and waits. A row must be
-        numbered above every acknowledged one: papaia-audit would take it for a repeat."""
+        numbered above every acknowledged one: papaia-audit would take it for a repeat.
+        A quarantined row is given as its marker (`markers`, source_seq -> line)."""
+        markers = markers or {}
         size = os.fstat(self._fd).st_size
         if size < self.offset:
             # Shortened by someone else: read it from the start, as after a restart.
@@ -678,7 +864,7 @@ class _Delivery:
             seq = _row_seq(line)
             if seq is None or seq <= last:
                 return rows, "corrupt_row"
-            rows.append((seq, line, end))
+            rows.append((seq, markers.get(seq, line), end))
             last = seq
         return rows, None
 
@@ -707,7 +893,8 @@ class _Delivery:
 
     def deliver_once(self):
         """Send the oldest batch: (rows sent, rows acknowledged, error text or None)."""
-        rows, problem = self._pending()
+        markers = self.quarantined()
+        rows, problem = self._pending(markers)
         if not rows:
             if problem is None and self.offset:
                 self._compact()
@@ -717,6 +904,11 @@ class _Delivery:
         try:
             acknowledged = parse_ack(self._send(body), seqs)
         except DeliveryError as error:
+            if error.status == QUARANTINE_STATUS and error.code in QUARANTINE_CODES:
+                # The first row of the batch was refused (a later one ends a 200 early).
+                if rows[0][0] in markers:
+                    return len(rows), 0, f"marker_refused ({error.code})"
+                return self._replace_refused(rows[0], error)
             return len(rows), 0, error.text()
         if not acknowledged:
             return len(rows), 0, "not_acknowledged"
@@ -745,7 +937,8 @@ class _Delivery:
                 self.close()
                 error = f"outbox_unavailable ({type(exc).__name__})"
             if error:
-                kept = "rows held" if error == "corrupt_row" else f"{sent} rows kept"
+                held = error == "corrupt_row" or error.startswith("marker_refused")
+                kept = "rows held" if held else f"{sent} rows kept"
                 _delivery_log(f"failed {error}, {kept}")
                 wait, attempt = self.delay(attempt), attempt + 1
             else:

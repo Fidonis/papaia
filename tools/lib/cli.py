@@ -3525,6 +3525,50 @@ def cmd_audit_run(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_audit_quarantine(args: argparse.Namespace) -> int:
+    """The rows papaia-audit refused, per source (lib/audit_outbox.py): source_seq,
+    refusal code, SHA-256 and time of each entry, never the row itself. With --archive
+    the entries whose marker papaia-audit took move to audit/quarantine/, with one audit
+    row, and `doctor audit_outbox` stops warning about them."""
+    from . import audit_outbox
+
+    config_dir = Path(args.config_dir)
+    sources = [args.source] if args.source else list(audit_outbox.SOURCES)
+    for source in sources:
+        if source not in audit_outbox.SOURCES:
+            print(f"ERROR: '{source}' has no outbox here. Known: "
+                  f"{', '.join(audit_outbox.SOURCES)}.", file=sys.stderr)  # fmt: skip
+            return 2
+    try:
+        for source in sources:
+            found = audit_outbox.quarantined(config_dir, source)
+            print(f"{source}: {len(found)} rows in quarantine")
+            for entry in found:
+                print(f"  source_seq {entry.get('source_seq')}  {entry.get('reason')}  "
+                      f"sha256:{entry.get('sha256')}  {entry.get('time')}")  # fmt: skip
+            if not args.archive or not audit_outbox.archivable(config_dir, source):
+                if args.archive and found:
+                    print(f"  kept {len(found)} entries whose row still waits in the outbox")
+                continue
+            log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                      realm_sync.new_correlation_id(),
+                                      writer=audit_outbox.WRITER)  # fmt: skip
+            with log:
+                target, moved, kept = audit_outbox.archive(config_dir, source)
+                if target is not None:
+                    log.write(realm_sync.Change("audit_quarantine", source,
+                                                f"{moved} entries archived", "archive"),
+                              "allowed", host=True)  # fmt: skip
+            if target is not None:
+                print(f"  archived {moved} entries to {target}")
+            if kept:
+                print(f"  kept {kept} entries whose row still waits in the outbox")
+    except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
     """`audit siem skip`: release undelivered events of one source, with a reason."""
     try:
@@ -4634,6 +4678,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_quarantine = sub.add_parser("audit-quarantine")
+    p_audit_quarantine.add_argument("--source", default="")
+    p_audit_quarantine.add_argument("--archive", action="store_true")
+    p_audit_quarantine.set_defaults(func=cmd_audit_quarantine)
     p_audit_idmap = sub.add_parser("audit-idmap")
     p_audit_idmap.add_argument("--ticket", required=True)
     p_audit_idmap.add_argument("--pseud", default=None)
