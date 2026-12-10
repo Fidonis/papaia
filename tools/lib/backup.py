@@ -520,17 +520,20 @@ def _slug(text: str) -> str:
 def parse_existing_volumes(path: Path | None) -> list[tuple[str, str]]:
     """Read the `PROJECT<TAB>VOLUME` listing bash produces from a single
     `docker volume ls` call. A missing file means "docker could not be
-    queried" -- planning then falls back to what the compose files declare."""
+    queried" -- planning then falls back to what the compose files declare.
+
+    A volume without a compose label (`docker volume create`, which a restore runs, sets
+    none) has an empty project: its line is `<TAB>name`. The line is therefore split as it
+    is -- `splitlines()` has taken the line end off, CRLF included -- and never stripped
+    before, which would eat that TAB and read the name as the project."""
     if path is None or not path.is_file():
         return []
     rows: list[tuple[str, str]] = []
     for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
         project, _, name = line.partition("\t")
+        project, name = project.strip(), name.strip()
         if name:
-            rows.append((project.strip(), name.strip()))
+            rows.append((project, name))
     return rows
 
 
