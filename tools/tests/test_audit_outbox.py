@@ -274,6 +274,42 @@ def test_a_resume_line_that_cannot_be_written_is_recorded_as_an_error(tmp_path, 
     assert audit_outbox.hold_reason(tmp_path, "litellm") == "quarantine_limit"
 
 
+def test_doctor_warns_on_a_resume_line_no_audit_row_backs(tmp_path):
+    args = _held(tmp_path)
+    assert cli.main(args) == 0
+    # Written by --resume: backed while the row waits in the outbox ...
+    assert audit_outbox.unmatched_resumes(tmp_path, "litellm") == []
+    # ... and after its delivery (outbox emptied, counter kept).
+    realm_sync.audit_path(tmp_path).write_bytes(b"")
+    assert audit_outbox.unmatched_resumes(tmp_path, "litellm") == []
+
+    # One appended by hand, without the row or naming one that was never written.
+    path = audit_outbox.quarantine_path(tmp_path, "litellm")
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"format": audit_outbox.RESUME_FORMAT,
+                             "time": "2026-12-10T12:00:00.000Z"}) + "\n")
+        fh.write(json.dumps({"format": audit_outbox.RESUME_FORMAT,
+                             "time": "2026-12-10T12:01:00.000Z", "correlation_id": "x",
+                             "audit_seq": 99}) + "\n")  # fmt: skip
+
+    assert audit_outbox.unmatched_resumes(tmp_path, "litellm") == [
+        "2026-12-10T12:00:00.000Z", "2026-12-10T12:01:00.000Z"]
+    problems, _ = audit_outbox.findings(tmp_path)
+    assert sum("no audit_quarantine.resume row" in text for text in problems) == 2
+
+
+def test_a_resume_line_naming_another_row_in_the_outbox_is_not_backed(tmp_path):
+    args = _held(tmp_path)
+    assert cli.main(args) == 0
+    path = audit_outbox.quarantine_path(tmp_path, "litellm")
+    line = json.loads(path.read_text().splitlines()[-1])
+    line["correlation_id"] = "someone-else"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+    assert len(audit_outbox.unmatched_resumes(tmp_path, "litellm")) == 1
+
+
 def test_the_resume_format_is_the_one_of_the_gateway(monkeypatch):
     from test_model_gateway_class_guard import load_hooks
 

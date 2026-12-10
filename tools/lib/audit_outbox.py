@@ -276,6 +276,13 @@ def findings(config_dir: Path, *, now: float | None = None,
                 f"Find the cause, then 'papaia-ctl audit quarantine --source={source} "
                 f"--resume' continues at once (docs/audit.md, 'Rows papaia-audit refuses')"
             )
+        for stamp in unmatched_resumes(config_dir, source):
+            problems.append(
+                f"{source}: the quarantine holds a resume line ({stamp}) that no "
+                f"audit_quarantine.resume row of papaia-ctl backs; it was not written by "
+                f"'papaia-ctl audit quarantine --resume' (docs/audit.md, 'Rows papaia-audit "
+                f"refuses')"
+            )
         if found.oldest is not None and found.rows and now - found.oldest > minutes * 60:
             age = int((now - found.oldest) // 60)
             problems.append(
@@ -448,9 +455,9 @@ def unquarantine(config_dir: Path, source: str, text: bytes) -> None:
 def resume(config_dir: Path, source: str, *, correlation_id: str, audit_seq: int) -> None:
     """`papaia-ctl audit quarantine --resume`: append a resume line to the quarantine of
     `source` under its lock, after the audit row that records it (its correlation id and
-    source_seq in the line). The entries before it no longer count for the circuit
-    breaker, so the delivery quarantines the next refused rows at once instead of after
-    the hour; the breaker counts again from here."""
+    source_seq in the line, which `doctor audit_outbox` matches). The entries before it
+    no longer count for the circuit breaker, so the delivery quarantines the next refused
+    rows at once instead of after the hour; the breaker counts again from here."""
     text = json.dumps({"format": RESUME_FORMAT, "time": _now(), "correlation_id":
                        correlation_id, "audit_seq": audit_seq}, sort_keys=True).encode()
     path = quarantine_path(config_dir, source)
@@ -467,3 +474,52 @@ def resume(config_dir: Path, source: str, *, correlation_id: str, audit_seq: int
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def unmatched_resumes(config_dir: Path, source: str) -> list[str]:
+    """The resume lines in the quarantine of `source` that no `audit_quarantine.resume`
+    row of papaia-ctl backs, as their times. A line names the row (correlation id and
+    source_seq); while the row is in papaia-ctl's outbox it must be that row, after its
+    delivery its source_seq must lie below the outbox and within papaia-ctl's counter
+    (the row is then in papaia-audit, `papaia-ctl audit verify --source=papaia-ctl`). A
+    line without the two fields, or naming a row that does not exist, was not written by
+    `--resume`."""
+    data = _read(quarantine_path(config_dir, source)) or b""
+    lines = []
+    for line in _complete_lines(data):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("format") == RESUME_FORMAT:
+            lines.append(item)
+    if not lines:
+        return []
+    outbox = outbox_path(config_dir, "papaia-ctl")
+    rows = {}
+    for raw in _complete_lines(_read(outbox) or b""):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("source_seq"), int):
+            rows[row["source_seq"]] = row
+    try:
+        counter = int((_read(outbox.with_name("papaia-ctl.seq")) or b"0").strip() or 0)
+    except ValueError:
+        counter = 0
+    first = min(rows, default=counter + 1)
+    unmatched = []
+    for item in lines:
+        seq, correlation = item.get("audit_seq"), item.get("correlation_id")
+        row = rows.get(seq) if isinstance(seq, int) else None
+        if row is not None:
+            ok = (row.get("operation") == "audit_quarantine.resume"
+                  and row.get("correlation_id") == correlation
+                  and (row.get("object_ref") or {}).get("id") == source)  # fmt: skip
+        else:
+            ok = (isinstance(seq, int) and not isinstance(seq, bool) and 0 < seq < first
+                  and seq <= counter and isinstance(correlation, str))  # fmt: skip
+        if not ok:
+            unmatched.append(str(item.get("time")))
+    return unmatched

@@ -151,7 +151,12 @@ and fails on a full quarantine; the gateway logs the reason
   the delivery quarantines the next refused rows at its next attempt, and the breaker
   counts again from there. A row that cannot be written leaves no line and the command
   exits 2; a line that cannot be written after the row is recorded by a second row with
-  result `error`, and the command exits 2. `--archive` does not reset the breaker while it
+  result `error`, and the command exits 2. `doctor audit_outbox` warns on a resume line
+  that no such row backs, since only `--resume` may reset the breaker: while the row
+  waits in papaia-ctl's outbox the line must name that row (operation, correlation id,
+  source); after its delivery the row is in `papaia-audit` (`papaia-ctl audit verify
+  --source=papaia-ctl`), and the line's `source_seq` must lie below the outbox and within
+  papaia-ctl's counter. `--archive` does not reset the breaker while it
   holds: it moves only entries whose row has left the outbox, and the outbox is emptied
   only once every row in it is delivered, which a held row prevents.
 * `quarantine_full`: `papaia-ctl audit quarantine --source=<source> --archive`.
