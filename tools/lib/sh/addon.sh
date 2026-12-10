@@ -449,6 +449,32 @@ _egress_attach() {
     fi
 }
 
+# After `addon start`, the Docker gate of the manager learns the add-on's compose project
+# (the override `addon-start` just rendered, docs/docker-gate.md): a running gate is
+# recreated with every usable core override, so the manager shows the add-on's containers
+# without waiting for the next `papaia-ctl start`. A gate that does not run (the manager
+# is off) is left alone; a failure is reported, not fatal.
+# $1 = addon name
+_docker_gate_refresh() {
+    local addon_name="$1"
+    [ -f "$CONFIG_DIR/overrides/docker-compose.docker-gate-projects.override.yml" ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _core_overrides quiet
+    local running
+    running="$(docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
+        --env-file "$REPO_ROOT/src/.env" ps --status running --quiet papaia-docker-gate \
+        2>/dev/null)" || return 0
+    [ -n "$running" ] || return 0
+    info "Naming the compose project of $addon_name to the Docker gate of the manager"
+    if ! docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
+            --env-file "$REPO_ROOT/src/.env" up -d --no-deps papaia-docker-gate; then
+        warn "The Docker gate did not take the project of $addon_name; the manager shows"
+        warn "its containers after the next 'papaia-ctl start'."
+    fi
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -483,6 +509,7 @@ cmd_addon_start() {
     info "Starting addon $addon_name from $addon_path"
     _addon_compose_up "$addon_name" "$addon_path"
     _egress_attach "$addon_name"
+    _docker_gate_refresh "$addon_name"
     success "addon start complete: $addon_name"
 }
 

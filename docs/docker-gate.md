@@ -26,9 +26,19 @@ with or without a version prefix such as `/v1.47`:
 | `POST /containers/{id}/start` | a container of a named project |
 | `POST /containers/{id}/stop` (`t` up to 600 seconds) | a container of a named project |
 
-The **named projects** are the compose projects in `DOCKER_GATE_PROJECTS`; the compose file sets
-it to the installation's own project, `COMPOSE_PROJECT_NAME`. A container belongs to a project
-through its label `com.docker.compose.project`. For `start` and `stop` the gate looks the
+The **named projects** are the compose projects in `DOCKER_GATE_PROJECTS`: the installation's own
+project, `COMPOSE_PROJECT_NAME`, and the project of every active add-on. Each add-on runs as a
+compose project of its own (its name; an add-on an earlier core installed keeps the name of its
+directory), so the gate must name them for the manager to see their containers. Every render
+(`setup`, `start`, `addon install`, `addon remove`, `addon uninstall`) writes these projects from
+`deployment.yaml` into the core override
+`overrides/docker-compose.docker-gate-projects.override.yml`; an add-on that was removed or
+uninstalled is no longer named, and no pattern is ever named. Without an active add-on there is
+no override and the compose file's value, the core's project alone, stands. `addon start`
+recreates a running gate with the new list, so the manager shows the add-on at once; a gate that
+does not run is not started. The gate takes at most 32 projects; with more, the render warns and
+leaves the gate at the core's project. A container belongs to a project through its label
+`com.docker.compose.project`. For `start` and `stop` the gate looks the
 container up and then acts on the full id it found, so a name cannot be moved to another
 container between the check and the call.
 
@@ -83,14 +93,15 @@ Reading status is not audited. No body, query value or container content is ever
   status of the installation's containers and start and stop them, nothing else.
 - **The read-only mount is not the control.** A read-only bind mount of a Unix socket does not
   stop requests through it; the allow list in the gate does.
-- **Inside the named project.** `stop` of any container of the installation's project is
-  allowed, the gate and the audit store included. That is an outage, not a way to data: the
+- **Inside the named projects.** `stop` of any container of the installation's project or of an
+  active add-on's project is allowed, the gate and the audit store included. That is an outage, not a way to data: the
   operator starts them again with `papaia-ctl start`.
 - Anyone with root on the host, or with the socket outside the gate, is not bound by it.
 
 ## Operation
 
-- Turned on and off with the `manager` profile; nothing to configure.
+- Turned on and off with the `manager` profile; nothing to configure: the add-on projects follow
+  `deployment.yaml` (see "What it allows").
 - The gate runs as an unprivileged user with the group that owns the socket on the host:
   `DOCKER_GID` in `src/.env` (the same value the manager uses).
 - Health check: the listener on port 2375; no request is made, so the check writes no audit line.
