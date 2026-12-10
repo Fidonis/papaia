@@ -1374,7 +1374,12 @@ client secret and the app share the same value (one source).
 
 `addon start` copies the config bundle (`.env`) into the add-on checkout so that
 `docker compose` can read variables via `env_file: ./.env`. The checkout stays
-git-pristine; the source of truth lives in the config directory.
+git-pristine; the source of truth lives in the config directory. Before that copy exists
+(the image check of `addon install` on a fresh checkout), the image listing stands in an
+empty `.env` while it runs and removes it again, also on an error or a signal; an
+existing `.env` is never touched. The short form `env_file: ./.env` therefore works from
+a fresh checkout; the long form with `required: false` needs a newer Docker Compose than
+the core's minimum.
 
 ### Keys the core owns
 

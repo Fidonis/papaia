@@ -267,7 +267,40 @@ _addon_install_image_list() {
 # The env of the listing comes from `addon-image-env --for=$1`, once with each of two
 # stand-ins for the values set later; equal lists show that no image depends on such a
 # value, so they are exactly the images `up` starts, now and once the values exist.
+#
+# A service of the add-on may name the checkout's .env as its `env_file` (the short form,
+# required): `start` copies the bundle .env there before `up` (materialize_addon_env), but
+# a fresh checkout has none, and `config` refuses a missing required env file. The long
+# form with `required: false` needs a newer Docker Compose than the core's minimum (2.20.0).
+# So while the images are listed, a missing .env is stood in for by an empty one, which
+# sets no value (only the container environment reads it, never the interpolation), and
+# removed afterwards: on success, on an error and on INT, TERM or HUP. Only a file this
+# listing created is removed, and only while it is still empty; an existing .env, or a link
+# of that name, is never touched.
 _addon_listed_images() {
+    local addon_path="$3" made="" rc=0
+    if [ -f "$addon_path/docker-compose.yml" ] && [ ! -e "$addon_path/.env" ] &&
+            [ ! -L "$addon_path/.env" ]; then
+        # noclobber: created only if nothing of that name appeared in the meantime.
+        if ( set -C; : > "$addon_path/.env" ) 2> /dev/null; then
+            made="$addon_path/.env"
+        fi
+    fi
+    if [ -z "$made" ]; then
+        ( _addon_list_images "$@" ) || rc=$?
+    else
+        (
+            trap '[ -f "$made" ] && [ ! -L "$made" ] && [ ! -s "$made" ] && rm -f "$made"' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            _addon_list_images "$@"
+        ) || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || exit "$rc"
+}
+
+_addon_list_images() {
     local purpose="$1" addon_name="$2" addon_path="$3" out="$4" rc=0 i nothing
     nothing="Nothing was started."
     [ "$purpose" = install ] && nothing="Nothing was installed."
