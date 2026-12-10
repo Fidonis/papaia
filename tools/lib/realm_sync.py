@@ -1864,6 +1864,10 @@ def _now_iso(now: float | None = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
 
+# The audit source of papaia-ctl's own outbox (lib/audit.py HOST_SOURCES).
+HOST_SOURCE = "papaia-ctl"
+
+
 def _host_account() -> str:
     """The host account that runs papaia-ctl, as the subject of the audit rows."""
     uid = os.geteuid()
@@ -2016,19 +2020,27 @@ class AuditLog:
         realigning the sync account), not with the sync account. `host`: the host account
         acted alone, without any identity of the realm and with no token (the platform halt,
         or a file write in the configuration directory). `detail`: counters, hashes or values
-        the event's schema allows (papaia.audit/1 `detail`), never content."""
+        the event's schema allows (papaia.audit/1 `detail`), never content.
+
+        An `operation` of the host account names papaia-ctl as the service that acted and
+        a catalog entry of its own (`papaia-ctl.<component>`): papaia.audit/1 requires
+        identity_kind, azp and catalog_id of every operation."""
+        host_operation = host and change.event == "operation"
         self.append({
             "role": "caller",
             "sub": self.host_account,
-            "identity_kind": None if master or host else "service",
-            "service_account": None if master or host else SYNC_CLIENT,
-            "azp": None if host else "admin-cli" if master else SYNC_CLIENT,
+            "identity_kind": "service" if host_operation else
+                             None if master or host else "service",
+            "service_account": HOST_SOURCE if host_operation else
+                               None if master or host else SYNC_CLIENT,
+            "azp": HOST_SOURCE if host_operation else
+                   None if host else "admin-cli" if master else SYNC_CLIENT,
             "aud": None,
             "origin_azp": None,
             "origin_source": None,
             "origin_asserted_by": None,
             "context": None,
-            "catalog_id": None,
+            "catalog_id": f"{HOST_SOURCE}.{self.operation_prefix}" if host_operation else None,
             "operation": f"{self.operation_prefix}.{change.operation}",
             "effect": change.effect,
             "object_ref": {"type": change.kind.replace("-", "_"), "id": change.name},
