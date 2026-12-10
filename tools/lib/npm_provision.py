@@ -914,7 +914,7 @@ class _EdgeCertificates:
                             rs.audit_path(self.config_dir), rs.new_correlation_id(),
                             writer=WRITER,
                         )  # fmt: skip
-                    name = label or f"certificate {cert_id}"
+                    name = label or f"certificate-{cert_id}"  # an identifier: object_ref id
                     change = rs.Change(
                         "certificate", name, "deleted from the proxy", "delete_certificate",
                         effect="delete",
