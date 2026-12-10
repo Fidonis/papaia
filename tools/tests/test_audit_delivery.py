@@ -280,6 +280,7 @@ def _cluster_lock(config) -> None:
     (config / "upgrade.lock").write_text('{"from": "1.11.0", "to": "1.12.0"}', encoding="utf-8")
 
 
+@pytest.mark.refused_audit_rows
 @pytest.mark.parametrize("lock", [_staged_lock, _cluster_lock])
 def test_while_an_upgrade_runs_a_refused_row_is_held(tmp_path, lock):
     _write(tmp_path)
@@ -294,6 +295,7 @@ def test_while_an_upgrade_runs_a_refused_row_is_held(tmp_path, lock):
     assert audit_outbox.quarantined(tmp_path, SOURCE) == []
 
 
+@pytest.mark.refused_audit_rows
 def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(tmp_path):
     for _ in range(audit_outbox.QUARANTINE_LIMIT + 1):
         _invalid_row(tmp_path)
@@ -309,6 +311,7 @@ def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(tmp
     assert any("within the hour" in text for text in problems)
 
 
+@pytest.mark.refused_audit_rows
 def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(tmp_path):
     # An earlier entry whose marker papaia-audit took; archive() moves it meanwhile.
     _invalid_row(tmp_path)

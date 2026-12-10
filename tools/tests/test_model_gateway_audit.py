@@ -483,6 +483,7 @@ def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(hoo
     ("2026-12-10T12:06:00.000Z", False),  # further ahead: a clock set back, never counts
     ("2027-12-10T12:00:00.000Z", False),
 ])
+@pytest.mark.refused_audit_rows
 def test_entries_dated_ahead_count_only_within_the_skew(hooks, gw, stamp, held):
     now = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
     _old_entries(gw, hooks.QUARANTINE_LIMIT, stamp)
@@ -493,6 +494,7 @@ def test_entries_dated_ahead_count_only_within_the_skew(hooks, gw, stamp, held):
     assert delivery.deliver_once() == expected
 
 
+@pytest.mark.refused_audit_rows
 def test_a_resume_line_resets_the_breaker_and_it_counts_again_from_there(hooks, gw):
     # Real time: the new entries carry the time they are made.
     now = time.time()
@@ -517,6 +519,7 @@ def test_a_resume_line_resets_the_breaker_and_it_counts_again_from_there(hooks, 
     assert len(entries) == 2 * hooks.QUARANTINE_LIMIT
 
 
+@pytest.mark.refused_audit_rows
 def test_a_full_quarantine_holds_at_the_refused_row_and_delivers_the_rows_before(
     hooks, gw, monkeypatch
 ):
@@ -533,6 +536,7 @@ def test_a_full_quarantine_holds_at_the_refused_row_and_delivers_the_rows_before
     assert [row["source_seq"] for row in ingest.stored()] == [1]
 
 
+@pytest.mark.refused_audit_rows
 def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(hooks, gw, tmp_path):
     # The quarantine as papaia-ctl sees it: config/audit/outbox, archive next to it.
     config = tmp_path / "host"
@@ -566,6 +570,7 @@ def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(hooks, gw,
     assert filed.read_bytes() == earlier
 
 
+@pytest.mark.refused_audit_rows
 def test_a_marker_papaia_audit_refuses_holds_the_delivery(hooks, gw, capsys):
     _invalid_row(hooks, gw)
     _refuse(gw)
