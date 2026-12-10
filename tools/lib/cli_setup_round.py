@@ -122,6 +122,21 @@ def cmd_mail_file_notice(args: argparse.Namespace) -> int:
 
 # ── setup with a record ──────────────────────────────────────────────────────
 
+# The on/off switches the record decides. argparse keeps their value as the string the
+# shell passed (`--enable-local-ai=false`, choices "true"/"false"; the shell fills it from
+# ROUND_LOCAL_AI when no switch was given), while the record decides a bool: compared
+# raw, every value would contradict the round.
+_ON_OFF_SWITCHES = ("enable_local_ai", "enable_smtp")
+
+
+def _switch(args: argparse.Namespace, key: str) -> object:
+    """The value of switch `key` as the record decides it: "true"/"false" of an on/off
+    switch as a bool, anything else as given."""
+    value = getattr(args, key)
+    if key in _ON_OFF_SWITCHES and isinstance(value, str):
+        return {"true": True, "false": False}.get(value, value)
+    return value
+
 
 def setup_overrides(doc: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """SetupArgs fields the record decides. A switch that names one of them must say the
@@ -140,7 +155,7 @@ def setup_overrides(doc: dict[str, Any], args: argparse.Namespace) -> dict[str, 
     contradicted = [
         f"{key} ({getattr(args, key)!r}, the round decided {value!r})"
         for key, value in decided.items()
-        if getattr(args, key) not in (None, "") and getattr(args, key) != value
+        if getattr(args, key) not in (None, "") and _switch(args, key) != value
     ]
     if contradicted:
         raise AnswerError(
