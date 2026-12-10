@@ -29,9 +29,10 @@ container; the answer is the status and the body. No new capability arises: whoe
 run `docker exec` in papaia-audit could write rows as papaia-audit already.
 
 `start` delivers after `up`; every command that wrote rows delivers at its end
-(lib.cli.main, best effort and silent); `papaia-ctl audit deliver` delivers on demand (from
-a timer, say). Nothing is delivered while the `audit` profile is off or the certificate is
-missing: the rows wait.
+(lib.cli.main, best effort and silent, within END_OF_COMMAND_SECONDS: what does not go by
+then waits for the next run, so a slow or hanging papaia-audit never stalls a command);
+`papaia-ctl audit deliver` delivers on demand (from a timer, say). Nothing is delivered
+while the `audit` profile is off or the certificate is missing: the rows wait.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from pathlib import Path
 
 from papaia_kit.audit.outbox import MAX_BATCH, AckError, parse_ack
 
-from . import audit, audit_outbox, common, librechat_history, realm_sync
+from . import audit, audit_outbox, common, librechat_history, realm_sync, status
 
 SOURCE = "papaia-ctl"
 DELIVERY_WRITER = "papaia-ctl/audit-delivery"
@@ -61,6 +62,8 @@ MAX_ACK_BYTES = 256 * 1024
 _ROW_MAX_BYTES = 64 * 1024
 # The batches of one run: a long backlog goes over several runs.
 MAX_BATCHES = 50
+# The whole delivery at the end of a command, container lookup and requests included.
+END_OF_COMMAND_SECONDS = 5.0
 QUARANTINE_STATUS = audit_outbox.QUARANTINE_STATUS
 QUARANTINE_CODES = audit_outbox.QUARANTINE_CODES
 _INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
@@ -142,9 +145,22 @@ def _ingest_code(payload: bytes) -> str | None:
     return found if isinstance(found, str) and _INGEST_CODE_RE.fullmatch(found) else None
 
 
-def docker_transport(config_dir: Path) -> Send:
+def _left(deadline: float | None, default: float) -> float:
+    """The seconds a step may take: `default`, or what is left before `deadline`
+    (time.monotonic). DeliveryError `deadline` when nothing is left."""
+    if deadline is None:
+        return default
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise DeliveryError("deadline")
+    return min(default, left)
+
+
+def docker_transport(config_dir: Path, deadline: float | None = None) -> Send:
     """The request, made inside the running papaia-audit container. Raises DeliveryError
-    when papaia-audit does not run or the client certificate cannot be read."""
+    when papaia-audit does not run or the client certificate cannot be read. With
+    `deadline` (time.monotonic), no step outlasts it: the request inside and the
+    `docker exec` around it are cut at that time, and the rows stay."""
     folder = client_folder(config_dir)
     try:
         material = {key: (folder / file).read_text(encoding="ascii")
@@ -153,21 +169,27 @@ def docker_transport(config_dir: Path) -> Send:
     except (OSError, UnicodeDecodeError) as exc:
         raise DeliveryError("certificate", type(exc).__name__) from None
     try:
-        container = audit.find_container(config_dir)
+        container = audit.find_container(
+            config_dir, _left(deadline, status.DOCKER_TIMEOUT_SECONDS))
     except audit.AuditError:
         raise DeliveryError("unreachable", "papaia-audit is not running") from None
 
     def send(body: bytes) -> bytes:
+        outer = _left(deadline, SEND_TIMEOUT_SECONDS + 15)
         request = {
             **material,
             "host": INGEST_HOST, "port": INGEST_PORT, "path": INGEST_PATH,
-            "timeout": SEND_TIMEOUT_SECONDS, "max": MAX_ACK_BYTES,
+            "timeout": min(SEND_TIMEOUT_SECONDS, outer), "max": MAX_ACK_BYTES,
             "body": base64.b64encode(body).decode("ascii"),
         }
         done = librechat_history.run_with_input(
             ["docker", "exec", "-i", container, "python3", "-I", "-c", SENDER],
-            json.dumps(request), SEND_TIMEOUT_SECONDS + 15,
+            json.dumps(request), outer,
         )
+        if done.returncode == 124:
+            # Cut at the deadline: papaia-audit may have stored the rows, but they leave
+            # the outbox only with an acknowledgement; it acknowledges a repeat later.
+            raise DeliveryError("unreachable", "timed out")
         if done.returncode != 0:
             raise DeliveryError("unreachable", f"docker exec exit {done.returncode}")
         try:
@@ -205,8 +227,9 @@ def _row_seq(line: bytes) -> int | None:
 class Delivery:
     """One delivery run over papaia-ctl's outbox (see the module's text)."""
 
-    def __init__(self, config_dir: Path, send: Send) -> None:
+    def __init__(self, config_dir: Path, send: Send, deadline: float | None = None) -> None:
         self.config_dir = Path(config_dir)
+        self.deadline = deadline
         self.outbox = realm_sync.audit_path(self.config_dir)
         self.seq_path = realm_sync.seq_path(self.outbox)
         self.quarantine_path = audit_outbox.quarantine_path(self.config_dir, SOURCE)
@@ -334,6 +357,9 @@ class Delivery:
             return result
         try:
             for _ in range(MAX_BATCHES):
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    result.error = "deadline"
+                    return result
                 markers = self._markers()
                 rows, problem = self._pending(markers)
                 if not rows:
@@ -383,14 +409,18 @@ def enabled(config_dir: Path) -> bool:
     return os.access(client_folder(config_dir) / "client.key", os.R_OK)
 
 
-def deliver(config_dir: Path, *, wait: float = 0.0, send: Send | None = None) -> Result:
+def deliver(config_dir: Path, *, wait: float = 0.0, send: Send | None = None,
+            budget: float | None = None) -> Result:  # fmt: skip
     """Deliver papaia-ctl's outbox. With `wait`, a papaia-audit that does not run or does
-    not answer yet is asked again every two seconds for up to that many seconds."""
+    not answer yet is asked again every two seconds for up to that many seconds. With
+    `budget`, the whole run ends after that many seconds (no batch starts later, and the
+    request underway is cut), and the rows not delivered wait."""
     deadline = time.monotonic() + wait
+    cutoff = None if budget is None else time.monotonic() + budget
     while True:
         try:
-            transport = send or docker_transport(config_dir)
-            result = Delivery(config_dir, transport).run()
+            transport = send or docker_transport(config_dir, cutoff)
+            result = Delivery(config_dir, transport, cutoff).run()
         except DeliveryError as error:
             result = Result(error=error.text())
         except (OSError, audit_outbox.OutboxError) as exc:

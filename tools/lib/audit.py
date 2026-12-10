@@ -993,7 +993,7 @@ def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
 _SOURCE_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 
 
-def find_container(config_dir: Path) -> str:
+def find_container(config_dir: Path, timeout: float | None = None) -> str:
     project = status.compose_project(config_dir)
     result = status.run_command(
         [
@@ -1008,7 +1008,7 @@ def find_container(config_dir: Path) -> str:
             "--format",
             "{{.Names}}",
         ],
-        status.DOCKER_TIMEOUT_SECONDS,
+        status.DOCKER_TIMEOUT_SECONDS if timeout is None else timeout,
     )
     names = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if result.returncode != 0 or not names:

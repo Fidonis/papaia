@@ -4783,9 +4783,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _deliver_quietly(args: argparse.Namespace) -> None:
     """After a command that wrote audit rows: deliver papaia-ctl's outbox to papaia-audit
-    (lib/audit_delivery.py), best effort and silent. Rows that do not go now wait for the
-    next command, `start` or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when
-    they wait long."""
+    (lib/audit_delivery.py), best effort, silent and within END_OF_COMMAND_SECONDS, so it
+    never stalls the command. Rows that do not go now wait for the next command, `start`
+    or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when they wait long. An
+    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays."""
     from . import audit_delivery
 
     if os.environ.get(audit_delivery.NO_DELIVERY_ENV) or args.func is cmd_audit_deliver:
@@ -4793,8 +4794,8 @@ def _deliver_quietly(args: argparse.Namespace) -> None:
     try:
         config_dir = Path(args.config_dir)
         if audit_delivery.enabled(config_dir):
-            audit_delivery.deliver(config_dir)
-    except Exception:  # noqa: BLE001 - never fails the command it follows
+            audit_delivery.deliver(config_dir, budget=audit_delivery.END_OF_COMMAND_SECONDS)
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 - never fails the command it follows
         return
 
 

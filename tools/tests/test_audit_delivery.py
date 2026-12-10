@@ -18,6 +18,7 @@ import io
 import json
 import os
 import sys
+import time
 
 import pytest
 from papaia_kit.audit import validate_event
@@ -346,7 +347,8 @@ def test_the_transport_hands_everything_over_on_stdin(tmp_path, monkeypatch):
         return status.CommandResult(0, json.dumps(
             {"status": 200, "body": base64.b64encode(ack).decode()}) + "\n", "")
 
-    monkeypatch.setattr(audit, "find_container", lambda config: "papaia-papaia-audit-1")
+    monkeypatch.setattr(audit, "find_container",
+                        lambda config, timeout=None: "papaia-papaia-audit-1")
     monkeypatch.setattr(librechat_history, "run_with_input", run)
     send = audit_delivery.docker_transport(tmp_path)
 
@@ -377,7 +379,7 @@ def test_a_refusal_is_told_by_status_and_code(tmp_path, monkeypatch, answer, rea
                                               status_, code):  # fmt: skip
     audit.prepare(tmp_path)
     _material(tmp_path)
-    monkeypatch.setattr(audit, "find_container", lambda config: "c")
+    monkeypatch.setattr(audit, "find_container", lambda config, timeout=None: "c")
     monkeypatch.setattr(librechat_history, "run_with_input",
                         lambda cmd, stdin, timeout: status.CommandResult(
                             0, json.dumps(answer), ""))  # fmt: skip
@@ -395,7 +397,7 @@ def test_without_papaia_audit_or_certificate_nothing_is_sent(tmp_path, monkeypat
         audit_delivery.docker_transport(tmp_path)
     _material(tmp_path)
 
-    def down(config):
+    def down(config, timeout=None):
         raise audit.AuditError("papaia-audit is not running.")
 
     monkeypatch.setattr(audit, "find_container", down)
@@ -476,6 +478,98 @@ def test_a_failing_delivery_never_fails_the_command(tmp_path, monkeypatch):
         ["--repo-root", str(tmp_path), "--config-dir", str(tmp_path), "audit-quarantine"]
     )
     cli._deliver_quietly(args)  # no exception
+
+
+def _audited_command(config) -> list[str]:
+    """`audit quarantine --archive` over a quarantine entry of the gateway whose row has
+    left: a command that writes one row of papaia-ctl (audit_quarantine.archive)."""
+    outbox = audit_outbox.outbox_path(config, "litellm")
+    outbox.parent.mkdir(parents=True, exist_ok=True)
+    outbox.touch()
+    entry = {"format": audit_outbox.QUARANTINE_FORMAT, "source_seq": 1,
+             "marker": {"source_seq": 1}}  # fmt: skip
+    audit_outbox.quarantine_path(config, "litellm").write_text(json.dumps(entry) + "\n")
+    return ["--repo-root", str(config), "--config-dir", str(config), "audit-quarantine",
+            "--archive"]  # fmt: skip
+
+
+def test_the_end_of_command_delivery_never_takes_longer_than_its_budget(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(audit_delivery.NO_DELIVERY_ENV)
+    monkeypatch.setattr(audit_delivery, "END_OF_COMMAND_SECONDS", 0.5)
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=keycloak,audit\n", encoding="utf-8")
+    audit.prepare(tmp_path)
+    _material(tmp_path)
+    timeouts = []
+
+    def hanging(cmd, stdin, timeout):  # papaia-audit takes the request and never answers
+        timeouts.append(timeout)
+        time.sleep(timeout)
+        return status.CommandResult(124, "", "timed out")
+
+    monkeypatch.setattr(audit, "find_container",
+                        lambda config, timeout=None: timeouts.append(timeout) or "c")
+    monkeypatch.setattr(librechat_history, "run_with_input", hanging)
+    started = time.monotonic()
+
+    assert cli.main(_audited_command(tmp_path)) == 0
+
+    assert time.monotonic() - started < 3
+    assert timeouts and all(t <= 0.5 for t in timeouts)
+    # The row waits for the next run.
+    assert len(_outbox(tmp_path).splitlines()) == 1
+
+
+def test_an_interrupt_during_the_end_of_command_delivery_keeps_the_exit_code(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv(audit_delivery.NO_DELIVERY_ENV)
+    monkeypatch.setattr(audit_delivery, "enabled", lambda config: True)
+
+    def interrupted(config, **kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(audit_delivery, "deliver", interrupted)
+
+    assert cli.main(_audited_command(tmp_path)) == 0
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_an_audited_command_delivers_its_row_to_papaia_audit_at_its_end(
+    ingest_server, monkeypatch  # noqa: F811
+):
+    # Nothing of papaia-ctl is replaced: the command, its audit row, the hook at its end,
+    # the delivery and the request script. Only `docker exec` runs the script here, in
+    # this process, against papaia-audit's ingest on loopback (test_model_gateway_audit).
+    server, config, url = ingest_server
+    port = int(url.rsplit(":", 1)[1].split("/")[0])
+    monkeypatch.delenv(audit_delivery.NO_DELIVERY_ENV)
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit\n", encoding="utf-8")
+    audit.issue_source_certificate(config, SOURCE)
+    execs = []
+
+    def docker_exec(cmd, stdin, timeout):
+        assert cmd[:4] == ["docker", "exec", "-i", "papaia-audit-1"]
+        request = json.loads(stdin)
+        execs.append(request["host"])
+        request["port"] = port
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+            monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+            exec(compile(cmd[-1], "SENDER", "exec"), {"__name__": "__main__"})
+        return status.CommandResult(0, out.getvalue(), "")
+
+    monkeypatch.setattr(audit, "find_container", lambda config, timeout=None: "papaia-audit-1")
+    monkeypatch.setattr(librechat_history, "run_with_input", docker_exec)
+
+    assert cli.main(_audited_command(config)) == 0
+
+    assert execs == ["papaia-audit"]
+    stored = [row.body for row in server.store.rows[SOURCE]]
+    assert [row["operation"] for row in stored] == ["audit_quarantine.archive"]
+    assert stored[0]["writer"].startswith("papaia-ctl/")
+    assert _outbox(config) == b""
 
 
 def test_nothing_is_delivered_without_the_audit_profile_or_a_readable_key(tmp_path):

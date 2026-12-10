@@ -697,7 +697,8 @@ rows per request, a row leaves the outbox only once acknowledged, the file is em
 place under the writer's lock, refused rows are quarantined
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)). It runs after `up` in `start`
 (waiting up to 60 seconds for papaia-audit), at the end of every command that wrote rows
-(best effort and silent) and with `papaia-ctl audit deliver` (exit 1 while rows wait; usable
+(best effort and silent, at most 5 seconds in all; an interrupt ends it quietly and the
+command keeps its exit code; what has not gone by then waits for the next run) and with `papaia-ctl audit deliver` (exit 1 while rows wait; usable
 from a timer). papaia-audit listens on its internal networks only, so the request is made
 inside the running papaia-audit container: `docker exec -i <container> python3 -I -c
 <fixed script>`, with the body, the certificate, the key and the CA on stdin; the key goes
