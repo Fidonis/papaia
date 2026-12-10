@@ -9,12 +9,17 @@ certificate when the folder holds no usable one, before the add-on's containers 
 Docker never creates the folder for root and no manual `audit cert` is needed. A usable
 certificate is kept; `audit cert` stays the rotation, which the module takes at its next
 `addon start`.
+
+The MCP sources (`mcp-paperless`, ...) go to the one active add-on whose `exposes` serves
+the audience of that name, never by the add-on's name, and are revoked when that add-on is
+removed or uninstalled.
 """
 
 from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -43,7 +48,9 @@ def _run(config: Path, addons, profiles=()) -> audit.SourceCertificates:
 
 
 def test_the_add_on_sources_are_the_modules_and_never_a_core_source():
-    assert audit.ADDON_SOURCES == ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+    assert audit.MODULE_SOURCES == ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+    assert audit.AUDIENCE_SOURCES == ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
+    assert audit.ADDON_SOURCES == audit.MODULE_SOURCES + audit.AUDIENCE_SOURCES
     core = {s for sources in audit.PROFILE_SOURCES.values() for s in sources}
     for source in audit.ADDON_SOURCES:
         assert source in audit.SOURCES
@@ -248,3 +255,171 @@ def test_a_certificate_that_cannot_be_issued_stops_the_start(
     err = capsys.readouterr().err
     assert "addon 'papaia-flow': audit certificate" in err and "no entropy" in err
     assert not (flow / ".env").exists()
+
+
+# ── the MCP sources: the add-on that serves the audience ─────────────────
+
+ADDON_EXPOSES = FIXTURES_DIR / "catalog" / "addon-paperless-exposes"
+
+
+def _server(tmp_path: Path, name: str, audience: str = "mcp-paperless") -> Path:
+    """The Paperless fixture with `exposes`, as add-on `name` serving `audience`."""
+    addon = tmp_path / name
+    shutil.copytree(ADDON_EXPOSES, addon)
+    manifest_path = addon / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["name"] = name
+    for entry in manifest["exposes"]:
+        entry["audience"] = audience
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return addon
+
+
+def test_the_mcp_source_goes_to_the_add_on_that_serves_its_audience(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    # Under any name: the alternative add-on serving the same archive qualifies too.
+    connect = _server(tmp_path, "paperless-connect")
+    flow = _module(tmp_path, "papaia-flow")
+    _deployment(config, [
+        {"name": "papaia-flow", "path": str(flow), "active": True},
+        {"name": "paperless-connect", "path": str(connect), "active": True},
+        # Declares no MCP audience: nothing.
+        {"name": "paperless", "path": str(ADDON_PAPERLESS), "active": True},
+    ])
+
+    assert cli_addon.addon_source_owners(config, REPO) == {
+        "papaia-flow": "papaia-flow", "mcp-paperless": "paperless-connect",
+    }
+    assert cli_addon.audit_addon_sources(config, REPO) == ["papaia-flow", "mcp-paperless"]
+
+
+def test_an_add_on_named_like_an_mcp_source_does_not_get_it_by_its_name(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    other = _server(tmp_path, "mcp-paperless", audience="mcp-wiki")
+    _deployment(config, [{"name": "mcp-paperless", "path": str(other), "active": True}])
+
+    assert cli_addon.addon_source_owners(config, REPO) == {}
+
+
+def test_an_audience_with_two_servers_has_no_owner(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    _deployment(config, [
+        {"name": "paperless", "path": str(_server(tmp_path, "paperless")), "active": True},
+        {"name": "paperless-connect", "path": str(_server(tmp_path, "paperless-connect")),
+         "active": True},
+        # Inactive: it serves nothing.
+        {"name": "qdrant-x", "path": str(_server(tmp_path, "qdrant-x", "mcp-qdrant")),
+         "active": False},
+    ])
+
+    assert cli_addon.addon_source_owners(config, REPO) == {}
+
+
+def test_an_audience_the_core_serves_never_goes_to_an_add_on(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    qdrant = _server(tmp_path, "qdrant-ingest", audience="mcp-qdrant")
+    _deployment(config, [{"name": "qdrant-ingest", "path": str(qdrant), "active": True}])
+    assert cli_addon.addon_source_owners(config, REPO) == {"mcp-qdrant": "qdrant-ingest"}
+
+    # The core's RAG profile serves mcp-qdrant itself (src/ai/rag/exposes.yaml).
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,rag\n", encoding="utf-8")
+
+    assert cli_addon.addon_source_owners(config, REPO) == {}
+
+
+def test_the_start_step_issues_the_mcp_source_of_the_serving_add_on(tmp_path, capsys):
+    config = _prepared(tmp_path)
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,egress\n", encoding="utf-8")
+    server = _server(tmp_path, "paperless")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": True}])
+    args = ["--repo-root", str(REPO), "--config-dir", str(config), "audit-source-certs"]
+
+    assert cli.main(args) == 0
+
+    assert "issued the audit certificate of mcp-paperless (missing)" in capsys.readouterr().out
+    folder = _clients(config) / "mcp-paperless"
+    verified = subprocess.run(
+        ["openssl", "verify", "-CAfile", str(audit.audit_dir(config) / "pki" / "ca.crt"),
+         "-purpose", "sslclient", str(folder / "client.crt")],
+        capture_output=True, text=True, check=False,
+    )
+    assert verified.stdout.rstrip().endswith(": OK"), verified.stderr
+    assert audit.load_sources(config)["mcp-paperless"] == [
+        audit.fingerprint(folder / "client.crt")
+    ]
+
+
+def _remove(config: Path, repo_root: Path, name: str) -> argparse.Namespace:
+    return argparse.Namespace(config_dir=str(config), repo_root=str(repo_root), name=name,
+                              purge_data=False)  # fmt: skip
+
+
+def _installed_server(tmp_path, repo_root, config_dir, name="paperless") -> Path:
+    # The core's real contract window: the fixture is built against addon_api 12.
+    shutil.copy(REPO / "ADDON_API", repo_root / "ADDON_API")
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    server = _server(tmp_path, name)
+    assert cli_addon.cmd_addon_install(_install(config_dir, repo_root, name, server)) == 0
+    return server
+
+
+def test_install_and_start_issue_the_mcp_source_of_the_serving_add_on(
+    tmp_path, repo_root, config_dir, capsys
+):
+    server = _installed_server(tmp_path, repo_root, config_dir)
+    assert "issued the audit certificate of mcp-paperless (missing)" in capsys.readouterr().out
+    folder = _clients(config_dir) / "mcp-paperless"
+    first = audit.fingerprint(folder / "client.crt")
+
+    assert cli_addon.cmd_addon_start(_start(config_dir, repo_root, "paperless")) == 0
+    # A usable certificate is kept.
+    assert audit.fingerprint(folder / "client.crt") == first
+    assert sorted(p.name for p in _clients(config_dir).iterdir()) == ["mcp-paperless"]
+    (server / ".env").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("command", ["remove", "uninstall"])
+def test_taking_the_add_on_out_revokes_its_mcp_source(
+    tmp_path, repo_root, config_dir, capsys, command
+):
+    _installed_server(tmp_path, repo_root, config_dir)
+    folder = _clients(config_dir) / "mcp-paperless"
+    print_ = audit.fingerprint(folder / "client.crt")
+    capsys.readouterr()
+
+    verb = cli_addon.cmd_addon_remove if command == "remove" else cli_addon.cmd_addon_uninstall
+    assert verb(_remove(config_dir, repo_root, "paperless")) == 0
+
+    assert "revoked the audit certificate of mcp-paperless" in capsys.readouterr().out
+    assert not folder.exists()
+    assert "mcp-paperless" not in audit.load_sources(config_dir)
+    row = [r for r in _rows(config_dir) if r["operation"] == "audit_cert.revoke"][-1]
+    assert row["object_ref"]["id"] == f"mcp-paperless/{print_}"
+    assert row["effect"] == "delete" and row["result"] == "allowed"
+
+
+def test_a_module_source_keeps_its_certificate_when_the_module_is_removed(
+    tmp_path, repo_root, config_dir
+):
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    flow = _module(tmp_path, "papaia-flow")
+    assert cli_addon.cmd_addon_install(_install(config_dir, repo_root, "papaia-flow", flow)) == 0
+
+    assert cli_addon.cmd_addon_remove(_remove(config_dir, repo_root, "papaia-flow")) == 0
+
+    assert (_clients(config_dir) / "papaia-flow" / "client.crt").is_file()
+    assert "papaia-flow" in audit.load_sources(config_dir)
+
+
+def test_only_an_add_on_source_can_be_revoked(tmp_path):
+    config = _prepared(tmp_path)
+    audit.issue_source_certificate(config, "litellm")
+
+    with pytest.raises(audit.AuditError):
+        audit.revoke_source_certificate(config, "litellm")
+    assert "litellm" in audit.load_sources(config)
+    assert audit.revoke_source_certificate(config, "mcp-mssql") is None

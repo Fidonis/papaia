@@ -637,11 +637,29 @@ and names it: remove it, or run `start` as root. Docker Desktop's file sharing o
 not enforce the owner, so there nothing is said.
 
 Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the sources
-`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.ADDON_SOURCES`;
+`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
 only an add-on installed under one of these names whose manifest carries the same name).
-`addon install`, `addon start` and `start` (for every active one, in the same step as the
-sources of the profiles) issue its certificate into
-`$PAPAIA_CONFIG_DIR/infra/audit/clients/<add-on>/` by the rules above: only when the
+
+MCP servers of add-ons. The sources `mcp-paperless`, `mcp-qdrant` and `mcp-mssql`
+(`audit.AUDIENCE_SOURCES`) are named like the audience the MCP server serves. An add-on
+becomes such a source by serving that audience: the one active add-on whose `exposes`
+declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
+whatever the add-on is called (`paperless`, or an alternative add-on for the same archive).
+The add-on's name plays no part, so an add-on that does not serve the audience never gets
+its certificate, and neither does any add-on while two active add-ons declare the audience
+(the catalog refuses that anyway) or while an enabled core profile serves it itself (the
+`rag` profile serves `mcp-qdrant`). The add-on mounts `infra/audit/clients/<source>/`
+read-only in its MCP service, attaches `papaia-audit` and keeps its own outbox. `addon
+remove` and `addon uninstall` take the certificate back when no other active add-on serves
+the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
+re-reads at once, so further rows of that certificate are refused, and the folder is
+removed (one row, operation `audit_cert.revoke`, effect `delete`, object
+`<source>/<fingerprint>`). Rows already stored stay verifiable. A module source keeps its
+certificate when the module is removed, as before.
+
+For both kinds, `addon install`, `addon start` and `start` (for every active one, in the
+same step as the sources of the profiles) issue the certificate into
+`$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` by the rules above: only when the
 folder holds no usable certificate, one line and one row per issue, and exit 2 with the
 source and the cause when it cannot be issued; the add-on then does not start (after
 `addon install` it stays registered, and `addon start` tries again). An `addon install`
@@ -654,7 +672,7 @@ three files for the module's service user at every start, so the core hands noth
 run as root, `papaia-ctl` keeps the folder root's (mode 0700), and a later run as another
 account leaves such a folder alone. A folder of a third account with any other mode (the
 empty one Docker created for an earlier core) stops the step as for the profile sources.
-`audit cert <add-on>` rotates the certificate; the module takes the new one at its next
+`audit cert <source>` rotates the certificate; the add-on takes the new one at its next
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
 

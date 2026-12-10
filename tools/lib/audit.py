@@ -492,6 +492,23 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
     return out_dir
 
 
+def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
+    """Take the certificate of the add-on source `source` back: its fingerprints leave
+    sources.json, which papaia-audit re-reads at once, and its client folder is removed.
+    Returns the fingerprint that was listed, or None when nothing was. Only an add-on
+    source: a core source is rotated with `audit cert`, never revoked here."""
+    if source not in ADDON_SOURCES:
+        raise AuditError(f"'{source}' is not an add-on that is an audit source.")
+    sources = load_sources(config_dir)
+    prints = sources.pop(source, None)
+    if prints is not None:
+        _write_sources(config_dir, sources)
+    folder = audit_dir(config_dir) / "clients" / source
+    if _folder_exists(folder, source):
+        shutil.rmtree(folder)
+    return prints[0] if prints else None
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # the source certificates `start` issues
 # ─────────────────────────────────────────────────────────────────────────
@@ -527,7 +544,15 @@ SOURCE_READERS: dict[str, int] = {
 # core hands nothing over: such a source has no entry in SOURCE_READERS. Only these
 # names: an add-on is installed under a name the operator chooses, and the certificate of
 # a core source would let it write rows in that source's name.
-ADDON_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+# MCP servers of add-ons that deliver audit rows as the source named like the audience
+# they serve. Which add-on gets the certificate follows its `exposes` (lib/cli_addon.py,
+# addon_source_owners): the one active add-on that declares the audience, never by the
+# add-on's name, so `paperless` and an alternative add-on serving the same archive both
+# qualify, and an add-on that does not serve the audience never gets its certificate.
+# Taken back (revoke_source_certificate) when that add-on is removed or uninstalled.
+AUDIENCE_SOURCES: tuple[str, ...] = ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
+ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
 _PROFILE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
