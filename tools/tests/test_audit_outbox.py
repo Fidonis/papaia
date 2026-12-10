@@ -169,6 +169,19 @@ def test_doctor_fails_on_a_full_quarantine(tmp_path, monkeypatch):
     assert result.details["litellm"]["quarantine_full"] is True
 
 
+def test_a_bad_threshold_never_hides_a_full_quarantine(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_outbox, "_MAX_BYTES", audit_outbox.ENTRY_RESERVE + 100)
+    _outbox(tmp_path, [_row(1, time.time())])
+    _quarantine(tmp_path, [_entry(1)])
+
+    result = doctor.check_audit_outbox(
+        _ctx(tmp_path, f"{audit_outbox.WARN_MINUTES_ENV}=soon\n"))
+
+    assert result.status == doctor.FAIL
+    assert "the quarantine is full" in result.summary
+    assert audit_outbox.WARN_MINUTES_ENV in result.summary
+
+
 def test_doctor_names_the_circuit_breaker(tmp_path):
     _outbox(tmp_path, [])
     _quarantine(tmp_path, [_entry(seq) for seq in range(1, audit_outbox.QUARANTINE_LIMIT + 1)])

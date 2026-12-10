@@ -246,9 +246,16 @@ def findings(config_dir: Path, *, now: float | None = None,
     and per full quarantine, and the counts per source (`quarantine_full` set where no
     entry fits any more: doctor fails then)."""
     now = time.time() if now is None else now
-    minutes = warn_minutes(config_dir) if minutes is None else minutes
     problems: list[str] = []
     details: dict = {}
+    if minutes is None:
+        # A threshold that is no number of minutes is a finding of its own; the default
+        # stands meanwhile, so it never hides a full quarantine (doctor fails on that).
+        try:
+            minutes = warn_minutes(config_dir)
+        except OutboxError as exc:
+            problems.append(str(exc))
+            minutes = WARN_MINUTES_DEFAULT
     for source in SOURCES:
         found = state(config_dir, source)
         if found is None:
