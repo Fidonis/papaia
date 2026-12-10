@@ -3503,6 +3503,51 @@ def _platform_cookies(
     return covering, unread
 
 
+def check_idp_console(ctx: Context) -> CheckResult:
+    """The window in which the edge serves Keycloak's admin console (ADR 0038, README
+    "Keycloak admin console window"): `warn` while one is open and for a recorded window
+    the installation no longer allows or that cannot be read; `pass` without an open one;
+    `skip` where the installation has no windows."""
+    from . import idp_console
+
+    name = "idp_console"
+    if not ctx.configured:
+        return _not_set_up(name)
+    root = {**ctx.tree.get("", {}), **common.parse_env_file(ctx.config_dir / ".env")}
+    doc = idp_console.status(root, ctx.config_dir, now=ctx.now.timestamp())
+    window = doc["window"]
+    details: dict[str, Any] = {"max_minutes": doc["max_minutes"], "window": window}
+    if window is None and doc.get("note"):
+        return CheckResult(name, WARN, doc["note"], details)
+    if doc["open"]:
+        return CheckResult(
+            name, WARN,
+            f"the admin console is open at the edge until {window['until']} "
+            f"(by {window['by']}: {window['reason']}); "
+            "'papaia-ctl keycloak-console close' ends it",
+            details,
+        )  # fmt: skip
+    if window is not None and not doc["available"]:
+        return CheckResult(
+            name, WARN,
+            f"a window is recorded that is no longer allowed ({doc['refusal']}); "
+            "the next start removes it",
+            details,
+        )  # fmt: skip
+    if not doc["available"]:
+        return CheckResult(name, SKIP, f"no windows: {doc['refusal']}", details)
+    if window is not None:
+        return CheckResult(
+            name, PASS,
+            f"closed; the last window ended at {window['until']} (the next start removes "
+            "its record)",
+            details,
+        )  # fmt: skip
+    return CheckResult(
+        name, PASS, f"closed; windows of up to {doc['max_minutes']} minutes are allowed", details
+    )
+
+
 def check_edge_app_origin(ctx: Context) -> CheckResult:
     """The edge's controls for Studio app hosts (security §4.1, E-20; docs in README,
     "Studio app hosts at the edge"): the bundled proxy refuses writes whose `Origin` is
@@ -4264,6 +4309,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),
+    ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
 ]
 

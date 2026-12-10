@@ -56,6 +56,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0035](./0035-serve-the-edge-host-names-from-a-name-constrained-edge-ca.md) | Serve the edge host names with certificates of a name-constrained edge CA | Proposed | 2026-11-26 |
 | [0036](./0036-platform-services-catalogue.md) | Render the platform catalog from `exposes` declarations | Proposed | 2026-11-22 |
 | [0037](./0037-internal-tls-from-a-core-pki.md) | Issue internal TLS certificates from one core CA in an optional pki profile (superseded by [0019](./0019-issue-internal-tls-from-one-platform-ca.md)) | Superseded | 2026-11-20 |
+| [0038](./0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md) | Open the identity provider's admin console at the edge only for a short, recorded window | Proposed | 2026-12-10 |
 
 ## Reserved numbers
 
