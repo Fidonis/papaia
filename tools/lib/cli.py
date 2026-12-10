@@ -3462,7 +3462,7 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
         return 2
     for entry in result.issued:
         if entry.reason == "wrong_owner":
-            uid = audit.SOURCE_READERS[entry.source]
+            uid = audit.source_reader(config_dir, entry.source)
             print(f"  handed the audit certificate of {entry.source} to uid {uid} "
                   f"({entry.reason})", flush=True)  # fmt: skip
         else:

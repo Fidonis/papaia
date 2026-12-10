@@ -26,7 +26,8 @@ certificate and lists only that one for the source: the previous one stops worki
 `ensure_source_certificates`, also before every start, issues one for each source of an
 enabled core profile (PROFILE_SOURCES) whose folder holds no usable certificate, and never
 replaces a usable one. Run as root, both hand the files of the client folder of such a
-source to the user its services run as (SOURCE_READERS); the folder stays root's.
+source to the user its services run as (SOURCE_READERS, ENV_READERS); the folder stays
+root's.
 `write_token_keys` stores the realm's signing keys that `papaia-ctl audit token-keys`
 fetched; the read API accepts no token without them.
 
@@ -485,7 +486,7 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
     out_dir = _client_dir(base / "clients" / source, source)
     certificate, _ = _issue(base / "pki", out_dir, source, "clientAuth")
     _replace_file(out_dir / "ca.crt", (base / "pki" / "ca.crt").read_bytes(), 0o644)
-    _hand_over(out_dir, source)
+    _hand_over(out_dir, source, source_reader(config_dir, source))
     sources = load_sources(config_dir)
     sources[source] = [fingerprint(certificate)]
     _write_sources(config_dir, sources)
@@ -522,6 +523,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "work": ("papaia-work",),
     "connect": ("papaia-connect",),
     "litellm": ("litellm",),
+    "manager": ("papaia-manager",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -537,6 +539,31 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-connect": 10001,
     "litellm": 0,
 }
+# Sources whose services run as the host account `setup` stamps into the root .env
+# (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
+# and the default compose takes without it. source_reader() resolves them.
+ENV_READERS: dict[str, tuple[str, int]] = {
+    "papaia-manager": ("UID", 1000),
+}
+
+
+def source_reader(config_dir: Path, source: str) -> int | None:
+    """The numeric user the services of `source` run as (SOURCE_READERS, ENV_READERS), or
+    None for a source no core service reads from a client folder."""
+    if source in SOURCE_READERS:
+        return SOURCE_READERS[source]
+    entry = ENV_READERS.get(source)
+    if entry is None:
+        return None
+    key, default = entry
+    value = common.parse_env_file(Path(config_dir) / ".env").get(key, "").strip()
+    if not value:
+        return default
+    if not value.isdigit():
+        raise AuditError(f"{key}={value!r} in {Path(config_dir) / '.env'} is not a user id.")
+    return int(value)
+
+
 # Module add-ons that deliver audit rows as the source of their own name. `addon install`,
 # `addon start` and `start` issue the certificate of an active one into its client folder
 # before its containers start (ensure_source_certificates with `addons`). The module's
@@ -665,13 +692,12 @@ def _replace_file(path: Path, content: bytes, mode: int) -> None:
         raise
 
 
-def _hand_over(folder: Path, source: str) -> None:
+def _hand_over(folder: Path, source: str, uid: int | None) -> None:
     """Run as root: the three files to the user the source's services run as, the folder
     root's with mode 0711. The file modes stay (key 0600); the group is left alone; a
     link is never followed, and a name that is not a single regular file is refused.
     Nothing for a source no core service reads from a client folder, and nothing when not
-    run as root."""
-    uid = SOURCE_READERS.get(source)
+    run as root. `uid`: source_reader()."""
     if uid is None or not _is_root():
         return
     _claim(folder)
@@ -898,7 +924,7 @@ def ensure_source_certificates(
     for source in wanted:
         folder = base / "clients" / source
         # None: an add-on or host source, never handed over
-        reader = SOURCE_READERS.get(source)
+        reader = source_reader(config_dir, source)
         exists = _folder_exists(folder, source)
         if root and exists:
             _claim(folder)
@@ -923,7 +949,7 @@ def ensure_source_certificates(
         if reason:
             due.append((source, reason))
     if not due:
-        return SourceCertificates([], _reader_warnings(base, wanted))
+        return SourceCertificates([], _reader_warnings(config_dir, wanted))
 
     from . import realm_sync
 
@@ -942,7 +968,7 @@ def ensure_source_certificates(
                 change = realm_sync.Change("audit_source_certificate", f"{source}/{print_}",
                                            "handed_over", "hand_over")  # fmt: skip
                 try:
-                    _hand_over(folder, source)
+                    _hand_over(folder, source, source_reader(config_dir, source))
                 except OSError as exc:
                     log.write(change, "error", "file", host=True)
                     raise AuditError(f"audit source {source} ({reason}): {exc}") from None
@@ -962,20 +988,22 @@ def ensure_source_certificates(
                                        "issued", f"issue_{reason}")  # fmt: skip
             log.write(change, "allowed", host=True)
             issued.append(Issued(source, reason, new_print))
-    return SourceCertificates(issued, _reader_warnings(base, wanted))
+    return SourceCertificates(issued, _reader_warnings(config_dir, wanted))
 
 
-def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
+def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
     """On Linux, run as neither root nor the services' user: a client folder the services
     cannot read. Docker Desktop's file sharing does not enforce the owner, so elsewhere
     nothing is said."""
     if _is_root() or not hasattr(os, "geteuid") or platform.system() != "Linux":
         return []
     warnings = []
+    base = audit_dir(config_dir)
     for source in sources:
-        if source not in SOURCE_READERS:
+        reader = source_reader(config_dir, source)
+        if reader is None:
             continue  # an add-on source: the module's init reads it as root
-        folder, reader = base / "clients" / source, SOURCE_READERS[source]
+        folder = base / "clients" / source
         # Root in the container (the gateway) reads the files of any owner.
         if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
             warnings.append(

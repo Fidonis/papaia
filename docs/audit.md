@@ -760,7 +760,9 @@ delivering (the test suite does).
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
 the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,
-`papaia-connect` for `connect`, `litellm` for `litellm`. It issues one only when the folder holds no usable
+`papaia-connect` for `connect`, `litellm` for `litellm`, `papaia-manager` for `manager`
+(the confirmation of a person request is one of its rows: without the certificate the
+manager refuses it). It issues one only when the folder holds no usable
 certificate: a file missing, `ca.crt` not the current ingest CA, the certificate not
 signed by it, expired, not for `clientAuth` with the source as common name, its key not
 matching it, its fingerprint not listed for the source in `sources.json`, or one of the
@@ -791,7 +793,9 @@ dropped by a later release; Compose ignores it) does not: `start` names it and t
 with "remove it or run setup again" and goes on with the others.
 
 Ownership: the services of `papaia-me` and `papaia-connect` run as uid 10001, those of
-`papaia-work` as uid 999, with every capability dropped, and the key is 0600. The gateway's image runs as root, which reads the
+`papaia-work` as uid 999, with every capability dropped, and the key is 0600. The manager
+runs as the host account `setup` writes into the root `.env` (`UID`, 1000 without it):
+run as root, `papaia-ctl` hands its files to that uid. The gateway's image runs as root, which reads the
 files whoever owns them: run as root, `papaia-ctl` keeps them root's (the folder 0711), and
 otherwise nothing is said for `litellm`. When `papaia-ctl` runs as root, it hands the three files to the
 service's uid (10001, 999 for `papaia-work`) and keeps the folder itself (root, mode 0711): uid 10001 opens the files by name but can

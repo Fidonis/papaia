@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import ssl
 import stat
@@ -31,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
 LIFECYCLE = TOOLS / "lib" / "sh" / "lifecycle.sh"
 BASH = shutil.which("bash")
-KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connect", "rag", "litellm"}
+KNOWN = {"keycloak", "audit", "egress", "nginx", "me", "connect", "rag", "litellm", "manager"}
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is needed")
 
@@ -439,10 +440,11 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
         "litellm",
         "papaia-connect",
         "papaia-ctl",
+        "papaia-manager",
         "papaia-me",
     ]
     assert sorted(audit.load_sources(config)) == [
-        "litellm", "papaia-connect", "papaia-ctl", "papaia-me",
+        "litellm", "papaia-connect", "papaia-ctl", "papaia-manager", "papaia-me",
     ]
 
 
@@ -598,14 +600,71 @@ def _assert_handed(owners: _Owners, folder: Path, uid: int) -> None:
 def test_every_mapped_source_names_the_user_its_services_run_as():
     for sources in audit.PROFILE_SOURCES.values():
         for source in sources:
-            assert isinstance(audit.SOURCE_READERS.get(source), int), source
-    # Where a core compose file names the user, it is the one in the table.
+            fixed = isinstance(audit.SOURCE_READERS.get(source), int)
+            assert fixed != (source in audit.ENV_READERS), source
+    # Where a core compose file names the user, it is the one in the tables: a number, or
+    # the key of the root .env with the default compose takes without it.
     for mount in audit.client_mounts(audit.core_compose_files(REPO)):
         body = yaml.safe_load(Path(mount.file).read_text(encoding="utf-8"))["services"][
             mount.service
         ]
-        if "user" in body:
-            assert int(str(body["user"]).split(":")[0]) == audit.SOURCE_READERS[mount.source]
+        if "user" not in body:
+            continue
+        user = re.match(r"\$\{[^}]*\}|[0-9]+", str(body["user"])).group(0)
+        if mount.source in audit.ENV_READERS:
+            key, default = audit.ENV_READERS[mount.source]
+            assert user == f"${{{key}:-{default}}}", mount.service
+        else:
+            assert int(user) == audit.SOURCE_READERS[mount.source]
+
+
+def test_the_manager_profile_gets_the_certificate_of_papaia_manager(tmp_path):
+    """Fidonis/papaia#631: without it the manager refuses the confirmation of a person
+    request (503), since it cannot audit it."""
+    config = _prepared(tmp_path)
+
+    issued = _ensure(config, ["keycloak", "manager"])
+
+    assert [(entry.source, entry.reason) for entry in issued] == [("papaia-manager", "missing")]
+    folder = _clients(config) / "papaia-manager"
+    subject = _openssl("x509", "-in", str(folder / "client.crt"), "-noout", "-subject")
+    assert "CN=papaia-manager" in subject.replace(" = ", "=")
+    assert audit.load_sources(config)["papaia-manager"] == [_fingerprint(config, "papaia-manager")]
+
+
+@pytest.mark.parametrize(("env", "uid"), [("UID=1234\n", 1234), ("", 1000), ("UID=0\n", 0)])
+def test_as_root_the_manager_files_go_to_the_host_account_of_the_root_env(
+    tmp_path, monkeypatch, env, uid
+):
+    config = _prepared(tmp_path)
+    (config / ".env").write_text(env, encoding="utf-8")
+    owners = _Owners(monkeypatch, euid=0)
+
+    issued = _ensure(config, ["manager"])
+
+    assert [entry.reason for entry in issued] == ["missing"]
+    _assert_handed(owners, _clients(config) / "papaia-manager", uid)
+
+
+def test_a_root_env_uid_that_is_no_number_is_refused(tmp_path, monkeypatch):
+    config = _prepared(tmp_path)
+    (config / ".env").write_text("UID=app\n", encoding="utf-8")
+    _Owners(monkeypatch, euid=0)
+
+    with pytest.raises(audit.AuditError, match="UID='app'"):
+        _ensure(config, ["manager"])
+
+
+def test_the_manager_reaches_papaia_audit_with_its_mounted_certificate():
+    body = yaml.safe_load((REPO / "src/manager/docker-compose.yml").read_text("utf-8"))[
+        "services"]["papaia-manager"]
+    assert "papaia-audit-ingest-net" in body["networks"]
+    assert "${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-manager:/run/papaia/audit:ro" in (
+        body["volumes"])
+    env = body["environment"]
+    assert env["AUDIT_INGEST_URL"] == "https://papaia-audit:8443/v1/ingest"
+    assert (env["AUDIT_TLS_CA_FILE"], env["AUDIT_TLS_CERT_FILE"], env["AUDIT_TLS_KEY_FILE"]) == (
+        "/run/papaia/audit/ca.crt", "/run/papaia/audit/client.crt", "/run/papaia/audit/client.key")
 
 
 def test_as_root_the_issued_folder_is_handed_to_the_user_of_the_services(tmp_path, monkeypatch):
@@ -933,6 +992,7 @@ def test_every_client_folder_the_core_mounts_is_issued_for_its_profile():
         ("prefs", "papaia-me"),
         ("connect", "papaia-connect"),
         ("litellm", "litellm"),
+        ("papaia-manager", "papaia-manager"),
     }
     # Every table entry belongs to a profile the core declares and to a known source.
     declared = audit.declared_profiles(files)
