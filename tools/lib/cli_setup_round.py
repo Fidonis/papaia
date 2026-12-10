@@ -130,11 +130,11 @@ _ON_OFF_SWITCHES = ("enable_local_ai", "enable_smtp")
 
 
 def _switch(args: argparse.Namespace, key: str) -> object:
-    """The value of switch `key` as the record decides it: "true"/"false" of an on/off
-    switch as a bool, anything else as given."""
+    """The value of switch `key` as the record decides it: an on/off switch read as
+    `setup` reads it (common.tristate), anything else as given."""
     value = getattr(args, key)
     if key in _ON_OFF_SWITCHES and isinstance(value, str):
-        return {"true": True, "false": False}.get(value, value)
+        return common.tristate(value)
     return value
 
 

@@ -102,12 +102,6 @@ from . import (
 )
 
 
-def _tristate(value: str | None) -> bool | None:
-    if value is None:
-        return None
-    return value == "true"
-
-
 def _apply_voice_gpu_override(config_dir: Path, repo_root: Path, tree: dict) -> None:
     """Write or remove the voice TTS accelerator override for this tree.
 
@@ -455,21 +449,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
         auth_provider=args.auth_provider,
         oidc_issuer=args.oidc_issuer,
         reverse_proxy_provider=args.reverse_proxy_provider or None,
-        external_reverse_proxy=_tristate(args.external_reverse_proxy),
-        enable_librechat=_tristate(args.enable_librechat),
-        enable_web_search=_tristate(args.enable_web_search),
-        enable_local_ai=_tristate(args.enable_local_ai),
+        external_reverse_proxy=common.tristate(args.external_reverse_proxy),
+        enable_librechat=common.tristate(args.enable_librechat),
+        enable_web_search=common.tristate(args.enable_web_search),
+        enable_local_ai=common.tristate(args.enable_local_ai),
         localai_variant=args.localai_variant or None,
         localai_runtime=args.localai_runtime or None,
-        enable_manager=_tristate(args.enable_manager),
-        enable_rag=_tristate(args.enable_rag),
-        enable_voice=_tristate(args.enable_voice),
-        enable_knowledge_map=_tristate(args.enable_knowledge_map),
-        enable_me=_tristate(args.enable_me),
+        enable_manager=common.tristate(args.enable_manager),
+        enable_rag=common.tristate(args.enable_rag),
+        enable_voice=common.tristate(args.enable_voice),
+        enable_knowledge_map=common.tristate(args.enable_knowledge_map),
+        enable_me=common.tristate(args.enable_me),
         me_account_url=args.me_account_url,
-        enable_connect=_tristate(args.enable_connect),
+        enable_connect=common.tristate(args.enable_connect),
         voice_variant=args.voice_variant or None,
-        enable_smtp=_tristate(args.enable_smtp),
+        enable_smtp=common.tristate(args.enable_smtp),
         smtp_host=args.smtp_host,
         smtp_port=args.smtp_port,
         smtp_security=args.smtp_security,
