@@ -472,7 +472,7 @@ _docker_gate_refresh() {
     local -a gate_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
         --env-file "$REPO_ROOT/src/.env")
     local running
-    running="$(docker compose "${gate_args[@]}" ps --status running --quiet \
+    running="$(docker compose ${gate_args[@]+"${gate_args[@]}"} ps --status running --quiet \
         papaia-docker-gate 2>/dev/null)" || return 0
     [ -n "$running" ] || return 0
     if [ "$verb" = start ]; then
@@ -482,7 +482,7 @@ _docker_gate_refresh() {
     fi
     local list verified=0
     list="$(mktemp)"
-    if ! docker compose "${gate_args[@]}" config --images papaia-docker-gate > "$list"; then
+    if ! docker compose ${gate_args[@]+"${gate_args[@]}"} config --images papaia-docker-gate > "$list"; then
         verified=1
     else
         ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
@@ -493,7 +493,7 @@ _docker_gate_refresh() {
         warn "list of projects until the next 'papaia-ctl start'."
         return 0
     fi
-    if ! docker compose "${gate_args[@]}" up -d --no-deps papaia-docker-gate; then
+    if ! docker compose ${gate_args[@]+"${gate_args[@]}"} up -d --no-deps papaia-docker-gate; then
         warn "The Docker gate did not take the change for $addon_name; the manager shows"
         warn "it after the next 'papaia-ctl start'."
     fi
