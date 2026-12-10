@@ -105,11 +105,13 @@ allowed, `skip` where the installation has no windows.
 **papaia-manager offers the switch.** A tab of the Users page shows the window (open until,
 by whom, why) and offers Open (length up to the maximum, reason required) and Close.
 
-- It is reserved to the identity administrator role with a fresh sign-in (`SteppedUpAdmin`,
-  300 s) and the CSRF check; the manager passes the account as `--requested-by`. One person
-  is enough: the window is short, ends by itself and is recorded; the profile that asks for
-  a second person (`kritis`) has no windows at all.
-- It runs the three verbs through its allowlist (`app/core/ctl.py`). From its container the
+- It is reserved to the identity administrator role and the CSRF check; Open also needs a
+  fresh sign-in (step-up, 300 s), Close does not, since it only takes access away. The
+  manager passes the account as `--requested-by`. One person is enough: the window is short,
+  ends by itself and is recorded; the profile that asks for a second person (`kritis`) has
+  no windows at all.
+- It runs the three actions through one typed call of its own (`run_idp_console` in
+  `app/core/ctl.py`), not through an allowlist of free arguments. From its container the
   core reaches the NPM API on the stack network already (`NPM_API_IN_STACK`).
 - Each action and each refusal is an entry of the manager's audit log as well.
 - The tab says why there is no window where the core refuses windows (maximum `0`,
