@@ -3542,17 +3542,26 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
             print("ERROR: --resume takes the source it resumes: --source="
                   f"{'|'.join(audit_outbox.SOURCES)}.", file=sys.stderr)  # fmt: skip
             return 2
+        # The audit row first: one that cannot be written leaves no resume line. A resume
+        # line that cannot be written after it is recorded by a second row, as an error.
+        change = realm_sync.Change("audit_quarantine", args.source, "circuit breaker reset",
+                                   "resume")  # fmt: skip
         try:
             log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
                                       realm_sync.new_correlation_id(),
                                       writer=audit_outbox.WRITER)  # fmt: skip
             with log:
-                audit_outbox.resume(config_dir, args.source)
-                log.write(realm_sync.Change("audit_quarantine", args.source,
-                                            "circuit breaker reset", "resume"),
-                          "allowed", host=True)  # fmt: skip
+                log.write(change, "allowed", host=True)
+                try:
+                    audit_outbox.resume(config_dir, args.source,
+                                        correlation_id=log.correlation_id,
+                                        audit_seq=log.last_seq)  # fmt: skip
+                except (audit_outbox.OutboxError, OSError):
+                    log.write(change, "error", "file", host=True)
+                    raise
         except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(f"ERROR: the circuit breaker of {args.source} was not reset: {exc}",
+                  file=sys.stderr)  # fmt: skip
             return 2
         print(f"{args.source}: the circuit breaker is reset; the next rows papaia-audit "
               "refuses are quarantined at the next attempt.")  # fmt: skip

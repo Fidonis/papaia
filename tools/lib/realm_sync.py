@@ -1934,6 +1934,11 @@ class AuditLog:
             self.close()
             raise
 
+    @property
+    def last_seq(self) -> int:
+        """The `source_seq` of the last row written (or found) by this log."""
+        return self._seq
+
     def _open(self, path: Path, flags: int) -> int:
         if self._folder is None:
             return os.open(path, flags | os.O_NOFOLLOW, 0o600)

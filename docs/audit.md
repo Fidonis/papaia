@@ -144,11 +144,14 @@ and fails on a full quarantine; the gateway logs the reason
 * `quarantine_limit`: list the entries (`papaia-ctl audit quarantine`), fix what makes
   the rows invalid (usually a writer that is older or newer than `papaia-audit`; update
   the two together), then either wait for the hour to pass or continue at once with
-  `papaia-ctl audit quarantine --source=<source> --resume`. That appends a resume line to
-  the quarantine (format `papaia.audit-quarantine-resume/1`, kept by `--archive`) and
-  writes one audit row (operation `audit_quarantine.resume`): the entries before it no
-  longer count, the delivery quarantines the next refused rows at its next attempt, and
-  the breaker counts again from there. `--archive` does not reset the breaker while it
+  `papaia-ctl audit quarantine --source=<source> --resume`. That writes one audit row of
+  papaia-ctl (operation `audit_quarantine.resume`) and then appends a resume line to the
+  quarantine (format `papaia.audit-quarantine-resume/1`, kept by `--archive`) that names
+  the row by its correlation id and `source_seq`: the entries before it no longer count,
+  the delivery quarantines the next refused rows at its next attempt, and the breaker
+  counts again from there. A row that cannot be written leaves no line and the command
+  exits 2; a line that cannot be written after the row is recorded by a second row with
+  result `error`, and the command exits 2. `--archive` does not reset the breaker while it
   holds: it moves only entries whose row has left the outbox, and the outbox is emptied
   only once every row in it is delivered, which a held row prevents.
 * `quarantine_full`: `papaia-ctl audit quarantine --source=<source> --archive`.

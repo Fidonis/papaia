@@ -230,6 +230,50 @@ def test_resume_resets_the_breaker_with_one_audit_row_and_archive_keeps_it(
     assert [json.loads(line)["format"] for line in rest] == [audit_outbox.RESUME_FORMAT]
 
 
+def _held(tmp_path) -> list[str]:
+    _outbox(tmp_path, [])
+    now = time.time()
+    _quarantine(tmp_path, [{**_entry(seq), "time": _stamp(now - 60)} for seq in (1, 2, 3)])
+    time.sleep(1.1)  # the entries' second is before a resume's
+    return ["--repo-root", str(tmp_path), "--config-dir", str(tmp_path), "audit-quarantine",
+            "--source=litellm", "--resume"]  # fmt: skip
+
+
+def _ctl_rows(config: Path) -> list[dict]:
+    path = realm_sync.audit_path(config)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_an_audit_row_that_cannot_be_written_leaves_no_resume_line(tmp_path, monkeypatch,
+                                                                    capsys):  # fmt: skip
+    args = _held(tmp_path)
+    before = audit_outbox.quarantine_path(tmp_path, "litellm").read_bytes()
+
+    def broken(self, *a, **kw):
+        raise realm_sync.RealmSyncError("the outbox is full")
+
+    monkeypatch.setattr(realm_sync.AuditLog, "write", broken)
+
+    assert cli.main(args) == 2
+    assert "was not reset: the outbox is full" in capsys.readouterr().err
+    assert audit_outbox.quarantine_path(tmp_path, "litellm").read_bytes() == before
+    assert audit_outbox.hold_reason(tmp_path, "litellm") == "quarantine_limit"
+
+
+def test_a_resume_line_that_cannot_be_written_is_recorded_as_an_error(tmp_path, monkeypatch):
+    args = _held(tmp_path)
+
+    def broken(*a, **kw):
+        raise audit_outbox.OutboxError("no room")
+
+    monkeypatch.setattr(audit_outbox, "resume", broken)
+
+    assert cli.main(args) == 2
+    assert [(r["operation"], r["result"]) for r in _ctl_rows(tmp_path)] == [
+        ("audit_quarantine.resume", "allowed"), ("audit_quarantine.resume", "error")]
+    assert audit_outbox.hold_reason(tmp_path, "litellm") == "quarantine_limit"
+
+
 def test_the_resume_format_is_the_one_of_the_gateway(monkeypatch):
     from test_model_gateway_class_guard import load_hooks
 

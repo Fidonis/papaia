@@ -445,12 +445,14 @@ def unquarantine(config_dir: Path, source: str, text: bytes) -> None:
         os.close(fd)
 
 
-def resume(config_dir: Path, source: str) -> None:
+def resume(config_dir: Path, source: str, *, correlation_id: str, audit_seq: int) -> None:
     """`papaia-ctl audit quarantine --resume`: append a resume line to the quarantine of
-    `source` (created 0600 when missing) under its lock. The entries before it no longer
-    count for the circuit breaker, so the delivery quarantines the next refused rows at
-    once instead of after the hour; the breaker counts again from here."""
-    text = json.dumps({"format": RESUME_FORMAT, "time": _now()}, sort_keys=True).encode()
+    `source` under its lock, after the audit row that records it (its correlation id and
+    source_seq in the line). The entries before it no longer count for the circuit
+    breaker, so the delivery quarantines the next refused rows at once instead of after
+    the hour; the breaker counts again from here."""
+    text = json.dumps({"format": RESUME_FORMAT, "time": _now(), "correlation_id":
+                       correlation_id, "audit_seq": audit_seq}, sort_keys=True).encode()
     path = quarantine_path(config_dir, source)
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600)  # fmt: skip
