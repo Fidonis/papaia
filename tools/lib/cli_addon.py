@@ -527,18 +527,21 @@ def _served_audiences(doc: object) -> set[str]:
     }
 
 
-def addon_source_owners(config_dir: Path, repo_root: Path) -> dict[str, str]:
+def addon_source_owners(
+    config_dir: Path, repo_root: Path, *, without: str | None = None
+) -> dict[str, str]:
     """Audit source -> the active add-on that delivers as it: a module add-on as the
     source of its own name, and the add-on whose `exposes` serves the audience of an MCP
     source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
     enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
     refuses the first, and the certificate never goes to a second server. A manifest that
-    cannot be read adds nothing here; `addon start` refuses it itself."""
+    cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
+    add-on to leave out, as if it were taken out already."""
     owners: dict[str, str] = {}
     servers: dict[str, set[str]] = {}
     for entry in deployment.active_addons(deployment.load(config_dir) or {}):
         name = entry.get("name")
-        if not isinstance(name, str) or not entry.get("path"):
+        if not isinstance(name, str) or not entry.get("path") or name == without:
             continue
         manifest, _ = deployment.load_addon_manifest(
             deployment.resolve_addon_path(entry, repo_root)
@@ -597,17 +600,10 @@ def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> i
     return 0
 
 
-def _revoke_audit_certificates(
-    config_dir: Path, repo_root: Path, name: str, owned_before: dict[str, str]
-) -> int:
-    """After `addon remove` or `addon uninstall` took the add-on out: revoke the MCP
-    sources (audit.AUDIENCE_SOURCES) it served and no other active add-on serves now, with
-    one audit row each. Module sources keep their certificate, as before: the module's
-    rows stay verifiable and a new install takes it over. Exit 2 with the cause when the
-    source list cannot be written; the add-on is already out at that point."""
-    now = addon_source_owners(config_dir, repo_root)
-    due = [s for s, owner in owned_before.items()
-           if owner == name and s in audit.AUDIENCE_SOURCES and s not in now]  # fmt: skip
+def _revoke_sources(config_dir: Path, due: list[str], who: str) -> int:
+    """Revoke the add-on sources `due` (audit.revoke_source_certificate), one audit row
+    each. Exit 2 with the cause at the first that cannot be revoked; the rest stay for
+    the next run."""
     if not due:
         return 0
     try:
@@ -616,8 +612,7 @@ def _revoke_audit_certificates(
             writer=audit.CERT_WRITER,
         )
     except (realm_sync.RealmSyncError, OSError) as exc:
-        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
-              file=sys.stderr)
+        print(f"ERROR: {who}: the audit outbox cannot be written: {exc}", file=sys.stderr)
         return 2
     with log:
         for source in due:
@@ -627,7 +622,7 @@ def _revoke_audit_certificates(
                 print_ = audit.revoke_source_certificate(config_dir, source)
             except (audit.AuditError, OSError) as exc:
                 log.write(change, "error", "file", host=True)
-                print(f"ERROR: addon '{name}': the audit certificate of {source} cannot be "
+                print(f"ERROR: {who}: the audit certificate of {source} cannot be "
                       f"revoked: {exc}", file=sys.stderr)
                 return 2
             if print_:
@@ -636,6 +631,34 @@ def _revoke_audit_certificates(
             log.write(change, "allowed", host=True)
             print(f"  revoked the audit certificate of {source}", flush=True)
     return 0
+
+
+def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> int:
+    """Before `addon remove` or `addon uninstall` takes the add-on out of deployment.yaml:
+    revoke the MCP sources (audit.AUDIENCE_SOURCES) it serves and no other active add-on
+    would serve without it, with one audit row each. First, so a revocation that fails
+    stops the command while the add-on is still registered, and running it again retries;
+    `start` also revokes what no add-on serves (prune_audience_sources). Module sources
+    keep their certificate, as before: the module's rows stay verifiable and a new
+    install takes it over."""
+    before = addon_source_owners(config_dir, repo_root)
+    after = addon_source_owners(config_dir, repo_root, without=name)
+    due = [s for s, owner in before.items()
+           if owner == name and s in audit.AUDIENCE_SOURCES and s not in after]  # fmt: skip
+    return _revoke_sources(config_dir, due, f"addon '{name}'")
+
+
+def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
+    """The MCP sources that hold a certificate (listed in sources.json or with a client
+    folder) while no active add-on serves their audience: revoked, one audit row each.
+    The step of `start` that catches a revocation an earlier `addon remove` or
+    `uninstall` could not make (or one from before this step existed)."""
+    owners = addon_source_owners(config_dir, repo_root)
+    listed = set(audit.load_sources(config_dir))
+    clients = audit.audit_dir(config_dir) / "clients"
+    due = [s for s in audit.AUDIENCE_SOURCES
+           if s not in owners and (s in listed or (clients / s).is_dir())]  # fmt: skip
+    return _revoke_sources(config_dir, due, "audit source certificates")
 
 
 def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
@@ -1750,7 +1773,8 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}' is not registered.", file=sys.stderr)
         return 2
 
-    owned_before = addon_source_owners(config_dir, repo_root)
+    if _revoke_audit_certificates(config_dir, repo_root, name):
+        return 2
     entry["active"] = False
     deployment.save(config_dir, deployed)
 
@@ -1758,8 +1782,6 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
     override_file.unlink(missing_ok=True)
 
     _render_integration(config_dir, repo_root)
-    if _revoke_audit_certificates(config_dir, repo_root, name, owned_before):
-        return 2
 
     print(f"Addon removed: {name}")
     return 0
@@ -1792,6 +1814,9 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     # take the entry stops the uninstall while everything else is still in place. The
     # revocation also takes the key out of the bundle's .env, which may be kept below.
     if _revoke_model_key(config_dir, repo_root, name, entry):
+        return 2
+    # The MCP sources it serves, likewise before anything else goes (see the function).
+    if _revoke_audit_certificates(config_dir, repo_root, name):
         return 2
     # What lives in the identity provider and the proxy goes at their next sync
     # (lib/uninstall_journal.py): recorded from the bundle with its public URL, before
@@ -1863,13 +1888,10 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     if purge and bundle_dir.is_dir():
         shutil.rmtree(bundle_dir)
 
-    owned_before = addon_source_owners(config_dir, repo_root)
     deployed["addons"] = [a for a in addon_entries if a.get("name") != name]
     deployment.save(config_dir, deployed)
 
     _render_integration(config_dir, repo_root)
-    if _revoke_audit_certificates(config_dir, repo_root, name, owned_before):
-        return 2
 
     print(f"Addon uninstalled: {name}")
     return 0

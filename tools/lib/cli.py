@@ -3421,8 +3421,9 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     """Issue the missing or unusable client certificates of the audit sources of the
     enabled core profiles (`--profiles`, else the installation's) and of the active
     add-ons that are audit sources (cli_addon.addon_source_owners: a module by its name,
-    an MCP server by the audience it serves). Silent with nothing to do; exit 2
-    with the source and the cause when one cannot be issued.
+    an MCP server by the audience it serves), after revoking the MCP sources no active
+    add-on serves (cli_addon.prune_audience_sources). Silent with nothing to do; exit 2
+    with the source and the cause when one cannot be issued or revoked.
 
     A profile given with `--profiles` that no core compose file declares is refused. One
     of the installation's `.env` (misspelt, or dropped by a later release; Compose ignores
@@ -3450,6 +3451,13 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
                 print(f"WARNING: '{profile}' in the profiles of {env_file} is not a profile of "
                       "the core and is left out here; remove it or run setup again.",
                       file=sys.stderr)  # fmt: skip
+    # An MCP source no active add-on serves any more loses its certificate first.
+    try:
+        if cli_addon.prune_audience_sources(config_dir, repo_root):
+            return 2
+    except (audit.AuditError, OSError, ValueError) as exc:
+        print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
+        return 2
     try:
         result = audit.ensure_source_certificates(
             config_dir, profiles, known_profiles=known,

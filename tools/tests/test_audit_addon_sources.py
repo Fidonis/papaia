@@ -474,6 +474,64 @@ def test_taking_the_add_on_out_revokes_its_mcp_source(
     assert row["effect"] == "delete" and row["result"] == "allowed"
 
 
+@pytest.mark.parametrize("command", ["remove", "uninstall"])
+def test_a_revocation_that_fails_keeps_the_add_on_and_a_second_run_retries(
+    tmp_path, repo_root, config_dir, capsys, monkeypatch, command
+):
+    _installed_server(tmp_path, repo_root, config_dir)
+    folder = _clients(config_dir) / "mcp-paperless"
+    verb = cli_addon.cmd_addon_remove if command == "remove" else cli_addon.cmd_addon_uninstall
+    real = audit.revoke_source_certificate
+
+    def broken(config, source):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(audit, "revoke_source_certificate", broken)
+    assert verb(_remove(config_dir, repo_root, "paperless")) == 2
+
+    # Nothing was taken out: the add-on is still registered and active, its source listed.
+    assert "cannot be revoked: read-only file system" in capsys.readouterr().err
+    (entry,) = yaml.safe_load((config_dir / "deployment.yaml").read_text())["addons"]
+    assert entry["name"] == "paperless" and entry["active"] is True
+    assert "mcp-paperless" in audit.load_sources(config_dir) and folder.is_dir()
+    assert [r["result"] for r in _rows(config_dir)
+            if r["operation"] == "audit_cert.revoke"] == ["error"]  # fmt: skip
+
+    monkeypatch.setattr(audit, "revoke_source_certificate", real)
+    assert verb(_remove(config_dir, repo_root, "paperless")) == 0
+    assert "mcp-paperless" not in audit.load_sources(config_dir) and not folder.exists()
+
+
+def test_start_revokes_an_mcp_source_no_active_add_on_serves(tmp_path, capsys):
+    # As left by an `addon remove` from before the revocation, or one whose revocation
+    # never ran: the add-on is out, its certificate is still listed.
+    config = _prepared(tmp_path)
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,egress\n", encoding="utf-8")
+    server = _server(tmp_path, "paperless")
+    flow = _module(tmp_path, "papaia-flow")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": True},
+                         {"name": "papaia-flow", "path": str(flow), "active": True}])
+    args = ["--repo-root", str(REPO), "--config-dir", str(config), "audit-source-certs"]
+    assert cli.main(args) == 0
+    print_ = audit.fingerprint(_clients(config) / "mcp-paperless" / "client.crt")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": False},
+                         {"name": "papaia-flow", "path": str(flow), "active": False}])
+    capsys.readouterr()
+
+    assert cli.main(args) == 0
+
+    assert "revoked the audit certificate of mcp-paperless" in capsys.readouterr().out
+    assert "mcp-paperless" not in audit.load_sources(config)
+    assert not (_clients(config) / "mcp-paperless").exists()
+    row = [r for r in _rows(config) if r["operation"] == "audit_cert.revoke"][-1]
+    assert row["object_ref"]["id"] == f"mcp-paperless/{print_}"
+    # A module source keeps its certificate, as with `addon remove`.
+    assert "papaia-flow" in audit.load_sources(config)
+    # Nothing left to revoke: a second start is silent.
+    assert cli.main(args) == 0
+    assert "revoked" not in capsys.readouterr().out
+
+
 def test_a_module_source_keeps_its_certificate_when_the_module_is_removed(
     tmp_path, repo_root, config_dir
 ):

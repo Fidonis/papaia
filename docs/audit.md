@@ -777,8 +777,12 @@ remove` and `addon uninstall` take the certificate back when no other active add
 the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
 re-reads at once, so further rows of that certificate are refused, and the folder is
 removed (one row, operation `audit_cert.revoke`, effect `delete`, object
-`<source>/<fingerprint>`). Rows already stored stay verifiable. A module source keeps its
-certificate when the module is removed, as before.
+`<source>/<fingerprint>`). They do so before anything else changes: when the revocation
+fails, the command stops with exit 2 while the add-on is still registered and active, and
+running it again retries. `start` also revokes, in the step that issues the certificates,
+every MCP source that holds a certificate while no active add-on serves its audience, so
+nothing an earlier `remove` left behind stays valid. Rows already stored stay
+verifiable. A module source keeps its certificate when the module is removed, as before.
 
 For both kinds, `addon install`, `addon start` and `start` (for every active one, in the
 same step as the sources of the profiles) issue the certificate into
