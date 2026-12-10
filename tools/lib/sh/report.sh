@@ -219,5 +219,5 @@ cmd_keycloak_console() {
     if [ "$sub" != "status" ]; then
         py_cli join-stack-network || true
     fi
-    py_cli keycloak-console "${args[@]}"
+    py_cli keycloak-console ${args[@]+"${args[@]}"}
 }
