@@ -89,7 +89,12 @@ about on a local install.
 
 | URL | Credentials |
 |-----|-------------|
+| `https://auth.<domain>/admin/` behind the bundled proxy, during a window of `papaia-ctl keycloak-console open` only | `admin` / see `KC_ADMIN_PASSWORD` |
 | `https://host.docker.internal:8110` (direct port access only) | `admin` / see `KC_ADMIN_PASSWORD` |
+
+Behind the bundled proxy the edge answers `/admin` with 403. A window with an end time
+opens it (off until `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` is set, refused under `kritis`;
+see [Keycloak admin console window](../../../README.md#keycloak-admin-console-window)).
 
 > Read the current password with:
 > `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`

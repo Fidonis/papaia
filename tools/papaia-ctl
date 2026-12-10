@@ -141,6 +141,10 @@
 #                            gate without the erasure journal (two persons with papaia-admin)
 #   papaia-ctl startgate acknowledge --reason=TEXT --by=SUB [--config-dir=PATH]
 #                            — acknowledge an override whose persons were locked afterwards
+#   papaia-ctl keycloak-console open --minutes=N --reason=TEXT [--requested-by=SUB]
+#                            [--config-dir=PATH] — the edge serves Keycloak's admin console
+#                            until the window ends (off until KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES)
+#   papaia-ctl keycloak-console close|status [--config-dir=PATH] — end the window now / show it
 #   papaia-ctl service-account list   [--json] [--config-dir=PATH]
 #   papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 #   papaia-ctl secrets rotate paperless-gate/proxy|connect/credentials [--config-dir=PATH]
@@ -244,7 +248,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,237p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,241p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -353,6 +357,7 @@ case "$cmd" in
     report)        cmd_report "$@" ;;
     breakglass)    cmd_breakglass "$@" ;;
     startgate)     cmd_startgate "$@" ;;
+    keycloak-console) cmd_keycloak_console "$@" ;;
     npm-provision) cmd_npm_provision "$@" ;;
     proxy)         cmd_proxy "$@" ;;
     keycloak-role-sync) cmd_keycloak_role_sync "$@" ;;

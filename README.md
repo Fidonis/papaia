@@ -435,8 +435,12 @@ interfaces on host names below `localhost` (see
 project `papaia` and the edge port 443:
 
 - LibreChat — `https://chat.papaia.localhost`
-- Keycloak admin — `https://auth.papaia.localhost/admin/`, user `admin` (setup generates the
-  password; read it with `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`)
+- Keycloak — `https://auth.papaia.localhost`; the edge answers its admin console under
+  `/admin/` with 403. Accounts and roles are managed on papaia-manager's *Users* page; for
+  the console itself open a short window with
+  [`papaia-ctl keycloak-console open`](#keycloak-admin-console-window) (user `admin`, setup
+  generates the password; read it with
+  `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`)
 - papaia-manager — `https://manager.papaia.localhost`, when the `manager` profile is active
   (Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager))
 
@@ -512,6 +516,9 @@ papaia-ctl breakglass <create --address=EMAIL|rotate|status> [--config-dir=PATH]
 papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB --confirmed-by=SUB
                      [--config-dir=PATH]   (docs/lifecycle.md#core-start-gate)
 papaia-ctl startgate acknowledge --reason=TEXT --by=SUB [--config-dir=PATH]
+papaia-ctl keycloak-console open --minutes=N --reason=TEXT [--requested-by=SUB]
+                     [--config-dir=PATH]   (#keycloak-admin-console-window)
+papaia-ctl keycloak-console close|status [--config-dir=PATH]
 papaia-ctl service-account list [--json] [--config-dir=PATH]
 papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 papaia-ctl status    [--json] [--profiles=LIST] [--addons] [--config-dir=PATH]
@@ -2036,6 +2043,7 @@ raw values behind its summary in `details`.
 | `erasure_journal` | Only while the `lifecycle` profile is on: every file of `$PAPAIA_BACKUP_DIR/erasure-journal` and the bind mounts of every container of the core and the add-ons (see *Each module reaches its own journal alone* under [`restore`](#restore)). | `fail` for a missing folder (target not mounted), a container other than `papaia-lifecycle` that can write the folder, the backup target, `epoch` or a journal not its own (a shared read-write mount), a journal or `epoch` that is a link, has a second name, belongs to another account or can be written by others, and a journal holding a line of another module; `warn` for an add-on that can read journals not its own and when Docker does not answer; `skip` while the profile is off |
 | `halt` | The platform's emergency halt (`state/halt.json`, see `papaia-ctl halt`). | `fail` while the halt is set (every write, send and delete is stopped) and for a halt file that cannot be used, which every service treats as set; `skip` before the first start |
 | `edge_app_origin` | Studio app hosts at the edge (see [Studio app hosts at the edge](#studio-app-hosts-at-the-edge)): the bundled proxy holds the current refusal of writes from the app hosts in `http_top.conf` and `server_proxy.conf` (counting the refusals in its audit log), and no cookie an anonymous browser gets from a platform host, the sign-in included, carries a `Domain` that covers an app host. | `fail` for a missing or outdated refusal (run `npm-provision`), a covering cookie (named with its host, never its value) or an unusable app domain; `warn` for a host that could not be read, a proxy that does not run or an external proxy (it must refuse the writes itself); `skip` without a proxy, without host names or while the bundled proxy is not enabled |
+| `idp_console` | The window in which the bundled proxy serves Keycloak's admin console (see [Keycloak admin console window](#keycloak-admin-console-window)), from its record in `infra/keycloak/console-window.json`. | `warn` while a window is open (until when, by whom, why), for a record that cannot be read and for one the installation no longer allows; `pass` without an open window; `skip` where the installation has no windows (`KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` 0, `kritis`, another identity provider or proxy, distributed) |
 | `ctl_runtime` | The runtime environment `papaia-ctl` runs every command from (`tools/.runtime/current`): present, built for this checkout's `tools/runtime.lock`, writable by neither the group nor everyone and owned by root or the owner of `tools/` (the same for the base interpreter, standard library and shared Python library it runs on), its interpreter runs and imports the kit and PyYAML. `papaia-ctl doctor` builds a missing one first. | `fail` for a missing, stale or unsafe environment, with `papaia-ctl setup` as the fix; `skip` for a checkout without `runtime.lock` |
 | `approvals` | The four-eyes rule `approvals.four_eyes` as the platform catalog publishes it (see [`settings`](#settings)): `on` or `off`, and whether it is the default, set, or fixed by security profile `kritis`. | `fail` for a malformed `overlay/platform/approvals.yaml` and for a stored `off` in profile `kritis` (the catalog states `on` all the same) |
 | `contact_point` | A contact point for users is set (`contact.name`, see [`settings`](#settings)); without one every module shows "Ansprechstelle nicht hinterlegt". | `warn` while none is set or while it is still the one `setup` derived (`Verwaltung von <domain>`), `fail` for a malformed `overlay/platform/branding.yaml` |
@@ -2624,8 +2632,10 @@ lists the two ports outside the edge (the NPM API on loopback and the link port 
 distributed installation, which is published on the node's address and accepts mutual TLS
 only). The test suite fails on any other published port, and the list only ever shrinks.
 
-- **Keycloak's admin API** is never routed through the edge: the proxy host of `auth.<domain>`
-  answers `/admin` with 403. Each `start` and `npm-provision` restores that host's forward
+- **Keycloak's admin API** is not routed through the edge: the proxy host of `auth.<domain>`
+  answers `/admin` with 403, except during a recorded window with an end time
+  ([Keycloak admin console window](#keycloak-admin-console-window)). Each `start` and
+  `npm-provision` restores that host's forward
   target and its advanced configuration (with the block), so put your own nginx lines on
   that host into a custom location, not into the advanced field; a certificate, forced SSL,
   HSTS and custom locations you set in the NPM UI are kept. The steps that call it (`keycloak-role-sync`, `realm-sync`,
@@ -2672,6 +2682,39 @@ only). The test suite fails on any other published port, and the list only ever 
 > interface than the one the other nodes use (a dual-homed DMZ host), set `ingress_ip` on
 > the node in the topology (`--node=NAME=ADDR,ingress_ip=IP` or `node add --ingress-ip=IP`)
 > before upgrading; it moves only the edge.
+
+#### Keycloak admin console window
+
+Accounts and roles are managed on papaia-manager's *Users* page. For what only Keycloak's
+own admin console offers (realm settings, flows, identity providers), the edge can serve
+`/admin` of `auth.<domain>` for a short window with an end time
+([ADR 0038](docs/adr/0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md)):
+
+```bash
+tools/papaia-ctl keycloak-console open --minutes=30 --reason="Adjust the login flow"
+tools/papaia-ctl keycloak-console status   # JSON: available, maximum, window
+tools/papaia-ctl keycloak-console close    # end it early
+```
+
+- **Off by default.** `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` in the root `.env` is the
+  longest window, from 1 to 120 minutes; 0 or unset refuses every window. `--minutes` must
+  not exceed it. A new `open` during a window replaces it (end and reason from now).
+- **Refused** under the security profile `kritis`, with an identity provider or proxy other
+  than the bundled ones and in a distributed installation (exit code 2, with the reason).
+- **The proxy ends it.** The window is written into the host's advanced configuration as a
+  check of the proxy's clock on every request (OpenResty's `ngx_lua`): from the end time on,
+  `/admin` answers 403 again without anything running, papaia-manager included. `start`
+  and `npm-provision` keep a running window and remove an ended one; setting the maximum
+  back to 0 removes it at the next `start`.
+- **Recorded.** The window is `$PAPAIA_CONFIG_DIR/infra/keycloak/console-window.json` (mode
+  0600): end, start, person, reason. Each open, close, refusal and removal is a row with the
+  event `idp_console_window` in `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`;
+  `--requested-by` names the person (papaia-manager passes the signed-in account), the
+  host's login name otherwise. `doctor idp_console` warns while a window is open.
+- **A door, not an account.** Signing in to the console is still Keycloak's: the `master`
+  realm's `admin` (password in `infra/keycloak/.env`) or an account with the realm's admin
+  roles. Everything changed in the console is outside papaia's records; prefer the *Users*
+  page where it suffices.
 
 ### Host names and add-on interfaces
 

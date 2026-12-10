@@ -2184,6 +2184,17 @@ def cmd_breakglass(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_keycloak_console(args: argparse.Namespace) -> int:
+    from . import idp_console
+
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return idp_console.main(
+        args.action, tree, config_dir, minutes=args.minutes, reason=args.reason,
+        requested_by=args.requested_by,
+    )  # fmt: skip
+
+
 def cmd_startgate_open(args: argparse.Namespace) -> int:
     from . import startgate
 
@@ -4288,6 +4299,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_breakglass.add_argument("--address", default=None)
     p_breakglass.add_argument("--test-password-file", default=None)
     p_breakglass.set_defaults(func=cmd_breakglass)
+
+    p_kc_console = sub.add_parser("keycloak-console")
+    p_kc_console.add_argument("--action", choices=("open", "close", "status"), required=True)
+    p_kc_console.add_argument("--minutes", type=int, default=None)
+    p_kc_console.add_argument("--reason", default=None)
+    p_kc_console.add_argument("--requested-by", default=None)
+    p_kc_console.set_defaults(func=cmd_keycloak_console)
 
     p_startgate = sub.add_parser("startgate-open")
     p_startgate.add_argument("--reason", required=True)

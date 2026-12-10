@@ -24,6 +24,7 @@ from . import (
     deployment,
     edge_guard,
     edge_pki,
+    idp_console,
     ingress,
     module_tls,
     paperless_gate,
@@ -137,9 +138,10 @@ def proxy_host_body(
     }
 
 
-# The admin console and admin REST API of the identity provider are never served by the
+# The admin console and admin REST API of the identity provider are not served by the
 # public edge (BE-06): the papaia-ctl steps reach them on the stack network
-# (lib/keycloak_admin_path.py), papaia-manager with the signed-in account's own token.
+# (lib/keycloak_admin_path.py), papaia-manager with the signed-in account's own token. The
+# one exception is a recorded window with an end time (lib/idp_console.py, ADR 0038).
 IDP_SERVICE = "keycloak"
 IDP_ADMIN_BLOCK = "location ~ ^/admin(/|$) {\n    return 403;\n}\n"
 # The fields of the identity provider's host that setup owns and corrects: where it
@@ -163,15 +165,17 @@ def core_host_body(
     websocket: bool,
     *,
     certificate_id: int = 0,
+    admin_until: int | None = None,
 ) -> dict:
     """The NPM API body of a core interface; the identity provider's host refuses its
-    admin paths."""
+    admin paths. With `admin_until` (seconds since the epoch, an open window of
+    lib/idp_console.py) it forwards them until then and refuses them from then on."""
     advanced = None
     if service == IDP_SERVICE:
         advanced = (
             paperless_gate.strip_config()
             + ("" if ssl_verify else "proxy_ssl_verify off;\n")
-            + IDP_ADMIN_BLOCK
+            + (IDP_ADMIN_BLOCK if admin_until is None else idp_console.admin_block(admin_until))
         )
     return proxy_host_body(
         domain,
@@ -1007,6 +1011,14 @@ def provision_npm_hosts(
     created = 0
     skipped_existing = 0
     skipped_port_based = 0
+    # A running window of the admin console stays; an ended one is removed (ADR 0038).
+    admin_until = (
+        idp_console.effective_until(
+            {**root, **common.parse_env_file(Path(config_dir) / ".env")}, Path(config_dir)
+        )
+        if config_dir is not None
+        else None
+    )
 
     served: set[str] = set()  # host names an installed interface serves
     for spec in ingress.CORE_PROXY_HOSTS:
@@ -1032,7 +1044,9 @@ def provision_npm_hosts(
         route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
         if fwd_host == IDP_SERVICE:
             # Created or corrected, so an earlier host without the admin block gets it.
-            body = core_host_body(domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws)
+            body = core_host_body(
+                domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws, admin_until=admin_until
+            )
             if _correct_host(base_url, token, route, body, owned=IDP_OWNED_FIELDS, certs=certs):
                 existing.add(domain)
                 created += 1
@@ -1104,6 +1118,43 @@ def provision_npm_hosts(
             flush=True,
         )
     return ok
+
+
+def correct_idp_host(tree: EnvTree, config_dir: Path) -> bool:
+    """Write the identity provider's proxy host from the window of lib/idp_console.py: the
+    one host `keycloak-console open` and `close` change, with the fields setup owns. True
+    when the host matches afterwards, or when the bundled proxy serves no such host; False
+    when the NPM API cannot be reached or refuses the change."""
+    root = tree.get("", {})
+    if root.get("REVERSE_PROXY_PROVIDER") != "internal_nginx":
+        return True
+    spec = next(s for s in ingress.CORE_PROXY_HOSTS if s[4] == IDP_SERVICE)
+    _profile, node, key, label, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws = spec
+    url = _public_url(tree, node, key)
+    if not _is_subdomain_url(url, ingress.edge_ports(root)):
+        print(f"  the bundled proxy serves no host for {url or 'Keycloak'}", flush=True)
+        return True
+    domain = urlsplit(url).hostname or ""
+    nginx = tree.get(_NGINX_NODE, {})
+    base_url = _api_base_url(nginx)
+    password = nginx.get("NPM_ADMIN_PASSWORD", "")
+    if not password or password.startswith("GENERATE_"):
+        print(f"NPM_ADMIN_PASSWORD is not set in {_NGINX_NODE}/.env", file=sys.stderr, flush=True)
+        return False
+    merged = {**root, **common.parse_env_file(Path(config_dir) / ".env")}
+    admin_until = idp_console.effective_until(merged, Path(config_dir))
+    body = core_host_body(
+        domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws, admin_until=admin_until
+    )
+    route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
+    try:
+        _wait_for_npm(base_url, timeout=30)
+        token = _get_token(base_url, nginx.get("NPM_ADMIN_EMAIL", "admin@papaia.local"), password)
+        _correct_host(base_url, token, route, body, owned=IDP_OWNED_FIELDS)
+    except (TimeoutError, urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+        print(f"The proxy host of {domain} was not corrected: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 # The gate key of a core service's public host (sicherheit §4.9 (2a)): the journals of
