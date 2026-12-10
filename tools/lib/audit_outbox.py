@@ -29,6 +29,7 @@ delivery while it appends an entry, papaia-ctl while it rewrites the file in pla
 from __future__ import annotations
 
 import calendar
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -37,10 +38,11 @@ import re
 import stat
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import common
+from . import common, config_owner
 
 OUTBOX_DIR = Path("audit") / "outbox"
 ARCHIVE_DIR = Path("audit") / "quarantine"
@@ -452,17 +454,54 @@ def unquarantine(config_dir: Path, source: str, text: bytes) -> None:
         os.close(fd)
 
 
-def resume(config_dir: Path, source: str, *, correlation_id: str, audit_seq: int) -> None:
+@contextlib.contextmanager
+def owned_folder(config_dir: Path) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
+    """The outbox folder as papaia-ctl writes in it: for a run as root (a second host
+    account in another account's configuration directory) its descriptor and the owner of
+    the configuration directory (lib/config_owner.py: no symbolic link followed, a new
+    file 0600 and handed to that owner, an existing one only when it is that owner's);
+    otherwise (None, None) and the paths are used as by every other run."""
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        yield None, None
+        return
+    fds: list[int] = []
+    try:
+        try:
+            config, owner = config_owner.open_config_dir(Path(config_dir))
+            fds.append(config)
+            folder, label = config, Path(config_dir)
+            for part in OUTBOX_DIR.parts:
+                label = label / part
+                folder = config_owner.open_folder(folder, part, owner, label, create=True)
+                fds.append(folder)
+                config_owner.check_folder(folder, (0, owner[0]), label, private=False)
+        except config_owner.OwnerError as exc:
+            raise OutboxError(str(exc)) from None
+        yield folder, owner
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def resume(config_dir: Path, source: str, *, correlation_id: str, audit_seq: int,
+           folder: int | None = None, owner: tuple[int, int] | None = None) -> None:  # fmt: skip
     """`papaia-ctl audit quarantine --resume`: append a resume line to the quarantine of
     `source` under its lock, after the audit row that records it (its correlation id and
     source_seq in the line, which `doctor audit_outbox` matches). The entries before it
     no longer count for the circuit breaker, so the delivery quarantines the next refused
-    rows at once instead of after the hour; the breaker counts again from here."""
+    rows at once instead of after the hour; the breaker counts again from here. With
+    `folder` and `owner` (owned_folder, a run as root) the file is opened through them."""
     text = json.dumps({"format": RESUME_FORMAT, "time": _now(), "correlation_id":
                        correlation_id, "audit_seq": audit_seq}, sort_keys=True).encode()
     path = quarantine_path(config_dir, source)
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                 0o600)  # fmt: skip
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT
+    if folder is not None and owner is not None:
+        try:
+            fd = config_owner.open_file(folder, path.name, flags, owner, path)
+        except config_owner.OwnerError as exc:
+            raise OutboxError(str(exc)) from None
+    else:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OutboxError(f"{path} is not a file")

@@ -310,6 +310,44 @@ def test_a_resume_line_naming_another_row_in_the_outbox_is_not_backed(tmp_path):
     assert len(audit_outbox.unmatched_resumes(tmp_path, "litellm")) == 1
 
 
+def test_resume_as_root_writes_as_the_owner_of_the_configuration_directory(
+    tmp_path, monkeypatch
+):
+    # A second host account with sudo: the files belong to the directory's owner, 0600,
+    # and nothing is followed through a link.
+    config = tmp_path / "config"
+    config.mkdir(mode=0o700)
+    args = _held(config)
+    audit_outbox.quarantine_path(config, "litellm").chmod(0o600)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert cli.main(args) == 0
+
+    owner = (config.stat().st_uid, config.stat().st_gid)
+    for path in (audit_outbox.quarantine_path(config, "litellm"),
+                 realm_sync.audit_path(config)):  # fmt: skip
+        info = path.stat()
+        assert (info.st_uid, info.st_gid) == owner and oct(info.st_mode)[-3:] == "600"
+    assert audit_outbox.hold_reason(config, "litellm") is None
+
+
+def test_resume_as_root_follows_no_link(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config"
+    config.mkdir(mode=0o700)
+    args = _held(config)
+    path = audit_outbox.quarantine_path(config, "litellm")
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    elsewhere.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(elsewhere)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert cli.main(args) == 2
+
+    assert "was not reset" in capsys.readouterr().err
+    assert audit_outbox.RESUME_FORMAT not in elsewhere.read_text()
+
+
 def test_the_resume_format_is_the_one_of_the_gateway(monkeypatch):
     from test_model_gateway_class_guard import load_hooks
 

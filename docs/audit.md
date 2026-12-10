@@ -156,7 +156,10 @@ and fails on a full quarantine; the gateway logs the reason
   waits in papaia-ctl's outbox the line must name that row (operation, correlation id,
   source); after its delivery the row is in `papaia-audit` (`papaia-ctl audit verify
   --source=papaia-ctl`), and the line's `source_seq` must lie below the outbox and within
-  papaia-ctl's counter. `--archive` does not reset the breaker while it
+  papaia-ctl's counter. Run as root in another account's configuration directory (a second host
+  account with `sudo`), it writes the row and the line as the other papaia-ctl writers do
+  there (lib/config_owner.py): nothing through a symbolic link, a new file 0600 and owned
+  by the directory's owner, an existing one only when it is that owner's. `--archive` does not reset the breaker while it
   holds: it moves only entries whose row has left the outbox, and the outbox is emptied
   only once every row in it is delivered, which a held row prevents.
 * `quarantine_full`: `papaia-ctl audit quarantine --source=<source> --archive`.

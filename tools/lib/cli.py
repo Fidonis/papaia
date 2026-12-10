@@ -3547,18 +3547,21 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
         change = realm_sync.Change("audit_quarantine", args.source, "circuit breaker reset",
                                    "resume")  # fmt: skip
         try:
-            log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
-                                      realm_sync.new_correlation_id(),
-                                      writer=audit_outbox.WRITER)  # fmt: skip
-            with log:
-                log.write(change, "allowed", host=True)
-                try:
-                    audit_outbox.resume(config_dir, args.source,
-                                        correlation_id=log.correlation_id,
-                                        audit_seq=log.last_seq)  # fmt: skip
-                except (audit_outbox.OutboxError, OSError):
-                    log.write(change, "error", "file", host=True)
-                    raise
+            with audit_outbox.owned_folder(config_dir) as (folder, owner):
+                log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                          realm_sync.new_correlation_id(),
+                                          writer=audit_outbox.WRITER, folder=folder,
+                                          owner=owner)  # fmt: skip
+                with log:
+                    log.write(change, "allowed", host=True)
+                    try:
+                        audit_outbox.resume(config_dir, args.source,
+                                            correlation_id=log.correlation_id,
+                                            audit_seq=log.last_seq, folder=folder,
+                                            owner=owner)  # fmt: skip
+                    except (audit_outbox.OutboxError, OSError):
+                        log.write(change, "error", "file", host=True)
+                        raise
         except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
             print(f"ERROR: the circuit breaker of {args.source} was not reset: {exc}",
                   file=sys.stderr)  # fmt: skip
