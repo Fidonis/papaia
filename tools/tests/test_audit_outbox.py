@@ -79,9 +79,28 @@ def test_an_outbox_whose_oldest_row_waits_too_long_is_reported(tmp_path):
     assert audit_outbox.findings(tmp_path, now=NOW, minutes=240)[0] == []
 
 
-@pytest.mark.parametrize(("value", "minutes"), [("15", 15), ("", 60), ("0", 60), ("x", 60)])
-def test_the_threshold_comes_from_the_environment(value, minutes):
-    assert audit_outbox.warn_minutes({audit_outbox.WARN_MINUTES_ENV: value}) == minutes
+@pytest.mark.parametrize(("value", "minutes"), [("15", 15), ("", 60), ("10080", 10080)])
+def test_the_threshold_comes_from_the_root_env(tmp_path, monkeypatch, value, minutes):
+    # The root .env, as every PAPAIA_* setting; the environment of papaia-ctl does not count.
+    monkeypatch.setenv(audit_outbox.WARN_MINUTES_ENV, "5")
+    (tmp_path / ".env").write_text(f"{audit_outbox.WARN_MINUTES_ENV}={value}\n",
+                                   encoding="utf-8")  # fmt: skip
+    assert audit_outbox.warn_minutes(tmp_path) == minutes
+
+
+def test_without_the_setting_the_threshold_is_the_default(tmp_path):
+    assert audit_outbox.warn_minutes(tmp_path) == audit_outbox.WARN_MINUTES_DEFAULT
+
+
+@pytest.mark.parametrize("value", ["0", "x", "10081", "-5"])
+def test_a_threshold_that_is_no_number_of_minutes_is_reported(tmp_path, value):
+    _outbox(tmp_path, [_row(1)])
+    ctx = _ctx(tmp_path, f"{audit_outbox.WARN_MINUTES_ENV}={value}\n")
+
+    result = doctor.check_audit_outbox(ctx)
+
+    assert result.status == doctor.WARN
+    assert audit_outbox.WARN_MINUTES_ENV in result.summary
 
 
 def test_a_quarantine_with_an_entry_is_reported_and_a_line_cut_short_is_not(tmp_path):
@@ -116,15 +135,14 @@ def test_an_outbox_that_is_a_link_is_refused(tmp_path):
         audit_outbox.state(tmp_path, "litellm")
 
 
-def _ctx(config: Path) -> doctor.Context:
-    (config / ".env").write_text("COMPOSE_PROFILES=litellm\n", encoding="utf-8")
+def _ctx(config: Path, extra: str = "") -> doctor.Context:
+    (config / ".env").write_text("COMPOSE_PROFILES=litellm\n" + extra, encoding="utf-8")
     (config / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
     return doctor.Context(config, config, run=status.run_command, probes=doctor.Probes(),
                           now=datetime.now(timezone.utc))  # fmt: skip
 
 
 def test_doctor_warns_on_the_quarantine_and_passes_otherwise(tmp_path, monkeypatch):
-    monkeypatch.delenv(audit_outbox.WARN_MINUTES_ENV, raising=False)
     _outbox(tmp_path, [_row(1, time.time())])
     ctx = _ctx(tmp_path)
 

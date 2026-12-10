@@ -157,9 +157,10 @@ rows after it. No outbox file is edited.
 
 **Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
 while a quarantine holds an entry, while the circuit breaker holds, fails while a
-quarantine is full, and warns while the oldest row of an outbox has waited longer
-than `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` (environment of `papaia-ctl`, default 60) for
-`papaia-audit`. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the entries
+quarantine is full, and warns while the oldest row of an outbox has waited longer than
+`PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` for `papaia-audit`: a setting of the root `.env` like
+every `PAPAIA_*` setting ([configuration.md](configuration.md)), 1 to 10080 minutes,
+default 60; another value is a warning of the check. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the entries
 (`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
 whose marker `papaia-audit` already took to
 `$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a

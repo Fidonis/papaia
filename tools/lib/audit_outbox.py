@@ -50,6 +50,7 @@ QUARANTINE_FORMAT = "papaia.audit-quarantine/1"
 SOURCES = ("litellm", "papaia-ctl")
 WARN_MINUTES_ENV = "PAPAIA_AUDIT_OUTBOX_WARN_MINUTES"
 WARN_MINUTES_DEFAULT = 60
+WARN_MINUTES_MAX = 7 * 24 * 60
 WRITER = "papaia-ctl/audit-quarantine"
 _MAX_BYTES = 64 * 1024 * 1024
 # The refusal that quarantines (see above), and the circuit breaker: as the gateway's
@@ -195,12 +196,19 @@ def state(config_dir: Path, source: str) -> OutboxState | None:
     return OutboxState(source, len(lines), oldest, len(entries(quarantine)))
 
 
-def warn_minutes(environ: dict[str, str] | None = None) -> int:
-    """The age in minutes of the oldest waiting row from which `doctor` warns."""
-    raw = (os.environ if environ is None else environ).get(WARN_MINUTES_ENV, "").strip()
-    if raw.isdigit() and int(raw) > 0:
-        return int(raw)
-    return WARN_MINUTES_DEFAULT
+def warn_minutes(config_dir: Path) -> int:
+    """The age in minutes of the oldest waiting row from which `doctor` warns:
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES of the root `.env`, as every PAPAIA_* setting, from 1
+    to WARN_MINUTES_MAX; empty or missing is the default. OutboxError for another value."""
+    raw = common.parse_env_file(Path(config_dir) / ".env").get(WARN_MINUTES_ENV, "").strip()
+    if not raw:
+        return WARN_MINUTES_DEFAULT
+    if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= WARN_MINUTES_MAX:
+        raise OutboxError(
+            f"{WARN_MINUTES_ENV} in the root .env must be a whole number of minutes from 1 "
+            f"to {WARN_MINUTES_MAX} (got {raw[:20]!r})"
+        )
+    return int(raw)
 
 
 def findings(config_dir: Path, *, now: float | None = None,
@@ -210,7 +218,7 @@ def findings(config_dir: Path, *, now: float | None = None,
     and per full quarantine, and the counts per source (`quarantine_full` set where no
     entry fits any more: doctor fails then)."""
     now = time.time() if now is None else now
-    minutes = warn_minutes() if minutes is None else minutes
+    minutes = warn_minutes(config_dir) if minutes is None else minutes
     problems: list[str] = []
     details: dict = {}
     for source in SOURCES:
