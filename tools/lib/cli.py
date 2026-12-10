@@ -3531,10 +3531,32 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
     """The rows papaia-audit refused, per source (lib/audit_outbox.py): source_seq,
     refusal code, SHA-256 and time of each entry, never the row itself. With --archive
     the entries whose marker papaia-audit took move to audit/quarantine/, with one audit
-    row, and `doctor audit_outbox` stops warning about them."""
+    row, and `doctor audit_outbox` stops warning about them. With --resume (one --source)
+    the circuit breaker of that source is reset, with one audit row: the operator has
+    looked at the entries, and the delivery quarantines the next refused rows at once."""
     from . import audit_outbox
 
     config_dir = Path(args.config_dir)
+    if args.resume:
+        if args.source not in audit_outbox.SOURCES:
+            print("ERROR: --resume takes the source it resumes: --source="
+                  f"{'|'.join(audit_outbox.SOURCES)}.", file=sys.stderr)  # fmt: skip
+            return 2
+        try:
+            log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                      realm_sync.new_correlation_id(),
+                                      writer=audit_outbox.WRITER)  # fmt: skip
+            with log:
+                audit_outbox.resume(config_dir, args.source)
+                log.write(realm_sync.Change("audit_quarantine", args.source,
+                                            "circuit breaker reset", "resume"),
+                          "allowed", host=True)  # fmt: skip
+        except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.source}: the circuit breaker is reset; the next rows papaia-audit "
+              "refuses are quarantined at the next attempt.")  # fmt: skip
+        return 0
     sources = [args.source] if args.source else list(audit_outbox.SOURCES)
     for source in sources:
         if source not in audit_outbox.SOURCES:
@@ -4711,6 +4733,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_quarantine = sub.add_parser("audit-quarantine")
     p_audit_quarantine.add_argument("--source", default="")
     p_audit_quarantine.add_argument("--archive", action="store_true")
+    p_audit_quarantine.add_argument("--resume", action="store_true")
     p_audit_quarantine.set_defaults(func=cmd_audit_quarantine)
     p_audit_idmap = sub.add_parser("audit-idmap")
     p_audit_idmap.add_argument("--ticket", required=True)

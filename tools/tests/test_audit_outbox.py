@@ -190,6 +190,39 @@ def test_the_breaker_counts_entries_dated_ahead_only_within_the_skew(tmp_path):
     assert audit_outbox.hold_reason(tmp_path, "litellm", now=NOW) is None
 
 
+def test_resume_resets_the_breaker_with_one_audit_row_and_archive_keeps_it(
+    tmp_path, capsys
+):
+    _outbox(tmp_path, [])
+    now = time.time()
+    _quarantine(tmp_path, [{**_entry(seq), "time": _stamp(now - 60)} for seq in (1, 2, 3)])
+    assert audit_outbox.hold_reason(tmp_path, "litellm") == "quarantine_limit"
+    base = ["--repo-root", str(tmp_path), "--config-dir", str(tmp_path), "audit-quarantine"]
+
+    # It names the source it resumes.
+    assert cli.main([*base, "--resume"]) == 2
+    time.sleep(1.1)  # the entries' second is before the resume's
+    assert cli.main([*base, "--source=litellm", "--resume"]) == 0
+
+    assert "circuit breaker is reset" in capsys.readouterr().out
+    assert audit_outbox.hold_reason(tmp_path, "litellm") is None
+    problems, _ = audit_outbox.findings(tmp_path)
+    assert not any("within the hour" in text for text in problems)
+    rows = [json.loads(line) for line in
+            realm_sync.audit_path(tmp_path).read_text().splitlines()]  # fmt: skip
+    assert [r["operation"] for r in rows] == ["audit_quarantine.resume"]
+    # An archive moves the entries and keeps the resume line.
+    assert audit_outbox.archive(tmp_path, "litellm")[1:] == (3, 0)
+    rest = audit_outbox.quarantine_path(tmp_path, "litellm").read_text().splitlines()
+    assert [json.loads(line)["format"] for line in rest] == [audit_outbox.RESUME_FORMAT]
+
+
+def test_the_resume_format_is_the_one_of_the_gateway(monkeypatch):
+    from test_model_gateway_class_guard import load_hooks
+
+    assert load_hooks(monkeypatch).RESUME_FORMAT == audit_outbox.RESUME_FORMAT
+
+
 def test_doctor_skips_without_an_outbox(tmp_path):
     assert doctor.check_audit_outbox(_ctx(tmp_path)).status == doctor.SKIP
 

@@ -9,7 +9,7 @@ cmd_audit() {
     shift || true
     local config_dir="$DEFAULT_CONFIG_DIR" source="" against="" json=0
     local until="" reason="" target="" ticket="" pseud="" tid="" oid=""
-    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0
+    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0
     local -a positional=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -18,6 +18,7 @@ cmd_audit() {
             --against=*) against="${1#*=}" ;;
             --json) json=1 ;;
             --archive) archive=1 ;;
+            --resume) resume=1 ;;
             --until=*) until="${1#*=}" ;;
             --reason=*) reason="${1#*=}" ;;
             --target=*) target="${1#*=}"; target_set=1 ;;
@@ -104,6 +105,7 @@ cmd_audit() {
             local -a quarantine_args=()
             [ -n "$source" ] && quarantine_args+=(--source="$source")
             [ "$archive" -eq 1 ] && quarantine_args+=(--archive)
+            [ "$resume" -eq 1 ] && quarantine_args+=(--resume)
             py_cli audit-quarantine ${quarantine_args[@]+"${quarantine_args[@]}"}
             ;;
         *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap, deliver, quarantine."; exit 2 ;;

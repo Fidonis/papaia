@@ -24,6 +24,7 @@ import shutil
 import socket
 import ssl
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -490,6 +491,30 @@ def test_entries_dated_ahead_count_only_within_the_skew(hooks, gw, stamp, held):
 
     expected = (1, 0, f"quarantine_limit ({core.INVALID})") if held else (1, 1, None)
     assert delivery.deliver_once() == expected
+
+
+def test_a_resume_line_resets_the_breaker_and_it_counts_again_from_there(hooks, gw):
+    # Real time: the new entries carry the time they are made.
+    now = time.time()
+
+    def stamp(at: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+
+    _old_entries(gw, hooks.QUARANTINE_LIMIT, stamp(now - 1800))
+    with _quarantine(gw).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"format": "papaia.audit-quarantine-resume/1",
+                             "time": stamp(now - 900)}) + "\n")  # fmt: skip
+    for _ in range(hooks.QUARANTINE_LIMIT + 1):
+        _invalid_row(hooks, gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    # The three before the resume no longer count: three more go, then it holds again.
+    for _ in range(hooks.QUARANTINE_LIMIT):
+        assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"quarantine_limit ({core.INVALID})")
+    entries = [e for e in _entries(gw) if e["format"] == hooks.QUARANTINE_FORMAT]
+    assert len(entries) == 2 * hooks.QUARANTINE_LIMIT
 
 
 def test_a_full_quarantine_holds_at_the_refused_row_and_delivers_the_rows_before(

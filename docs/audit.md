@@ -120,7 +120,9 @@ other answer holds the rows where they are, and the delivery tries again with ba
   `quarantine_limit`. Several refused rows in a short time point to a fault of the
   writer, the certificate or `papaia-audit`, not to single bad rows; nothing more is
   replaced until the operator has looked. The rows wait, none is lost; the breaker opens
-  again once the hour has passed.
+  again once the hour has passed, or at once with `papaia-ctl audit quarantine
+  --source=<source> --resume`. An entry counts from one hour ago up to five minutes
+  ahead of now, so an entry dated further ahead (a clock set back) never holds it.
 * A full quarantine (64 MiB, with room for one more entry kept free), error
   `quarantine_full`. The rows before the refused one are still delivered; the refused
   one and the rows after it wait. Archive the quarantine (below) to make room.
@@ -141,7 +143,14 @@ and fails on a full quarantine; the gateway logs the reason
   the write lock ends with it.
 * `quarantine_limit`: list the entries (`papaia-ctl audit quarantine`), fix what makes
   the rows invalid (usually a writer that is older or newer than `papaia-audit`; update
-  the two together), and wait for the hour to pass.
+  the two together), then either wait for the hour to pass or continue at once with
+  `papaia-ctl audit quarantine --source=<source> --resume`. That appends a resume line to
+  the quarantine (format `papaia.audit-quarantine-resume/1`, kept by `--archive`) and
+  writes one audit row (operation `audit_quarantine.resume`): the entries before it no
+  longer count, the delivery quarantines the next refused rows at its next attempt, and
+  the breaker counts again from there. `--archive` does not reset the breaker while it
+  holds: it moves only entries whose row has left the outbox, and the outbox is emptied
+  only once every row in it is delivered, which a held row prevents.
 * `quarantine_full`: `papaia-ctl audit quarantine --source=<source> --archive`.
 * `marker_refused`: the certificate the delivery uses is not the one of its source, or
   `papaia-audit` refuses the source's writer. Issue the certificate of the source again
@@ -151,17 +160,31 @@ and fails on a full quarantine; the gateway logs the reason
 **Recovery of a blocked installation.** Up to 1.11, a refusal of a key without a usable
 alias was written with `null` actor fields, which `papaia-audit` refuses, and the gateway
 held every later row (`papaia_audit_delivery: failed rejected (status 422
-audit.invalid_submission)`). After the upgrade to 1.12.0 nothing needs to be done by hand:
-at its next attempt the delivery quarantines that row, sends its marker and delivers the
-rows after it. No outbox file is edited.
+audit.invalid_submission)`). After the upgrade to 1.12.0 no outbox file is edited; the
+delivery replaces such rows one by one. While the upgrade runs, it holds them
+(`upgrade_underway`); after it, the circuit breaker lets three of them through per hour.
+An outbox with up to three such rows is delivered in full at the first attempt. With more,
+for example seven, the delivery quarantines three, holds at the fourth
+(`quarantine_limit`) and `doctor audit_outbox` warns; left alone it takes the next three
+an hour later and the last one after two hours, and the rows behind them wait that long.
+To finish at once, look at the entries and run, once per hold:
+
+```sh
+tools/papaia-ctl audit quarantine --source=litellm          # the refused rows: seq, code, hash
+tools/papaia-ctl audit quarantine --source=litellm --resume # seen; the next three go
+```
+
+Each `--resume` lets the next three through at the gateway's next attempt (within a
+minute); seven rows take two. Once the outbox is delivered, `--archive` files the
+entries and the warning ends.
 
 **Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
 while a quarantine holds an entry, while the circuit breaker holds, fails while a
 quarantine is full, and warns while the oldest row of an outbox has waited longer than
 `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` for `papaia-audit`: a setting of the root `.env` like
 every `PAPAIA_*` setting ([configuration.md](configuration.md)), 1 to 10080 minutes,
-default 60; another value is a warning of the check. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the entries
-(`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
+default 60; another value is a warning of the check. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the
+entries (`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
 whose marker `papaia-audit` already took to
 `$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a
 second archive within the same second), with one row

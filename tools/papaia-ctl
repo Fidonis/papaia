@@ -225,6 +225,7 @@
 #   papaia-ctl audit deliver [--config-dir=PATH] — papaia-ctl's audit rows to papaia-audit
 #   papaia-ctl audit quarantine [--source=NAME] [--archive] [--config-dir=PATH] — rows
 #                            papaia-audit refused; --archive files those already replaced
+#   papaia-ctl audit quarantine --source=NAME --resume — resets the circuit breaker
 #   papaia-ctl help
 #
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
@@ -251,7 +252,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,244p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,245p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

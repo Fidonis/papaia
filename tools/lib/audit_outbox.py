@@ -45,6 +45,8 @@ from . import common
 OUTBOX_DIR = Path("audit") / "outbox"
 ARCHIVE_DIR = Path("audit") / "quarantine"
 QUARANTINE_FORMAT = "papaia.audit-quarantine/1"
+# resume(): the entries before such a line no longer count for the circuit breaker.
+RESUME_FORMAT = "papaia.audit-quarantine-resume/1"
 # The sources whose outbox lies in OUTBOX_DIR: the model gateway's (delivered by the
 # gateway, papaia_hooks) and papaia-ctl's own (delivered by lib/audit_delivery.py).
 SOURCES = ("litellm", "papaia-ctl")
@@ -152,11 +154,35 @@ def quarantined(config_dir: Path, source: str) -> list[dict]:
     return entries(_read(quarantine_path(config_dir, source)) or b"")
 
 
-def recent(found: list[dict], now: float) -> int:
-    """How many of the entries `found` were made within the last QUARANTINE_WINDOW; an
-    entry dated more than QUARANTINE_SKEW ahead of now does not count (as the gateway)."""
+def resumed(data: bytes, now: float) -> float | None:
+    """The time of the last resume line (resume()) in the quarantine `data`, None
+    without one; one dated more than QUARANTINE_SKEW ahead does not count."""
+    last = None
+    for line in _complete_lines(data):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("format") == RESUME_FORMAT:
+            stamp = _parse_time(item.get("time"))
+            if stamp is not None and stamp <= now + QUARANTINE_SKEW:
+                last = stamp if last is None else max(last, stamp)
+    return last
+
+
+def recent(found: list[dict], now: float, after: float | None = None) -> int:
+    """How many of the entries `found` were made within the last QUARANTINE_WINDOW and
+    after the resume at `after`; an entry dated more than QUARANTINE_SKEW ahead of now
+    does not count (as the gateway)."""
     since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
+    if after is not None:
+        since = max(since, after + 1)
     return sum(1 for e in found if since <= (_parse_time(e.get("time")) or 0) <= until)
+
+
+def breaker_open(data: bytes, now: float) -> bool:
+    """Whether the circuit breaker holds refused rows of the quarantine `data` now."""
+    return recent(entries(data), now, resumed(data, now)) >= QUARANTINE_LIMIT
 
 
 def upgrade_underway(config_dir: Path) -> bool:
@@ -174,7 +200,7 @@ def hold_reason(config_dir: Path, source: str, *, now: float | None = None) -> s
     if upgrade_underway(config_dir):
         return "upgrade_underway"
     data = _read(quarantine_path(config_dir, source)) or b""
-    if recent(entries(data), time.time() if now is None else now) >= QUARANTINE_LIMIT:
+    if breaker_open(data, time.time() if now is None else now):
         return "quarantine_limit"
     if len(data) + ENTRY_RESERVE > _MAX_BYTES:
         return "quarantine_full"
@@ -236,12 +262,12 @@ def findings(config_dir: Path, *, now: float | None = None,
                 f"refuses now holds every later one. Archive it with 'papaia-ctl audit "
                 f"quarantine --source={source} --archive'"
             )
-        elif recent(entries(data), now) >= QUARANTINE_LIMIT:
+        elif breaker_open(data, now):
             problems.append(
                 f"{source}: {QUARANTINE_LIMIT} or more rows were quarantined within the "
                 f"hour; the delivery holds further refused rows until the hour has passed. "
-                f"Find the cause before it resumes (docs/audit.md, 'Rows papaia-audit "
-                f"refuses')"
+                f"Find the cause, then 'papaia-ctl audit quarantine --source={source} "
+                f"--resume' continues at once (docs/audit.md, 'Rows papaia-audit refuses')"
             )
         if found.oldest is not None and found.rows and now - found.oldest > minutes * 60:
             age = int((now - found.oldest) // 60)
@@ -285,12 +311,15 @@ def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
             raise OutboxError(f"{path} is larger than {_MAX_BYTES} bytes")
         outbox = _read(outbox_path(config_dir, source)) or b""
         waiting = {seq for seq in map(_row_seq, _complete_lines(outbox)) if seq}
-        moved, kept = [], []
+        moved, kept, resumes = [], [], []
         for line in _complete_lines(data):
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue  # cut short: nothing the delivery reads
+            if isinstance(entry, dict) and entry.get("format") == RESUME_FORMAT:
+                resumes.append(line)  # stays: the breaker reads it
+                continue
             seq = entry.get("source_seq") if isinstance(entry, dict) else None
             (kept if seq in waiting else moved).append(line)
         if not moved:
@@ -304,7 +333,7 @@ def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
             number += 1
             target = folder / f"{source}-{stamp}-{number}.jsonl"
         common.atomic_write_private(target, b"".join(line + b"\n" for line in moved).decode())
-        rest = b"".join(line + b"\n" for line in kept)
+        rest = b"".join(line + b"\n" for line in kept + resumes)
         os.ftruncate(fd, 0)
         if rest:
             os.pwrite(fd, rest, 0)
@@ -404,6 +433,28 @@ def unquarantine(config_dir: Path, source: str, text: bytes) -> None:
         if rest:
             os.pwrite(fd, rest, start)
         os.ftruncate(fd, start + len(rest))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def resume(config_dir: Path, source: str) -> None:
+    """`papaia-ctl audit quarantine --resume`: append a resume line to the quarantine of
+    `source` (created 0600 when missing) under its lock. The entries before it no longer
+    count for the circuit breaker, so the delivery quarantines the next refused rows at
+    once instead of after the hour; the breaker counts again from here."""
+    text = json.dumps({"format": RESUME_FORMAT, "time": _now()}, sort_keys=True).encode()
+    path = quarantine_path(config_dir, source)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600)  # fmt: skip
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OutboxError(f"{path} is not a file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            text = b"\n" + text
+        os.write(fd, text + b"\n")
         os.fsync(fd)
     finally:
         os.close(fd)

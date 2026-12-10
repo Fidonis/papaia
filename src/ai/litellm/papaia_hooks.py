@@ -516,6 +516,9 @@ _INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
 # The quarantine of refused rows, next to the outbox (single-file mount like it).
 QUARANTINE_FILE = "litellm.quarantine.jsonl"
 QUARANTINE_FORMAT = "papaia.audit-quarantine/1"
+# A line `papaia-ctl audit quarantine --resume` appends: the operator has seen the
+# entries before it, and they no longer count for the circuit breaker.
+RESUME_FORMAT = "papaia.audit-quarantine-resume/1"
 AUDIT_SOURCE = "litellm"
 DELIVERY_WRITER = "litellm/audit-delivery"
 # The refusal that says the row itself can never be stored. Any other refusal (a gap, a
@@ -806,20 +809,28 @@ class _Delivery:
         self._quarantine_size = len(data)
         now = self._clock()
         since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
-        markers = {}
+        markers, stamps = {}, []
         for raw in data.split(b"\n")[:-1]:
             try:
                 entry = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
             except (UnicodeDecodeError, ValueError):
                 continue
-            if not isinstance(entry, dict) or entry.get("format") != QUARANTINE_FORMAT:
+            if not isinstance(entry, dict):
                 continue
             stamp = _entry_time(entry.get("time"))
-            if stamp is not None and since <= stamp <= until:
-                self._recent += 1
+            if entry.get("format") == RESUME_FORMAT:
+                # `papaia-ctl audit quarantine --resume`: the entries up to here are seen.
+                if stamp is not None and stamp <= until:
+                    since = max(since, stamp + 1)
+                continue
+            if entry.get("format") != QUARANTINE_FORMAT:
+                continue
+            if stamp is not None:
+                stamps.append(stamp)
             seq, marker = entry.get("source_seq"), entry.get("marker")
             if _positive(seq) and isinstance(marker, dict) and marker.get("source_seq") == seq:
                 markers.setdefault(seq, json.dumps(marker, sort_keys=True).encode("utf-8"))
+        self._recent = sum(1 for stamp in stamps if since <= stamp <= until)
         return markers
 
     def upgrade_underway(self):
