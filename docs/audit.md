@@ -805,8 +805,11 @@ removed (one row, operation `audit_cert.revoke`, effect `delete`, object
 `<source>/<fingerprint>`). They do so before anything else changes: when the revocation
 fails, the command stops with exit 2 while the add-on is still registered and active, and
 running it again retries. `start` also revokes, in the step that issues the certificates,
-every MCP source that holds a certificate while no active add-on serves its audience, so
-nothing an earlier `remove` left behind stays valid. Rows already stored stay
+every MCP source that holds a certificate while nothing serves its audience, so nothing an
+earlier `remove` left behind stays valid. It does so only when that is certain: every
+active add-on's manifest was read and none of them, nor an enabled core profile, declares
+the audience. While a manifest cannot be read (a checkout that is missing) it revokes
+nothing and says why, and an audience two add-ons declare keeps its certificate. Rows already stored stay
 verifiable. A module source keeps its certificate when the module is removed, as before.
 
 For both kinds, `addon install`, `addon start` and `start` (for every active one, in the

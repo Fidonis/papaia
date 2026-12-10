@@ -527,28 +527,34 @@ def _served_audiences(doc: object) -> set[str]:
     }
 
 
-def addon_source_owners(
+def _source_manifests(
     config_dir: Path, repo_root: Path, *, without: str | None = None
-) -> dict[str, str]:
-    """Audit source -> the active add-on that delivers as it: a module add-on as the
-    source of its own name, and the add-on whose `exposes` serves the audience of an MCP
-    source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
-    enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
-    refuses the first, and the certificate never goes to a second server. A manifest that
-    cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
-    add-on to leave out, as if it were taken out already."""
-    owners: dict[str, str] = {}
-    servers: dict[str, set[str]] = {}
+) -> list[tuple[str, dict | None]]:
+    """(name, manifest) of every active add-on but `without`; the manifest None where it
+    cannot be read (a checkout that is missing, a file that is no mapping) or the entry
+    names no add-on path."""
+    found: list[tuple[str, dict | None]] = []
     for entry in deployment.active_addons(deployment.load(config_dir) or {}):
         name = entry.get("name")
-        if not isinstance(name, str) or not entry.get("path") or name == without:
+        if name == without:
+            continue
+        if not isinstance(name, str) or not entry.get("path"):
+            found.append((str(name), None))
             continue
         manifest, _ = deployment.load_addon_manifest(
             deployment.resolve_addon_path(entry, repo_root)
         )
-        module = _module_source(name, manifest)
-        if module:
-            owners[module] = name
+        found.append((name, manifest if isinstance(manifest, dict) else None))
+    return found
+
+
+def _audience_servers(
+    config_dir: Path, repo_root: Path, manifests: list[tuple[str, dict | None]]
+) -> dict[str, set[str]]:
+    """MCP source -> who serves its audience: the add-ons of `manifests` whose `exposes`
+    declares it, and `core profile <name>` for an enabled core profile that does."""
+    servers: dict[str, set[str]] = {}
+    for name, manifest in manifests:
         for audience in _served_audiences(manifest) & set(audit.AUDIENCE_SOURCES):
             servers.setdefault(audience, set()).add(name)
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
@@ -561,6 +567,26 @@ def addon_source_owners(
             continue
         for audience in _served_audiences(doc) & set(audit.AUDIENCE_SOURCES):
             servers.setdefault(audience, set()).add(f"core profile {profile}")
+    return servers
+
+
+def addon_source_owners(
+    config_dir: Path, repo_root: Path, *, without: str | None = None
+) -> dict[str, str]:
+    """Audit source -> the active add-on that delivers as it: a module add-on as the
+    source of its own name, and the add-on whose `exposes` serves the audience of an MCP
+    source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
+    enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
+    refuses the first, and the certificate never goes to a second server. A manifest that
+    cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
+    add-on to leave out, as if it were taken out already."""
+    manifests = _source_manifests(config_dir, repo_root, without=without)
+    owners: dict[str, str] = {}
+    for name, manifest in manifests:
+        module = _module_source(name, manifest)
+        if module:
+            owners[module] = name
+    servers = _audience_servers(config_dir, repo_root, manifests)
     for audience in audit.AUDIENCE_SOURCES:
         served = servers.get(audience, set())
         if len(served) == 1 and not next(iter(served)).startswith("core profile "):
@@ -650,14 +676,26 @@ def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> 
 
 def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
     """The MCP sources that hold a certificate (listed in sources.json or with a client
-    folder) while no active add-on serves their audience: revoked, one audit row each.
-    The step of `start` that catches a revocation an earlier `addon remove` or
-    `uninstall` could not make (or one from before this step existed)."""
-    owners = addon_source_owners(config_dir, repo_root)
+    folder) while nothing serves their audience: revoked, one audit row each. The step of
+    `start` that catches a revocation an earlier `addon remove` or `uninstall` could not
+    make (or one from before this step existed).
+
+    Only when that is certain: every active add-on's manifest was read and none of them,
+    nor an enabled core profile, declares the audience. A manifest that cannot be read (a
+    checkout that is missing) revokes nothing at all this time, and an audience that two
+    servers declare is ambiguous, not unserved: its certificate stays."""
+    manifests = _source_manifests(config_dir, repo_root)
+    unread = [name for name, manifest in manifests if manifest is None]
+    if unread:
+        print(f"WARNING: audit source certificates: the manifest of the add-on "
+              f"'{unread[0]}' cannot be read; no MCP source certificate is revoked until "
+              "it can.", file=sys.stderr)  # fmt: skip
+        return 0
+    servers = _audience_servers(config_dir, repo_root, manifests)
     listed = set(audit.load_sources(config_dir))
     clients = audit.audit_dir(config_dir) / "clients"
     due = [s for s in audit.AUDIENCE_SOURCES
-           if s not in owners and (s in listed or (clients / s).is_dir())]  # fmt: skip
+           if not servers.get(s) and (s in listed or (clients / s).is_dir())]  # fmt: skip
     return _revoke_sources(config_dir, due, "audit source certificates")
 
 

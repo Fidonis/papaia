@@ -532,6 +532,49 @@ def test_start_revokes_an_mcp_source_no_active_add_on_serves(tmp_path, capsys):
     assert "revoked" not in capsys.readouterr().out
 
 
+def _issued_paperless(tmp_path, capsys) -> tuple[Path, Path, list[str]]:
+    config = _prepared(tmp_path)
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,egress\n", encoding="utf-8")
+    server = _server(tmp_path, "paperless")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": True}])
+    args = ["--repo-root", str(REPO), "--config-dir", str(config), "audit-source-certs"]
+    assert cli.main(args) == 0
+    capsys.readouterr()
+    return config, server, args
+
+
+def test_start_never_revokes_an_mcp_source_two_add_ons_serve(tmp_path, capsys):
+    config, server, args = _issued_paperless(tmp_path, capsys)
+    second = _server(tmp_path, "paperless-connect")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": True},
+                         {"name": "paperless-connect", "path": str(second), "active": True}])
+
+    assert cli.main(args) == 0
+
+    # Ambiguous, not unserved: no owner gets it, and the certificate stays.
+    assert "revoked" not in capsys.readouterr().out
+    assert "mcp-paperless" in audit.load_sources(config)
+    assert (_clients(config) / "mcp-paperless").is_dir()
+
+
+@pytest.mark.parametrize("broken", ["missing", "not a mapping"])
+def test_start_revokes_nothing_while_an_active_manifest_cannot_be_read(
+    tmp_path, capsys, broken
+):
+    config, server, args = _issued_paperless(tmp_path, capsys)
+    if broken == "missing":  # the checkout of the add-on is gone
+        shutil.rmtree(server)
+    else:
+        (server / "papaia-app.yaml").write_text("- a list\n", encoding="utf-8")
+
+    assert cli.main(args) == 0
+
+    captured = capsys.readouterr()
+    assert "revoked" not in captured.out
+    assert "the manifest of the add-on 'paperless' cannot be read" in captured.err
+    assert "mcp-paperless" in audit.load_sources(config)
+
+
 def test_a_module_source_keeps_its_certificate_when_the_module_is_removed(
     tmp_path, repo_root, config_dir
 ):
