@@ -97,7 +97,7 @@ def test_enabled_profiles_get_their_source_certificates(tmp_path):
         # The empty folders as an earlier `setup` or Docker left them.
         (_clients(config) / source).mkdir(parents=True)
 
-    issued = _ensure(config, ["keycloak", "audit", "me", "connect"])
+    issued = _ensure(config, ["keycloak", "me", "connect"])
 
     assert [(entry.source, entry.reason) for entry in issued] == [
         ("papaia-me", "missing"),
@@ -197,7 +197,7 @@ def test_a_certificate_issued_by_audit_cert_stays(tmp_path):
 
 def test_a_run_with_nothing_to_do_prints_nothing_and_opens_no_outbox(tmp_path, capsys):
     config = _prepared(tmp_path)
-    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,egress\n", encoding="utf-8")
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,egress\n", encoding="utf-8")
 
     code = cli.main(["--repo-root", str(REPO), "--config-dir", str(config),
                      "audit-source-certs"])  # fmt: skip
@@ -423,7 +423,7 @@ def test_a_profile_that_is_off_gets_nothing(tmp_path):
     config = _prepared(tmp_path)
     (_clients(config) / "papaia-connect").mkdir(parents=True)
 
-    issued = _ensure(config, ["keycloak", "audit", "me"])
+    issued = _ensure(config, ["keycloak", "me"])
 
     assert [entry.source for entry in issued] == ["papaia-me"]
     assert list((_clients(config) / "papaia-connect").iterdir()) == []
@@ -438,9 +438,31 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
     assert sorted(p.name for p in _clients(config).iterdir()) == [
         "litellm",
         "papaia-connect",
+        "papaia-ctl",
         "papaia-me",
     ]
-    assert sorted(audit.load_sources(config)) == ["litellm", "papaia-connect", "papaia-me"]
+    assert sorted(audit.load_sources(config)) == [
+        "litellm", "papaia-connect", "papaia-ctl", "papaia-me",
+    ]
+
+
+def test_the_audit_profile_gets_the_certificate_of_papaia_ctl(tmp_path, monkeypatch):
+    # papaia-ctl delivers its own outbox (lib/audit_delivery.py) as the source papaia-ctl.
+    owners = _Owners(monkeypatch, euid=0)
+    config = _prepared(tmp_path)
+
+    issued = _ensure(config, ["keycloak", "audit"])
+
+    assert [(entry.source, entry.reason) for entry in issued] == [("papaia-ctl", "missing")]
+    folder = _clients(config) / "papaia-ctl"
+    subject = _openssl("x509", "-in", str(folder / "client.crt"), "-noout", "-subject")
+    assert "CN=papaia-ctl" in subject.replace(" = ", "=")
+    # Read by papaia-ctl itself: nothing is handed over, the folder stays private.
+    assert [call for call in owners.calls if call[0] != folder] == []
+    assert _mode(folder) == 0o700 and _mode(folder / "client.key") == 0o600
+    assert audit.load_sources(config)["papaia-ctl"] == [_fingerprint(config, "papaia-ctl")]
+    assert _ensure(config, ["keycloak", "audit"]) == []
+    assert "papaia-ctl" not in audit.SOURCE_READERS
 
 
 def test_the_gateway_profile_gets_the_certificate_of_the_source_litellm(tmp_path):
@@ -449,7 +471,7 @@ def test_the_gateway_profile_gets_the_certificate_of_the_source_litellm(tmp_path
     # litellm/class-guard must name that source.
     config = _prepared(tmp_path)
 
-    issued = _ensure(config, ["keycloak", "audit", "litellm"])
+    issued = _ensure(config, ["keycloak", "litellm"])
 
     assert [(entry.source, entry.reason) for entry in issued] == [("litellm", "missing")]
     folder = _clients(config) / "litellm"

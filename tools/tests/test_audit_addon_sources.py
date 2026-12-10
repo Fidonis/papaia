@@ -104,7 +104,7 @@ def test_only_a_module_add_on_is_an_add_on_source(tmp_path, name):
 
 def test_profiles_and_add_ons_are_issued_in_one_run(tmp_path):
     config = _prepared(tmp_path)
-    issued = _run(config, ["papaia-assist"], ["keycloak", "audit", "me"]).issued
+    issued = _run(config, ["papaia-assist"], ["keycloak", "me"]).issued
     assert [e.source for e in issued] == ["papaia-me", "papaia-assist"]
 
 

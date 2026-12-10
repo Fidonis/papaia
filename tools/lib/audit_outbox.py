@@ -25,10 +25,13 @@ from __future__ import annotations
 
 import calendar
 import fcntl
+import hashlib
 import json
 import os
+import re
 import stat
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,12 +40,18 @@ from . import common
 OUTBOX_DIR = Path("audit") / "outbox"
 ARCHIVE_DIR = Path("audit") / "quarantine"
 QUARANTINE_FORMAT = "papaia.audit-quarantine/1"
-# The sources whose outbox lies in OUTBOX_DIR.
-SOURCES = ("litellm",)
+# The sources whose outbox lies in OUTBOX_DIR: the model gateway's (delivered by the
+# gateway, papaia_hooks) and papaia-ctl's own (delivered by lib/audit_delivery.py).
+SOURCES = ("litellm", "papaia-ctl")
 WARN_MINUTES_ENV = "PAPAIA_AUDIT_OUTBOX_WARN_MINUTES"
 WARN_MINUTES_DEFAULT = 60
 WRITER = "papaia-ctl/audit-quarantine"
 _MAX_BYTES = 64 * 1024 * 1024
+_CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+_KEY_SHAPED_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|glpat-[A-Za-z0-9_-]{20}|"
+    r"xox[abeprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16})"
+)
 
 
 class OutboxError(Exception):
@@ -218,10 +227,13 @@ def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
         if not moved:
             return None, 0, len(kept)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        target = Path(config_dir) / ARCHIVE_DIR / f"{source}-{stamp}.jsonl"
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if target.exists():
-            raise OutboxError(f"{target} exists already; try again in a second")
+        folder = Path(config_dir) / ARCHIVE_DIR
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = folder / f"{source}-{stamp}.jsonl"
+        number = 1
+        while target.exists():  # a second archive within the same second
+            number += 1
+            target = folder / f"{source}-{stamp}-{number}.jsonl"
         common.atomic_write_private(target, b"".join(line + b"\n" for line in moved).decode())
         rest = b"".join(line + b"\n" for line in kept)
         os.ftruncate(fd, 0)
@@ -231,3 +243,89 @@ def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
         return target, len(moved), len(kept)
     finally:
         os.close(fd)  # releases the lock
+
+
+# ── writing the quarantine (the host's own delivery, lib/audit_delivery.py) ──────
+
+
+def _now() -> str:
+    now = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
+
+
+def marker(source: str, writer: str, seq: int, line: bytes, code: str) -> dict:
+    """The row sent in place of the refused line `line` (source_seq `seq`), the same row
+    the gateway's delivery sends (papaia_hooks.quarantine_marker; a test keeps the two
+    alike): an operation of the source itself naming the refusal `code` and the SHA-256
+    and length of the line, never its content."""
+    try:
+        original = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        original = None
+    correlation = original.get("correlation_id") if isinstance(original, dict) else None
+    if not (isinstance(correlation, str) and _CORRELATION_RE.fullmatch(correlation)
+            and not _KEY_SHAPED_RE.search(correlation)):  # fmt: skip
+        correlation = str(uuid.uuid4())
+    return {
+        "format": "papaia.audit/1",
+        "time": _now(),
+        "source_seq": seq,
+        "correlation_id": correlation,
+        "writer": writer,
+        "role": "server",
+        "sub": source,
+        "identity_kind": "service",
+        "service_account": source,
+        "azp": source,
+        "aud": None,
+        "catalog_id": f"{source}.audit_outbox",
+        "operation": "audit_outbox.quarantine",
+        "effect": "write",
+        "object_ref": {"type": "audit_row", "id": str(seq)},
+        "data_class": None,
+        "result": "error",
+        "error_code": code,
+        "detail": {"statement_hash": "sha256:" + hashlib.sha256(line).hexdigest(),
+                   "bytes": len(line)},  # fmt: skip
+        "event": "operation",
+    }
+
+
+def quarantine(config_dir: Path, source: str, writer: str, seq: int, line: bytes,
+               code: str) -> tuple[int, bytes]:  # fmt: skip
+    """Append the entry of the refused row `seq` (the line, its SHA-256, its marker) to
+    the quarantine of `source`, created 0600 when missing, and sync it. Returns the size
+    before the entry and the marker line."""
+    row = marker(source, writer, seq, line, code)
+    entry = {
+        "format": QUARANTINE_FORMAT, "time": row["time"], "source_seq": seq, "reason": code,
+        "sha256": hashlib.sha256(line).hexdigest(), "line": line.decode("utf-8", "replace"),
+        "marker": row,
+    }
+    text = json.dumps(entry, sort_keys=True).encode("utf-8") + b"\n"
+    path = quarantine_path(config_dir, source)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600)  # fmt: skip
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OutboxError(f"{path} is not a file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            text = b"\n" + text  # after a write cut short
+        os.write(fd, text)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return size, json.dumps(row, sort_keys=True).encode("utf-8")
+
+
+def unquarantine(config_dir: Path, source: str, size: int) -> None:
+    """Take the entry just appended back: the quarantine shortened to `size`."""
+    fd = os.open(quarantine_path(config_dir, source), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.ftruncate(fd, size)
+        os.fsync(fd)
+    finally:
+        os.close(fd)

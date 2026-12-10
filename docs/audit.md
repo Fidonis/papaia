@@ -73,9 +73,10 @@ The service logs reason codes, sources and line counts only, never an event.
 
 A row `papaia-audit` refuses with `422` and `audit.invalid_submission` or
 `audit.unsupported_format` can never be stored, and since the next row must carry its
-`source_seq`, it would hold every later row of the source for good. The delivery of the
-model gateway (`litellm`) therefore moves such a row out of the way, without rewriting the
-outbox:
+`source_seq`, it would hold every later row of the source for good. The deliveries of the
+model gateway (`litellm`) and of `papaia-ctl` therefore move such a row out of the way,
+without rewriting the outbox (here for `litellm`; `papaia-ctl` the same with its own files
+and writer `papaia-ctl/audit-delivery`):
 
 1. It appends one entry to the quarantine next to the outbox,
    `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.quarantine.jsonl` (format
@@ -109,10 +110,11 @@ rows after it. No outbox file is edited.
 **Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
 while a quarantine holds an entry and while the oldest row of an outbox has waited longer
 than `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` (environment of `papaia-ctl`, default 60) for
-`papaia-audit`. `papaia-ctl audit quarantine [--source=litellm]` lists the entries
+`papaia-audit`. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the entries
 (`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
 whose marker `papaia-audit` already took to
-`$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600), with one row
+`$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a
+second archive within the same second), with one row
 (operation `audit_quarantine.archive`), and keeps those whose row still waits in the
 outbox; the warning then ends. Keep the archive as long as the audit rows of that period:
 its hash is the one in the marker.
@@ -634,6 +636,27 @@ and the gateway logs the reason code (`papaia_audit_delivery: failed …`), neve
 row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)).
 
+`papaia-ctl` itself is the source `papaia-ctl`: its commands write their rows into
+`$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl` (counter `papaia-ctl.seq`, under an
+flock while a command writes). While the `audit` profile is on, `start` issues the
+certificate of `papaia-ctl` into `infra/audit/clients/papaia-ctl/` like those of the
+profiles below; nothing is handed over, papaia-ctl reads the folder as the account that
+runs it (after a run as root: root's, 0700, and a later run as another account delivers
+nothing). The delivery has the contract of the gateway's: `source_seq` order, at most 500
+rows per request, a row leaves the outbox only once acknowledged, the file is emptied in
+place under the writer's lock, refused rows are quarantined
+([Rows papaia-audit refuses](#rows-papaia-audit-refuses)). It runs after `up` in `start`
+(waiting up to 60 seconds for papaia-audit), at the end of every command that wrote rows
+(best effort and silent) and with `papaia-ctl audit deliver` (exit 1 while rows wait; usable
+from a timer). papaia-audit listens on its internal networks only, so the request is made
+inside the running papaia-audit container: `docker exec -i <container> python3 -I -c
+<fixed script>`, with the body, the certificate, the key and the CA on stdin; the key goes
+into an anonymous in-memory file of that one process, never onto a disk of the container.
+This adds no capability: whoever can run `docker exec` in papaia-audit can already act as
+papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warns when they
+wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
+delivering (the test suite does).
+
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
 the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,
@@ -750,6 +773,8 @@ Under `$PAPAIA_CONFIG_DIR/audit/`:
 |---|---|---|
 | `outbox/litellm.jsonl`, `outbox/litellm.seq` | outbox and `source_seq` counter of the model gateway | 0600 |
 | `outbox/litellm.quarantine.jsonl` | rows `papaia-audit` refused, each with its marker | 0600 |
+| `outbox/papaia-ctl.jsonl`, `outbox/papaia-ctl.seq` | outbox and counter of `papaia-ctl` | 0600 |
+| `outbox/papaia-ctl.quarantine.jsonl` | rows of `papaia-ctl` that `papaia-audit` refused (made at the first) | 0600 |
 | `quarantine/<source>-<time>.jsonl` | quarantine entries filed by `audit quarantine --archive` | dir 0700, 0600 |
 
 The database schema, function, triggers and roles are created by `papaia-audit-schema`

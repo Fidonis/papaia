@@ -10,6 +10,13 @@ from stack_helpers import build_stack
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _no_audit_delivery(monkeypatch):
+    """No command of a test delivers papaia-ctl's outbox at its end
+    (lib/audit_delivery.py); test_audit_delivery.py turns it on where it is the point."""
+    monkeypatch.setenv("PAPAIA_CTL_NO_AUDIT_DELIVERY", "1")
+
+
 @pytest.fixture
 def repo_root(tmp_path: Path) -> Path:
     """A synthetic repo root (mirroring src/ + tools/deployment.template.yaml

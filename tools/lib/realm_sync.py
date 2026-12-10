@@ -1879,6 +1879,11 @@ def seq_path(outbox: Path) -> Path:
     return outbox.with_name(f"{outbox.stem}.seq")
 
 
+# Rows this process appended to an outbox (any AuditLog): lib.cli.main delivers
+# papaia-ctl's outbox at the end of a command that wrote one (lib/audit_delivery.py).
+ROWS_APPENDED = 0
+
+
 class AuditLog:
     """`papaia.audit/1` rows of the realm sync, appended to the core's audit outbox (one
     JSON line each, the submission form: `source`, `seq` and `prev_hash` are assigned by
@@ -2057,6 +2062,8 @@ class AuditLog:
         os.ftruncate(self._fd, 0)
         os.pwrite(self._fd, f"{self._seq}\n".encode("ascii"), 0)
         os.fsync(self._fd)
+        global ROWS_APPENDED
+        ROWS_APPENDED += 1
 
 
 def audit_path(config_dir: Path) -> Path:

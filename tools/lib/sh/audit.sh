@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # papaia-ctl — audit store: audit cert | verify | heads | token-keys | retention | siem |
-# idmap | quarantine (docs/audit.md).
+# idmap | deliver | quarantine (docs/audit.md).
 # Sourced by tools/papaia-ctl; not executable on its own.
 # shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
@@ -95,6 +95,10 @@ cmd_audit() {
             [ "$oid_set" -eq 1 ] && map_args+=(--oid="$oid")
             py_cli audit-idmap ${map_args[@]+"${map_args[@]}"}
             ;;
+        deliver)
+            [ "${#positional[@]}" -eq 0 ] || { error "audit deliver takes no arguments."; exit 2; }
+            py_cli audit-deliver
+            ;;
         quarantine)
             [ "${#positional[@]}" -eq 0 ] || { error "audit quarantine takes only options."; exit 2; }
             local -a quarantine_args=()
@@ -102,6 +106,6 @@ cmd_audit() {
             [ "$archive" -eq 1 ] && quarantine_args+=(--archive)
             py_cli audit-quarantine ${quarantine_args[@]+"${quarantine_args[@]}"}
             ;;
-        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap, quarantine."; exit 2 ;;
+        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap, deliver, quarantine."; exit 2 ;;
     esac
 }

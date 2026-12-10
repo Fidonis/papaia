@@ -3569,6 +3569,30 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit_deliver(args: argparse.Namespace) -> int:
+    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). With
+    --wait=SECONDS a papaia-audit that is still starting is asked again (after `up`).
+    --quiet: say nothing and exit 0 whatever happened (`start`). Exit 1 when rows wait."""
+    from . import audit_delivery
+
+    config_dir = Path(args.config_dir)
+    if not audit_delivery.enabled(config_dir):
+        if not args.quiet:
+            print("papaia-ctl delivers no audit rows here: the audit profile is off or the "
+                  "certificate of the source papaia-ctl is missing ('papaia-ctl start' "
+                  "issues it). The rows wait in the outbox.")  # fmt: skip
+        return 0
+    result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    if args.quiet:
+        return 0
+    print(f"papaia-ctl: {result.acknowledged} audit rows delivered"
+          + (f", {result.quarantined} quarantined" if result.quarantined else ""))
+    if result.error:
+        print(f"ERROR: rows wait in the outbox: {result.error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
     """`audit siem skip`: release undelivered events of one source, with a reason."""
     try:
@@ -4678,6 +4702,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_deliver = sub.add_parser("audit-deliver")
+    p_audit_deliver.add_argument("--wait", type=float, default=0.0)
+    p_audit_deliver.add_argument("--quiet", action="store_true")
+    p_audit_deliver.set_defaults(func=cmd_audit_deliver)
     p_audit_quarantine = sub.add_parser("audit-quarantine")
     p_audit_quarantine.add_argument("--source", default="")
     p_audit_quarantine.add_argument("--archive", action="store_true")
@@ -4729,6 +4757,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw)
+    written = realm_sync.ROWS_APPENDED
     try:
         elsewhere = _admin_step_elsewhere(args, raw)
         if elsewhere is not None:
@@ -4739,6 +4768,26 @@ def main(argv: list[str] | None = None) -> int:
         # placeholder without a value: say which file, not a traceback.
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    finally:
+        if realm_sync.ROWS_APPENDED != written:
+            _deliver_quietly(args)
+
+
+def _deliver_quietly(args: argparse.Namespace) -> None:
+    """After a command that wrote audit rows: deliver papaia-ctl's outbox to papaia-audit
+    (lib/audit_delivery.py), best effort and silent. Rows that do not go now wait for the
+    next command, `start` or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when
+    they wait long."""
+    from . import audit_delivery
+
+    if os.environ.get(audit_delivery.NO_DELIVERY_ENV) or args.func is cmd_audit_deliver:
+        return
+    try:
+        config_dir = Path(args.config_dir)
+        if audit_delivery.enabled(config_dir):
+            audit_delivery.deliver(config_dir)
+    except Exception:  # noqa: BLE001 - never fails the command it follows
+        return
 
 
 if __name__ == "__main__":

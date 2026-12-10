@@ -916,7 +916,9 @@ realm". Alternatives:
 
 Every write is one `papaia.audit/1` line (submission form; `source`, `seq` and
 `prev_hash` are set by `papaia-audit`) in `$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl`
-(mode 0600) with one UUIDv7 correlation id per run, the host account that ran
+(mode 0600; papaia-ctl delivers it to papaia-audit itself as the source `papaia-ctl`, see
+[audit.md](audit.md#certificates-of-the-sources)) with one UUIDv7 correlation id per run,
+the host account that ran
 `papaia-ctl` as `sub`, and `result: error` for a write Keycloak refused
 (`http_<status>`) or one that failed on the way (`transport`; Keycloak may have applied
 it); event `exchange_right_changed` for exchange scopes (also their role mappings),

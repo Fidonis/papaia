@@ -633,6 +633,10 @@ cmd_start() {
         failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
     fi
 
+    # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
+    # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.
+    py_cli audit-deliver --wait=60 --quiet || true
+
     if [ "${#failed_steps[@]}" -gt 0 ]; then
         local step_error
         for step_error in ${failed_steps[@]+"${failed_steps[@]}"}; do

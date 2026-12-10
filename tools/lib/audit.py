@@ -553,6 +553,10 @@ MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow"
 # Taken back (revoke_source_certificate) when that add-on is removed or uninstalled.
 AUDIENCE_SOURCES: tuple[str, ...] = ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
 ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
+# Sources on the host itself, per core profile: papaia-ctl delivers its own outbox
+# (lib/audit_delivery.py) while the audit store runs. Nothing is handed over: papaia-ctl
+# reads the folder as the account that runs it (root's, 0700, after a run as root).
+HOST_SOURCES: dict[str, tuple[str, ...]] = {PROFILE: ("papaia-ctl",)}
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
 _PROFILE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
@@ -818,9 +822,10 @@ def _certificate_problem(base: Path, source: str, listed: Sequence[str]) -> str 
 def _wanted_sources(
     profiles: Sequence[str], known_profiles: Collection[str], addons: Sequence[str] = ()
 ) -> list[str]:
-    """The sources of the enabled profiles, in the order of PROFILE_SOURCES, then the
-    add-on sources `addons`. A malformed or unknown profile, a table entry for an unknown
-    source and an add-on that is no add-on source (ADDON_SOURCES) are refused."""
+    """The sources of the enabled profiles, in the order of PROFILE_SOURCES and
+    HOST_SOURCES, then the add-on sources `addons`. A malformed or unknown profile, a
+    table entry for an unknown source and an add-on that is no add-on source
+    (ADDON_SOURCES) are refused."""
     known = set(known_profiles)
     enabled = set()
     for profile in profiles:
@@ -830,14 +835,17 @@ def _wanted_sources(
             raise AuditError(f"'{profile}' is not a profile of the core.")
         enabled.add(profile)
     wanted: list[str] = []
-    for profile, sources in PROFILE_SOURCES.items():
-        if profile not in enabled:
-            continue
-        for source in sources:
-            if source not in SOURCES:
-                raise AuditError(f"'{source}' (profile '{profile}') is not an audit source.")
-            if source not in wanted:
-                wanted.append(source)
+    for table in (PROFILE_SOURCES, HOST_SOURCES):
+        for profile, sources in table.items():
+            if profile not in enabled:
+                continue
+            for source in sources:
+                if source not in SOURCES:
+                    raise AuditError(
+                        f"'{source}' (profile '{profile}') is not an audit source."
+                    )
+                if source not in wanted:
+                    wanted.append(source)
     for name in addons:
         if name not in ADDON_SOURCES or name not in SOURCES:
             raise AuditError(f"'{name}' is not an add-on that is an audit source.")
@@ -889,7 +897,8 @@ def ensure_source_certificates(
     due: list[tuple[str, str]] = []
     for source in wanted:
         folder = base / "clients" / source
-        reader = SOURCE_READERS.get(source)  # None: an add-on source, never handed over
+        # None: an add-on or host source, never handed over
+        reader = SOURCE_READERS.get(source)
         exists = _folder_exists(folder, source)
         if root and exists:
             _claim(folder)
