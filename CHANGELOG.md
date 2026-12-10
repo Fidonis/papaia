@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- papaia-ctl now delivers its own audit outbox to `papaia-audit`. Rows an earlier core
+  wrote there outside papaia.audit/1 (the PKI's `result: "success"`, the edge
+  certificates' object id `certificate <n>`, the support bundle's operation without an
+  identity) are refused and quarantined unchanged; they do not hold the delivery. After the
+  upgrade, `papaia-ctl doctor` warns on them (check `audit_outbox`); look at them with
+  `papaia-ctl audit quarantine` and archive them with
+  `papaia-ctl audit quarantine --source=papaia-ctl --archive` (docs/audit.md).
+
 ## [1.11.1] - 2026-12-07
 
 Release of suite 1.11.1: a security release of the core 1.11.0, with papaia-manager 1.9.0.

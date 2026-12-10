@@ -38,7 +38,7 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +64,29 @@ QUARANTINE_CODES = ("audit.invalid_submission",)
 QUARANTINE_LIMIT = 3
 QUARANTINE_WINDOW = 3600
 QUARANTINE_SKEW = 300
+# Rows a core before 1.12.0 wrote into papaia-ctl's outbox outside papaia.audit/1, by
+# writer: the PKI wrote `result: "success"` (and on an import an object id that is a
+# sentence), the edge proxy's provisioning the object id `certificate <n>`, the support
+# bundle an operation without identity_kind, azp and catalog_id. Nothing delivered that
+# outbox then, so an upgraded host still holds them. papaia-audit
+# refuses them; they are quarantined unchanged like any refused row (a delivery never
+# edits a row), but marked `legacy` and not counted by the circuit breaker, which is for
+# a writer of this version that keeps writing refused rows. `doctor audit_outbox` lists
+# them until `papaia-ctl audit quarantine --archive` (docs/audit.md).
+def _object_id(row: dict) -> object:
+    ref = row.get("object_ref")
+    return ref.get("id") if isinstance(ref, dict) else None
+
+
+LEGACY_ROWS: dict[str, dict[str, Callable[[dict], bool]]] = {
+    "papaia-ctl": {
+        "papaia-ctl/pki": lambda row: row.get("result") == "success",
+        "papaia-ctl/npm-provision": lambda row: " " in str(_object_id(row) or ""),
+        "papaia-ctl/support-bundle": lambda row: (
+            row.get("event") == "operation" and row.get("identity_kind") is None
+        ),
+    },
+}
 # What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the
 # marker.
 ENTRY_RESERVE = 64 * 1024 * 6 + 4096
@@ -175,11 +198,12 @@ def resumed(data: bytes, now: float) -> float | None:
 def recent(found: list[dict], now: float, after: float | None = None) -> int:
     """How many of the entries `found` were made within the last QUARANTINE_WINDOW and
     after the resume at `after`; an entry dated more than QUARANTINE_SKEW ahead of now
-    does not count (as the gateway)."""
+    does not count (as the gateway), nor does an entry of a legacy row (LEGACY_ROWS)."""
     since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
     if after is not None:
         since = max(since, after + 1)
-    return sum(1 for e in found if since <= (_parse_time(e.get("time")) or 0) <= until)
+    return sum(1 for e in found if e.get("legacy") is not True
+               and since <= (_parse_time(e.get("time")) or 0) <= until)  # fmt: skip
 
 
 def breaker_open(data: bytes, now: float) -> bool:
@@ -405,6 +429,22 @@ def marker(source: str, writer: str, seq: int, line: bytes, code: str) -> dict:
     }
 
 
+def legacy_row(source: str, line: bytes) -> bool:
+    """Whether `line` is a row of `source` an earlier core wrote outside the schema
+    (LEGACY_ROWS): its writer has an entry and the row has the shape that writer had."""
+    known = LEGACY_ROWS.get(source)
+    if not known:
+        return False
+    try:
+        row = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(row, dict):
+        return False
+    shape = known.get(row.get("writer")) if isinstance(row.get("writer"), str) else None
+    return shape is not None and shape(row)
+
+
 def quarantine(config_dir: Path, source: str, writer: str, seq: int, line: bytes,
                code: str) -> tuple[int, bytes]:  # fmt: skip
     """Append the entry of the refused row `seq` (the line, its SHA-256, its marker) to
@@ -416,6 +456,8 @@ def quarantine(config_dir: Path, source: str, writer: str, seq: int, line: bytes
         "sha256": hashlib.sha256(line).hexdigest(), "line": line.decode("utf-8", "replace"),
         "marker": row,
     }
+    if legacy_row(source, line):
+        entry["legacy"] = True
     text = json.dumps(entry, sort_keys=True).encode("utf-8") + b"\n"
     path = quarantine_path(config_dir, source)
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,

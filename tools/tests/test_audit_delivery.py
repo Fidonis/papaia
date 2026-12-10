@@ -311,6 +311,74 @@ def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(tmp
     assert any("within the hour" in text for text in problems)
 
 
+def _legacy_pki_rows(config, count: int) -> list[bytes]:
+    """Rows as the PKI of a core before 1.12.0 wrote them: `result: "success"`."""
+    with realm_sync.AuditLog(realm_sync.audit_path(config), "corr-pki",
+                             writer="papaia-ctl/pki") as log:  # fmt: skip
+        for i in range(count):
+            log.write(realm_sync.Change("certificate", f"core/svc{i}", "issued", "issue"),
+                      "success", host=True)  # fmt: skip
+    return _outbox(config).splitlines()[-count:]
+
+
+@pytest.mark.refused_audit_rows
+def test_rows_an_earlier_core_wrote_are_quarantined_unchanged_and_hold_nothing(tmp_path):
+    """An upgraded host holds more legacy rows than the breaker's limit; they are
+    quarantined as they are, marked legacy, and the rows behind them are delivered."""
+    lines = _legacy_pki_rows(tmp_path, audit_outbox.QUARANTINE_LIMIT + 2)
+    _write(tmp_path)
+    ingest = Ingest()
+
+    result = _deliver(tmp_path, ingest)
+
+    assert (result.quarantined, result.error) == (len(lines), None)
+    assert result.acknowledged == len(lines) + 1
+    found = audit_outbox.quarantined(tmp_path, SOURCE)
+    assert [entry["line"].encode() for entry in found] == lines
+    assert all(entry["legacy"] is True for entry in found)
+    assert audit_outbox.hold_reason(tmp_path, SOURCE) is None
+    assert ingest.stored()[-1]["writer"] == "papaia-ctl/settings"
+    assert _outbox(tmp_path) == b""
+    # doctor still lists them until they are archived.
+    problems, _ = audit_outbox.findings(tmp_path)
+    assert problems and not any("within the hour" in text for text in problems)
+
+
+@pytest.mark.refused_audit_rows
+def test_a_refused_row_of_this_core_still_counts_after_legacy_rows(tmp_path):
+    _legacy_pki_rows(tmp_path, 2)
+    for _ in range(audit_outbox.QUARANTINE_LIMIT + 1):
+        _invalid_row(tmp_path)
+
+    result = _deliver(tmp_path, Ingest())
+
+    assert result.quarantined == 2 + audit_outbox.QUARANTINE_LIMIT
+    assert result.error == f"quarantine_limit ({core.INVALID})"
+
+
+@pytest.mark.parametrize(("row", "legacy"), [
+    ({"writer": "papaia-ctl/pki", "result": "success"}, True),
+    ({"writer": "papaia-ctl/pki", "result": "allowed"}, False),
+    ({"writer": "papaia-ctl/settings", "result": "success"}, False),
+    ({"writer": "papaia-ctl/npm-provision", "object_ref": {"type": "certificate",
+                                                          "id": "certificate 2"}}, True),
+    ({"writer": "papaia-ctl/npm-provision", "object_ref": {"type": "certificate",
+                                                          "id": "certificate-2"}}, False),
+    ({"writer": "papaia-ctl/support-bundle", "event": "operation", "identity_kind": None},
+     True),
+    ({"writer": "papaia-ctl/support-bundle", "event": "operation",
+      "identity_kind": "service"}, False),
+])  # fmt: skip
+def test_only_the_known_shapes_of_legacy_rows_are_legacy(row, legacy):
+    assert audit_outbox.legacy_row(SOURCE, json.dumps(row).encode()) is legacy
+    assert not audit_outbox.legacy_row("litellm", json.dumps(row).encode())
+
+
+def test_a_line_that_is_no_row_is_not_legacy():
+    assert not audit_outbox.legacy_row(SOURCE, b"not json")
+    assert not audit_outbox.legacy_row(SOURCE, b"[1]")
+
+
 @pytest.mark.refused_audit_rows
 def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(tmp_path):
     # An earlier entry whose marker papaia-audit took; archive() moves it meanwhile.

@@ -123,6 +123,20 @@ other answer holds the rows where they are, and the delivery tries again with ba
   again once the hour has passed, or at once with `papaia-ctl audit quarantine
   --source=<source> --resume`. An entry counts from one hour ago up to five minutes
   ahead of now, so an entry dated further ahead (a clock set back) never holds it.
+* Not counted by the breaker: rows a core before 1.12.0 wrote into papaia-ctl's outbox
+  outside the schema. Its PKI wrote `result: "success"` (the schema knows `allowed`,
+  `denied` and `error`) and, on `pki import-trust` and the import of a company CA, an
+  object id that was a sentence; the edge proxy's provisioning wrote the object id
+  `certificate <n>`; the support bundle wrote an operation without `identity_kind`, `azp`
+  and `catalog_id`. Nothing delivered papaia-ctl's outbox then, so an upgraded host still
+  holds them, and `papaia-audit` refuses them. They are quarantined like any refused row,
+  unchanged: a delivery never edits a row, and the marker in `papaia-audit` records each
+  by its SHA-256 and length. Their entries carry `"legacy": true` (each of these writers
+  with exactly that shape, `audit_outbox.LEGACY_ROWS`) and do not count toward the
+  breaker, so an upgrade does not
+  hold the rows behind them. `doctor audit_outbox` warns on them like on any entry;
+  look at them (`papaia-ctl audit quarantine`) and archive them with
+  `papaia-ctl audit quarantine --source=papaia-ctl --archive`.
 * A full quarantine (64 MiB, with room for one more entry kept free), error
   `quarantine_full`. The rows before the refused one are still delivered; the refused
   one and the rows after it wait. Archive the quarantine (below) to make room.
