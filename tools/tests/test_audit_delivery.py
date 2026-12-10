@@ -39,10 +39,13 @@ class Ingest:
         self.batches: list[list[int]] = []
         self.fail: audit_delivery.DeliveryError | None = None
         self.limit: int | None = None
+        self.during = None
 
     def __call__(self, body: bytes) -> bytes:
         lines = core.split_batch(body)
         self.batches.append([json.loads(line)["source_seq"] for line in lines])
+        if self.during is not None:
+            self.during()
         if self.fail is not None:
             raise self.fail
         result = core.ingest(self.store, CHECK, self.source, lines)
@@ -241,6 +244,88 @@ def test_the_marker_is_the_one_the_gateway_sends(monkeypatch):
     }
     for row in (ours, theirs):
         validate_event(row)
+
+
+def test_the_holds_are_the_ones_of_the_gateway(monkeypatch):
+    hooks = load_hooks(monkeypatch)
+
+    assert audit_outbox.QUARANTINE_CODES == hooks.QUARANTINE_CODES == (core.INVALID,)
+    assert audit_outbox.QUARANTINE_LIMIT == hooks.QUARANTINE_LIMIT
+    assert audit_outbox.QUARANTINE_WINDOW == hooks.QUARANTINE_WINDOW
+    assert audit_outbox.ENTRY_RESERVE == hooks._ENTRY_RESERVE
+    assert audit_outbox._MAX_BYTES == hooks._QUARANTINE_MAX_BYTES
+
+
+def test_a_format_papaia_audit_does_not_know_holds_the_rows(tmp_path):
+    _write(tmp_path, 2)
+    ingest = Ingest()
+    ingest.fail = audit_delivery.DeliveryError(
+        "rejected", f"status 422 {core.UNSUPPORTED}", status=422, code=core.UNSUPPORTED)
+
+    result = _deliver(tmp_path, ingest)
+
+    assert result.error == f"rejected (status 422 {core.UNSUPPORTED})"
+    assert audit_outbox.quarantined(tmp_path, SOURCE) == []
+    assert len(_outbox(tmp_path).splitlines()) == 2
+
+
+def _staged_lock(config) -> None:
+    (config / "state").mkdir(exist_ok=True)
+    (config / "state" / "write-lock.json").write_text("{}", encoding="utf-8")
+
+
+def _cluster_lock(config) -> None:
+    (config / "upgrade.lock").write_text('{"from": "1.11.0", "to": "1.12.0"}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("lock", [_staged_lock, _cluster_lock])
+def test_while_an_upgrade_runs_a_refused_row_is_held(tmp_path, lock):
+    _write(tmp_path)
+    _invalid_row(tmp_path)
+    lock(tmp_path)
+    ingest = Ingest()
+
+    result = _deliver(tmp_path, ingest)
+
+    assert (result.acknowledged, result.quarantined) == (1, 0)
+    assert result.error == f"upgrade_underway ({core.INVALID})"
+    assert audit_outbox.quarantined(tmp_path, SOURCE) == []
+
+
+def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(tmp_path):
+    for _ in range(audit_outbox.QUARANTINE_LIMIT + 1):
+        _invalid_row(tmp_path)
+    ingest = Ingest()
+
+    result = _deliver(tmp_path, ingest)
+
+    assert result.quarantined == audit_outbox.QUARANTINE_LIMIT
+    assert result.error == f"quarantine_limit ({core.INVALID})"
+    assert len(audit_outbox.quarantined(tmp_path, SOURCE)) == audit_outbox.QUARANTINE_LIMIT
+    # doctor names it.
+    problems, _ = audit_outbox.findings(tmp_path)
+    assert any("within the hour" in text for text in problems)
+
+
+def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(tmp_path):
+    # An earlier entry whose marker papaia-audit took; archive() moves it meanwhile.
+    _invalid_row(tmp_path)
+    assert _deliver(tmp_path, Ingest()).quarantined == 1
+    earlier = audit_outbox.quarantine_path(tmp_path, SOURCE).read_bytes()
+    _invalid_row(tmp_path)
+    ingest = Ingest(source="papaia-flow")  # refuses the marker as well
+
+    def archive_meanwhile():
+        if len(ingest.batches) == 2:  # the marker is underway
+            assert audit_outbox.archive(tmp_path, SOURCE)[1:] == (1, 1)
+
+    ingest.during = archive_meanwhile
+    result = _deliver(tmp_path, ingest)
+
+    assert result.quarantined == 0 and core.INVALID in result.error
+    assert audit_outbox.quarantine_path(tmp_path, SOURCE).read_bytes() == b""
+    (filed,) = (tmp_path / "audit" / "quarantine").iterdir()
+    assert filed.read_bytes() == earlier
 
 
 # ── the request inside papaia-audit ──────────────────────────────────────────

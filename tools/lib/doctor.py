@@ -4170,8 +4170,9 @@ def check_halt(ctx: Context) -> CheckResult:
 def check_audit_outbox(ctx: Context) -> CheckResult:
     """The audit outboxes of the host's sources (`doctor audit_outbox`, docs/audit.md,
     lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
-    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, and while a quarantine holds
-    rows papaia-audit refused. Reads the files only."""
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, while a quarantine holds
+    rows papaia-audit refused and while the circuit breaker holds the rows; `fail` when a
+    quarantine is full. Reads the files only."""
     name = "audit_outbox"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4181,6 +4182,9 @@ def check_audit_outbox(ctx: Context) -> CheckResult:
         return CheckResult(name, WARN, str(exc))
     if not details:
         return CheckResult(name, SKIP, "no audit outbox on this host")
+    if any(d.get("quarantine_full") for d in details.values()):
+        # A full quarantine takes no entry: the next refused row holds the source for good.
+        return CheckResult(name, FAIL, "; ".join(problems), details)
     if problems:
         return CheckResult(name, WARN, "; ".join(problems), details)
     waiting = sum(d["rows"] for d in details.values())

@@ -273,6 +273,8 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   until then it waits, and the gateway logs the reason code only. A row `papaia-audit`
   refuses as invalid goes to the quarantine and a marker row takes its `source_seq`
   ([audit.md](audit.md#rows-papaia-audit-refuses)); `doctor audit_outbox` warns about it.
+  A format `papaia-audit` does not know yet, a running upgrade, three quarantines within
+  the hour and a full quarantine hold the rows instead.
 
 Behaviour of the pinned LiteLLM (`1.112.3`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:

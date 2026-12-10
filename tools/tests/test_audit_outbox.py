@@ -138,6 +138,29 @@ def test_doctor_warns_on_the_quarantine_and_passes_otherwise(tmp_path, monkeypat
     assert result.details == {"litellm": {"rows": 1, "quarantined": 1}}
 
 
+def test_doctor_fails_on_a_full_quarantine(tmp_path, monkeypatch):
+    # No entry fits any more: the next refused row would hold the source for good.
+    monkeypatch.setattr(audit_outbox, "_MAX_BYTES", audit_outbox.ENTRY_RESERVE + 100)
+    _outbox(tmp_path, [_row(1, time.time())])
+    _quarantine(tmp_path, [_entry(1)])
+
+    result = doctor.check_audit_outbox(_ctx(tmp_path))
+
+    assert result.status == doctor.FAIL
+    assert "the quarantine is full" in result.summary
+    assert result.details["litellm"]["quarantine_full"] is True
+
+
+def test_doctor_names_the_circuit_breaker(tmp_path):
+    _outbox(tmp_path, [])
+    _quarantine(tmp_path, [_entry(seq) for seq in range(1, audit_outbox.QUARANTINE_LIMIT + 1)])
+
+    problems, _ = audit_outbox.findings(tmp_path, now=NOW + 60)
+    assert any("within the hour" in text for text in problems)
+    problems, _ = audit_outbox.findings(tmp_path, now=NOW + 3601)
+    assert not any("within the hour" in text for text in problems)
+
+
 def test_doctor_skips_without_an_outbox(tmp_path):
     assert doctor.check_audit_outbox(_ctx(tmp_path)).status == doctor.SKIP
 

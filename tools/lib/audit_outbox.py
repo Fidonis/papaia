@@ -3,11 +3,16 @@
 
 A source writes its `papaia.audit/1` rows into an outbox, one JSON line each, and delivers
 them to papaia-audit in source_seq order; a row leaves the outbox only once papaia-audit
-acknowledged it. A row papaia-audit refuses as invalid (422 audit.invalid_submission or
-audit.unsupported_format) would hold every later row for good, since the chain of the
-source must stay gapless. The delivery moves such a row to the quarantine next to the
-outbox, `<source>.quarantine.jsonl`, and sends a marker row in its place under the same
+acknowledged it. A row papaia-audit refuses as invalid (422 audit.invalid_submission)
+would hold every later row for good, since the chain of the source must stay gapless. The
+delivery moves such a row to the quarantine next to the outbox,
+`<source>.quarantine.jsonl`, and sends a marker row in its place under the same
 source_seq (papaia_hooks.quarantine_marker). The outbox itself is never rewritten.
+
+Nothing is quarantined when the fault may be papaia-audit's rather than the row's
+(hold_reason): 422 audit.unsupported_format (version skew) is no quarantine code at all,
+and while an upgrade runs, from the QUARANTINE_LIMIT-th entry within an hour and with a
+full quarantine the rows wait at the refused one.
 
 Here, on the host:
   * state()     what an outbox holds: rows waiting, the time of the oldest, entries in
@@ -47,6 +52,15 @@ WARN_MINUTES_ENV = "PAPAIA_AUDIT_OUTBOX_WARN_MINUTES"
 WARN_MINUTES_DEFAULT = 60
 WRITER = "papaia-ctl/audit-quarantine"
 _MAX_BYTES = 64 * 1024 * 1024
+# The refusal that quarantines (see above), and the circuit breaker: as the gateway's
+# delivery (papaia_hooks.QUARANTINE_LIMIT, QUARANTINE_WINDOW; a test keeps them alike).
+QUARANTINE_STATUS = 422
+QUARANTINE_CODES = ("audit.invalid_submission",)
+QUARANTINE_LIMIT = 3
+QUARANTINE_WINDOW = 3600
+# What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the
+# marker.
+ENTRY_RESERVE = 64 * 1024 * 6 + 4096
 _CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 _KEY_SHAPED_RE = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|glpat-[A-Za-z0-9_-]{20}|"
@@ -136,6 +150,34 @@ def quarantined(config_dir: Path, source: str) -> list[dict]:
     return entries(_read(quarantine_path(config_dir, source)) or b"")
 
 
+def recent(found: list[dict], now: float) -> int:
+    """How many of the entries `found` were made within the last QUARANTINE_WINDOW."""
+    since = now - QUARANTINE_WINDOW
+    return sum(1 for e in found if (_parse_time(e.get("time")) or 0) >= since)
+
+
+def upgrade_underway(config_dir: Path) -> bool:
+    """Whether an upgrade has not finished: the write lock of a staged upgrade (an
+    unusable lock file counts as on) or the version-skew lock of a distributed one."""
+    from . import cluster, upgrade_stages
+
+    return upgrade_stages.read_lock(Path(config_dir)).active or \
+        cluster.lock_path(Path(config_dir)).exists()
+
+
+def hold_reason(config_dir: Path, source: str, *, now: float | None = None) -> str | None:
+    """Why a row papaia-audit refused as invalid waits instead of being quarantined, or
+    None: an upgrade underway, the circuit breaker, a full quarantine."""
+    if upgrade_underway(config_dir):
+        return "upgrade_underway"
+    data = _read(quarantine_path(config_dir, source)) or b""
+    if recent(entries(data), time.time() if now is None else now) >= QUARANTINE_LIMIT:
+        return "quarantine_limit"
+    if len(data) + ENTRY_RESERVE > _MAX_BYTES:
+        return "quarantine_full"
+    return None
+
+
 def state(config_dir: Path, source: str) -> OutboxState | None:
     """The state of the outbox of `source`; None when it has none."""
     data = _read(outbox_path(config_dir, source))
@@ -164,7 +206,9 @@ def warn_minutes(environ: dict[str, str] | None = None) -> int:
 def findings(config_dir: Path, *, now: float | None = None,
              minutes: int | None = None) -> tuple[list[str], dict]:  # fmt: skip
     """What `doctor audit_outbox` reports: one text per outbox that has not shrunk for
-    `minutes` and per quarantine that holds an entry, and the counts per source."""
+    `minutes`, per quarantine that holds an entry, per circuit breaker that holds the rows
+    and per full quarantine, and the counts per source (`quarantine_full` set where no
+    entry fits any more: doctor fails then)."""
     now = time.time() if now is None else now
     minutes = warn_minutes() if minutes is None else minutes
     problems: list[str] = []
@@ -174,6 +218,21 @@ def findings(config_dir: Path, *, now: float | None = None,
         if found is None:
             continue
         details[source] = {"rows": found.rows, "quarantined": found.quarantined}
+        data = _read(quarantine_path(config_dir, source)) or b""
+        if len(data) + ENTRY_RESERVE > _MAX_BYTES:
+            details[source]["quarantine_full"] = True
+            problems.append(
+                f"{source}: the quarantine is full ({len(data)} bytes); a row papaia-audit "
+                f"refuses now holds every later one. Archive it with 'papaia-ctl audit "
+                f"quarantine --source={source} --archive'"
+            )
+        elif recent(entries(data), now) >= QUARANTINE_LIMIT:
+            problems.append(
+                f"{source}: {QUARANTINE_LIMIT} or more rows were quarantined within the "
+                f"hour; the delivery holds further refused rows until the hour has passed. "
+                f"Find the cause before it resumes (docs/audit.md, 'Rows papaia-audit "
+                f"refuses')"
+            )
         if found.oldest is not None and found.rows and now - found.oldest > minutes * 60:
             age = int((now - found.oldest) // 60)
             problems.append(
@@ -294,8 +353,8 @@ def marker(source: str, writer: str, seq: int, line: bytes, code: str) -> dict:
 def quarantine(config_dir: Path, source: str, writer: str, seq: int, line: bytes,
                code: str) -> tuple[int, bytes]:  # fmt: skip
     """Append the entry of the refused row `seq` (the line, its SHA-256, its marker) to
-    the quarantine of `source`, created 0600 when missing, and sync it. Returns the size
-    before the entry and the marker line."""
+    the quarantine of `source`, created 0600 when missing, and sync it. Returns the bytes
+    appended and the marker line."""
     row = marker(source, writer, seq, line, code)
     entry = {
         "format": QUARANTINE_FORMAT, "time": row["time"], "source_seq": seq, "reason": code,
@@ -317,15 +376,24 @@ def quarantine(config_dir: Path, source: str, writer: str, seq: int, line: bytes
         os.fsync(fd)
     finally:
         os.close(fd)
-    return size, json.dumps(row, sort_keys=True).encode("utf-8")
+    return text, json.dumps(row, sort_keys=True).encode("utf-8")
 
 
-def unquarantine(config_dir: Path, source: str, size: int) -> None:
-    """Take the entry just appended back: the quarantine shortened to `size`."""
+def unquarantine(config_dir: Path, source: str, text: bytes) -> None:
+    """Take the entry just appended back: the bytes `text` removed by their content under
+    the lock, never by an offset, since archive() may have rewritten the file in between
+    (it keeps an entry whose row still waits, at another place)."""
     fd = os.open(quarantine_path(config_dir, source), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        os.ftruncate(fd, size)
+        data = os.pread(fd, _MAX_BYTES + 1, 0)
+        start = data.rfind(text)
+        if start < 0:
+            return
+        rest = data[start + len(text):]
+        if rest:
+            os.pwrite(fd, rest, start)
+        os.ftruncate(fd, start + len(rest))
         os.fsync(fd)
     finally:
         os.close(fd)

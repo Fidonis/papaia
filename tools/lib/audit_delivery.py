@@ -15,7 +15,9 @@ delivery (src/ai/litellm/papaia_hooks.py) and of the platform kit's writer:
   * a delivery holds an flock on the outbox, so two runs never send the same rows;
   * a row papaia-audit refuses as invalid goes to the quarantine
     `papaia-ctl.quarantine.jsonl` and a marker row takes its source_seq
-    (lib/audit_outbox.py), unless the marker is refused too;
+    (lib/audit_outbox.py), unless the marker is refused too, an upgrade is underway, the
+    circuit breaker holds or the quarantine is full (audit_outbox.hold_reason); a format
+    papaia-audit does not know yet holds the rows;
   * a line that is no row holds the delivery there (`corrupt_row`).
 
 papaia-audit listens on its internal networks only; the host does not reach it. The
@@ -59,8 +61,8 @@ MAX_ACK_BYTES = 256 * 1024
 _ROW_MAX_BYTES = 64 * 1024
 # The batches of one run: a long backlog goes over several runs.
 MAX_BATCHES = 50
-QUARANTINE_STATUS = 422
-QUARANTINE_CODES = ("audit.invalid_submission", "audit.unsupported_format")
+QUARANTINE_STATUS = audit_outbox.QUARANTINE_STATUS
+QUARANTINE_CODES = audit_outbox.QUARANTINE_CODES
 _INGEST_CODE_RE = re.compile(r"audit\.[a-z_]{1,40}")
 # Set (to anything but empty) by the test suite: no command delivers at its end.
 NO_DELIVERY_ENV = "PAPAIA_CTL_NO_AUDIT_DELIVERY"
@@ -301,14 +303,17 @@ class Delivery:
     def _replace_refused(self, row: tuple[int, bytes, int], error: DeliveryError,
                          result: Result) -> str | None:  # fmt: skip
         seq, line, end = row
-        size, marker = audit_outbox.quarantine(
+        held = audit_outbox.hold_reason(self.config_dir, SOURCE)
+        if held:
+            return f"{held} ({error.code})"
+        text, marker = audit_outbox.quarantine(
             self.config_dir, SOURCE, DELIVERY_WRITER, seq, line, str(error.code)
         )
         try:
             acknowledged = parse_ack(self._send(marker + b"\n"), [seq])
         except DeliveryError as again:
             if again.status == QUARANTINE_STATUS and again.code in QUARANTINE_CODES:
-                audit_outbox.unquarantine(self.config_dir, SOURCE, size)
+                audit_outbox.unquarantine(self.config_dir, SOURCE, text)
                 return error.text()
             return again.text()
         except AckError:
