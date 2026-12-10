@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from lib import audit, cli, cli_addon, envtree
+from tests.test_audit import core
 from tests.test_audit_source_certs import (
     KNOWN,
     REPO,
@@ -352,6 +353,76 @@ def test_the_start_step_issues_the_mcp_source_of_the_serving_add_on(tmp_path, ca
     assert audit.load_sources(config)["mcp-paperless"] == [
         audit.fingerprint(folder / "client.crt")
     ]
+
+
+def _ingest_source(config: Path, folder: Path) -> str | None:
+    """The source papaia-audit takes a request of this client certificate for, decided
+    as its ingest route does (papaia_audit.__main__, Handler._source): the certificate's
+    fingerprint listed in sources.json (core.parse_sources) and its common name the same
+    source."""
+    listed = core.parse_sources(json.loads(
+        (audit.audit_dir(config) / "service" / "sources.json").read_text(encoding="utf-8")))
+    source = listed.get(audit.fingerprint(folder / "client.crt"))
+    subject = subprocess.run(
+        ["openssl", "x509", "-noout", "-subject", "-nameopt", "multiline",
+         "-in", str(folder / "client.crt")],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    names = [line.split("=", 1)[1].strip() for line in subject.splitlines()
+             if line.strip().startswith("commonName")]  # fmt: skip
+    return source if source and names == [source] else None
+
+
+def _mcp_row(writer: str) -> bytes:
+    row = {
+        "format": "papaia.audit/1", "time": "2026-12-10T09:14:03.120Z", "source_seq": 1,
+        "correlation_id": "c0a8-4e2f-91", "writer": writer, "role": "caller",
+        "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f", "identity_kind": "person",
+        "service_account": None, "azp": "flow-engine", "catalog_id": "paperless.documents",
+        "operation": "search", "effect": "read", "result": "allowed", "event": "operation",
+    }
+    return json.dumps(row).encode("utf-8")
+
+
+def test_papaia_audit_takes_rows_of_the_issued_mcp_certificate_for_that_source_only(
+    tmp_path, capsys
+):
+    # Issued by the real start step to the add-on serving the audience, next to a module.
+    config = _prepared(tmp_path)
+    (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,egress\n", encoding="utf-8")
+    server = _server(tmp_path, "paperless")
+    flow = _module(tmp_path, "papaia-flow")
+    _deployment(config, [{"name": "paperless", "path": str(server), "active": True},
+                         {"name": "papaia-flow", "path": str(flow), "active": True}])
+    args = ["--repo-root", str(REPO), "--config-dir", str(config), "audit-source-certs"]
+    assert cli.main(args) == 0
+    capsys.readouterr()
+    check = core.SubmissionCheck()
+
+    # The certificate of mcp-paperless is the source mcp-paperless at papaia-audit ...
+    source = _ingest_source(config, _clients(config) / "mcp-paperless")
+    assert source == "mcp-paperless"
+    taken = core.ingest(_Store(), check, source, [_mcp_row("mcp-paperless/server")])
+    assert taken.refused is None and taken.acknowledged == [{"source_seq": 1, "seq": 1}]
+    # ... and writes for no other source with it.
+    other = core.ingest(_Store(), check, source, [_mcp_row("mcp-qdrant/server")])
+    assert other.acknowledged == [] and other.refused.code == core.INVALID
+    # The module's own certificate is its own source and cannot write as mcp-paperless.
+    module = _ingest_source(config, _clients(config) / "papaia-flow")
+    assert module == "papaia-flow"
+    foreign = core.ingest(_Store(), check, module, [_mcp_row("mcp-paperless/server")])
+    assert foreign.acknowledged == [] and foreign.refused.code == core.INVALID
+
+
+class _Store:
+    """papaia-audit's store for one request: numbers what it is given."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, str]] = []
+
+    def append(self, source: str, canonical: str) -> int:
+        self.rows.append((source, canonical))
+        return len(self.rows)
 
 
 def _remove(config: Path, repo_root: Path, name: str) -> argparse.Namespace:
