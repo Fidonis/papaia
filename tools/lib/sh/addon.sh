@@ -449,29 +449,53 @@ _egress_attach() {
     fi
 }
 
-# After `addon start`, the Docker gate of the manager learns the add-on's compose project
-# (the override `addon-start` just rendered, docs/docker-gate.md): a running gate is
-# recreated with every usable core override, so the manager shows the add-on's containers
-# without waiting for the next `papaia-ctl start`. A gate that does not run (the manager
-# is off) is left alone; a failure is reported, not fatal.
-# $1 = addon name
+# After `addon start`, `addon remove` and `addon uninstall`, the Docker gate of the
+# manager learns the changed list of compose projects (the override the render just
+# wrote or removed, docs/docker-gate.md): a running gate is recreated with every usable
+# core override, so the manager shows the add-on's containers, or stops showing them,
+# without waiting for the next `papaia-ctl start`. Its image is checked first as `start`
+# checks it (digest and signature against the bill of materials); an image that fails
+# the check is not started. A gate that does not run (the manager is off) is left alone;
+# a failure is reported, not fatal: the gate keeps its former list until the next start.
+# $1 = addon name, $2 = start|remove|uninstall, $3 = 1 for --insecure-images
 _docker_gate_refresh() {
-    local addon_name="$1"
-    [ -f "$CONFIG_DIR/overrides/docker-compose.docker-gate-projects.override.yml" ] || return 0
+    local addon_name="$1" verb="${2:-start}" insecure="${3:-0}"
+    # After a start without add-on projects to name, nothing changed for the gate.
+    if [ "$verb" = start ]; then
+        [ -f "$CONFIG_DIR/overrides/docker-compose.docker-gate-projects.override.yml" ] \
+            || return 0
+    fi
     local mode
     mode="$(_topology_mode)" || return 0
     [ "$mode" = "single" ] || return 0
     _core_overrides quiet
+    local -a gate_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
     local running
-    running="$(docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
-        --env-file "$REPO_ROOT/src/.env" ps --status running --quiet papaia-docker-gate \
-        2>/dev/null)" || return 0
+    running="$(docker compose "${gate_args[@]}" ps --status running --quiet \
+        papaia-docker-gate 2>/dev/null)" || return 0
     [ -n "$running" ] || return 0
-    info "Naming the compose project of $addon_name to the Docker gate of the manager"
-    if ! docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
-            --env-file "$REPO_ROOT/src/.env" up -d --no-deps papaia-docker-gate; then
-        warn "The Docker gate did not take the project of $addon_name; the manager shows"
-        warn "its containers after the next 'papaia-ctl start'."
+    if [ "$verb" = start ]; then
+        info "Naming the compose project of $addon_name to the Docker gate of the manager"
+    else
+        info "Taking the compose project of $addon_name off the Docker gate of the manager"
+    fi
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose "${gate_args[@]}" config --images papaia-docker-gate > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The image of the Docker gate did not pass the check; the gate keeps its former"
+        warn "list of projects until the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose "${gate_args[@]}" up -d --no-deps papaia-docker-gate; then
+        warn "The Docker gate did not take the change for $addon_name; the manager shows"
+        warn "it after the next 'papaia-ctl start'."
     fi
 }
 
@@ -509,7 +533,7 @@ cmd_addon_start() {
     info "Starting addon $addon_name from $addon_path"
     _addon_compose_up "$addon_name" "$addon_path"
     _egress_attach "$addon_name"
-    _docker_gate_refresh "$addon_name"
+    _docker_gate_refresh "$addon_name" start "$insecure_images"
     success "addon start complete: $addon_name"
 }
 
@@ -635,6 +659,7 @@ cmd_addon_remove() {
     if [ "$chat_content" -eq 1 ]; then
         _librechat_sync_addon_content "$addon_name"
     fi
+    _docker_gate_refresh "$addon_name" remove
     success "addon remove complete: $addon_name"
 }
 
@@ -1106,6 +1131,7 @@ cmd_addon_uninstall() {
         _librechat_sync_addon_content "$addon_name"
     fi
     _addon_uninstall_sync "$addon_name"
+    _docker_gate_refresh "$addon_name" uninstall
     if [ "$purge_data" -eq 0 ]; then
         info "The settings ($CONFIG_DIR/addons/$addon_name/) and the volumes of $addon_name are kept;"
         info "a later 'addon install' uses them again."

@@ -28,6 +28,7 @@ set -euo pipefail
 CONFIG_DIR="@CONFIG@"
 DEFAULT_CONFIG_DIR="@CONFIG@"
 REPO_ROOT="@ROOT@"
+COMPOSE_FILE="@ROOT@/src/docker-compose.yml"
 info() { echo "INFO: $*"; }
 warn() { echo "WARN: $*" >&2; }
 error() { echo "ERROR: $*" >&2; }
@@ -81,6 +82,8 @@ cmd_backup() {
 cmd_restore_scoped() { echo "cmd_restore_scoped $*" >> "@LOG@"; }
 # lifecycle.sh's image check (tests/test_images_trust.py covers it).
 _verify_images() { echo "image-verify $*" >> "@LOG@"; }
+# lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
+_core_overrides() { CORE_OVERRIDES=(); }
 source "@ADDON@"
 """
 

@@ -34,9 +34,12 @@ directory), so the gate must name them for the manager to see their containers. 
 `deployment.yaml` into the core override
 `overrides/docker-compose.docker-gate-projects.override.yml`; an add-on that was removed or
 uninstalled is no longer named, and no pattern is ever named. Without an active add-on there is
-no override and the compose file's value, the core's project alone, stands. `addon start`
-recreates a running gate with the new list, so the manager shows the add-on at once; a gate that
-does not run is not started. The gate takes at most 32 projects; with more, the render warns and
+no override and the compose file's value, the core's project alone, stands. `addon start`,
+`addon remove` and `addon uninstall` recreate a running gate with the new list, so the manager
+shows the add-on at once and stops showing a removed one at once; its image is checked first as
+`start` checks it (digest and signature against the bill of materials), and an image that fails
+is not started (the gate keeps its former list until the next `start`). A gate that does not run
+is not started. The gate takes at most 32 projects; with more, the render warns and
 leaves the gate at the core's project. A container belongs to a project through its label
 `com.docker.compose.project`. For `start` and `stop` the gate looks the
 container up and then acts on the full id it found, so a name cannot be moved to another
