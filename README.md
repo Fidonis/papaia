@@ -821,7 +821,10 @@ The run, in order:
 
 1. Refuses to start unless the checkout is a git clone without uncommitted changes to
    tracked files. Everything `papaia-ctl` writes into the checkout is gitignored, so a
-   healthy installation passes.
+   healthy installation passes. A clone that belongs to another account than the one
+   running `papaia-ctl` (root on an operator's clone, or the management panel) is still
+   used when it and its `.git` belong to root or to the owner of `tools/`; when git
+   cannot use a `.git` all the same, the refusal names git's own reason.
 2. Fetches the release tags and resolves the target version.
 3. Checks all active add-ons against the target release — the same evaluation as
    `addon check --target-core=PATH`, run against a temporary worktree of the target
