@@ -65,6 +65,10 @@ def _env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not _GIT_CONFIG.match(k)}
     # git's switch for "this repository belongs to someone else".
     env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+    # Without the host's own git configuration, which may trust every directory (the CI
+    # runner images name safe.directory '*' in /etc/gitconfig): git's refusal is the premise.
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env.update(extra)
     return env
 
