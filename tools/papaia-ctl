@@ -84,7 +84,7 @@
 #                            and delegations a restore brought back (restore runs it)
 #   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
 #                            an add-on's lost erasure journal is not coming back: record
-#                            it (audit row), drop its entries from the epoch, start empty
+#                            it (audit row first), start the add-on with an empty journal
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the

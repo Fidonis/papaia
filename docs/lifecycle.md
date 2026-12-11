@@ -248,19 +248,37 @@ from the module's local copy, then start again.
 
 When neither has it, the loss can be accepted, deliberately and once per module:
 
-```sh
-papaia-ctl erasure-journal accept-loss --module=<name> --confirm
-```
+1. Stop papaia-lifecycle and the add-on: `papaia-ctl stop --profiles=lifecycle` and
+   `papaia-ctl addon stop <name>`.
+2. `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`.
+3. Start again: `papaia-ctl start --addons`.
+4. Erase again, in the add-on, the persons whose deletions were in the lost journal, as
+   far as they are known (the person requests of papaia-manager, the add-on's own
+   erasure), so new entries stand in for the lost ones.
 
-It removes the module's entries from `epoch` (keeping its owner and mode), creates the
-empty journal and writes one audit row (`papaia-ctl/erasure-journal`, operation
-`accept_loss`, object the module, `detail.count` the entries given up). Without
-`--confirm`, for a journal that exists or for a module the epoch records no entries of, it
-changes nothing. The consequences: the deletions in the lost entries are no longer
-replayed. A restore to a point before them brings those persons' data in that add-on back,
-and nothing reports it. Erase those persons again in the add-on (person requests, or the
-add-on's own erasure) right after accepting the loss, so new entries stand in for the lost
-ones.
+`accept-loss` refuses, and changes nothing, without `--confirm`, while papaia-lifecycle
+or a container of the add-on runs (or Docker cannot be asked), while the journal exists,
+and for a module `epoch` records no entries of. It writes one audit row first
+(`papaia-ctl/erasure-journal`, operation `accept_loss`, object the module, `detail.count`
+the entries `epoch` records); when that row cannot be written, nothing changes. Then it
+creates the empty journal (0600, the account that owns the configuration directory).
+`epoch` stays as papaia-lifecycle wrote it.
+
+What the start gate then does:
+
+* Without a restore (papaia-lifecycle had applied the lost entries): nothing is due for
+  the module. The gate opens it and keeps its `seq` in `epoch`, and the backlog of every
+  other module is replayed as before.
+* Behind a restore to a point before the lost entries: the module reports the seq of its
+  restored data, below what `epoch` records. The gate keeps that module closed
+  (`replay_failed`) and opens the core and the other modules. This is deliberate: the lost
+  deletions cannot be applied, so the module does not serve the persons they concerned.
+  There is no way out of this in this release. Bring back a copy of the journal, or
+  restore the add-on from a point after its last entry.
+
+The consequence of a loss accepted: the deletions in the lost entries are not replayed
+again. A later restore to a point before them brings those persons' data in that add-on
+back, and nothing reports it, unless they were erased again (step 4).
 
 An add-on's writer services are the services of its reserved actions `erasure-replay`
 and `person-erase` and the service behind its personal-area entry (`exposes` kind `me`).

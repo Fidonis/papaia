@@ -2103,36 +2103,73 @@ def cmd_realm_keys_apply(args: argparse.Namespace) -> int:
     return realm_sync.apply_keys(tree, config_dir, repo_root, args.module)
 
 
+def _running_containers(project: str, service: str | None = None) -> list[str] | None:
+    """The running containers of a compose project (one service of it), None when Docker
+    cannot be asked: then nothing may be assumed stopped."""
+    argv = ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "status=running"]  # fmt: skip
+    if service:
+        argv += ["--filter", f"label=com.docker.compose.service={service}"]
+    done = status.run_command(argv)
+    return done.stdout.split() if done.returncode == 0 else None
+
+
 def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     """The operator accepts that an add-on's lost erasure journal is not coming back
-    (journal_missing with neither mirror nor local copy): the epoch forgets its entries, an
-    empty journal is created, and one audit row records the decision."""
+    (journal_missing with neither mirror nor local copy). Fail-closed: only with
+    --confirm, with papaia-lifecycle and the add-on stopped, and with the audit row written
+    first; then the empty journal is created. `epoch` stays papaia-lifecycle's."""
     if not args.confirm:
         print("ERROR: accept-loss needs --confirm: persons erased before the loss may come "
               "back after a restore (docs/lifecycle.md).", file=sys.stderr)  # fmt: skip
         return 2
     config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    module = args.module
     try:
-        log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
-                                  realm_sync.new_correlation_id(),
-                                  writer="papaia-ctl/erasure-journal")  # fmt: skip
-    except (realm_sync.RealmSyncError, OSError) as exc:
-        print(f"ERROR: the audit outbox: {exc}. Nothing was changed.", file=sys.stderr)
+        _folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
+    except erasure_journal.ErasureJournalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    with log:
-        try:
-            given_up = erasure_journal.accept_loss(config_dir, args.module)
-        except (erasure_journal.ErasureJournalError, OSError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+    project = status.compose_project(config_dir)
+    addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
+    for what, running, stop in (
+        ("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
+         "papaia-ctl stop --profiles=lifecycle"),
+        (f"add-on '{module}'", _running_containers(addon_project),
+         f"papaia-ctl addon stop {module}"),
+    ):  # fmt: skip
+        if running is None:
+            print(f"ERROR: Docker cannot be asked whether {what} runs; nothing was changed.",
+                  file=sys.stderr)  # fmt: skip
             return 2
-        log.write(
-            realm_sync.Change("erasure_journal", args.module, "loss accepted",
-                              "accept_loss"),
-            "allowed", host=True, detail={"count": given_up},
-        )  # fmt: skip
-    print(f"The loss of {given_up} journal entr{'y' if given_up == 1 else 'ies'} of "
-          f"'{args.module}' is recorded and an empty journal created. Erase again what was "
-          "erased before the loss (docs/lifecycle.md), then start the add-on.")  # fmt: skip
+        if running:
+            print(f"ERROR: {what} is running. Stop it first ('{stop}'), then run accept-loss "
+                  "again; nothing was changed.", file=sys.stderr)  # fmt: skip
+            return 2
+    # The decision is recorded before anything changes; without the row nothing changes.
+    try:
+        with realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                 realm_sync.new_correlation_id(),
+                                 writer="papaia-ctl/erasure-journal") as log:  # fmt: skip
+            log.write(
+                realm_sync.Change("erasure_journal", module, "loss accepted", "accept_loss"),
+                "allowed", host=True, detail={"count": recorded},
+            )  # fmt: skip
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: the audit row could not be written ({exc}); nothing was changed.",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    try:
+        erasure_journal.accept_loss(config_dir, module)
+    except (erasure_journal.ErasureJournalError, OSError) as exc:
+        print(f"ERROR: the decision is recorded, the empty journal not created: {exc}",
+              file=sys.stderr)  # fmt: skip
+        return 1
+    print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
+          f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
+          "the add-on again, then erase again what was erased before the loss "
+          "(docs/lifecycle.md).")  # fmt: skip
     return 0
 
 

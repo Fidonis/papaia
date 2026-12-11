@@ -54,13 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import yaml
-from papaia_kit.erasure import (
-    Epoch,
-    JournalCorruptError,
-    JournalUnavailableError,
-    read_epoch,
-    write_epoch,
-)
+from papaia_kit.erasure import JournalCorruptError, JournalUnavailableError, read_epoch
 
 from . import common
 
@@ -190,7 +184,7 @@ def file_problem(path: Path, owner: int) -> str | None:
     return None
 
 
-def _epoch(folder: Path) -> Epoch | None:
+def _epoch(folder: Path):
     """The target's `epoch` through the kit's reader. ErasureJournalError when it cannot
     be read: then nobody can tell whether a journal existed."""
     try:
@@ -275,14 +269,11 @@ def addon_journal_problem(config_dir: Path, repo_root: Path, name: str) -> str |
     return missing_journal(folder, name)
 
 
-def accept_loss(config_dir: Path, module: str) -> int:
-    """The operator's decision that `module`'s lost journal is not coming back: its entries
-    leave the epoch (so the start gate no longer waits for a replay of them) and an empty
-    journal is created. Returns the entries given up. Refused while the journal exists, and
-    without a loss to accept. The epoch keeps its owner and mode: papaia-lifecycle writes
-    it again."""
-    config_dir = Path(config_dir)
-    folder = journal_folder(config_dir)
+def loss_to_accept(config_dir: Path, module: str) -> tuple[Path, int]:
+    """The journal folder and the entries the epoch records of `module`, when its journal
+    is lost and the loss can be accepted; ErasureJournalError otherwise (no folder, the
+    journal exists, the epoch records no entries of the module or cannot be read)."""
+    folder = journal_folder(Path(config_dir))
     if folder is None or not folder.is_dir():
         raise ErasureJournalError("the lifecycle profile is off or the backup target is not "
                                   "mounted: there is no journal folder.")  # fmt: skip
@@ -290,20 +281,25 @@ def accept_loss(config_dir: Path, module: str) -> int:
     path = folder / f"{module}.jsonl"
     if os.path.lexists(path):
         raise ErasureJournalError(f"{path} exists: there is no loss to accept.")
-    epoch = _epoch(folder)
-    recorded = 0 if epoch is None else epoch.seq_of(module)
+    recorded = recorded_entries(folder, module)
     if not recorded:
         raise ErasureJournalError(f"the epoch records no entries of '{module}': its journal "
                                   "is created at the next start without a decision.")  # fmt: skip
-    assert epoch is not None
-    st = os.stat(folder / EPOCH_FILE)
-    seq = {m: v for m, v in epoch.seq.items() if m != module}
-    write_epoch(folder, Epoch(generation=epoch.generation, seq=seq))
-    target = folder / EPOCH_FILE
-    os.chmod(target, stat.S_IMODE(st.st_mode))
-    if (st.st_uid, st.st_gid) != (os.geteuid(), os.getegid()):
-        os.chown(target, st.st_uid, st.st_gid)
-    ensure_journal_file(folder, module, os.stat(config_dir).st_uid)
+    return folder, recorded
+
+
+def accept_loss(config_dir: Path, module: str) -> int:
+    """The operator's decision that `module`'s lost journal is not coming back: an empty
+    journal is created (0600, the account that owns the configuration directory, as the
+    render makes it). `epoch` is left alone: it belongs to papaia-lifecycle, which writes
+    it under its own lock. Returns the entries the epoch records of the module."""
+    folder, recorded = loss_to_accept(config_dir, module)
+    path = folder / f"{module}.jsonl"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC, 0o600)
+    os.close(fd)
+    owner = os.stat(config_dir).st_uid
+    if os.lstat(path).st_uid != owner:
+        os.chown(path, owner, -1, follow_symlinks=False)
     return recorded
 
 

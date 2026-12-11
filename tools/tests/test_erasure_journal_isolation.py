@@ -269,55 +269,99 @@ def test_an_existing_journal_needs_no_epoch_to_be_handed_over(setup):
 # ── accepting a loss ─────────────────────────────────────────────────────────
 
 
-def _accept(setup, *flags: str) -> int:
+class _Docker:
+    """`docker ps` for accept-loss: the running containers of papaia-lifecycle and of
+    the add-on."""
+
+    def __init__(self, running: dict[str, list[str]] | None = None, reachable=True):
+        self.running = running or {}
+        self.reachable = reachable
+
+    def __call__(self, argv, timeout=None):
+        if not self.reachable:
+            return CommandResult(1, "", "Cannot connect to the Docker daemon")
+        # papaia-lifecycle is asked by its service in the core project; the add-on by its
+        # own project.
+        lifecycle = any(a.endswith("compose.service=papaia-lifecycle") for a in argv)
+        key = "lifecycle" if lifecycle else "addon"
+        return CommandResult(0, "".join(f"{c}\n" for c in self.running.get(key, [])))
+
+
+def _accept(setup, monkeypatch, *flags: str, docker: _Docker | None = None) -> int:
     from lib import cli
 
+    monkeypatch.setattr(cli.status, "run_command", docker or _Docker())
     return cli.main(["--repo-root", str(setup["repo"]), "--config-dir", str(setup["config"]),
                      "erasure-journal-accept-loss", *flags])
 
 
-def test_accepting_a_loss_records_it_and_lets_the_addon_start_empty(setup, capsys):
+def _outbox(setup) -> list[dict]:
+    path = setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+
+
+def test_accepting_a_loss_records_it_first_and_creates_the_empty_journal(
+    setup, monkeypatch, capsys
+):
     _epoch(setup, {"identity": 4, "alpha": 2, "beta": 5})
-    os.chmod(setup["folder"] / EPOCH_FILE, 0o640)
-    (setup["folder"] / "beta.jsonl").write_text("", "utf-8")
-    os.chmod(setup["folder"] / "beta.jsonl", 0o600)
+    before = (setup["folder"] / EPOCH_FILE).read_bytes()
 
-    assert _accept(setup, "--module=alpha", "--confirm") == 0
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 0
 
-    epoch = json.loads((setup["folder"] / EPOCH_FILE).read_text("utf-8"))
-    # The start gate no longer waits for a replay of the lost entries; the rest is kept.
-    assert epoch == {"format": "papaia.erasure-epoch/1", "generation": 3,
-                     "seq": {"beta": 5, "identity": 4}}
-    assert stat.S_IMODE(os.stat(setup["folder"] / EPOCH_FILE).st_mode) == 0o640
+    # The epoch is papaia-lifecycle's: not touched.
+    assert (setup["folder"] / EPOCH_FILE).read_bytes() == before
     journal = setup["folder"] / "alpha.jsonl"
     assert journal.read_text("utf-8") == ""
     assert stat.S_IMODE(os.stat(journal).st_mode) == 0o600
+    assert os.stat(journal).st_uid == os.stat(setup["config"]).st_uid
     assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha") is None
-    rows = [json.loads(line) for line in
-            (setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").read_text().splitlines()]
-    assert [(r["operation"], r["object_ref"], r["detail"]) for r in rows] == [
+    assert [(r["operation"], r["object_ref"], r["detail"]) for r in _outbox(setup)] == [
         ("erasure_journal.accept_loss", {"type": "erasure_journal", "id": "alpha"},
          {"count": 2}),
     ]
-    assert "Erase again" in capsys.readouterr().out
+    assert "erase again" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("flags", [("--module=alpha",), ("--module=beta", "--confirm"),
-                                   ("--module=gamma", "--confirm")])
-def test_accept_loss_needs_the_confirmation_and_a_loss(setup, flags):
-    # Without --confirm; for a journal that is there; for a module without entries.
+@pytest.mark.parametrize(("flags", "docker", "says"), [
+    (("--module=alpha",), None, "--confirm"),
+    (("--module=beta", "--confirm"), None, "exists"),
+    (("--module=gamma", "--confirm"), None, "no entries"),
+    (("--module=alpha", "--confirm"), _Docker({"lifecycle": ["lc1"]}), "papaia-lifecycle"),
+    (("--module=alpha", "--confirm"), _Docker({"addon": ["a1"]}), "addon stop alpha"),
+    (("--module=alpha", "--confirm"), _Docker(reachable=False), "Docker cannot be asked"),
+])  # fmt: skip
+def test_accept_loss_refuses_and_changes_nothing(setup, monkeypatch, capsys, flags, docker,
+                                                 says):  # fmt: skip
     _epoch(setup, {"alpha": 2})
     (setup["folder"] / "beta.jsonl").write_text("", "utf-8")
     os.chmod(setup["folder"] / "beta.jsonl", 0o600)
     before = (setup["folder"] / EPOCH_FILE).read_bytes()
 
-    assert _accept(setup, *flags) == 2
+    assert _accept(setup, monkeypatch, *flags, docker=docker) == 2
 
+    assert says in capsys.readouterr().err
     assert (setup["folder"] / EPOCH_FILE).read_bytes() == before
     assert not (setup["folder"] / "alpha.jsonl").exists()
     assert not (setup["folder"] / "gamma.jsonl").exists()
-    assert not (setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").exists() or not (
-        setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").read_text()
+    assert _outbox(setup) == []
+
+
+def test_accept_loss_changes_nothing_when_the_audit_row_cannot_be_written(
+    setup, monkeypatch, capsys
+):
+    from lib import realm_sync
+
+    _epoch(setup, {"alpha": 2})
+
+    def refused(*args, **kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(realm_sync, "AuditLog", refused)
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 2
+    assert "audit row could not be written" in capsys.readouterr().err
+    assert not (setup["folder"] / "alpha.jsonl").exists()
 
 
 @pytest.mark.parametrize("name", ["identity", "core-chat", "model-gateway", "Bad_Name"])
