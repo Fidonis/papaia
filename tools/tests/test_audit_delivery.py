@@ -377,6 +377,15 @@ def test_a_refused_row_of_this_core_still_counts_after_legacy_rows(tmp_path):
     ({"writer": "papaia-ctl/support-bundle", "event": "operation",
       "identity_kind": "service", "azp": "papaia-ctl", "catalog_id": "papaia-ctl.x",
       "object_ref": {"type": "support_bundle", "id": "b"}}, False),
+    ({"writer": "papaia-ctl/post-restore", "event": "sessions_revoked",
+      "operation": "post_restore.not_before", "object_ref": {"type": "realm", "id": "papaia"}},
+     True),
+    ({"writer": "papaia-ctl/post-restore", "event": "post_restore_applied",
+      "operation": "post_restore.not_before", "object_ref": {"type": "realm", "id": "papaia"}},
+     False),
+    ({"writer": "papaia-ctl/post-restore", "event": "sessions_revoked",
+      "operation": "post_restore.consent_delete",
+      "object_ref": {"type": "consent", "id": "a/b"}}, False),
 ])  # fmt: skip
 def test_only_the_known_shapes_of_legacy_rows_are_legacy(row, legacy):
     assert audit_outbox.legacy_row(SOURCE, json.dumps(row).encode()) is legacy

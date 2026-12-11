@@ -137,7 +137,9 @@ other answer holds the rows where they are, and the delivery tries again with ba
   (`audit_outbox.LEGACY_ROWS`): writer `papaia-ctl/pki` with `result: "success"`; writer
   `papaia-ctl/npm-provision` with an object of type `certificate` whose id is
   `certificate <number>`; writer `papaia-ctl/support-bundle` with event `operation`, an
-  object of type `support_bundle` and `identity_kind`, `azp` and `catalog_id` all null.
+  object of type `support_bundle` and `identity_kind`, `azp` and `catalog_id` all null;
+  writer `papaia-ctl/post-restore` with event `sessions_revoked` (the schema knows no
+  such event; now `post_restore_applied`), operation `post_restore.not_before` and an object of type `realm`.
   No writer of this version writes any of these shapes (a test holds every writer the
   suite runs to that), so a current writer's refused row always counts.
   `doctor audit_outbox` warns on them like on any entry; look at them (`papaia-ctl audit quarantine`) and archive them with

@@ -19,7 +19,8 @@ based on merged pull requests; this file mirrors the published releases.
   hold the delivery. Only these shapes of 1.11.1 count as such: writer `papaia-ctl/pki`
   with `result: "success"`, writer `papaia-ctl/npm-provision` with the object id
   `certificate <number>` of a certificate, writer `papaia-ctl/support-bundle` with an
-  operation on a support bundle without `identity_kind`, `azp` and `catalog_id`. After the
+  operation on a support bundle without `identity_kind`, `azp` and `catalog_id`, writer
+  `papaia-ctl/post-restore` with event `sessions_revoked` on the realm. After the
   upgrade, `papaia-ctl doctor` warns on them (check `audit_outbox`); look at them with
   `papaia-ctl audit quarantine` and archive them with
   `papaia-ctl audit quarantine --source=papaia-ctl --archive` (docs/audit.md).

@@ -100,11 +100,22 @@ def _old_support_bundle(row: dict) -> bool:
     )
 
 
+def _old_not_before(row: dict) -> bool:
+    """post-restore up to v1.11.1: the realm's "not before" with an event the schema does
+    not know (`sessions_revoked`; now `post_restore_applied`)."""
+    return (
+        row.get("event") == "sessions_revoked"
+        and row.get("operation") == "post_restore.not_before"
+        and _object_ref(row)[0] == "realm"
+    )
+
+
 LEGACY_ROWS: dict[str, dict[str, Callable[[dict], bool]]] = {
     "papaia-ctl": {
         "papaia-ctl/pki": lambda row: row.get("result") == "success",
         "papaia-ctl/npm-provision": _old_edge_certificate,
         "papaia-ctl/support-bundle": _old_support_bundle,
+        "papaia-ctl/post-restore": _old_not_before,
     },
 }
 # What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the

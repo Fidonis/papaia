@@ -184,11 +184,12 @@ def _restore(kc: Keycloak, clock: Clock, snap: dict) -> int:
 
 
 def _audit(tmp_path: Path, correlation: str = "0199a000-0000-7000-8000-000000000001"):
-    return rs.AuditLog(tmp_path / "outbox.jsonl", correlation, writer="papaia-ctl/post-restore")
+    # The outbox the step writes in an installation, so the rows are checked as delivered.
+    return rs.AuditLog(rs.audit_path(tmp_path), correlation, writer="papaia-ctl/post-restore")
 
 
 def _rows(tmp_path: Path) -> list[dict]:
-    path = tmp_path / "outbox.jsonl"
+    path = rs.audit_path(tmp_path)
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text().splitlines()]
@@ -327,7 +328,7 @@ def test_one_audit_row_per_write_with_one_correlation_id_and_no_secret(kc, clock
     first, *consents = rows
     assert first["operation"] == "post_restore.not_before"
     assert first["object_ref"] == {"type": "realm", "id": "papaia"}
-    assert first["event"] == "sessions_revoked"
+    assert first["event"] == "post_restore_applied"
     assert {r["operation"] for r in consents} == {"post_restore.consent_delete"}
     assert {r["effect"] for r in consents} == {"delete"}
     assert {r["event"] for r in consents} == {"delegation_revoked"}
@@ -335,8 +336,8 @@ def test_one_audit_row_per_write_with_one_correlation_id_and_no_secret(kc, clock
         f"{ANNA}/flow-engine",
         f"{BEN}/assist-gate",
     }
-    text = (tmp_path / "outbox.jsonl").read_text()
-    assert "token" not in text.lower().replace("sessions_revoked", "")
+    text = rs.audit_path(tmp_path).read_text()
+    assert "token" not in text.lower()
 
 
 def test_a_refused_removal_is_audited_as_an_error_and_stops_the_run(kc, clock, tmp_path):
