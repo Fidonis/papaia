@@ -266,7 +266,9 @@ When neither has it, the loss can be accepted, deliberately and once per module:
    Re-running one from before it does no harm.
 
 `accept-loss` refuses, and changes nothing, without `--confirm`, while papaia-lifecycle
-or a container of the add-on runs (or Docker cannot be asked), while the journal exists,
+or a container of the add-on runs (or Docker cannot be asked; in a distributed
+installation it asks, through `status`, the nodes the topology places papaia-lifecycle and
+the add-on on, and a node that does not answer counts as running), while the journal exists,
 and for a module `epoch` records no entries of. It writes one audit row first
 (`papaia-ctl/erasure-journal`, operation `accept_loss`, object the module, `detail.count`
 the entries `epoch` records); when that row cannot be written, nothing changes. Then it

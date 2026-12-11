@@ -2114,6 +2114,48 @@ def _running_containers(project: str, service: str | None = None) -> list[str] |
     return done.stdout.split() if done.returncode == 0 else None
 
 
+def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
+                     addon_project: str) -> str | None:
+    """In a distributed installation: why accept-loss may not go ahead, None when
+    papaia-lifecycle and the add-on are stopped on the nodes the topology places them on.
+    A node that cannot be asked counts as running."""
+    try:
+        cl = cluster.load(config_dir, repo_root)
+    except cluster.ClusterError as exc:
+        return f"the topology cannot be read ({exc}); nothing was changed."
+    addon_node = cl.topology.controller
+    for entry in deployment.active_addons(deployment.load(config_dir)):
+        if entry.get("name") == module:
+            addon_node = topology.addon_node(cl.topology, entry)
+    checks = (
+        ("papaia-lifecycle", cl.topology.node_of("lifecycle"),
+         lambda m: m.get("kind") == "core", {"papaia-lifecycle"},
+         "papaia-ctl stop --profiles=lifecycle"),
+        (f"add-on '{module}'", addon_node,
+         lambda m: m.get("kind") == "addon" and (m.get("name") == module
+                                                 or m.get("compose_project") == addon_project),
+         None, f"papaia-ctl addon stop {module}"),
+    )  # fmt: skip
+    reports: dict[str, dict | None] = {}
+    for what, node, is_module, services, stop in checks:
+        if node not in reports:
+            reports[node], _reason = cluster._node_json(cl, node, "status")
+        report = reports[node]
+        if report is None:
+            return (f"node '{node}' cannot be asked whether {what} runs. Stop it there "
+                    f"('{stop}'), make the node reachable, then run accept-loss again; "
+                    "nothing was changed.")  # fmt: skip
+        for item in report.get("modules") or []:
+            if not isinstance(item, dict) or not is_module(item):
+                continue
+            for container in item.get("containers") or []:
+                if (services is None or container.get("service") in services) and \
+                        container.get("state") in ("running", "restarting"):
+                    return (f"{what} is running on node '{node}'. Stop it first ('{stop}'), "
+                            "then run accept-loss again; nothing was changed.")
+    return None
+
+
 def _loss_warning(folder: Path, module: str, recorded: int) -> list[str]:
     """What accepting the loss means, said before anything is done, with the person
     erasures the core journaled (lib/erasure_journal.py person_erasures)."""
@@ -2160,12 +2202,19 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 2
     project = status.compose_project(config_dir)
     addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
-    for what, running, stop in (
+    # papaia-lifecycle and the add-on may run on other nodes: those are asked.
+    local = () if topology.is_distributed(config_dir) else (
         ("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
          "papaia-ctl stop --profiles=lifecycle"),
         (f"add-on '{module}'", _running_containers(addon_project),
          f"papaia-ctl addon stop {module}"),
-    ):  # fmt: skip
+    )  # fmt: skip
+    if not local:
+        refused = _running_on_nodes(config_dir, repo_root, module, addon_project)
+        if refused is not None:
+            print(f"ERROR: {refused}", file=sys.stderr)
+            return 2
+    for what, running, stop in local:
         if running is None:
             print(f"ERROR: Docker cannot be asked whether {what} runs; nothing was changed.",
                   file=sys.stderr)  # fmt: skip

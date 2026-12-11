@@ -398,6 +398,76 @@ def test_accept_loss_refuses_and_changes_nothing(setup, monkeypatch, capsys, fla
     assert _outbox(setup) == []
 
 
+class _Nodes:
+    """A distributed installation: papaia-lifecycle placed on `edge`, the add-on on the
+    controller `internal`; `status` of each node as `papaia-ctl node-shell` answers it."""
+
+    def __init__(self, answers: dict[str, dict | None]):
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def install(self, monkeypatch):
+        from lib import cli, cluster, topology
+
+        topo = topology.Topology(
+            mode=topology.DISTRIBUTED, controller="internal",
+            nodes={n: topology.Node(n) for n in ("internal", "edge")},
+            placement={"lifecycle": "edge"})  # fmt: skip
+        monkeypatch.setattr(cli.topology, "is_distributed", lambda config_dir: True)
+        monkeypatch.setattr(cli.cluster, "load", lambda config_dir, repo_root: cluster.Cluster(
+            config_dir, repo_root, topo, ["keycloak", "lifecycle"]))  # fmt: skip
+
+        def node_json(cl, name, verb, timeout=120):
+            self.asked.append(name)
+            answer = self.answers.get(name)
+            return (answer, "") if answer is not None else (None, "ssh: connection refused")
+
+        monkeypatch.setattr(cli.cluster, "_node_json", node_json)
+
+
+def _node_status(*running: tuple[str, str, str]) -> dict:
+    """(kind, module name, service) of running containers."""
+    return {"modules": [
+        {"name": name, "kind": kind, "compose_project": name,
+         "containers": [{"service": service, "state": "running"}]}
+        for kind, name, service in running]}
+
+
+@pytest.mark.parametrize(("answers", "says"), [
+    ({"edge": _node_status(("core", "lifecycle", "papaia-lifecycle")),
+      "internal": _node_status()}, "papaia-lifecycle is running on node 'edge'"),
+    ({"edge": _node_status(), "internal": _node_status(("addon", "alpha", "web"))},
+     "add-on 'alpha' is running on node 'internal'"),
+    ({"edge": None, "internal": _node_status()},
+     "node 'edge' cannot be asked whether papaia-lifecycle runs"),
+])  # fmt: skip
+def test_accept_loss_asks_the_nodes_of_a_distributed_installation(
+    setup, monkeypatch, capsys, answers, says
+):
+    """papaia-lifecycle may run on another node than the one accept-loss runs on: the
+    node the topology places it on is asked, as is the add-on's node."""
+    _epoch(setup, {"alpha": 2})
+    nodes = _Nodes(answers)
+    nodes.install(monkeypatch)
+
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 2
+
+    err = capsys.readouterr().err
+    assert says in err and "nothing was changed" in err
+    assert "edge" in nodes.asked
+    assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
+
+
+def test_accept_loss_goes_ahead_when_every_node_has_them_stopped(setup, monkeypatch):
+    _epoch(setup, {"alpha": 2})
+    nodes = _Nodes({"edge": _node_status(("core", "keycloak", "keycloak")),
+                    "internal": _node_status(("addon", "beta", "web"))})
+    nodes.install(monkeypatch)
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 0
+    assert sorted(nodes.asked) == ["edge", "internal"]
+    assert (setup["folder"] / "alpha.jsonl").exists()
+
+
 def test_accept_loss_changes_nothing_when_the_audit_row_cannot_be_written(
     setup, monkeypatch, capsys
 ):
