@@ -477,7 +477,7 @@ def _inactive_core_hosts(
                 domains = sorted(host.get("domain_names") or [])
                 change = rs.Change(
                     "proxy-host",
-                    domains[0] if domains else f"host {host.get('id')}",
+                    domains[0] if domains else f"host-{host.get('id')}",  # object_ref id
                     "removed, its profile is off",
                     "delete_proxy_host",
                     effect="delete",
