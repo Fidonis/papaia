@@ -680,3 +680,51 @@ def test_doctor_skips_the_content_check_without_the_gateway(tmp_path):
     (config / ".env").write_text("COMPOSE_PROFILES=keycloak\n", encoding="utf-8")
     assert doctor.check_model_gateway_content_file(config).status == doctor.SKIP
     assert "model_gateway_content" in doctor.CHECK_NAMES
+
+
+# What mongosh 2 prints for the piped chat script: without a terminal it does not echo the
+# input, but writes its prompt for every line read (`admin> `, `... ` while a statement
+# continues) in front of the next output, on the same line.
+_PROMPTED = (
+    "admin> admin> ... ... ... ... ... ... ... ... ... admin> admin> "
+    + person_core.CHAT_MARKER + '{"accounts":["%s"],"mails":[],"counts":{"chat_messages":2}}\n'
+    "admin> "
+) % CHAT_ID
+# The same with an echo of the script (a terminal, an older shell).
+_ECHOED = (
+    "admin> const req = {\"sub\": \"x PAPAIA_PERSON_CHAT {\\\"counts\\\": {}}\"};\n"
+    "admin> print('" + person_core.CHAT_MARKER.strip() + " ' + EJSON.stringify(out, "
+    "{relaxed: true}));\n"
+    + person_core.CHAT_MARKER + '{"accounts":[],"mails":[],"counts":{"chat_messages":0}}\n'
+)
+
+
+@pytest.mark.parametrize(("output", "messages"), [
+    (_PROMPTED, 2),
+    (_ECHOED, 0),
+    (person_core.CHAT_MARKER + '{"accounts":[],"mails":[],"counts":{"chat_messages":4}}\n', 4),
+    ("rs0 [direct: primary] admin> " + person_core.CHAT_MARKER
+     + '{"accounts":[],"mails":[],"counts":{"chat_messages":1}}\r\n', 1),
+])
+def test_the_chat_answer_is_found_behind_the_prompts_of_mongosh(install, output, messages):
+    """The marker line carries mongosh's prompt (`admin> `): read with `startswith`, every
+    request ended `partial` and the account was never deleted."""
+    core = person_core.DockerCore(install["config"], REPO, runner=Docker({"mongosh": output}))
+    answer = core.call(person_core.CHAT, "erase", {"sub": ANNA, "mails": [], "accounts": []})
+    assert answer["counts"]["chat_messages"] == messages
+
+
+@pytest.mark.parametrize("output", [
+    # Two answer lines: which one holds would be a guess.
+    person_core.CHAT_MARKER + '{"counts":{}}\n' + "admin> " + person_core.CHAT_MARKER
+    + '{"counts":{}}\n',
+    # The marker inside other output, not at the start behind prompts.
+    'admin> {"note": "' + person_core.CHAT_MARKER + '{\\"counts\\":{}}"}\n',
+    "admin> drop login failed " + person_core.CHAT_MARKER + '{"counts":{}}\n',
+    # Not one object to the end of the line.
+    "admin> " + person_core.CHAT_MARKER + '{"counts":{}} trailing\n',
+])
+def test_a_chat_answer_that_is_not_one_clear_line_is_refused(install, output):
+    core = person_core.DockerCore(install["config"], REPO, runner=Docker({"mongosh": output}))
+    with pytest.raises(person_core.CoreError):
+        core.call(person_core.CHAT, "erase", {"sub": ANNA, "mails": [], "accounts": []})
