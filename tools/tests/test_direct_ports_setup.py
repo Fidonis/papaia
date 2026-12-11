@@ -420,6 +420,51 @@ def test_role_sync_on_the_host_runs_the_one_shot_container(monkeypatch, tmp_path
     assert calls[0][calls[0].index("--network") + 1] == "papaia-itest-net"
 
 
+def test_audit_token_keys_on_the_host_runs_the_one_shot_container(monkeypatch, tmp_path):
+    """`papaia-ctl audit token-keys` reaches Keycloak where the admin steps do: on a host
+    without a published Keycloak port it ran in place and was refused at localhost."""
+    inst = Installation(tmp_path, [])
+    assert _setup(inst) == 0
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(keycloak_admin_path.subprocess, "run", fake_run)
+    code = cli.main(
+        ["--repo-root", str(inst.repo), "--config-dir", str(inst.config), "audit-token-keys"]
+    )
+    assert code == 0
+    assert len(calls) == 1 and calls[0][-1] == "audit-token-keys"
+
+
+def test_doctor_compares_the_realm_in_the_one_shot_container_on_the_host(
+    monkeypatch, tmp_path
+):
+    """`doctor realm` ran the comparison in place and could not reach Keycloak on a host
+    without a published port; it now runs `realm-sync --check` where the admin steps run
+    and reads what that printed."""
+    from lib import doctor
+
+    inst = Installation(tmp_path, [])
+    assert _setup(inst) == 0
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs.get("capture_output") is True
+        return subprocess.CompletedProcess(argv, 1, "fail: client x lacks scope y\n", "")
+
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    code, output = doctor._realm_check(inst.config, inst.repo)
+    assert (code, output) == (1, "fail: client x lacks scope y\n")
+    assert calls[0][-2:] == ["realm-sync", "--check"]
+    assert calls[0][calls[0].index("--network") + 1] == "papaia-itest-net"
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # direct ports on plain-http host.docker.internal: browser-only interfaces on localhost
 # ─────────────────────────────────────────────────────────────────────────

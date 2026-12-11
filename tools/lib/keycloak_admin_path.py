@@ -57,6 +57,9 @@ ADMIN_COMMANDS = frozenset(
         "service-account-list",
         "service-account-rotate",
         "addon-clients-sync",
+        # The realm's signing keys for papaia-audit's read API (discovery and certs of
+        # the realm, from where the admin steps reach Keycloak).
+        "audit-token-keys",
     }
 )
 

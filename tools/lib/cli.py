@@ -2084,7 +2084,30 @@ def cmd_keycloak_role_sync(args: argparse.Namespace) -> int:
     if not keycloak_role_sync.sync_roles(tree, config_dir, repo_root):
         return 1
     # The realm sync of declared clients, roles and exchange scopes follows on every start.
-    return 0 if realm_sync.sync(tree, config_dir, repo_root) == 0 else 1
+    if realm_sync.sync(tree, config_dir, repo_root) != 0:
+        return 1
+    return 0 if _refresh_token_keys(tree, config_dir) else 1
+
+
+def _refresh_token_keys(tree: dict, config_dir: Path) -> bool:
+    """With the audit profile and the bundled Keycloak: the realm's signing keys for the
+    read API of papaia-audit (service/token-keys.json), on every start. Without the file
+    the read API refuses every token (503), so the manager cannot confirm a person request
+    and the page "Aktivität" stays empty; a rotation of the realm keys reaches it with the
+    next start. An unchanged key set leaves the file alone."""
+    root = tree.get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        return True
+    if audit.PROFILE not in status.active_profiles(config_dir):
+        return True
+    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
+    try:
+        discovery, jwks = audit.fetch_token_keys(base_url, ctx)
+        audit.write_token_keys(config_dir, discovery, jwks)
+    except (audit.AuditError, OSError) as exc:
+        print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def cmd_realm_sync(args: argparse.Namespace) -> int:

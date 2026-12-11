@@ -1114,3 +1114,54 @@ def test_an_identity_batch_holds_at_most_500_entries_and_nothing_else(api):
     assert _identities(api, {"identities": [entry] * 501})[0] == 400
     assert _identities(api, {"identities": [entry], "more": 1})[0] == 400
     assert _identities(api, [entry])[0] == 400
+
+
+def test_every_start_writes_the_signing_keys_with_the_audit_profile(tmp_path, signer, monkeypatch):
+    """The read API answers 503 without service/token-keys.json, and no installer ran the
+    documented `audit token-keys`: the keycloak-role-sync step of every start writes it
+    (with the audit profile and the bundled Keycloak), and leaves unchanged keys alone."""
+    from lib import cli
+
+    fetched: list[str] = []
+
+    def fetch(base_url, ctx):
+        fetched.append(base_url)
+        return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
+
+    monkeypatch.setattr(audit, "fetch_token_keys", fetch)
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=keycloak,audit\n", encoding="utf-8")
+    tree = {"": {"AUTH_PROVIDER": "internal_keycloak", "AUTH_HOST": "https://auth.example.org"}}
+
+    assert cli._refresh_token_keys(tree, tmp_path)
+    path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
+    first = path.stat().st_mtime_ns, path.stat().st_ino
+    assert read.TokenKeys.parse(json.loads(path.read_text("utf-8"))).keys == signer.keys.keys
+    assert cli._refresh_token_keys(tree, tmp_path)
+    assert (path.stat().st_mtime_ns, path.stat().st_ino) == first
+    assert len(fetched) == 2
+
+
+@pytest.mark.parametrize(("profiles", "provider"), [
+    ("keycloak", "internal_keycloak"), ("keycloak,audit", "external_oidc"),
+])
+def test_without_the_audit_profile_or_the_bundled_keycloak_no_keys_are_fetched(
+    tmp_path, monkeypatch, profiles, provider
+):
+    from lib import cli
+
+    monkeypatch.setattr(audit, "fetch_token_keys", lambda *a: pytest.fail("fetched"))
+    (tmp_path / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    assert cli._refresh_token_keys({"": {"AUTH_PROVIDER": provider}}, tmp_path)
+    assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
+
+
+def test_a_start_that_cannot_fetch_the_keys_fails_its_step(tmp_path, monkeypatch, capsys):
+    from lib import cli
+
+    def fetch(base_url, ctx):
+        raise audit.AuditError("Keycloak did not answer")
+
+    monkeypatch.setattr(audit, "fetch_token_keys", fetch)
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=audit\n", encoding="utf-8")
+    assert not cli._refresh_token_keys({"": {}}, tmp_path)
+    assert "signing keys of the realm for papaia-audit" in capsys.readouterr().err

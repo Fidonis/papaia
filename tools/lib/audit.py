@@ -313,7 +313,13 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
     path = audit_dir(config_dir) / "service" / "token-keys.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
-    common.atomic_write(path, json.dumps(document, indent=2) + "\n")
+    text = json.dumps(document, indent=2) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:  # unchanged keys leave the file as it is (start writes it every time)
+        common.atomic_write(path, text)
     os.chmod(path, 0o644)
     return path
 

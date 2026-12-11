@@ -45,6 +45,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -400,13 +401,28 @@ def _kernel_clock_synchronized() -> bool | None:
 
 
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
-    """`realm sync --check` in this process: (exit code, what it printed). It reads the
-    realm with the sync account and the master admin and writes nothing."""
+    """`realm sync --check`: (exit code, what it printed). It reads the realm with the
+    sync account and the master admin and writes nothing; in this process, or on the host
+    without a published Keycloak port in the one-shot container of the admin steps."""
     import contextlib
     import io
 
-    from . import realm_sync
+    from . import keycloak_admin_path, realm_sync
 
+    root = common.parse_env_file(config_dir / ".env")
+    if keycloak_admin_path.needs_oneshot(root):
+        # On the host Keycloak publishes no port: the comparison runs where the admin
+        # steps run, in the one-shot container on the stack network.
+        try:
+            argv = keycloak_admin_path.oneshot_argv(
+                root, config_dir, repo_root, ["realm-sync", "--check"]
+            )
+            done = subprocess.run(argv, capture_output=True, text=True, check=False,
+                                  timeout=keycloak_admin_path.STEP_TIMEOUT_SECONDS)  # fmt: skip
+        except (keycloak_admin_path.AdminPathError, OSError,
+                subprocess.SubprocessError) as exc:  # fmt: skip
+            return 1, f"the realm could not be compared: {exc}"
+        return done.returncode, (done.stdout or "") + (done.stderr or "")
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
