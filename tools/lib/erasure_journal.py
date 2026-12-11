@@ -10,8 +10,11 @@ data of that module at the next replay. So a module sees one file there, its own
   creates it, and Compose must not either. It never creates one where a journal with
   entries existed: when `epoch` counts entries of the module (its `seq`) and the file is
   gone (a restore without it, a lost file), an empty journal would let `erasure-replay`
-  finish with nothing to do and erased persons come back. The render stops with
-  `journal_missing` instead, so the add-on does not start, until the journal is restored.
+  finish with nothing to do and erased persons come back. So the file is not created
+  (`journal_missing`): that add-on alone does not start (`addon start` refuses it, and
+  its mount has no file), the core and the other add-ons do, and `doctor
+  erasure_journal` fails naming the module, until the journal is restored, or until the
+  operator accepts the loss (`accept_loss`, `papaia-ctl erasure-journal accept-loss`).
   A symbolic link, a second name (hard link), a file of another account or one other
   accounts may write in its place stops the render.
   The folder itself is made once per target by the lifecycle profile (lib/render_core.py);
@@ -51,6 +54,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import yaml
+from papaia_kit.erasure import (
+    Epoch,
+    JournalCorruptError,
+    JournalUnavailableError,
+    read_epoch,
+    write_epoch,
+)
 
 from . import common
 
@@ -180,54 +190,60 @@ def file_problem(path: Path, owner: int) -> str | None:
     return None
 
 
-EPOCH_FORMAT = "papaia.erasure-epoch/1"
-_EPOCH_MAX_BYTES = 64 * 1024
+def _epoch(folder: Path) -> Epoch | None:
+    """The target's `epoch` through the kit's reader. ErasureJournalError when it cannot
+    be read: then nobody can tell whether a journal existed."""
+    try:
+        return read_epoch(Path(folder))
+    except (JournalUnavailableError, JournalCorruptError) as exc:
+        raise ErasureJournalError(f"the erasure epoch in {folder} cannot be read: {exc}; "
+                                  "no journal is created next to it.") from None  # fmt: skip
 
 
 def recorded_entries(folder: Path, module: str) -> int:
     """How many entries of `module` the target's `epoch` records (its `seq`, written by
-    papaia-lifecycle), 0 without an epoch or an entry for the module. ErasureJournalError
-    when the epoch cannot be read: then nobody can tell whether a journal existed."""
-    path = Path(folder) / EPOCH_FILE
+    papaia-lifecycle); 0 without an epoch or an entry for the module."""
+    epoch = _epoch(folder)
+    return 0 if epoch is None else epoch.seq_of(check_module_name(module))
+
+
+def missing_journal(folder: Path, module: str) -> str | None:
+    """`journal_missing` and why, when `<module>.jsonl` is gone although a journal existed
+    (the epoch counts entries of the module, or cannot be read); None otherwise, also
+    without a folder (an unmounted target is reported elsewhere)."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return None
+    path = folder / f"{check_module_name(module)}.jsonl"
+    if os.path.lexists(path):
+        return None
     try:
-        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-    except FileNotFoundError:
-        return 0
-    except OSError as exc:
-        raise ErasureJournalError(f"the erasure epoch {path} cannot be read: "
-                                  f"{exc.strerror}") from None  # fmt: skip
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            data = handle.read(_EPOCH_MAX_BYTES + 1)
-        doc = json.loads(data.decode("utf-8")) if len(data) <= _EPOCH_MAX_BYTES else None
-    except (OSError, ValueError, UnicodeDecodeError):
-        doc = None
-    seq = doc.get("seq") if isinstance(doc, dict) and doc.get("format") == EPOCH_FORMAT else None
-    if not isinstance(seq, dict):
-        raise ErasureJournalError(f"the erasure epoch {path} is not a valid {EPOCH_FORMAT} "
-                                  "file; no journal is created next to it.")  # fmt: skip
-    value = seq.get(module, 0)
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+        recorded = recorded_entries(folder, module)
+    except ErasureJournalError as exc:
+        return f"journal_missing: {path} is missing and {exc}"
+    if not recorded:
+        return None
+    return (
+        f"journal_missing: the erasure journal {path} is gone, but the epoch at the backup "
+        f"target records {recorded} entr{'y' if recorded == 1 else 'ies'} of '{module}'. An "
+        "empty journal would bring erased persons back at the next replay, so none is "
+        "created and the add-on does not start. Restore the journal from the mirror or from "
+        "the module's local copy; when neither has it, 'papaia-ctl erasure-journal "
+        f"accept-loss --module={module} --confirm' records the loss (docs/lifecycle.md)."
+    )
 
 
 def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
     """Create `<folder>/<module>.jsonl` empty with mode 0600, or check the one there. A
     missing folder (an unmounted target) is left alone: the mount then refuses to start
-    the module, which is the safe outcome. A missing journal the epoch records entries of
-    is never created again (`journal_missing`)."""
+    the module, which is the safe outcome. A missing journal that existed is never
+    created again (`missing_journal`): the module's mount then has no file, and Compose
+    refuses to start it, while the render goes on for everything else."""
     if not folder.is_dir():
         return
     path = folder / f"{check_module_name(module)}.jsonl"
-    if not os.path.lexists(path):
-        recorded = recorded_entries(folder, module)
-        if recorded:
-            raise ErasureJournalError(
-                f"journal_missing: the erasure journal {path} is gone, but the epoch at the "
-                f"backup target records {recorded} entr{'y' if recorded == 1 else 'ies'} of "
-                f"'{module}'. An empty journal would bring erased persons back at the next "
-                "replay, so none is created and the add-on does not start. Restore the "
-                "journal from the mirror or from the module's local copy, then render again."
-            )
+    if missing_journal(folder, module) is not None:
+        return
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
                      0o600)
@@ -241,6 +257,54 @@ def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
             ) from None
         return
     os.close(fd)
+
+
+def addon_journal_problem(config_dir: Path, repo_root: Path, name: str) -> str | None:
+    """Why the add-on `name` must not start because of its journal (`journal_missing`), or
+    None: also for an add-on without writer services or with the lifecycle profile off."""
+    from . import deployment  # deployment imports compat, which imports this module
+
+    folder = journal_folder(Path(config_dir))
+    if folder is None:
+        return None
+    deployed = deployment.load(Path(config_dir)) or {}
+    entry = next((a for a in deployed.get("addons") or []
+                  if isinstance(a, dict) and a.get("name") == name), None)  # fmt: skip
+    if entry is None or not _active_writers(entry, name, repo_root):
+        return None
+    return missing_journal(folder, name)
+
+
+def accept_loss(config_dir: Path, module: str) -> int:
+    """The operator's decision that `module`'s lost journal is not coming back: its entries
+    leave the epoch (so the start gate no longer waits for a replay of them) and an empty
+    journal is created. Returns the entries given up. Refused while the journal exists, and
+    without a loss to accept. The epoch keeps its owner and mode: papaia-lifecycle writes
+    it again."""
+    config_dir = Path(config_dir)
+    folder = journal_folder(config_dir)
+    if folder is None or not folder.is_dir():
+        raise ErasureJournalError("the lifecycle profile is off or the backup target is not "
+                                  "mounted: there is no journal folder.")  # fmt: skip
+    module = check_module_name(module)
+    path = folder / f"{module}.jsonl"
+    if os.path.lexists(path):
+        raise ErasureJournalError(f"{path} exists: there is no loss to accept.")
+    epoch = _epoch(folder)
+    recorded = 0 if epoch is None else epoch.seq_of(module)
+    if not recorded:
+        raise ErasureJournalError(f"the epoch records no entries of '{module}': its journal "
+                                  "is created at the next start without a decision.")  # fmt: skip
+    assert epoch is not None
+    st = os.stat(folder / EPOCH_FILE)
+    seq = {m: v for m, v in epoch.seq.items() if m != module}
+    write_epoch(folder, Epoch(generation=epoch.generation, seq=seq))
+    target = folder / EPOCH_FILE
+    os.chmod(target, stat.S_IMODE(st.st_mode))
+    if (st.st_uid, st.st_gid) != (os.geteuid(), os.getegid()):
+        os.chown(target, st.st_uid, st.st_gid)
+    ensure_journal_file(folder, module, os.stat(config_dir).st_uid)
+    return recorded
 
 
 def module_override(folder: Path, module: str, services: list[str]) -> dict:

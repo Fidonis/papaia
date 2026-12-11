@@ -240,9 +240,27 @@ can write (README, *Each module reaches its own journal alone*).
 `render` creates an add-on's journal only where none existed. When `epoch` counts entries
 of the add-on and its file is gone (a restore without it, a lost file), an empty journal
 would let `erasure-replay` finish with nothing to do and the erased persons come back. So
-`render`, and with it `start`, stops with `journal_missing` and starts nothing until the
-journal is back: restore it from the mirror or from the module's local copy, then start
-again. An `epoch` that cannot be read creates no journal either.
+no journal is created (`journal_missing`), and that add-on alone stays down: `start` and
+`addon start` refuse it with the message, its mount has no file, and `doctor
+erasure_journal` fails naming the module. The core and the other add-ons start. An `epoch`
+that cannot be read creates no journal either. Restore the journal from the mirror or
+from the module's local copy, then start again.
+
+When neither has it, the loss can be accepted, deliberately and once per module:
+
+```sh
+papaia-ctl erasure-journal accept-loss --module=<name> --confirm
+```
+
+It removes the module's entries from `epoch` (keeping its owner and mode), creates the
+empty journal and writes one audit row (`papaia-ctl/erasure-journal`, operation
+`accept_loss`, object the module, `detail.count` the entries given up). Without
+`--confirm`, for a journal that exists or for a module the epoch records no entries of, it
+changes nothing. The consequences: the deletions in the lost entries are no longer
+replayed. A restore to a point before them brings those persons' data in that add-on back,
+and nothing reports it. Erase those persons again in the add-on (person requests, or the
+add-on's own erasure) right after accepting the loss, so new entries stand in for the lost
+ones.
 
 An add-on's writer services are the services of its reserved actions `erasure-replay`
 and `person-erase` and the service behind its personal-area entry (`exposes` kind `me`).

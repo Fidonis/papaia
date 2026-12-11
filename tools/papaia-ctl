@@ -82,6 +82,9 @@
 #                            configuration directory, for in-stack callers
 #   papaia-ctl post-restore  [--since=EPOCH] [--config-dir=PATH] — revoke the sessions
 #                            and delegations a restore brought back (restore runs it)
+#   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
+#                            an add-on's lost erasure journal is not coming back: record
+#                            it (audit row), drop its entries from the epoch, start empty
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -252,7 +255,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,245p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,248p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -355,6 +358,7 @@ case "$cmd" in
     restore)       cmd_restore "$@" ;;
     restore-scoped) cmd_restore_scoped "$@" ;;
     post-restore)  cmd_post_restore "$@" ;;
+    erasure-journal) cmd_erasure_journal "$@" ;;
     recover-snapshot) cmd_recover_snapshot "$@" ;;
     halt)          cmd_halt "$@" ;;
     delegations)   cmd_delegations "$@" ;;

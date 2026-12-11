@@ -32,6 +32,7 @@ from . import (
     deployment,
     egress,
     envtree,
+    erasure_journal,
     gen_override,
     images,
     keycloak_admin_path,
@@ -946,6 +947,14 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     if _compat_gate_addon(
         name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path
     ):
+        return 2
+    # A lost erasure journal keeps this add-on down, and only this one (journal_missing).
+    try:
+        journal_problem = erasure_journal.addon_journal_problem(config_dir, repo_root, name)
+    except erasure_journal.ErasureJournalError as exc:
+        journal_problem = f"addon '{name}': {exc}"
+    if journal_problem:
+        print(f"ERROR: {journal_problem}", file=sys.stderr)
         return 2
     # `addon start` sets the state the catalog shows; `addon stop` sets it back. Checked
     # before anything is written: the installation may have changed since install (a

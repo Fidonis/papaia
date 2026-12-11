@@ -56,6 +56,7 @@ from . import (
     direct_ports,
     doctor,
     envtree,
+    erasure_journal,
     erasure_mirror,
     external_proxy,
     federation,
@@ -2100,6 +2101,39 @@ def cmd_realm_keys_apply(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     return realm_sync.apply_keys(tree, config_dir, repo_root, args.module)
+
+
+def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
+    """The operator accepts that an add-on's lost erasure journal is not coming back
+    (journal_missing with neither mirror nor local copy): the epoch forgets its entries, an
+    empty journal is created, and one audit row records the decision."""
+    if not args.confirm:
+        print("ERROR: accept-loss needs --confirm: persons erased before the loss may come "
+              "back after a restore (docs/lifecycle.md).", file=sys.stderr)  # fmt: skip
+        return 2
+    config_dir = Path(args.config_dir)
+    try:
+        log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                  realm_sync.new_correlation_id(),
+                                  writer="papaia-ctl/erasure-journal")  # fmt: skip
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: the audit outbox: {exc}. Nothing was changed.", file=sys.stderr)
+        return 2
+    with log:
+        try:
+            given_up = erasure_journal.accept_loss(config_dir, args.module)
+        except (erasure_journal.ErasureJournalError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        log.write(
+            realm_sync.Change("erasure_journal", args.module, "loss accepted",
+                              "accept_loss"),
+            "allowed", host=True, detail={"count": given_up},
+        )  # fmt: skip
+    print(f"The loss of {given_up} journal entr{'y' if given_up == 1 else 'ies'} of "
+          f"'{args.module}' is recorded and an empty journal created. Erase again what was "
+          "erased before the loss (docs/lifecycle.md), then start the add-on.")  # fmt: skip
+    return 0
 
 
 def cmd_post_restore(args: argparse.Namespace) -> int:
@@ -4438,6 +4472,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--wait", type=int, default=keycloak_role_sync.ADDON_CLIENTS_WAIT_SECONDS
     )
     p_addon_clients.set_defaults(func=cmd_addon_clients_sync)
+
+    p_accept_loss = sub.add_parser("erasure-journal-accept-loss")
+    p_accept_loss.add_argument("--module", required=True)
+    p_accept_loss.add_argument("--confirm", action="store_true")
+    p_accept_loss.set_defaults(func=cmd_erasure_journal_accept_loss)
 
     p_post_restore = sub.add_parser("post-restore")
     p_post_restore.add_argument("--since", default=None)

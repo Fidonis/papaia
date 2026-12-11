@@ -3759,6 +3759,16 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
         ))
     else:
         findings.extend(_journal_mounts(ctx, report, folder))
+    # A journal that existed and is gone keeps its add-on down (journal_missing).
+    try:
+        writers = erasure_journal.writer_addons(ctx.config_dir, ctx.repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        writers = []
+        findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
+    for module in writers:
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (

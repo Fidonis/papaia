@@ -196,33 +196,47 @@ def _epoch(setup, seq: dict) -> None:
 def test_a_journal_the_epoch_records_entries_of_is_never_created_again(setup):
     """A restore without alpha's journal: the epoch at the target still counts its
     entries. An empty journal would let `erasure-replay` end with nothing to do and the
-    erased persons come back, so the render stops with journal_missing and nothing is
-    created."""
+    erased persons come back, so it is not created; the render goes on for the rest."""
     _epoch(setup, {"identity": 4, "alpha": 2})
 
-    with pytest.raises(erasure_journal.ErasureJournalError, match="journal_missing") as caught:
-        erasure_journal.generate_overrides(setup["config"], setup["repo"])
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
 
-    assert "alpha.jsonl" in str(caught.value) and "2 entries" in str(caught.value)
     assert not (setup["folder"] / "alpha.jsonl").exists()
-    assert not _override(setup["config"], "alpha").exists()
+    # beta's journal is made as always; alpha's mount stays, without a file Compose
+    # refuses to start the service.
+    assert (setup["folder"] / "beta.jsonl").read_text("utf-8") == ""
+    override = yaml.safe_load(_override(setup["config"], "alpha").read_text("utf-8"))
+    assert _binds(override["services"]["alpha-api"])[0]["bind"] == {"create_host_path": False}
+    problem = erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha")
+    assert problem is not None and problem.startswith("journal_missing")
+    assert "alpha.jsonl" in problem and "2 entries" in problem and "accept-loss" in problem
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "beta") is None
 
 
-def test_the_render_stops_with_journal_missing_so_the_addon_does_not_start(setup):
-    from lib.render_core import RenderError
+def test_a_lost_journal_keeps_only_its_addon_down(setup, monkeypatch, capsys):
+    """The render of the whole platform goes on (Keycloak and the core start); `addon
+    start`, which `start` runs for every add-on before its `up`, refuses that add-on."""
+    import argparse
+
+    from lib import cli_addon, model_gateway
 
     _epoch(setup, {"beta": 1})
-    (setup["folder"] / "alpha.jsonl").write_text("", "utf-8")
-    os.chmod(setup["folder"] / "alpha.jsonl", 0o600)
+    gen_override.generate_addon_join_overrides(setup["config"], setup["repo"])
+    assert (setup["folder"] / "alpha.jsonl").exists()
+    assert not (setup["folder"] / "beta.jsonl").exists()
 
-    with pytest.raises(RenderError, match="journal_missing.*beta"):
-        gen_override.generate_addon_join_overrides(setup["config"], setup["repo"])
+    monkeypatch.setattr(cli_addon, "_compat_gate_addon", lambda *a, **k: False)
+    monkeypatch.setattr(model_gateway, "module_need_classes", lambda manifest: None)
+    args = argparse.Namespace(config_dir=str(setup["config"]), repo_root=str(setup["repo"]),
+                              name="beta", force=False, no_keycloak=True)
+    assert cli_addon.cmd_addon_start(args) == 2
+    assert "journal_missing" in capsys.readouterr().err
     assert not (setup["folder"] / "beta.jsonl").exists()
 
 
 def test_a_journal_without_recorded_entries_is_created_empty(setup):
     # Entries of another module only, or none: nothing was lost, an empty journal is right.
-    _epoch(setup, {"identity": 7, "gamma": 2, "alpha": 0})
+    _epoch(setup, {"identity": 7, "gamma": 2})
 
     erasure_journal.generate_overrides(setup["config"], setup["repo"])
 
@@ -233,9 +247,11 @@ def test_a_journal_without_recorded_entries_is_created_empty(setup):
 def test_an_epoch_that_cannot_be_read_creates_no_journal(setup):
     (setup["folder"] / EPOCH_FILE).write_text("not json\n", "utf-8")
 
-    with pytest.raises(erasure_journal.ErasureJournalError, match="not a valid"):
-        erasure_journal.generate_overrides(setup["config"], setup["repo"])
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
     assert not (setup["folder"] / "alpha.jsonl").exists()
+    problem = erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha")
+    assert problem is not None and "cannot be read" in problem
 
 
 def test_an_existing_journal_needs_no_epoch_to_be_handed_over(setup):
@@ -247,6 +263,61 @@ def test_an_existing_journal_needs_no_epoch_to_be_handed_over(setup):
     erasure_journal.generate_overrides(setup["config"], setup["repo"])
 
     assert _override(setup["config"], "alpha").is_file()
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha") is None
+
+
+# ── accepting a loss ─────────────────────────────────────────────────────────
+
+
+def _accept(setup, *flags: str) -> int:
+    from lib import cli
+
+    return cli.main(["--repo-root", str(setup["repo"]), "--config-dir", str(setup["config"]),
+                     "erasure-journal-accept-loss", *flags])
+
+
+def test_accepting_a_loss_records_it_and_lets_the_addon_start_empty(setup, capsys):
+    _epoch(setup, {"identity": 4, "alpha": 2, "beta": 5})
+    os.chmod(setup["folder"] / EPOCH_FILE, 0o640)
+    (setup["folder"] / "beta.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "beta.jsonl", 0o600)
+
+    assert _accept(setup, "--module=alpha", "--confirm") == 0
+
+    epoch = json.loads((setup["folder"] / EPOCH_FILE).read_text("utf-8"))
+    # The start gate no longer waits for a replay of the lost entries; the rest is kept.
+    assert epoch == {"format": "papaia.erasure-epoch/1", "generation": 3,
+                     "seq": {"beta": 5, "identity": 4}}
+    assert stat.S_IMODE(os.stat(setup["folder"] / EPOCH_FILE).st_mode) == 0o640
+    journal = setup["folder"] / "alpha.jsonl"
+    assert journal.read_text("utf-8") == ""
+    assert stat.S_IMODE(os.stat(journal).st_mode) == 0o600
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha") is None
+    rows = [json.loads(line) for line in
+            (setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").read_text().splitlines()]
+    assert [(r["operation"], r["object_ref"], r["detail"]) for r in rows] == [
+        ("erasure_journal.accept_loss", {"type": "erasure_journal", "id": "alpha"},
+         {"count": 2}),
+    ]
+    assert "Erase again" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [("--module=alpha",), ("--module=beta", "--confirm"),
+                                   ("--module=gamma", "--confirm")])
+def test_accept_loss_needs_the_confirmation_and_a_loss(setup, flags):
+    # Without --confirm; for a journal that is there; for a module without entries.
+    _epoch(setup, {"alpha": 2})
+    (setup["folder"] / "beta.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "beta.jsonl", 0o600)
+    before = (setup["folder"] / EPOCH_FILE).read_bytes()
+
+    assert _accept(setup, *flags) == 2
+
+    assert (setup["folder"] / EPOCH_FILE).read_bytes() == before
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+    assert not (setup["folder"] / "gamma.jsonl").exists()
+    assert not (setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").exists() or not (
+        setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl").read_text()
 
 
 @pytest.mark.parametrize("name", ["identity", "core-chat", "model-gateway", "Bad_Name"])
@@ -532,6 +603,24 @@ def test_doctor_fails_when_the_folder_is_missing(tmp_path):
         path.unlink()
     stack["folder"].rmdir()
     assert _check(stack, {}).status == doctor.FAIL
+
+
+def test_doctor_fails_naming_the_module_whose_journal_is_lost(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    folder = stack["folder"]
+    addon = Path(yaml.safe_load((stack["config"] / "deployment.yaml").read_text("utf-8"))
+                 ["addons"][0]["path"])
+    (addon / "papaia-app.yaml").write_text(
+        'name: paperless\npapaia_compat: ">=1.0.0"\n'
+        "actions:\n  erasure-replay: {service: paperless}\n", encoding="utf-8")
+    (folder / "paperless.jsonl").unlink()
+    (folder / EPOCH_FILE).write_text(
+        '{"format":"papaia.erasure-epoch/1","generation":2,"seq":{"paperless":3}}\n', "utf-8")
+
+    result = _check(stack, {"papaia-lifecycle-1": [_bind(folder, CONTAINER_DIR)]})
+
+    assert result.status == doctor.FAIL
+    assert "paperless.jsonl" in result.summary and "journal_missing" in result.summary
 
 
 def test_doctor_lists_the_check():
