@@ -321,7 +321,57 @@ def test_accepting_a_loss_records_it_first_and_creates_the_empty_journal(
         ("erasure_journal.accept_loss", {"type": "erasure_journal", "id": "alpha"},
          {"count": 2}),
     ]
-    assert "erase again" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.index("WARNING: 2 erasure entries of 'alpha' are lost") < out.index("recorded")
+    assert "may reappear in alpha and will not be erased again; re-run those erasures" in out
+    assert "re-run the erasures" in out
+
+
+_REQ_A = "0b5e9c1a-7d2f-4e3b-9a1c-2d3e4f5a6b7c"
+_REQ_B = "1c6f0d2b-8e30-4f4c-8b2d-3e4f5a6b7c8d"
+
+
+def _core_line(kind: str, request: str, at: str, seq: int) -> str:
+    return json.dumps({"id": f"00000000-0000-4000-8000-{seq:012d}", "module": "core-chat",
+                       "seq": seq, "kind": kind, "object_ref": f"person_request:{request}",
+                       "subject_ref": "a" * 64, "at": at, "reason": "person_erase"}) + "\n"
+
+
+def test_accept_loss_names_the_person_erasures_the_core_journaled_before_it_acts(
+    setup, monkeypatch, capsys
+):
+    """The lost module journal named persons by HMAC only; the core journals name every
+    person erasure by its request, which `person status` resolves to the person."""
+    _epoch(setup, {"alpha": 2})
+    (setup["folder"] / "core-chat.jsonl").write_text(
+        _core_line("erase_subject", _REQ_B, "2026-12-03T10:00:00.000Z", 1)
+        + _core_line("erase", _REQ_A, "2026-12-01T10:00:00.000Z", 2)
+        + _core_line("erase_subject", _REQ_A, "2026-12-02T10:00:00.000Z", 3)
+        + "{not json\n", "utf-8")
+    (setup["folder"] / "model-gateway.jsonl").write_text(
+        _core_line("erase_subject", _REQ_B, "2026-12-03T10:00:01.000Z", 1), "utf-8")
+
+    assert _accept(setup, monkeypatch, "--module=alpha") == 2
+
+    captured = capsys.readouterr()
+    assert "needs --confirm" in captured.err
+    lines = captured.out.splitlines()
+    assert lines[0].startswith("WARNING: 2 erasure entries")
+    assert [ln.split() for ln in lines if ln.startswith("  ")] == [
+        ["2026-12-02", _REQ_A], ["2026-12-03", _REQ_B]]
+    assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
+
+
+def test_accept_loss_says_where_to_look_when_the_core_journals_name_no_erasure(
+    setup, monkeypatch, capsys
+):
+    _epoch(setup, {"alpha": 1})
+    os.symlink("/etc/hostname", setup["folder"] / "model-gateway.jsonl")
+    assert _accept(setup, monkeypatch, "--module=alpha") == 2
+    out = capsys.readouterr().out
+    assert "1 erasure entry of 'alpha' is lost" in out
+    assert "audit trail (operation person.erase)" in out
+    assert "Not read: the core journal(s) model-gateway" in out
 
 
 @pytest.mark.parametrize(("flags", "docker", "says"), [

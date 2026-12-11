@@ -250,11 +250,20 @@ When neither has it, the loss can be accepted, deliberately and once per module:
 
 1. Stop papaia-lifecycle and the add-on: `papaia-ctl stop --profiles=lifecycle` and
    `papaia-ctl addon stop <name>`.
-2. `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`.
-3. Start again: `papaia-ctl start --addons`.
-4. Erase again, in the add-on, the persons whose deletions were in the lost journal, as
-   far as they are known (the person requests of papaia-manager, the add-on's own
-   erasure), so new entries stand in for the lost ones.
+2. `papaia-ctl erasure-journal accept-loss --module=<name>` (without `--confirm`) says
+   what the loss means and changes nothing: `<n> erasure entries of '<name>' are lost;
+   persons erased in them may reappear in <name> and will not be erased again; re-run
+   those erasures`. Below it, it lists the person erasures the core journals name (the
+   entries `erase_subject` of `core-chat` and `model-gateway`): day and request id;
+   `papaia-ctl person status <request>` names the person. The lost journal names persons
+   only by an HMAC, so this list is the way back to them. An erasure that ran without the
+   chat and gateway paths is not in it; the audit trail (operation `person.erase`) has
+   every one.
+3. `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`.
+4. Start again: `papaia-ctl start --addons`.
+5. Re-run the erasures of the list that came after the restored backup (a new person
+   request each, or the add-on's own erasure), so new entries stand in for the lost ones.
+   Re-running one from before it does no harm.
 
 `accept-loss` refuses, and changes nothing, without `--confirm`, while papaia-lifecycle
 or a container of the add-on runs (or Docker cannot be asked), while the journal exists,
@@ -269,16 +278,21 @@ What the start gate then does:
 * Without a restore (papaia-lifecycle had applied the lost entries): nothing is due for
   the module. The gate opens it and keeps its `seq` in `epoch`, and the backlog of every
   other module is replayed as before.
-* Behind a restore to a point before the lost entries: the module reports the seq of its
+* Behind `papaia-ctl restore` from a backup taken before the lost entries: the gate opens
+  the module too. papaia-lifecycle's own volume is not in the backup and survives the
+  restore with what it had applied, so nothing is due for the module, although its
+  restored data misses the lost deletions: the persons erased in them are back in the
+  add-on (their accounts, their objects) until step 5. That is the decision accept-loss
+  records and states before it acts.
+* Behind a rollback of the whole host (a VM snapshot, which takes papaia-lifecycle's
+  volume back as well) to before the lost entries: the module reports the seq of its
   restored data, below what `epoch` records. The gate keeps that module closed
-  (`replay_failed`) and opens the core and the other modules. This is deliberate: the lost
-  deletions cannot be applied, so the module does not serve the persons they concerned.
-  There is no way out of this in this release. Bring back a copy of the journal, or
-  restore the add-on from a point after its last entry.
+  (`replay_failed`) and opens the core and the other modules. Bring back a copy of the
+  journal, or restore the add-on from a point after its last entry.
 
 The consequence of a loss accepted: the deletions in the lost entries are not replayed
 again. A later restore to a point before them brings those persons' data in that add-on
-back, and nothing reports it, unless they were erased again (step 4).
+back, and nothing reports it, unless they were erased again (step 5).
 
 An add-on's writer services are the services of its reserved actions `erasure-replay`
 and `person-erase` and the service behind its personal-area entry (`exposes` kind `me`).

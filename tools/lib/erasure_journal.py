@@ -303,6 +303,52 @@ def accept_loss(config_dir: Path, module: str) -> int:
     return recorded
 
 
+# The core journals in which every person erasure leaves an entry `erase_subject` naming its
+# request (lib/person.py); the module journals name the person only by an HMAC.
+PERSON_JOURNALS = ("core-chat", "model-gateway")
+_PERSON_REQUEST_REF = re.compile(
+    r"\Aperson_request:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\Z"
+)
+
+
+def person_erasures(folder: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    """The person erasures the core journals at the target name: (day, request id), oldest
+    first, one per request; and the core journals that could not be read. `papaia-ctl
+    person status <request>` shows the person. An erasure that ran without the chat and
+    the gateway paths is in neither journal."""
+    found: dict[str, str] = {}
+    unreadable: list[str] = []
+    for source in PERSON_JOURNALS:
+        try:
+            fd = os.open(Path(folder) / f"{source}.jsonl", os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable.append(source)
+            continue
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(MAX_JOURNAL_BYTES + 1)
+        if len(data) > MAX_JOURNAL_BYTES:
+            unreadable.append(source)
+            continue
+        for raw in data[: data.rfind(b"\n") + 1].splitlines():
+            try:
+                line = json.loads(raw) if len(raw) <= MAX_LINE_BYTES else None
+            except (ValueError, RecursionError):
+                line = None
+            if not isinstance(line, dict) or line.get("kind") != "erase_subject":
+                continue
+            ref, at = line.get("object_ref"), line.get("at")
+            match = _PERSON_REQUEST_REF.match(ref) if isinstance(ref, str) else None
+            if match is None or not isinstance(at, str) or len(at) < 10:
+                continue
+            day = at[:10]
+            request = match.group(1)
+            if request not in found or day < found[request]:
+                found[request] = day
+    return sorted((day, request) for request, day in found.items()), unreadable
+
+
 def module_override(folder: Path, module: str, services: list[str]) -> dict:
     """The compose override that hands `module` its own journal file and nothing else."""
     def bind() -> dict:

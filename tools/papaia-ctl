@@ -84,7 +84,8 @@
 #                            and delegations a restore brought back (restore runs it)
 #   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
 #                            an add-on's lost erasure journal is not coming back: record
-#                            it (audit row first), start the add-on with an empty journal
+#                            it (audit row first), start the add-on with an empty journal;
+#                            without --confirm only says what is lost and whom to erase again
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -255,7 +256,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,248p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,249p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

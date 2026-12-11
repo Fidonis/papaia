@@ -2114,22 +2114,49 @@ def _running_containers(project: str, service: str | None = None) -> list[str] |
     return done.stdout.split() if done.returncode == 0 else None
 
 
+def _loss_warning(folder: Path, module: str, recorded: int) -> list[str]:
+    """What accepting the loss means, said before anything is done, with the person
+    erasures the core journaled (lib/erasure_journal.py person_erasures)."""
+    lines = [
+        f"WARNING: {recorded} erasure entr{'y' if recorded == 1 else 'ies'} of '{module}' "
+        f"{'is' if recorded == 1 else 'are'} lost; persons erased in them may reappear in "
+        f"{module} and will not be erased again; re-run those erasures.",
+    ]
+    erasures, unreadable = erasure_journal.person_erasures(folder)
+    if erasures:
+        lines.append("Person erasures the core journaled (papaia-ctl person status "
+                     "<request> names the person; those after the restored backup are the "
+                     "ones to re-run):")  # fmt: skip
+        lines += [f"  {day}  {request}" for day, request in erasures]
+    else:
+        lines.append("The core journals name no person erasure; find them in the audit "
+                     "trail (operation person.erase).")  # fmt: skip
+    if unreadable:
+        lines.append(f"Not read: the core journal(s) {', '.join(unreadable)}; the list may be "
+                     "incomplete.")  # fmt: skip
+    return lines
+
+
 def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     """The operator accepts that an add-on's lost erasure journal is not coming back
     (journal_missing with neither mirror nor local copy). Fail-closed: only with
     --confirm, with papaia-lifecycle and the add-on stopped, and with the audit row written
-    first; then the empty journal is created. `epoch` stays papaia-lifecycle's."""
-    if not args.confirm:
-        print("ERROR: accept-loss needs --confirm: persons erased before the loss may come "
-              "back after a restore (docs/lifecycle.md).", file=sys.stderr)  # fmt: skip
-        return 2
+    first; then the empty journal is created. `epoch` stays papaia-lifecycle's. What it
+    means is said first: persons erased in the lost entries may reappear and the start
+    gate will not erase them again."""
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     module = args.module
     try:
-        _folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
+        folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
     except erasure_journal.ErasureJournalError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in _loss_warning(folder, module, recorded):
+        print(line)
+    if not args.confirm:
+        print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
+              file=sys.stderr)  # fmt: skip
         return 2
     project = status.compose_project(config_dir)
     addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
@@ -2168,8 +2195,8 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 1
     print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
-          "the add-on again, then erase again what was erased before the loss "
-          "(docs/lifecycle.md).")  # fmt: skip
+          f"the add-on again ('{module}' opens), then re-run the erasures above that came "
+          "after the restored backup (docs/lifecycle.md).")  # fmt: skip
     return 0
 
 
