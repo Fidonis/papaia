@@ -1125,6 +1125,18 @@ def _token_keys_install(tmp_path, profiles="keycloak,audit", provider="internal_
     return ["--repo-root", str(REPO), "--config-dir", str(tmp_path)]
 
 
+def _fetch_here(monkeypatch, fetch) -> None:
+    """The keys are fetched in this process by `fetch`, on any host: no one-shot
+    container (which a host with Docker and the bundled Keycloak would start), and a
+    `docker run` that is tried anyway fails the test."""
+    from lib import cli, keycloak_admin_path
+
+    monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: False)
+    monkeypatch.setattr(keycloak_admin_path, "run_output",
+                        lambda *a, **k: pytest.fail("one-shot container started"))
+    monkeypatch.setattr(cli, "_fetch_token_keys_here", fetch)
+
+
 def test_start_writes_the_signing_keys_with_the_audit_profile_and_keeps_unchanged_ones(
     tmp_path, signer, monkeypatch
 ):
@@ -1139,7 +1151,7 @@ def test_start_writes_the_signing_keys_with_the_audit_profile_and_keeps_unchange
         fetched.append(1)
         return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
 
-    monkeypatch.setattr(cli, "_fetch_token_keys_here", fetch)
+    _fetch_here(monkeypatch, fetch)
     base = _token_keys_install(tmp_path)
     assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
     path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
@@ -1158,7 +1170,7 @@ def test_without_the_audit_profile_or_the_bundled_keycloak_start_fetches_nothing
 ):
     from lib import cli
 
-    monkeypatch.setattr(cli, "_fetch_token_keys_here", lambda *a: pytest.fail("fetched"))
+    _fetch_here(monkeypatch, lambda *a: pytest.fail("fetched"))
     base = _token_keys_install(tmp_path, profiles, provider)
     assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
     assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
@@ -1170,7 +1182,7 @@ def test_a_start_that_cannot_fetch_the_keys_fails_its_step(tmp_path, monkeypatch
     def fetch(config_dir, root):
         raise audit.AuditError("Keycloak did not answer")
 
-    monkeypatch.setattr(cli, "_fetch_token_keys_here", fetch)
+    _fetch_here(monkeypatch, fetch)
     base = _token_keys_install(tmp_path)
     assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 1
     assert "signing keys of the realm for papaia-audit" in capsys.readouterr().err
