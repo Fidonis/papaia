@@ -559,15 +559,17 @@ class Keycloak(FakeKeycloak):
         if base[0] == "users" and len(base) == 2 and method == "DELETE":
             self.calls.append((method, path))
             if base[1] not in self.users:
-                raise lc.HttpError(404)
+                raise lc.HttpError(self.missing_status)
             del self.users[base[1]]
+            # Admin events are stored (the realm sync turns them on): the deletion is one.
+            self.event("DELETE", base[1], 10)
             return None
         if base[0] == "users" and len(base) >= 3 and base[2] in (
             "groups", "role-mappings", "federated-identity"
         ):
             self.calls.append((method, path))
             if base[1] not in self.users:
-                raise lc.HttpError(404)
+                raise lc.HttpError(self.missing_status)
             return [{"name": "papaia-user", "path": "/papaia-persons", "id": "r1",
                      "identityProvider": "upstream", "userId": "u", "userName": "anna"}]
         if base == ["events"]:
@@ -610,6 +612,53 @@ def test_lifecycle_person_revokes_then_deletes():
         "counts": {"identity_accounts": 0}}
     assert lc.person_request(kc, {"operation": "revoke", "sub": ANNA}) == {
         "found": False, "mails": [], "counts": {}}
+
+
+def test_lifecycle_person_tells_a_deleted_account_by_its_deletion_under_fine_grained_rights():
+    """With fine-grained admin permissions the realm answers 403 for an account that is
+    gone, as for one outside papaia-persons (measured: 403 for an unknown id, 200 for a
+    member). Only a stored deletion of that very account makes the 403 a `gone`."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.add_user(ANNA)
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 1}}
+    assert lc.person_request(kc, {"operation": "delete", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 1}}
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    assert lc.person_request(kc, {"operation": "delete", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    assert lc.person_request(kc, {"operation": "export", "sub": ANNA}) == {
+        "found": False, "mails": [], "data": {"account": None}}
+    query = next(p for _, p in kc.calls if p.startswith("/admin-events?"))
+    assert f"resourcePath=users%2F{ANNA}" in query and "operationTypes=DELETE" in query
+
+
+@pytest.mark.parametrize("events", [
+    [],
+    # The deletion of another account, an update of this one, a deletion below it.
+    [("DELETE", BEN, None), ("UPDATE", ANNA, None), ("DELETE", ANNA, f"users/{ANNA}/x")],
+])
+def test_lifecycle_person_never_reads_a_bare_403_as_deleted(events):
+    """An account outside papaia-persons, or one deleted before the stored admin events
+    reach back: the 403 is a failure, never `0 accounts`."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    for op, uid, path in events:
+        kc.event(op, uid, 5, path=path)
+    for operation in ("check", "delete", "export", "revoke"):
+        with pytest.raises(lc.HttpError):
+            lc.person_request(kc, {"operation": operation, "sub": ANNA})
+    assert all(m == "GET" for m, _ in kc.calls)
+
+
+def test_lifecycle_person_does_not_answer_gone_when_the_events_cannot_be_read():
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.events_error = lc.HttpError(403)
+    with pytest.raises(lc.HttpError):
+        lc.person_request(kc, {"operation": "check", "sub": ANNA})
 
 
 @pytest.mark.parametrize("request_doc", [
