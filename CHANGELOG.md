@@ -15,9 +15,11 @@ based on merged pull requests; this file mirrors the published releases.
 ### Upgrade notes
 
 - papaia-ctl now delivers its own audit outbox to `papaia-audit`. Rows an earlier core
-  wrote there outside papaia.audit/1 (the PKI's `result: "success"`, the edge
-  certificates' object id `certificate <n>`, the support bundle's operation without an
-  identity) are refused and quarantined unchanged; they do not hold the delivery. After the
+  wrote there outside papaia.audit/1 are refused and quarantined unchanged; they do not
+  hold the delivery. Only these shapes of 1.11.1 count as such: writer `papaia-ctl/pki`
+  with `result: "success"`, writer `papaia-ctl/npm-provision` with the object id
+  `certificate <number>` of a certificate, writer `papaia-ctl/support-bundle` with an
+  operation on a support bundle without `identity_kind`, `azp` and `catalog_id`. After the
   upgrade, `papaia-ctl doctor` warns on them (check `audit_outbox`); look at them with
   `papaia-ctl audit quarantine` and archive them with
   `papaia-ctl audit quarantine --source=papaia-ctl --archive` (docs/audit.md).

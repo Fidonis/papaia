@@ -364,10 +364,19 @@ def test_a_refused_row_of_this_core_still_counts_after_legacy_rows(tmp_path):
                                                           "id": "certificate 2"}}, True),
     ({"writer": "papaia-ctl/npm-provision", "object_ref": {"type": "certificate",
                                                           "id": "certificate-2"}}, False),
-    ({"writer": "papaia-ctl/support-bundle", "event": "operation", "identity_kind": None},
+    # Another object or another id with a space is no row of 1.11.1: it counts.
+    ({"writer": "papaia-ctl/npm-provision", "object_ref": {"type": "proxy_host",
+                                                          "id": "host 7"}}, False),
+    ({"writer": "papaia-ctl/npm-provision", "object_ref": {"type": "certificate",
+                                                          "id": "certificate x"}}, False),
+    ({"writer": "papaia-ctl/support-bundle", "event": "operation", "identity_kind": None,
+      "azp": None, "catalog_id": None, "object_ref": {"type": "support_bundle", "id": "b"}},
      True),
+    ({"writer": "papaia-ctl/support-bundle", "event": "operation", "identity_kind": None,
+      "azp": None, "catalog_id": None, "object_ref": {"type": "other", "id": "b"}}, False),
     ({"writer": "papaia-ctl/support-bundle", "event": "operation",
-      "identity_kind": "service"}, False),
+      "identity_kind": "service", "azp": "papaia-ctl", "catalog_id": "papaia-ctl.x",
+      "object_ref": {"type": "support_bundle", "id": "b"}}, False),
 ])  # fmt: skip
 def test_only_the_known_shapes_of_legacy_rows_are_legacy(row, legacy):
     assert audit_outbox.legacy_row(SOURCE, json.dumps(row).encode()) is legacy

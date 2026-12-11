@@ -11,6 +11,10 @@ Only the outboxes are checked (`<...>/outbox/<source>.jsonl`): their rows are th
 delivered to papaia-audit. The host's audit journal `audit/papaia-ctl.jsonl` (images.py
 AUDIT_LOG) stays on the host and is never delivered.
 
+A row of a current writer must also never have the shape of a row an earlier core wrote
+(audit_outbox.LEGACY_ROWS): the delivery quarantines such a row without counting it toward
+the circuit breaker, so a current writer in that shape would bypass the breaker.
+
 A test that writes refused rows on purpose (the quarantine, a corrupt outbox) carries
 the marker `refused_audit_rows`.
 """
@@ -23,6 +27,8 @@ import sys
 from functools import cache
 from pathlib import Path
 from typing import Any
+
+from lib import audit_outbox
 
 CORE = Path(__file__).resolve().parents[2] / "src" / "infra" / "audit" / "papaia_audit" / "core.py"
 FORMAT = b'"papaia.audit/1"'
@@ -81,6 +87,9 @@ def refused_rows(root: Path) -> list[str]:
             except core.Refused as refused:
                 found.append(f"{path.relative_to(root)}:{number}: {refused.code} "
                              f"{_why(row)}")  # fmt: skip
+            if audit_outbox.legacy_row(path.stem, line):
+                found.append(f"{path.relative_to(root)}:{number}: has the shape of a legacy "
+                             "row (audit_outbox.LEGACY_ROWS)")  # fmt: skip
     return found
 
 

@@ -73,18 +73,38 @@ QUARANTINE_SKEW = 300
 # edits a row), but marked `legacy` and not counted by the circuit breaker, which is for
 # a writer of this version that keeps writing refused rows. `doctor audit_outbox` lists
 # them until `papaia-ctl audit quarantine --archive` (docs/audit.md).
-def _object_id(row: dict) -> object:
+# Each rule is the exact shape that writer had in 1.11.1, which no writer of this version
+# produces (a test holds every current writer to that).
+_OLD_CERTIFICATE_ID = re.compile(r"certificate [0-9]+")
+
+
+def _object_ref(row: dict) -> tuple[object, object]:
     ref = row.get("object_ref")
-    return ref.get("id") if isinstance(ref, dict) else None
+    return (ref.get("type"), ref.get("id")) if isinstance(ref, dict) else (None, None)
+
+
+def _old_edge_certificate(row: dict) -> bool:
+    kind, name = _object_ref(row)
+    return kind == "certificate" and isinstance(name, str) and bool(
+        _OLD_CERTIFICATE_ID.fullmatch(name)
+    )
+
+
+def _old_support_bundle(row: dict) -> bool:
+    return (
+        row.get("event") == "operation"
+        and _object_ref(row)[0] == "support_bundle"
+        and row.get("identity_kind") is None
+        and row.get("azp") is None
+        and row.get("catalog_id") is None
+    )
 
 
 LEGACY_ROWS: dict[str, dict[str, Callable[[dict], bool]]] = {
     "papaia-ctl": {
         "papaia-ctl/pki": lambda row: row.get("result") == "success",
-        "papaia-ctl/npm-provision": lambda row: " " in str(_object_id(row) or ""),
-        "papaia-ctl/support-bundle": lambda row: (
-            row.get("event") == "operation" and row.get("identity_kind") is None
-        ),
+        "papaia-ctl/npm-provision": _old_edge_certificate,
+        "papaia-ctl/support-bundle": _old_support_bundle,
     },
 }
 # What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the
