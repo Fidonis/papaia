@@ -263,3 +263,26 @@ def run(
         print(f"ERROR: cannot run docker: {exc}", file=sys.stderr)
         return 1
     return int(done.returncode)
+
+
+def run_captured(
+    root: dict[str, str],
+    config_dir: Path,
+    repo_root: Path,
+    command: list[str],
+    *,
+    runner: Runner | None = None,
+) -> tuple[int, str]:
+    """`run` for a step whose output the caller reads (`doctor realm`): (exit status, what
+    the step printed), printing nothing itself. Status 1 with the reason when the container
+    cannot run."""
+    try:
+        argv = oneshot_argv(root, config_dir, repo_root, command)
+        done = (runner or subprocess.run)(
+            argv, capture_output=True, text=True, check=False, timeout=STEP_TIMEOUT_SECONDS
+        )
+    except AdminPathError as exc:
+        return 1, f"the step cannot run in the one-shot container: {exc}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f"cannot run docker: {exc}"
+    return int(done.returncode), (done.stdout or "") + (done.stderr or "")

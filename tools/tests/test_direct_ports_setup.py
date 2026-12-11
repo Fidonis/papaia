@@ -458,7 +458,7 @@ def test_doctor_compares_the_realm_in_the_one_shot_container_on_the_host(
         assert kwargs.get("capture_output") is True
         return subprocess.CompletedProcess(argv, 1, "fail: client x lacks scope y\n", "")
 
-    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    monkeypatch.setattr(keycloak_admin_path.subprocess, "run", fake_run)
     code, output = doctor._realm_check(inst.config, inst.repo)
     assert (code, output) == (1, "fail: client x lacks scope y\n")
     assert calls[0][-2:] == ["realm-sync", "--check"]
