@@ -63,7 +63,8 @@ def test_start_leaves_the_addon_clients_to_its_keycloak_step(tmp_path):
     )
     # The step that creates the clients comes after the core's `up`, then the chat role of
     # papaia-replay; papaia-ctl's own audit rows go to papaia-audit last.
-    assert calls[-3:] == ["py_cli keycloak-role-sync", "py_cli replay-chat-sync",
+    assert calls[-4:] == ["py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+                          "py_cli replay-chat-sync",
                           "py_cli audit-deliver --wait=60 --quiet"]  # fmt: skip
 
 

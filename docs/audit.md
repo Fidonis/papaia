@@ -359,17 +359,20 @@ audience itself, never through `pairings.yaml`: `papaia-manager` (effect `r`) wh
 
 **Signing keys.** The service checks tokens against `service/token-keys.json` (format
 `papaia.audit-token-keys/1`: the realm's issuer and its RS256 signing keys) and re-reads it
-when it changes. With the `audit` profile and the bundled Keycloak, every `start` writes
-it in its Keycloak step (`keycloak-role-sync`, after the realm sync); an unchanged key set
-leaves the file alone, and a key set it cannot fetch fails that step like a failed realm
-sync. After a rotation of the realm keys between two starts, write it at once:
+when it changes. With the `audit` profile and the bundled Keycloak, every `start` on one
+host writes it in a step of its own after the Keycloak step (`audit token-keys
+--when-audit`); an unchanged key set leaves the file alone, and a key set it cannot fetch
+fails `start` with a message naming this step. After a rotation of the realm keys between
+two starts, write it at once:
 
 ```sh
 papaia-ctl audit token-keys
 ```
 
-On a host where Keycloak publishes no port, the command runs in the one-shot container
-of the admin steps, like `keycloak-role-sync`. Without the file no token is accepted
+On a host where Keycloak publishes no port, the documents are fetched in the one-shot
+container of the admin steps, which prints them and writes nothing: it runs under the
+installation's `UID`, which cannot write papaia-audit's folder when papaia-ctl runs as
+root. papaia-ctl writes the file itself, 0644. Without the file no token is accepted
 (`503`): the manager cannot confirm a person request and the page "Aktivität" of
 papaia-me shows nothing.
 

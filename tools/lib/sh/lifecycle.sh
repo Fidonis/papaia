@@ -584,6 +584,12 @@ cmd_start() {
         failed_steps+=("Keycloak role sync failed: the realm may lack the clients, roles and rights of the core and the modules. Once Keycloak is healthy, run 'papaia-ctl keycloak-role-sync' to retry.")
     fi
 
+    # The realm's signing keys for papaia-audit's read API (service/token-keys.json), with
+    # the audit profile and the bundled Keycloak; without them the read API answers 503.
+    if ! py_cli audit-token-keys --when-audit; then
+        failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
+    fi
+
     # The database role papaia-replay reads the chat with.
     if ! py_cli replay-chat-sync; then
         failed_steps+=("The chat role of papaia-replay could not be set up. Once the chat database is healthy, run 'papaia-ctl start' again.")

@@ -2084,30 +2084,7 @@ def cmd_keycloak_role_sync(args: argparse.Namespace) -> int:
     if not keycloak_role_sync.sync_roles(tree, config_dir, repo_root):
         return 1
     # The realm sync of declared clients, roles and exchange scopes follows on every start.
-    if realm_sync.sync(tree, config_dir, repo_root) != 0:
-        return 1
-    return 0 if _refresh_token_keys(tree, config_dir) else 1
-
-
-def _refresh_token_keys(tree: dict, config_dir: Path) -> bool:
-    """With the audit profile and the bundled Keycloak: the realm's signing keys for the
-    read API of papaia-audit (service/token-keys.json), on every start. Without the file
-    the read API refuses every token (503), so the manager cannot confirm a person request
-    and the page "Aktivität" stays empty; a rotation of the realm keys reaches it with the
-    next start. An unchanged key set leaves the file alone."""
-    root = tree.get("", {})
-    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
-        return True
-    if audit.PROFILE not in status.active_profiles(config_dir):
-        return True
-    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
-    try:
-        discovery, jwks = audit.fetch_token_keys(base_url, ctx)
-        audit.write_token_keys(config_dir, discovery, jwks)
-    except (audit.AuditError, OSError) as exc:
-        print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
-        return False
-    return True
+    return 0 if realm_sync.sync(tree, config_dir, repo_root) == 0 else 1
 
 
 def cmd_realm_sync(args: argparse.Namespace) -> int:
@@ -3514,22 +3491,76 @@ def cmd_audit_cert(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_audit_token_keys(args: argparse.Namespace) -> int:
-    """Fetch the realm's signing keys for the read API of papaia-audit."""
+TOKEN_KEYS_FETCH = "audit-token-keys-fetch"
+_TOKEN_KEYS_MAX_OUTPUT = 1024 * 1024
+
+
+def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object]:
+    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
+    return audit.fetch_token_keys(base_url, ctx)
+
+
+def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
+    """The realm's discovery document and key set. On a host where Keycloak publishes no
+    port they are fetched in the one-shot container, which prints them and writes nothing:
+    it runs under the installation's UID, which cannot write papaia-audit's folder when
+    papaia-ctl runs as root. The file is written here, by the caller."""
+    env = common.parse_env_file(config_dir / ".env")
+    if not keycloak_admin_path.needs_oneshot(env):
+        return _fetch_token_keys_here(config_dir, root)
+    code, out, err = keycloak_admin_path.run_output(env, config_dir, repo_root,
+                                                    [TOKEN_KEYS_FETCH])  # fmt: skip
+    if code != 0:
+        last = (err.strip().splitlines() or [f"exit status {code}"])[-1]
+        raise audit.AuditError(f"the one-shot container could not fetch them: {last}")
+    # The documents are the last line the step printed; anything before it is not read.
+    lines = [line for line in out.splitlines() if line.strip()]
+    try:
+        doc = json.loads(lines[-1]) if lines and len(out) <= _TOKEN_KEYS_MAX_OUTPUT else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or set(doc) != {"discovery", "jwks"}:
+        raise audit.AuditError("the one-shot container answered with no key document")
+    return doc["discovery"], doc["jwks"]
+
+
+def cmd_audit_token_keys_fetch(args: argparse.Namespace) -> int:
+    """The realm's discovery document and key set as one JSON document on stdout, nothing
+    written: the part of `audit token-keys` that runs where Keycloak is reachable."""
     config_dir = Path(args.config_dir)
     root = envtree.load_config_dir_tree(config_dir, Path(args.repo_root)).get("", {})
-    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+    try:
+        discovery, jwks = _fetch_token_keys_here(config_dir, root)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.write(json.dumps({"discovery": discovery, "jwks": jwks}) + "\n")
+    return 0
+
+
+def cmd_audit_token_keys(args: argparse.Namespace) -> int:
+    """Fetch the realm's signing keys for the read API of papaia-audit and write them to
+    service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
+    audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
+    alone. Without the file the read API refuses every token (503)."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
+    bundled = root.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
+    if args.when_audit and (not bundled or audit.PROFILE not in status.active_profiles(config_dir)):
+        return 0
+    if not bundled:
         print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
               file=sys.stderr)
         return 2
-    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
     try:
-        discovery, jwks = audit.fetch_token_keys(base_url, ctx)
+        discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
         path = audit.write_token_keys(config_dir, discovery, jwks)
     except (audit.AuditError, OSError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
         return 1
-    print(f"Signing keys of the realm written to {path}; papaia-audit reads them at once.")
+    if not args.when_audit:
+        print(f"Signing keys of the realm written to {path}; papaia-audit reads them at once.")
     return 0
 
 
@@ -4747,7 +4778,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_verify.set_defaults(func=cmd_audit_run, audit_command="verify")
 
     p_audit_token_keys = sub.add_parser("audit-token-keys")
+    p_audit_token_keys.add_argument("--when-audit", action="store_true")
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
+    p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
+    p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
 
     p_audit_heads = sub.add_parser("audit-heads")
     p_audit_heads.set_defaults(func=cmd_audit_run, audit_command="heads")

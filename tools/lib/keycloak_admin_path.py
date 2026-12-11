@@ -57,9 +57,9 @@ ADMIN_COMMANDS = frozenset(
         "service-account-list",
         "service-account-rotate",
         "addon-clients-sync",
-        # The realm's signing keys for papaia-audit's read API (discovery and certs of
-        # the realm, from where the admin steps reach Keycloak).
-        "audit-token-keys",
+        # The realm's signing keys for papaia-audit's read API, fetched where the admin
+        # steps reach Keycloak and printed; papaia-ctl writes them on the host.
+        "audit-token-keys-fetch",
     }
 )
 
@@ -265,6 +265,29 @@ def run(
     return int(done.returncode)
 
 
+def run_output(
+    root: dict[str, str],
+    config_dir: Path,
+    repo_root: Path,
+    command: list[str],
+    *,
+    runner: Runner | None = None,
+) -> tuple[int, str, str]:
+    """`run` for a step whose output the caller reads: (exit status, stdout, stderr),
+    printing nothing itself. Status 1 with the reason on stderr when the container cannot
+    run."""
+    try:
+        argv = oneshot_argv(root, config_dir, repo_root, command)
+        done = (runner or subprocess.run)(
+            argv, capture_output=True, text=True, check=False, timeout=STEP_TIMEOUT_SECONDS
+        )
+    except AdminPathError as exc:
+        return 1, "", f"the step cannot run in the one-shot container: {exc}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", f"cannot run docker: {exc}"
+    return int(done.returncode), done.stdout or "", done.stderr or ""
+
+
 def run_captured(
     root: dict[str, str],
     config_dir: Path,
@@ -273,16 +296,6 @@ def run_captured(
     *,
     runner: Runner | None = None,
 ) -> tuple[int, str]:
-    """`run` for a step whose output the caller reads (`doctor realm`): (exit status, what
-    the step printed), printing nothing itself. Status 1 with the reason when the container
-    cannot run."""
-    try:
-        argv = oneshot_argv(root, config_dir, repo_root, command)
-        done = (runner or subprocess.run)(
-            argv, capture_output=True, text=True, check=False, timeout=STEP_TIMEOUT_SECONDS
-        )
-    except AdminPathError as exc:
-        return 1, f"the step cannot run in the one-shot container: {exc}"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return 1, f"cannot run docker: {exc}"
-    return int(done.returncode), (done.stdout or "") + (done.stderr or "")
+    """`run_output` with stdout and stderr together (`doctor realm`)."""
+    code, out, err = run_output(root, config_dir, repo_root, command, runner=runner)
+    return code, out + err

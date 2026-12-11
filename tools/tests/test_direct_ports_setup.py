@@ -422,7 +422,8 @@ def test_role_sync_on_the_host_runs_the_one_shot_container(monkeypatch, tmp_path
 
 def test_audit_token_keys_on_the_host_runs_the_one_shot_container(monkeypatch, tmp_path):
     """`papaia-ctl audit token-keys` reaches Keycloak where the admin steps do: on a host
-    without a published Keycloak port it ran in place and was refused at localhost."""
+    without a published Keycloak port it ran in place and was refused at localhost. The
+    one-shot container only fetches; an answer without the documents writes nothing."""
     inst = Installation(tmp_path, [])
     assert _setup(inst) == 0
     monkeypatch.setattr(common, "in_container", lambda: False)
@@ -436,8 +437,9 @@ def test_audit_token_keys_on_the_host_runs_the_one_shot_container(monkeypatch, t
     code = cli.main(
         ["--repo-root", str(inst.repo), "--config-dir", str(inst.config), "audit-token-keys"]
     )
-    assert code == 0
-    assert len(calls) == 1 and calls[0][-1] == "audit-token-keys"
+    assert code == 1
+    assert len(calls) == 1 and calls[0][-1] == "audit-token-keys-fetch"
+    assert calls[0][calls[0].index("--network") + 1] == "papaia-itest-net"
 
 
 def test_doctor_compares_the_realm_in_the_one_shot_container_on_the_host(

@@ -145,8 +145,9 @@ def test_start_installs_before_up_and_starts_the_job_after_it(bash, tmp_path):
     # The provisioning steps follow; the module keys of the model gateway come last.
     assert _index(calls, "py_cli localai-native-start") < calls.index("py_cli npm-provision")
     # Then papaia-ctl's own audit rows go to papaia-audit (lib/audit_delivery.py).
-    assert calls[-4:] == [
-        "py_cli keycloak-role-sync", "py_cli replay-chat-sync", "py_cli model-keys-sync",
+    assert calls[-5:] == [
+        "py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+        "py_cli replay-chat-sync", "py_cli model-keys-sync",
         "py_cli audit-deliver --wait=60 --quiet",
     ]
     assert done.stdout.splitlines()[-1] == "OK: start complete."
@@ -181,8 +182,9 @@ def test_a_job_that_does_not_start_warns_and_start_goes_on(bash, tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     assert "WARN: The native LocalAI did not start" in done.stdout
     # Then papaia-ctl's own audit rows go to papaia-audit (lib/audit_delivery.py).
-    assert calls[-4:] == [
-        "py_cli keycloak-role-sync", "py_cli replay-chat-sync", "py_cli model-keys-sync",
+    assert calls[-5:] == [
+        "py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+        "py_cli replay-chat-sync", "py_cli model-keys-sync",
         "py_cli audit-deliver --wait=60 --quiet",
     ]
     assert done.stdout.splitlines()[-1] == "OK: start complete."
