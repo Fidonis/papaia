@@ -1025,20 +1025,24 @@ def person_request(client, request: object) -> dict:
     def deleted() -> bool:
         """Under fine-grained admin permissions the realm answers 403, not 404, for an
         account that no longer exists, as for one outside papaia-persons. Only a stored
-        deletion of exactly this account (an admin event; view-events) says it is gone;
-        without one the 403 stands."""
+        deletion of exactly this account (an admin event; view-events) that is its newest
+        event says it is gone: a later creation, import or update with the same id, an
+        event at the same time or one without a time leaves the 403 standing."""
+        path = f"users/{sub}"
         query = urllib.parse.urlencode(
-            [("resourcePath", f"users/{sub}"), ("resourceTypes", "USER"),
-             ("operationTypes", "DELETE"), ("max", "100")]
+            [("resourcePath", path), ("resourceTypes", "USER"), ("direction", "desc"),
+             ("max", "100")]
         )
         rows = client.call("GET", f"/admin-events?{query}")
         if not isinstance(rows, list):
             raise LifecycleError("admin-events: not a list")
-        return any(
-            isinstance(r, dict) and r.get("operationType") == "DELETE"
-            and r.get("resourceType") == "USER" and r.get("resourcePath") == f"users/{sub}"
-            for r in rows
-        )
+        mine = [r for r in rows if isinstance(r, dict)
+                and r.get("resourceType") == "USER" and r.get("resourcePath") == path]
+        if not mine or any(type(r.get("time")) is not int for r in mine):
+            return False
+        newest = max(r["time"] for r in mine)
+        last = [r for r in mine if r["time"] == newest]
+        return all(r.get("operationType") == "DELETE" for r in last)
 
     try:
         account = client.call("GET", f"/users/{sub}")

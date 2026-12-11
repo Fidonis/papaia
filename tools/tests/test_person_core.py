@@ -632,7 +632,7 @@ def test_lifecycle_person_tells_a_deleted_account_by_its_deletion_under_fine_gra
     assert lc.person_request(kc, {"operation": "export", "sub": ANNA}) == {
         "found": False, "mails": [], "data": {"account": None}}
     query = next(p for _, p in kc.calls if p.startswith("/admin-events?"))
-    assert f"resourcePath=users%2F{ANNA}" in query and "operationTypes=DELETE" in query
+    assert f"resourcePath=users%2F{ANNA}" in query
 
 
 @pytest.mark.parametrize("events", [
@@ -651,6 +651,48 @@ def test_lifecycle_person_never_reads_a_bare_403_as_deleted(events):
         with pytest.raises(lc.HttpError):
             lc.person_request(kc, {"operation": operation, "sub": ANNA})
     assert all(m == "GET" for m, _ in kc.calls)
+
+
+@pytest.mark.parametrize(("later", "gone"), [
+    (None, True),
+    ("CREATE", False),   # re-created with the same id after the deletion
+    ("ACTION", False),   # imported again
+    ("UPDATE", False),
+])
+def test_lifecycle_person_takes_only_the_newest_event_of_the_account_as_its_state(later, gone):
+    """A deletion counts only when nothing happened to exactly that account after it."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("UPDATE", ANNA, 3)
+    kc.event("DELETE", ANNA, 5)
+    if later is not None:
+        kc.event(later, ANNA, 7)
+    request = {"operation": "check", "sub": ANNA}
+    if gone:
+        assert lc.person_request(kc, request) == {"counts": {"identity_accounts": 0}}
+    else:
+        with pytest.raises(lc.HttpError):
+            lc.person_request(kc, request)
+
+
+@pytest.mark.parametrize("when", [5, "x"])
+def test_lifecycle_person_does_not_answer_gone_on_an_event_it_cannot_order(when):
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("DELETE", ANNA, 5)
+    kc.event("CREATE", ANNA, when)  # the same time as the deletion, or no time
+    with pytest.raises(lc.HttpError):
+        lc.person_request(kc, {"operation": "check", "sub": ANNA})
+
+
+def test_lifecycle_person_asks_the_newest_events_of_the_account_first():
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("DELETE", ANNA, 1_765_000_000_000)
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    query = next(p for _, p in kc.calls if p.startswith("/admin-events?"))
+    assert "direction=desc" in query and "operationTypes" not in query
 
 
 def test_lifecycle_person_does_not_answer_gone_when_the_events_cannot_be_read():
