@@ -131,11 +131,16 @@ other answer holds the rows where they are, and the delivery tries again with ba
   and `catalog_id`. Nothing delivered papaia-ctl's outbox then, so an upgraded host still
   holds them, and `papaia-audit` refuses them. They are quarantined like any refused row,
   unchanged: a delivery never edits a row, and the marker in `papaia-audit` records each
-  by its SHA-256 and length. Their entries carry `"legacy": true` (each of these writers
-  with exactly that shape, `audit_outbox.LEGACY_ROWS`) and do not count toward the
-  breaker, so an upgrade does not
-  hold the rows behind them. `doctor audit_outbox` warns on them like on any entry;
-  look at them (`papaia-ctl audit quarantine`) and archive them with
+  by its SHA-256 and length. Their entries carry `"legacy": true` and do not count toward
+  the breaker, so an upgrade does not
+  hold the rows behind them. A row is legacy only in exactly the shape 1.11.1 wrote
+  (`audit_outbox.LEGACY_ROWS`): writer `papaia-ctl/pki` with `result: "success"`; writer
+  `papaia-ctl/npm-provision` with an object of type `certificate` whose id is
+  `certificate <number>`; writer `papaia-ctl/support-bundle` with event `operation`, an
+  object of type `support_bundle` and `identity_kind`, `azp` and `catalog_id` all null.
+  No writer of this version writes any of these shapes (a test holds every writer the
+  suite runs to that), so a current writer's refused row always counts.
+  `doctor audit_outbox` warns on them like on any entry; look at them (`papaia-ctl audit quarantine`) and archive them with
   `papaia-ctl audit quarantine --source=papaia-ctl --archive`.
 * A full quarantine (64 MiB, with room for one more entry kept free), error
   `quarantine_full`. The rows before the refused one are still delivered; the refused
@@ -771,7 +776,9 @@ file (a symbolic link, a hard link or a special file is never read and is replac
 reason `not_regular`). A usable certificate is never replaced, so
 `audit cert` stays the way to rotate one; sources of profiles that are off are never
 issued by `start`, and the add-on sources follow the add-on (see "Module add-ons"
-below). Each issue prints one line and writes one
+below). Switching a profile off does not revoke the certificate of its source (for every
+core source alike): it stays listed in `sources.json` until `papaia-ctl audit cert
+<source>` replaces it. Each issue prints one line and writes one
 `papaia.audit/1` row (writer `papaia-ctl/audit-cert`, operation
 `audit_cert.issue_<reason>`, object the source and the new fingerprint, never key material)
 to the outbox of `papaia-ctl`; a start with nothing to issue prints and writes nothing. When

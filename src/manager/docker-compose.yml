@@ -109,7 +109,9 @@ services:
       # Shared with papaia-docker-gate alone; internal. The gate allows status and
       # start/stop of the installation's own containers (docs/docker-gate.md).
       - papaia-docker-gate-net
-      # Only for papaia-audit:8443 (its rows and the read API); internal.
+      # The ingest network papaia-audit shares with all its sources (internal, no route
+      # out): the manager reaches papaia-audit:8443 there for its rows and the read API,
+      # and is reachable by the other sources on it like they are by each other.
       - papaia-audit-ingest-net
     security_opt: [no-new-privileges:true]
     labels:
