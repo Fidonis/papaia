@@ -1239,3 +1239,38 @@ def test_a_one_shot_answer_that_is_no_key_document_writes_nothing(tmp_path, monk
     assert cli.main([*base, "audit-token-keys"]) == 1
     assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
 
+
+def test_from_the_issuer_the_keys_come_from_the_realms_public_address(
+    tmp_path, signer, monkeypatch
+):
+    """A distributed installation: papaia-audit runs on the controller, which does not reach
+    Keycloak's admin port on another node. `--from-issuer` reads the realm's public
+    discovery and key set, which need no account."""
+    from lib import cli
+
+    seen: list[str] = []
+
+    def fetch(base_url, ctx):
+        seen.append(base_url)
+        return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
+
+    monkeypatch.setattr(audit, "fetch_token_keys", fetch)
+    monkeypatch.setattr(cli, "_fetch_token_keys", lambda *a: pytest.fail("admin path"))
+    base = _token_keys_install(tmp_path)
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={ISSUER}\n")
+    assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 0
+    assert seen == [ISSUER.removesuffix("/realms/papaia")]
+    assert (tmp_path / "infra" / "audit" / "service" / "token-keys.json").is_file()
+
+
+@pytest.mark.parametrize("issuer", ["", "http://auth.example.test/realms/papaia",
+                                    "https://auth.example.test/realms/other"])
+def test_from_the_issuer_needs_the_realms_https_address(tmp_path, monkeypatch, issuer):
+    from lib import cli
+
+    monkeypatch.setattr(audit, "fetch_token_keys", lambda *a: pytest.fail("fetched"))
+    base = _token_keys_install(tmp_path)
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={issuer}\n")
+    assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 1

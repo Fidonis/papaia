@@ -9,7 +9,7 @@ cmd_audit() {
     shift || true
     local config_dir="$DEFAULT_CONFIG_DIR" source="" against="" json=0
     local until="" reason="" target="" ticket="" pseud="" tid="" oid=""
-    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0
+    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0 from_issuer=0
     local -a positional=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -19,6 +19,7 @@ cmd_audit() {
             --json) json=1 ;;
             --archive) archive=1 ;;
             --resume) resume=1 ;;
+            --from-issuer) from_issuer=1 ;;
             --until=*) until="${1#*=}" ;;
             --reason=*) reason="${1#*=}" ;;
             --target=*) target="${1#*=}"; target_set=1 ;;
@@ -58,7 +59,11 @@ cmd_audit() {
             ;;
         token-keys)
             [ "${#positional[@]}" -eq 0 ] || { error "audit token-keys takes no arguments."; exit 2; }
-            py_cli audit-token-keys
+            if [ "$from_issuer" -eq 1 ]; then
+                py_cli audit-token-keys --from-issuer
+            else
+                py_cli audit-token-keys
+            fi
             ;;
         retention)
             [ "${#positional[@]}" -eq 0 ] || { error "audit retention takes no arguments."; exit 2; }

@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -3500,6 +3501,21 @@ def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object
     return audit.fetch_token_keys(base_url, ctx)
 
 
+_REALM_PATH = "/realms/papaia"
+
+
+def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object, object]:
+    """The same documents from the realm's public address (OIDC_ISSUER): discovery and key
+    set need no account. For a distributed installation, whose controller (where
+    papaia-audit runs) does not reach Keycloak's admin port on another node."""
+    issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
+    parts = urllib.parse.urlsplit(issuer)
+    if parts.scheme != "https" or not parts.netloc or not issuer.endswith(_REALM_PATH):
+        raise audit.AuditError(f"OIDC_ISSUER is no https address of the realm: {issuer!r}")
+    base_url = issuer[: -len(_REALM_PATH)]
+    return audit.fetch_token_keys(base_url, keycloak_role_sync._ssl_context(config_dir))
+
+
 def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
     """The realm's discovery document and key set. On a host where Keycloak publishes no
     port they are fetched in the one-shot container, which prints them and writes nothing:
@@ -3554,7 +3570,10 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     try:
-        discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
+        if args.from_issuer:
+            discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
+        else:
+            discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
         path = audit.write_token_keys(config_dir, discovery, jwks)
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
@@ -4779,6 +4798,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_audit_token_keys = sub.add_parser("audit-token-keys")
     p_audit_token_keys.add_argument("--when-audit", action="store_true")
+    p_audit_token_keys.add_argument("--from-issuer", action="store_true")
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
     p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)

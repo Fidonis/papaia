@@ -376,6 +376,16 @@ root. papaia-ctl writes the file itself, 0644. Without the file no token is acce
 (`503`): the manager cannot confirm a person request and the page "Aktivität" of
 papaia-me shows nothing.
 
+Known limit, distributed installation: `start` does not write the file there. papaia-audit
+runs on the controller, and the controller does not reach Keycloak's admin port on
+another node. Fetch the keys from the realm's public address (`OIDC_ISSUER`; discovery and
+key set need no account) on the controller, after the first `start` and after every
+rotation of the realm keys:
+
+```sh
+papaia-ctl audit token-keys --from-issuer
+```
+
 **Pseudonyms.** Rows show `P-` and eight characters instead of `sub`:
 `base32(HMAC-SHA-256(key, sub))`, with the key `secrets/pseudonym-key` that only
 `papaia-audit` holds. A pseudonym stays the same for a person; a new key would give every
