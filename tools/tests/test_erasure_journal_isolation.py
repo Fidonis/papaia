@@ -79,7 +79,9 @@ def setup(tmp_path: Path) -> dict[str, Path]:
     backup = tmp_path / "backup"
     folder = backup / "erasure-journal"
     folder.mkdir(parents=True, mode=0o700)
-    (folder / EPOCH_FILE).write_text('{"format": "papaia.erasure-epoch/1"}\n', "utf-8")
+    (folder / EPOCH_FILE).write_text(
+        '{"format":"papaia.erasure-epoch/1","generation":1,"seq":{}}\n', "utf-8"
+    )
     os.chmod(folder / EPOCH_FILE, 0o640)
     config = tmp_path / "papaia-config"
     (config / "overrides" / "addons").mkdir(parents=True)
@@ -184,6 +186,67 @@ def test_a_journal_another_account_could_write_stops_the_render(setup):
 
     with pytest.raises(erasure_journal.ErasureJournalError, match="alpha.jsonl"):
         erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+
+def _epoch(setup, seq: dict) -> None:
+    (setup["folder"] / EPOCH_FILE).write_text(json.dumps(
+        {"format": "papaia.erasure-epoch/1", "generation": 3, "seq": seq}) + "\n", "utf-8")
+
+
+def test_a_journal_the_epoch_records_entries_of_is_never_created_again(setup):
+    """A restore without alpha's journal: the epoch at the target still counts its
+    entries. An empty journal would let `erasure-replay` end with nothing to do and the
+    erased persons come back, so the render stops with journal_missing and nothing is
+    created."""
+    _epoch(setup, {"identity": 4, "alpha": 2})
+
+    with pytest.raises(erasure_journal.ErasureJournalError, match="journal_missing") as caught:
+        erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert "alpha.jsonl" in str(caught.value) and "2 entries" in str(caught.value)
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+    assert not _override(setup["config"], "alpha").exists()
+
+
+def test_the_render_stops_with_journal_missing_so_the_addon_does_not_start(setup):
+    from lib.render_core import RenderError
+
+    _epoch(setup, {"beta": 1})
+    (setup["folder"] / "alpha.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "alpha.jsonl", 0o600)
+
+    with pytest.raises(RenderError, match="journal_missing.*beta"):
+        gen_override.generate_addon_join_overrides(setup["config"], setup["repo"])
+    assert not (setup["folder"] / "beta.jsonl").exists()
+
+
+def test_a_journal_without_recorded_entries_is_created_empty(setup):
+    # Entries of another module only, or none: nothing was lost, an empty journal is right.
+    _epoch(setup, {"identity": 7, "gamma": 2, "alpha": 0})
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert (setup["folder"] / "alpha.jsonl").read_text("utf-8") == ""
+    assert (setup["folder"] / "beta.jsonl").read_text("utf-8") == ""
+
+
+def test_an_epoch_that_cannot_be_read_creates_no_journal(setup):
+    (setup["folder"] / EPOCH_FILE).write_text("not json\n", "utf-8")
+
+    with pytest.raises(erasure_journal.ErasureJournalError, match="not a valid"):
+        erasure_journal.generate_overrides(setup["config"], setup["repo"])
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+
+
+def test_an_existing_journal_needs_no_epoch_to_be_handed_over(setup):
+    for name in ("alpha", "beta"):
+        (setup["folder"] / f"{name}.jsonl").write_text("", "utf-8")
+        os.chmod(setup["folder"] / f"{name}.jsonl", 0o600)
+    (setup["folder"] / EPOCH_FILE).write_text("not json\n", "utf-8")
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert _override(setup["config"], "alpha").is_file()
 
 
 @pytest.mark.parametrize("name", ["identity", "core-chat", "model-gateway", "Bad_Name"])

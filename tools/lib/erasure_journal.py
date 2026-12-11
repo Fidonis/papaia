@@ -7,8 +7,13 @@ data of that module at the next replay. So a module sees one file there, its own
 
 * The core creates `<module>.jsonl` (empty, mode 0600, the account that owns the
   configuration directory) when it renders the add-on; the kit's journal writer never
-  creates it, and Compose must not either. A symbolic link, a second name (hard link), a
-  file of another account or one other accounts may write in its place stops the render.
+  creates it, and Compose must not either. It never creates one where a journal with
+  entries existed: when `epoch` counts entries of the module (its `seq`) and the file is
+  gone (a restore without it, a lost file), an empty journal would let `erasure-replay`
+  finish with nothing to do and erased persons come back. The render stops with
+  `journal_missing` instead, so the add-on does not start, until the journal is restored.
+  A symbolic link, a second name (hard link), a file of another account or one other
+  accounts may write in its place stops the render.
   The folder itself is made once per target by the lifecycle profile (lib/render_core.py);
   a missing folder is an unmounted target and is never created here.
 * A generated override of the add-on's own project
@@ -175,13 +180,54 @@ def file_problem(path: Path, owner: int) -> str | None:
     return None
 
 
+EPOCH_FORMAT = "papaia.erasure-epoch/1"
+_EPOCH_MAX_BYTES = 64 * 1024
+
+
+def recorded_entries(folder: Path, module: str) -> int:
+    """How many entries of `module` the target's `epoch` records (its `seq`, written by
+    papaia-lifecycle), 0 without an epoch or an entry for the module. ErasureJournalError
+    when the epoch cannot be read: then nobody can tell whether a journal existed."""
+    path = Path(folder) / EPOCH_FILE
+    try:
+        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise ErasureJournalError(f"the erasure epoch {path} cannot be read: "
+                                  f"{exc.strerror}") from None  # fmt: skip
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            data = handle.read(_EPOCH_MAX_BYTES + 1)
+        doc = json.loads(data.decode("utf-8")) if len(data) <= _EPOCH_MAX_BYTES else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        doc = None
+    seq = doc.get("seq") if isinstance(doc, dict) and doc.get("format") == EPOCH_FORMAT else None
+    if not isinstance(seq, dict):
+        raise ErasureJournalError(f"the erasure epoch {path} is not a valid {EPOCH_FORMAT} "
+                                  "file; no journal is created next to it.")  # fmt: skip
+    value = seq.get(module, 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
     """Create `<folder>/<module>.jsonl` empty with mode 0600, or check the one there. A
     missing folder (an unmounted target) is left alone: the mount then refuses to start
-    the module, which is the safe outcome."""
+    the module, which is the safe outcome. A missing journal the epoch records entries of
+    is never created again (`journal_missing`)."""
     if not folder.is_dir():
         return
     path = folder / f"{check_module_name(module)}.jsonl"
+    if not os.path.lexists(path):
+        recorded = recorded_entries(folder, module)
+        if recorded:
+            raise ErasureJournalError(
+                f"journal_missing: the erasure journal {path} is gone, but the epoch at the "
+                f"backup target records {recorded} entr{'y' if recorded == 1 else 'ies'} of "
+                f"'{module}'. An empty journal would bring erased persons back at the next "
+                "replay, so none is created and the add-on does not start. Restore the "
+                "journal from the mirror or from the module's local copy, then render again."
+            )
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
                      0o600)
