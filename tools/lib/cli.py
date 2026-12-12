@@ -3806,15 +3806,21 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
                 if args.archive and found:
                     print(f"  kept {len(found)} entries whose row still waits in the outbox")
                 continue
-            log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
-                                      realm_sync.new_correlation_id(),
-                                      writer=audit_outbox.WRITER)  # fmt: skip
-            with log:
-                target, moved, kept = audit_outbox.archive(config_dir, source)
-                if target is not None:
-                    log.write(realm_sync.Change("audit_quarantine", source,
-                                                f"{moved} entries archived", "archive"),
-                              "allowed", host=True)  # fmt: skip
+            # Run as root in another account's configuration directory, the archive and its
+            # row are made as by --resume (owned_folder, lib/config_owner.py).
+            with audit_outbox.owned_folder(config_dir) as (folder, owner):
+                log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                          realm_sync.new_correlation_id(),
+                                          writer=audit_outbox.WRITER, folder=folder,
+                                          owner=owner)  # fmt: skip
+                with log:
+                    target, moved, kept = audit_outbox.archive(
+                        config_dir, source, folder=folder, owner=owner
+                    )
+                    if target is not None:
+                        log.write(realm_sync.Change("audit_quarantine", source,
+                                                    f"{moved} entries archived", "archive"),
+                                  "allowed", host=True)  # fmt: skip
             if target is not None:
                 print(f"  archived {moved} entries to {target}")
             if kept:
@@ -5024,9 +5030,13 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw)
     written = realm_sync.ROWS_APPENDED
+    # An admin step run in the one-shot container appends its rows to the outbox there,
+    # so this process's counter does not see them: deliver after it as well.
+    handed_off = False
     try:
         elsewhere = _admin_step_elsewhere(args, raw)
         if elsewhere is not None:
+            handed_off = True
             return elsewhere
         return args.func(args)
     except render_core.RenderError as exc:
@@ -5035,7 +5045,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
     finally:
-        if realm_sync.ROWS_APPENDED != written:
+        if handed_off or realm_sync.ROWS_APPENDED != written:
             _deliver_quietly(args)
 
 

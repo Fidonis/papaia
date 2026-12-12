@@ -302,8 +302,19 @@ def _entries(gw: Gateway) -> list[dict]:
 
 
 def _invalid_row(hooks, gw: Gateway) -> bytes:
-    """A refusal row as an earlier gateway wrote it for a key without alias: sub, azp and
-    service_account null, which papaia-audit refuses (audit.invalid_submission)."""
+    """A refusal row papaia-audit refuses (audit.invalid_submission): `sub` null alone.
+    It is no row of an earlier gateway (_legacy_row), so it counts for the circuit
+    breaker as a refused row of this version would."""
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded",
+                        "corr-1")  # fmt: skip
+    row.update(sub=None)
+    hooks._Outbox(str(gw.outbox)).append(row)
+    return gw.outbox.read_bytes().splitlines()[-1]
+
+
+def _legacy_row(hooks, gw: Gateway) -> bytes:
+    """A refusal row as the class guard of 1.10.0 to 1.11.1 wrote it for a key without a
+    usable alias: the row of today with sub, azp and service_account null."""
     row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded",
                         "corr-1")  # fmt: skip
     row.update(sub=None, azp=None, service_account=None)
@@ -476,6 +487,68 @@ def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(hoo
     later = _delivery(hooks, gw, ingest, clock=lambda: now + 1800 + 1)
     assert later.deliver_once() == (1, 1, None)
     assert len(_entries(gw)) == hooks.QUARANTINE_LIMIT + 1
+
+
+def test_rows_of_the_class_guard_up_to_1_11_1_are_quarantined_and_never_count(hooks, gw):
+    """An upgraded gateway's outbox holds more rows with a null actor than the breaker's
+    limit: they are quarantined unchanged, marked legacy, and the rows behind them are
+    delivered at once."""
+    lines = [_legacy_row(hooks, gw) for _ in range(hooks.QUARANTINE_LIMIT + 4)]
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    for _ in range(len(lines) + 1):
+        assert delivery.deliver_once() == (1, 1, None)
+
+    entries = _entries(gw)
+    assert [entry["line"].encode("utf-8") for entry in entries] == lines
+    assert all(entry["legacy"] is True for entry in entries)
+    stored = ingest.stored()
+    assert [row["source_seq"] for row in stored] == list(range(1, len(lines) + 2))
+    assert {row["operation"] for row in stored[:-1]} == {"audit_outbox.quarantine"}
+    assert stored[-1]["operation"] == "model.request"
+    assert gw.outbox.read_bytes() == b""
+    # papaia-ctl reads the quarantine alike: the breaker is not held (doctor audit_outbox).
+    assert not audit_outbox.breaker_open(_quarantine(gw).read_bytes(), time.time())
+
+
+@pytest.mark.refused_audit_rows
+def test_a_refused_row_of_this_version_still_counts_after_rows_up_to_1_11_1(hooks, gw):
+    for _ in range(2):
+        _legacy_row(hooks, gw)
+    for _ in range(hooks.QUARANTINE_LIMIT + 1):
+        _invalid_row(hooks, gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks))
+
+    for _ in range(2 + hooks.QUARANTINE_LIMIT):
+        assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"quarantine_limit ({core.INVALID})")
+    assert [entry.get("legacy") for entry in _entries(gw)] == [True, True, None, None, None]
+
+
+@pytest.mark.parametrize(("change", "legacy"), [
+    ({"sub": None, "azp": None, "service_account": None}, True),
+    # The row of this version: its actor is never null.
+    ({}, False),
+    ({"sub": None}, False),
+    ({"sub": None, "azp": None}, False),
+    ({"sub": None, "azp": None, "service_account": None, "result": "allowed"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "writer": "litellm/other"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "operation": "model.list"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "identity_kind": None}, False),
+])  # fmt: skip
+def test_the_gateway_and_papaia_ctl_know_the_same_rows_up_to_1_11_1(hooks, gw, change, legacy):
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded", "c")
+    line = json.dumps({**row, **change, "source_seq": 1}).encode("utf-8")
+    assert hooks.legacy_row(line) is legacy
+    assert audit_outbox.legacy_row(SOURCE, line) is legacy
+
+
+def test_a_line_that_is_no_row_of_the_class_guard_is_not_legacy(hooks):
+    for line in (b"not json", b"[1]", b'{"writer": "litellm/class-guard"}', b"x" * 70000):
+        assert hooks.legacy_row(line) is False
+        assert audit_outbox.legacy_row(SOURCE, line) is False
 
 
 @pytest.mark.parametrize(("stamp", "held"), [

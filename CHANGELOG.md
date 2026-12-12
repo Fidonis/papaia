@@ -24,6 +24,12 @@ based on merged pull requests; this file mirrors the published releases.
   upgrade, `papaia-ctl doctor` warns on them (check `audit_outbox`); look at them with
   `papaia-ctl audit quarantine` and archive them with
   `papaia-ctl audit quarantine --source=papaia-ctl --archive` (docs/audit.md).
+- The model gateway's outbox may hold refusals its class guard wrote up to 1.11.1 for a
+  key without a usable alias, with `sub`, `service_account` and `azp` null, which
+  `papaia-audit` refuses and which held every later row of the gateway. After the upgrade
+  they are quarantined unchanged without counting toward the circuit breaker, and the
+  rows behind them are delivered. Archive them with
+  `papaia-ctl audit quarantine --source=litellm --archive` (docs/audit.md).
 
 ## [1.11.1] - 2026-12-07
 

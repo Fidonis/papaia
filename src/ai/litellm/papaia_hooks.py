@@ -539,6 +539,38 @@ _QUARANTINE_MAX_BYTES = 64 * 1024 * 1024
 _LOCK_MAX_BYTES = 64 * 1024
 # What one entry may take: the longest line JSON-escaped and the marker.
 _ENTRY_RESERVE = _ROW_MAX_BYTES * 6 + 4096
+# The refusal row the class guard wrote up to 1.11.1 for a key without a usable alias:
+# `sub`, `service_account` and `azp` null, which papaia-audit refuses. An upgraded
+# gateway's outbox may hold many of them. They are quarantined unchanged like any refused
+# row, but marked `legacy` and not counted by the circuit breaker, which is for a writer
+# of this version that keeps writing refused rows; this class guard never writes a null
+# actor (_actor). The same rule is audit_outbox.LEGACY_ROWS["litellm"] on the host, and a
+# test keeps the two alike.
+_LEGACY_FIELDS = {
+    "writer": AUDIT_WRITER,
+    "event": "operation",
+    "operation": "model.request",
+    "catalog_id": "litellm.model_request",
+    "identity_kind": "service",
+    "result": "denied",
+}
+_LEGACY_NULL = ("sub", "service_account", "azp")
+
+
+def legacy_row(line):
+    """Whether the outbox line `line` is a refusal row of a class guard up to 1.11.1 with
+    a null actor (_LEGACY_FIELDS, _LEGACY_NULL)."""
+    if len(line) > _ROW_MAX_BYTES:
+        return False
+    try:
+        row = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return (
+        isinstance(row, dict)
+        and all(row.get(key) == value for key, value in _LEGACY_FIELDS.items())
+        and all(key in row and row[key] is None for key in _LEGACY_NULL)
+    )
 
 
 def _delivery_log(reason):
@@ -792,7 +824,8 @@ class _Delivery:
     def quarantined(self):
         """source_seq -> the marker line of every row in the quarantine. A line that is
         no entry (a write cut short) is passed over; the first entry of a source_seq
-        counts. Notes the size and the entries of the current window for the breaker."""
+        counts. Notes the size and the entries of the current window for the breaker (an
+        entry of a legacy row does not count)."""
         self._quarantine_size, self._recent = 0, 0
         try:
             fd = os.open(self.quarantine_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -825,7 +858,7 @@ class _Delivery:
                 continue
             if entry.get("format") != QUARANTINE_FORMAT:
                 continue
-            if stamp is not None:
+            if stamp is not None and entry.get("legacy") is not True:
                 stamps.append(stamp)
             seq, marker = entry.get("source_seq"), entry.get("marker")
             if _positive(seq) and isinstance(marker, dict) and marker.get("source_seq") == seq:
@@ -860,11 +893,11 @@ class _Delivery:
             return "quarantine_full"
         return None
 
-    def quarantine(self, seq, line, code):
+    def quarantine(self, seq, line, code, legacy=False):
         """Move the refused row `seq` to the quarantine: one entry with the line, its
-        SHA-256 and its marker, appended and synced before the marker is sent. Only the
-        delivery that holds the outbox writes here, so entries never interleave. Returns
-        the bytes appended and the marker line."""
+        SHA-256 and its marker (and `legacy` for a legacy row), appended and synced before
+        the marker is sent. Only the delivery that holds the outbox writes here, so
+        entries never interleave. Returns the bytes appended and the marker line."""
         marker = quarantine_marker(AUDIT_SOURCE, DELIVERY_WRITER, seq, line, code)
         entry = {
             "format": QUARANTINE_FORMAT,
@@ -875,6 +908,8 @@ class _Delivery:
             "line": line.decode("utf-8", "replace"),
             "marker": marker,
         }
+        if legacy:
+            entry["legacy"] = True
         text = json.dumps(entry, sort_keys=True).encode("utf-8") + b"\n"
         fd = os.open(self.quarantine_path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
@@ -918,7 +953,7 @@ class _Delivery:
         held = self.hold()
         if held:
             return 1, 0, f"{held} ({error.code})"
-        text, marker = self.quarantine(seq, line, error.code)
+        text, marker = self.quarantine(seq, line, error.code, legacy_row(line))
         try:
             acknowledged = parse_ack(self._send(marker + b"\n"), [seq])
         except DeliveryError as again:

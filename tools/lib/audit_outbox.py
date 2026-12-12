@@ -74,7 +74,9 @@ QUARANTINE_SKEW = 300
 # a writer of this version that keeps writing refused rows. `doctor audit_outbox` lists
 # them until `papaia-ctl audit quarantine --archive` (docs/audit.md).
 # Each rule is the exact shape that writer had in 1.11.1, which no writer of this version
-# produces (a test holds every current writer to that).
+# produces (a test holds every current writer to that). The model gateway's class guard
+# wrote refusals with a null actor into its own outbox (`litellm`); the gateway's delivery
+# applies that rule itself and marks the entries alike.
 _OLD_CERTIFICATE_ID = re.compile(r"certificate [0-9]+")
 
 
@@ -110,12 +112,29 @@ def _old_not_before(row: dict) -> bool:
     )
 
 
+def _old_class_guard(row: dict) -> bool:
+    """The model gateway's class guard up to v1.11.1: a refusal of a key without a usable
+    alias with `sub`, `service_account` and `azp` null. The gateway's delivery applies the
+    same rule itself (papaia_hooks.legacy_row; a test keeps the two alike)."""
+    return (
+        row.get("event") == "operation"
+        and row.get("operation") == "model.request"
+        and row.get("catalog_id") == "litellm.model_request"
+        and row.get("identity_kind") == "service"
+        and row.get("result") == "denied"
+        and all(key in row and row[key] is None for key in ("sub", "service_account", "azp"))
+    )
+
+
 LEGACY_ROWS: dict[str, dict[str, Callable[[dict], bool]]] = {
     "papaia-ctl": {
         "papaia-ctl/pki": lambda row: row.get("result") == "success",
         "papaia-ctl/npm-provision": _old_edge_certificate,
         "papaia-ctl/support-bundle": _old_support_bundle,
         "papaia-ctl/post-restore": _old_not_before,
+    },
+    "litellm": {
+        "litellm/class-guard": _old_class_guard,
     },
 }
 # What the delivery reserves for one entry: the line (at most 64 KiB) JSON-escaped and the
@@ -361,14 +380,70 @@ def archivable(config_dir: Path, source: str) -> int:
     return sum(1 for e in quarantined(config_dir, source) if e.get("source_seq") not in waiting)
 
 
-def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
+def _write_archive_owned(config_dir: Path, owner: tuple[int, int], name: str,
+                         data: bytes) -> Path:  # fmt: skip
+    """A root run in another account's configuration directory: ARCHIVE_DIR and the file
+    `name` in it as the other papaia-ctl writers there make them (lib/config_owner.py),
+    nothing through a symbolic link, the folders 0700 and the file 0600, all handed to the
+    owner of the configuration directory. Written to a temporary name and renamed."""
+    fds: list[int] = []
+    label = Path(config_dir)
+    try:
+        try:
+            config, _ = config_owner.open_config_dir(Path(config_dir))
+            fds.append(config)
+            folder = config
+            for part in ARCHIVE_DIR.parts:
+                label = label / part
+                folder = config_owner.open_folder(folder, part, owner, label, create=True)
+                fds.append(folder)
+                config_owner.check_folder(folder, (0, owner[0]), label, private=False)
+            temporary = f".{name}.tmp"
+            fd = config_owner.open_file(folder, temporary, os.O_WRONLY | os.O_CREAT, owner,
+                                        label / temporary, exclusive=True)  # fmt: skip
+        except config_owner.OwnerError as exc:
+            raise OutboxError(str(exc)) from None
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        os.fsync(folder)
+        return label / name
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def _archive_name(source: str, taken: Callable[[str], bool]) -> str:
+    """A file name in ARCHIVE_DIR for an archive made now; `taken` says whether a name is
+    in use (a second archive within the same second)."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    name, number = f"{source}-{stamp}.jsonl", 1
+    while taken(name):
+        number += 1
+        name = f"{source}-{stamp}-{number}.jsonl"
+    return name
+
+
+def archive(config_dir: Path, source: str, *, folder: int | None = None,
+            owner: tuple[int, int] | None = None) -> tuple[Path | None, int, int]:  # fmt: skip
     """Move the quarantine entries of `source` whose row has left the outbox (their
     marker was acknowledged) to a file of their own under ARCHIVE_DIR; entries whose row
     is still waiting stay, since the delivery sends their marker from there. Returns the
-    archive file (None with nothing to move), the entries moved and the entries kept."""
+    archive file (None with nothing to move), the entries moved and the entries kept.
+    With `folder` and `owner` (owned_folder, a run as root) the quarantine is opened
+    through them and the archive is made as _write_archive_owned says."""
     path = quarantine_path(config_dir, source)
     try:
-        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        if folder is not None and owner is not None:
+            try:
+                fd = config_owner.open_file(folder, path.name, os.O_RDWR, owner, path)
+            except config_owner.OwnerError as exc:
+                raise OutboxError(str(exc)) from None
+        else:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
         return None, 0, 0
     except OSError as exc:
@@ -395,15 +470,15 @@ def archive(config_dir: Path, source: str) -> tuple[Path | None, int, int]:
             (kept if seq in waiting else moved).append(line)
         if not moved:
             return None, 0, len(kept)
-        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        folder = Path(config_dir) / ARCHIVE_DIR
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target = folder / f"{source}-{stamp}.jsonl"
-        number = 1
-        while target.exists():  # a second archive within the same second
-            number += 1
-            target = folder / f"{source}-{stamp}-{number}.jsonl"
-        common.atomic_write_private(target, b"".join(line + b"\n" for line in moved).decode())
+        filed = b"".join(line + b"\n" for line in moved)
+        archive_dir = Path(config_dir) / ARCHIVE_DIR
+        if folder is not None and owner is not None:
+            name = _archive_name(source, lambda n: os.path.lexists(archive_dir / n))
+            target = _write_archive_owned(config_dir, owner, name, filed)
+        else:
+            archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            target = archive_dir / _archive_name(source, lambda n: (archive_dir / n).exists())
+            common.atomic_write_private(target, filed.decode())
         rest = b"".join(line + b"\n" for line in kept + resumes)
         os.ftruncate(fd, 0)
         if rest:

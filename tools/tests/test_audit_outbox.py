@@ -439,6 +439,50 @@ def test_archive_waits_for_the_lock_of_the_delivery(tmp_path):
     assert audit_outbox.quarantined(tmp_path, "litellm") == []
 
 
+def test_archive_as_root_files_as_the_owner_of_the_configuration_directory(
+    tmp_path, monkeypatch, capsys
+):
+    # A second host account with sudo, as for --resume: the archive folder, the archive
+    # and papaia-ctl's row belong to the directory's owner, so a later --archive of that
+    # owner can add to the folder.
+    config = tmp_path / "config"
+    config.mkdir(mode=0o700)
+    _outbox(config, [])
+    _quarantine(config, [_entry(1)]).chmod(0o600)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert _cli(config, "--archive") == 0
+
+    assert "archived 1 entries to" in capsys.readouterr().out
+    owner = (config.stat().st_uid, config.stat().st_gid)
+    folder = config / audit_outbox.ARCHIVE_DIR
+    (archived,) = folder.iterdir()
+    assert archived.name.startswith("litellm-") and archived.name.endswith(".jsonl")
+    for path, mode in ((folder, "700"), (archived, "600"),
+                       (realm_sync.audit_path(config), "600")):  # fmt: skip
+        info = path.stat()
+        assert (info.st_uid, info.st_gid) == owner and oct(info.st_mode)[-3:] == mode
+    assert [json.loads(line)["source_seq"] for line in archived.read_text().splitlines()] == [1]
+    assert audit_outbox.quarantined(config, "litellm") == []
+
+
+def test_archive_as_root_follows_no_link(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config"
+    config.mkdir(mode=0o700)
+    _outbox(config, [])
+    _quarantine(config, [_entry(1)]).chmod(0o600)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (config / audit_outbox.ARCHIVE_DIR).symlink_to(elsewhere)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert _cli(config, "--archive") == 2
+
+    assert "symbolic link" in capsys.readouterr().err
+    assert list(elsewhere.iterdir()) == []
+    assert len(audit_outbox.quarantined(config, "litellm")) == 1
+
+
 def test_an_unknown_source_is_refused(tmp_path, capsys):
     assert _cli(tmp_path, "--source=papaia-flow") == 2
     assert "has no outbox here" in capsys.readouterr().err

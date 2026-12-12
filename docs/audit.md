@@ -140,10 +140,17 @@ other answer holds the rows where they are, and the delivery tries again with ba
   object of type `support_bundle` and `identity_kind`, `azp` and `catalog_id` all null;
   writer `papaia-ctl/post-restore` with event `sessions_revoked` (the schema knows no
   such event; now `post_restore_applied`), operation `post_restore.not_before` and an object of type `realm`.
+  The gateway's own outbox has one such shape: from 1.10.0 to 1.11.1 its class guard
+  wrote the refusal of a key without a usable alias with `sub`, `service_account` and
+  `azp` null (writer `litellm/class-guard`, event `operation`, operation `model.request`,
+  `catalog_id` `litellm.model_request`, `identity_kind` `service`, `result` `denied`).
+  The gateway's delivery marks those entries legacy itself (`papaia_hooks.legacy_row`,
+  the same rule as `audit_outbox.LEGACY_ROWS["litellm"]`; a test keeps the two alike).
   No writer of this version writes any of these shapes (a test holds every writer the
   suite runs to that), so a current writer's refused row always counts.
-  `doctor audit_outbox` warns on them like on any entry; look at them (`papaia-ctl audit quarantine`) and archive them with
-  `papaia-ctl audit quarantine --source=papaia-ctl --archive`.
+  `doctor audit_outbox` warns on them like on any entry; look at them (`papaia-ctl audit
+  quarantine`) and archive them with `papaia-ctl audit quarantine --source=<source>
+  --archive`.
 * A full quarantine (64 MiB, with room for one more entry kept free), error
   `quarantine_full`. The rows before the refused one are still delivered; the refused
   one and the rows after it wait. Archive the quarantine (below) to make room.
@@ -194,21 +201,18 @@ alias was written with `null` actor fields, which `papaia-audit` refuses, and th
 held every later row (`papaia_audit_delivery: failed rejected (status 422
 audit.invalid_submission)`). After the upgrade to 1.12.0 no outbox file is edited; the
 delivery replaces such rows one by one. While the upgrade runs, it holds them
-(`upgrade_underway`); after it, the circuit breaker lets three of them through per hour.
-An outbox with up to three such rows is delivered in full at the first attempt. With more,
-for example seven, the delivery quarantines three, holds at the fourth
-(`quarantine_limit`) and `doctor audit_outbox` warns; left alone it takes the next three
-an hour later and the last one after two hours, and the rows behind them wait that long.
-To finish at once, look at the entries and run, once per hold:
+(`upgrade_underway`); after it, it quarantines every one of them at its next attempts
+(one per attempt), since they are legacy rows (above) and the circuit breaker does not
+count them, and the rows behind them follow. `doctor audit_outbox` warns while the
+entries are in the quarantine. Look at them, then file them:
 
 ```sh
-tools/papaia-ctl audit quarantine --source=litellm          # the refused rows: seq, code, hash
-tools/papaia-ctl audit quarantine --source=litellm --resume # seen; the next three go
+tools/papaia-ctl audit quarantine --source=litellm           # the refused rows: seq, code, hash
+tools/papaia-ctl audit quarantine --source=litellm --archive # filed; the warning ends
 ```
 
-Each `--resume` lets the next three through at the gateway's next attempt (within a
-minute); seven rows take two. Once the outbox is delivered, `--archive` files the
-entries and the warning ends.
+A refused row of 1.12.0 itself still counts; from the third within an hour the breaker
+holds as described above, also when legacy rows came before it.
 
 **Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
 while a quarantine holds an entry, while the circuit breaker holds, fails while a
@@ -222,8 +226,11 @@ whose marker `papaia-audit` already took to
 `$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a
 second archive within the same second), with one row
 (operation `audit_quarantine.archive`), and keeps those whose row still waits in the
-outbox; the warning then ends. Keep the archive as long as the audit rows of that period:
-its hash is the one in the marker.
+outbox; the warning then ends. Run as root in another account's configuration directory,
+it makes the folder (0700), the archive and its row as `--resume` does: nothing through a
+symbolic link, each handed to the directory's owner, so a later `--archive` of that
+account adds to the same folder. Keep the archive as long as the audit rows of that
+period: its hash is the one in the marker.
 
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
 `papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite

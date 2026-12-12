@@ -556,6 +556,31 @@ def test_a_command_that_wrote_rows_delivers_at_its_end(tmp_path, monkeypatch):
     assert calls == [tmp_path]
 
 
+def test_an_admin_step_in_the_one_shot_container_delivers_at_its_end(tmp_path, monkeypatch):
+    # On a host with the bundled Keycloak, `realm sync` (like `service-account rotate`)
+    # runs in the one-shot container, which appends its rows to the mounted outbox; this
+    # process wrote none itself, and still delivers them.
+    monkeypatch.delenv(audit_delivery.NO_DELIVERY_ENV)
+    calls, steps = [], []
+    monkeypatch.setattr(audit_delivery, "enabled", lambda config: True)
+    monkeypatch.setattr(audit_delivery, "deliver", lambda config, **kw: calls.append(config))
+    monkeypatch.setattr(cli.keycloak_admin_path, "needs_oneshot", lambda root: True)
+    monkeypatch.setattr(cli.keycloak_admin_path, "run",
+                        lambda root, config, repo, command: steps.append(command) or 1)
+    base = ["--repo-root", str(tmp_path), "--config-dir", str(tmp_path)]
+
+    # The step's exit status stays the command's.
+    assert cli.main([*base, "realm-sync"]) == 1
+    assert steps == [["realm-sync"]]
+    assert calls == [tmp_path]
+
+    # Run in place (no one-shot container), a step that wrote no row delivers nothing.
+    monkeypatch.setattr(cli.keycloak_admin_path, "needs_oneshot", lambda root: False)
+    monkeypatch.setattr(cli, "cmd_realm_sync", lambda args: 0)
+    assert cli.main([*base, "realm-sync"]) == 0
+    assert calls == [tmp_path]
+
+
 def test_a_failing_delivery_never_fails_the_command(tmp_path, monkeypatch):
     monkeypatch.delenv(audit_delivery.NO_DELIVERY_ENV)
     monkeypatch.setattr(audit_delivery, "enabled", lambda config: True)
