@@ -103,7 +103,10 @@ assistant are no part of this suite.
   its data class, both images serve TLS under kritis, and the conversation sits in the
   kit's side panel. The core passes `WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS`
   through to `papaia-work-bff`.
-- qdrant-ingest 1.1.2 replaces 1.1.1 in the profile `rag` (the fixed glibc packages).
+- qdrant-mcp-rbac 0.5.2 and qdrant-ingest 1.1.2 replace 0.5.1 and 1.1.1 in the profile `rag`
+  (the fixed glibc packages).
+- `postgres:17.12-alpine3.24` (`papaia-audit-db`) is re-pinned again: upstream re-published
+  the tag after #599, and the pin follows the digest the tag names today.
 - The core tools vendor papaia-kit 0.3.1.
 - Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
   passes, and `compat/release-day-images.yaml` is empty.
