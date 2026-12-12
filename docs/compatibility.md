@@ -144,7 +144,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 9 modules (6 render kit UI), kit 0.1.0, 0.2.0 may be combined
+# bom: 9 modules (6 render kit UI), kit 0.1.0, 0.2.0, 0.3.1 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -158,7 +158,7 @@ dependency. Their entries carry neither `kit` nor `kit_build`, so the check abov
 them out (9 of the 11 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.2.0, the release build of kit commit `99bf55e`; the files it copies
+itself vendors kit 0.3.1, the release build of kit commit `b2fbce5`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
