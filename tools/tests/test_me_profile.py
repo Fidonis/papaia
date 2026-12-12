@@ -221,8 +221,8 @@ def test_the_list_names_a_full_source_commit_and_the_pinned_image():
 
 # The published Me the core pins: papaia-me 0.2.1, built from its tag v0.2.1. The digest is
 # the published index (linux/amd64, linux/arm64).
-ME_RELEASE_COMMIT = "<COMMIT_ME_0_2_1>"
-ME_RELEASE_DIGEST = "sha256:<DIGEST_ME>"
+ME_RELEASE_COMMIT = "adc9f1a351857eea34504aabc3ec6bada8e67302"
+ME_RELEASE_DIGEST = "sha256:e563a1b38d33a95e09f19279e28bfc8543a25ea1349d163f7266ff6a1617f097"
 ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.2.1@{ME_RELEASE_DIGEST}"
 
 
