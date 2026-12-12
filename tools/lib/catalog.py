@@ -3,8 +3,8 @@
 `papaia-ctl catalog render` (and every `setup`, `start` and `addon` operation, which
 render the configuration) writes the catalog from the `exposes:` declarations of the
 installed add-ons and of the active core profiles (`exposes.yaml` next to the profile's
-compose file). Format and rules come from papaia-kit, whose schemas are vendored under
-tools/schemas/kit:
+compose file; Mein Bereich's page alone from `src/infra/me/catalog.yaml`). Format and
+rules come from papaia-kit, whose schemas are vendored under tools/schemas/kit:
 
 - `services.json` (`papaia.platform-services/1`): one entry per declared surface with
   `provider`, `version`, `state` (`running`/`stopped`, set by `addon start|stop`),
@@ -76,11 +76,15 @@ CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
+    "me": "src/infra/me",
     "work": "src/infra/work",
 }
+# Core profiles whose catalog entries are in another file of that directory: Mein Bereich
+# lists its page alone (catalog.yaml); its exposes.yaml with `prefs` is the realm sync's.
+CORE_DECLARATIONS: dict[str, str] = {"me": "catalog.yaml"}
 # The addresses of the core's own web interfaces a `ui` item names by `host_key`: the
 # key `<HOST_KEY>_HOST` the item looks up -> the root .env key of the address.
-CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL"}
+CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL", "ME_HOST": "ME_PUBLIC_URL"}
 
 BRANDING_OVERLAY = "overlay/platform/branding.yaml"
 LOGO_OVERLAY = "overlay/platform/brand-logo"
@@ -230,11 +234,17 @@ def _core_host_env(env: dict[str, str]) -> dict[str, str]:
     return {**env, **{k: v for k, v in derived.items() if v and not env.get(k)}}
 
 
+def core_declaration(repo_root: Path, profile: str) -> Path:
+    """The file holding the catalog entries of a core profile of CORE_PROFILES: the one
+    CORE_DECLARATIONS names, else the exposes.yaml next to its compose file."""
+    return repo_root / CORE_PROFILES[profile] / CORE_DECLARATIONS.get(profile, "exposes.yaml")
+
+
 def _served_entries(exposes: list, host_env: dict[str, str], where: str) -> list:
     """The entries of a core profile whose `ui` items have a public https address. The
-    workplace is reached only by its host name; while it has none (no proxy, or plain
-    http), its `ui` entry stays out of the catalog, with a note, and its other entries
-    stay in."""
+    workplace and Mein Bereich are reached only by their host names; while one has none
+    (no proxy, or plain http), its `ui` entry stays out of the catalog, with a note, and
+    the profile's other entries stay in."""
     kept = []
     for entry in exposes:
         items = entry.get("ui") if isinstance(entry, dict) else None
@@ -258,7 +268,7 @@ def _core_sources(
     active = _profiles(env)
     host_env = _core_host_env(env)
     for profile, directory in CORE_PROFILES.items():
-        path = repo_root / directory / "exposes.yaml"
+        path = core_declaration(repo_root, profile)
         if profile not in active or not path.is_file():
             continue
         where = f"core:{profile}"
@@ -269,8 +279,10 @@ def _core_sources(
         if not isinstance(doc, dict) or set(doc) != {"exposes"}:
             raise CatalogError(f"{where}: {path} must hold exactly the key exposes")
         exposes = doc["exposes"]
-        if served_only and isinstance(exposes, list):
+        if served_only and isinstance(exposes, list) and exposes:
             exposes = _served_entries(exposes, host_env, where)
+            if not exposes:
+                continue  # nothing of the profile is served yet (Mein Bereich without https)
         sources.append(
             Source(where, version, "platform", RUNNING, exposes,
                    repo_root / directory / "docker-compose.yml", host_env,
@@ -931,8 +943,8 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
                         f"{_server(server)}"
                     )
 
-    for profile, directory in CORE_PROFILES.items():
-        path = repo_root / directory / "exposes.yaml"
+    for profile in CORE_PROFILES:
+        path = core_declaration(repo_root, profile)
         if profile in profiles and path.is_file():
             try:
                 doc = yaml.safe_load(path.read_text(encoding="utf-8"))

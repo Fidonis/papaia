@@ -1214,7 +1214,12 @@ read-only; the core is their only writer.
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
-  `src/infra/connect/exposes.yaml`). Every section is
+  `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). Mein Bereich lists
+  its page alone, from `src/infra/me/catalog.yaml`: the `ui` item `me` that the page frame
+  of papaia-kit links in its account menu ("My area") and from the brand. Its
+  `exposes.yaml` with the REST offer `prefs` is read by the realm sync only. A core `ui`
+  item needs a public https address (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`); without one its
+  entry stays out of the catalog, with a note. Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
   install`, `addon start` and `addon upgrade` refuse an invalid section, name the field
