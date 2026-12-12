@@ -806,12 +806,21 @@ organisational control with audit evidence (the `pairing.approve` row of the sec
 account), not a barrier against that account.
 
 Task sources ("My tasks", `GET /api/v1/me/tasks[/summary]`, read with the person's
-token) are pairings like any other: Me (`papaia-me`) on `flow`, `papaia-data` and
-`papaia-studio`; Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's
-console (`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The
-module serving the audience limits such a pairing to these two routes (any other route
-is answered with 403). `flow-console` may be paired with these two audiences only; a
+token) are pairings like any other: Me (`papaia-me`) on `flow` and `papaia-studio`;
+Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
+(`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The module
+serving the audience limits such a pairing to these two routes (any other route is
+answered with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
+
+Data serves its module API for Me under its own audience `papaia-data` as well, and a
+client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
+therefore holds the effects of that module API, `r` (summary and export), `w` (Data's
+settings) and `d` (erasure of the person's projects), as the bill of materials of suite
+1.11.1 lists it; suite 1.12.0 lists no pairing of Data, so an operator who installs Data
+adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
+--effects=rwd` (a second host account approves it). Data 0.1.0 serves no task routes:
+Me's task list leaves Data out and shows the kit's hint line for it.
 
 Mein Bereich at the connection registry (profiles `me` and `connect`) is a pairing of the
 bill of materials as well: `papaia-me` -> `papaia-connect` with the effects `r` (list the
