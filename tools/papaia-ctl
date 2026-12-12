@@ -309,6 +309,10 @@ if [ ! -f "$COMPOSE_FILE" ]; then
     exit 2
 fi
 
+# Before any command runs git: a checkout of another owner than the caller is still one
+# (lib/sh/runtime.sh).
+ctl_trust_checkout
+
 # lib.cli runs from the runtime environment only (lib/sh/runtime.sh): setup, upgrade and
 # rollback build or reuse it, every other command checks it and stops with one line.
 ctl_runtime_preflight "${1:-}"

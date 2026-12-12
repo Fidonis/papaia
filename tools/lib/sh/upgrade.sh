@@ -256,7 +256,19 @@ cmd_upgrade() {
     trap _upgrade_cleanup EXIT INT TERM
 
     # --- preflight --------------------------------------------------------
-    if ! git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    local git_problem line
+    if ! git_problem="$(git -C "$REPO_ROOT" rev-parse --git-dir 2>&1 >/dev/null)"; then
+        # A .git that git will not use is not a missing checkout: name git's own reason
+        # (another owner, a damaged repository, no git at all) instead of asking for a
+        # fresh clone.
+        if [ -e "$REPO_ROOT/.git" ]; then
+            error "git cannot use the checkout $REPO_ROOT:"
+            while IFS= read -r line; do
+                [ -n "$line" ] && error "  $line"
+            done <<< "$git_problem"
+            error "'upgrade' moves the checkout to a release tag, so git must be able to use it."
+            exit 2
+        fi
         error "$REPO_ROOT is not a git checkout."
         error "'upgrade' moves the checkout to a release tag, so it needs one."
         error "Re-clone with 'git clone https://github.com/Fidonis/papaia.git' and re-run"
