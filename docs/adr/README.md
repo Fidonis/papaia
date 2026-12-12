@@ -57,6 +57,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0036](./0036-platform-services-catalogue.md) | Render the platform catalog from `exposes` declarations | Proposed | 2026-11-22 |
 | [0037](./0037-internal-tls-from-a-core-pki.md) | Issue internal TLS certificates from one core CA in an optional pki profile (superseded by [0019](./0019-issue-internal-tls-from-one-platform-ca.md)) | Superseded | 2026-11-20 |
 | [0038](./0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md) | Open the identity provider's admin console at the edge only for a short, recorded window | Proposed | 2026-12-10 |
+| [0039](./0039-guide-upgrades-through-change-manifests-and-report-overlay-drift.md) | Guide every upgrade through change manifests and report how far the operator's overrides drift from the standard | Proposed | 2026-12-11 |
 
 ## Reserved numbers
 
