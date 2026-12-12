@@ -14,8 +14,9 @@ PKI, the service catalog) asks it, and modules read the same variable from the r
 |                                          | to 365 / 365         | bound 7 / 30          |
 | TLS between containers                   | ends at the reverse  | as `standard`, and    |
 |                                          | proxy; the audit     | Flow, the assistant,  |
-|                                          | ingest uses mutual   | Me and the connection |
-|                                          | TLS with its own CA  | registry are reached  |
+|                                          | ingest uses mutual   | Me, the workplace and |
+|                                          | TLS with its own CA  | the connection        |
+|                                          |                      | registry are reached  |
 |                                          |                      | over TLS of the       |
 |                                          |                      | platform CA; a plain  |
 |                                          |                      | upstream of them is   |
@@ -103,8 +104,9 @@ TABLE = (
     (
         "TLS between containers",
         "ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA",
-        "as `standard`, and Flow, the assistant, Me and the connection registry are"
-        " reached over TLS of the platform CA; a plain upstream of them is refused at render",
+        "as `standard`, and Flow, the assistant, Me, the workplace and the connection"
+        " registry are reached over TLS of the platform CA; a plain upstream of them is"
+        " refused at render",
     ),
     ("Platform certificates", "issued for every `pki:` request", "issued for every `pki:` request"),
     ("Add-on without a `pki:` request", "allowed", "refused"),

@@ -1,0 +1,22 @@
+# The certificates the workplace requests from the platform PKI (docs/pki.md, contract
+# papaia.platform-pki/1), issued while the profile `work` is on, each into
+# $PAPAIA_CONFIG_DIR/pki/core/<service>/, readable by the image's user:
+#
+# - papaia-work-bff (uid 999): a server certificate for https://papaia-work-bff:8000, where
+#   work-web forwards to and papaia Me calls the module API (catalog entry `work.me`);
+# - work-web (uid 101, nginx): a server certificate for https://work-web:8080, where the
+#   proxy forwards `work.<domain>` to.
+#
+# Both images listen with them, and work-web checks papaia-work-bff against the platform
+# CA, only under the security profile kritis (tools/lib/module_tls.py).
+profile: work
+pki:
+  services:
+    - name: papaia-work-bff
+      uid: 999
+      server:
+        dns: [papaia-work-bff]
+    - name: work-web
+      uid: 101
+      server:
+        dns: [work-web]

@@ -3335,7 +3335,8 @@ values; do not edit them by hand. The other settings are listed under
 
 - Bundled proxy (`internal_nginx`): `start` creates the proxy host `work.<domain>`.
 - External proxy (`external_proxy`): set up the forward that `tools/papaia-ctl proxy list`
-  prints for `work` (target `work-web`, port 8080).
+  prints for `work` (target `work-web`, port 8080; under the security profile `kritis`
+  `https://work-web:8080`, checked against the platform CA, marked `tls-platform-ca`).
 - `no_proxy` or `--allow-direct-port-access`: nothing is derived and the workplace has no
   address. The platform catalog then leaves it out of the module switcher, with a note.
 
@@ -3346,6 +3347,12 @@ exactly its callback `<WORK_PUBLIC_URL>/auth/callback`, the kit's page and the s
 the sign-out, and the back-channel logout `http://papaia-work-bff:8000/auth/backchannel-logout`,
 so a sign-out in any module ends the workplace's session at once. With an external identity
 provider you create the client and its roles in the provider.
+
+**TLS under `kritis`.** Under the security profile `kritis` `papaia-work-bff` and `work-web`
+listen with server certificates of the platform PKI (`src/infra/work/pki.yaml`), `work-web`
+forwards to `https://papaia-work-bff:8000`, Mein Bereich calls the workplace's settings over
+https, and the back-channel logout goes through the proxy at
+`<WORK_PUBLIC_URL>/auth/backchannel-logout` ([pki.md](docs/pki.md#tls-to-the-module-services)).
 
 **Models.** The workplace calls models with a key of its own, never with the gateway's master
 key: `start` issues it for the aliases its declaration needs (`papaia-chat`,
