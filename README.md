@@ -601,10 +601,10 @@ tools/papaia-ctl setup [OPTIONS]
 | `--approve-pairings=SHA256` | _(prompted)_ | Confirm the pairings of the signed bill of materials whose list has this sha256 (as `setup` and `papaia-ctl pairing list` show it); the one way to confirm them without the question |
 | `--env-only` | — | Re-write the `.env` files only; skip reconfiguration |
 | `--topology=single\|distributed` | `single` (prompted for a new installation) | One machine, or several machines (see [Distributed installations](#distributed-installations)) |
-| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on |
+| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,npm_admin_host=URL]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on. `npm_admin_host` is the admin URL of a second proxy on that node |
 | `--controller=NAME` | _(the node without `ssh=`)_ | Which node is the controller |
 | `--preset=dmz-split\|dmz-edge` | — | Placement for two nodes: `dmz-split` puts Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM on the other node, `dmz-edge` only Nginx Proxy Manager and LiteLLM |
-| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager` |
+| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager`. `nginx` alone takes several nodes (`--place=nginx=edge,internal`, the first the default proxy; see [docs/distributed.md](docs/distributed.md#several-proxies)) |
 | `--link-port=PORT` | `7443` | The port the nodes connect to each other on |
 | `--topology-file=PATH` | — | The `topology` block from a file instead of the flags above; keeps the choice reviewable |
 

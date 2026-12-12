@@ -1032,22 +1032,48 @@ _prompt_topology() {
     printf '  1) Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM (dmz-split, default)\n' >&2
     printf '  2) Nginx Proxy Manager and LiteLLM; Keycloak stays here (dmz-edge)\n' >&2
     printf '  3) Choose per service\n' >&2
+    printf '  4) As 1, plus a second Nginx Proxy Manager here for the internal URLs and add-ons\n' >&2
     choice="$(prompt_with_default "  Choose" "1")"
-    SETUP_TOPOLOGY_ARGS=(--topology=distributed --controller="$controller"
-        --node="$controller=$controller_address" --node="$edge=$edge_address,ssh=$edge_ssh")
+    # Options appended to a node's --node spec: the admin URL of a second proxy there.
+    local controller_extra="" edge_extra="" proxies=""
+    local -a places=()
     case "$choice" in
-        2|dmz-edge) SETUP_TOPOLOGY_ARGS+=(--preset=dmz-edge) ;;
+        2|dmz-edge) places+=(--preset=dmz-edge) ;;
         3)
             local service node
             for service in nginx keycloak smtp litellm librechat localai; do
-                node="$(prompt_with_default "  Node for $service ($controller or $edge)" "$controller")"
-                SETUP_TOPOLOGY_ARGS+=(--place="$service=$node")
+                if [ "$service" = "nginx" ]; then
+                    node="$(prompt_with_default \
+                        "  Node for nginx ($controller, $edge, or both as $edge,$controller)" "$controller")"
+                    proxies="$node"
+                else
+                    node="$(prompt_with_default "  Node for $service ($controller or $edge)" "$controller")"
+                fi
+                places+=(--place="$service=$node")
                 # Web search runs with LibreChat, wherever that goes.
-                [ "$service" = "librechat" ] && SETUP_TOPOLOGY_ARGS+=(--place="websearch=$node")
+                [ "$service" = "librechat" ] && places+=(--place="websearch=$node")
             done
             ;;
-        *) SETUP_TOPOLOGY_ARGS+=(--preset=dmz-split) ;;
+        4) places+=(--preset=dmz-split --place="nginx=$edge,$controller"); proxies="$edge,$controller" ;;
+        *) places+=(--preset=dmz-split) ;;
     esac
+    # Every proxy after the first has an admin UI of its own (the first keeps
+    # NPM_ADMIN_HOST, asked later).
+    local proxy admin_url
+    local -a further=()
+    [ -n "$proxies" ] && IFS=',' read -r -a further <<< "$proxies"
+    local index
+    for ((index = 1; index < ${#further[@]}; index++)); do
+        proxy="${further[$index]}"
+        admin_url="$(prompt_field "Admin UI of the proxy on $proxy" \
+            "The public URL of this proxy's Nginx Proxy Manager admin UI, e.g. https://npm-$proxy.example.org." \
+            "URL" "")"
+        [ "$proxy" = "$controller" ] && controller_extra=",npm_admin_host=$admin_url"
+        [ "$proxy" = "$edge" ] && edge_extra=",npm_admin_host=$admin_url"
+    done
+    SETUP_TOPOLOGY_ARGS=(--topology=distributed --controller="$controller"
+        --node="$controller=$controller_address$controller_extra"
+        --node="$edge=$edge_address,ssh=$edge_ssh$edge_extra" ${places[@]+"${places[@]}"})
     link_port="$(prompt_field "Link port" \
         "The one port the nodes connect to each other on (mutual TLS)." "Port" "7443")"
     SETUP_TOPOLOGY_ARGS+=(--link-port="$link_port")

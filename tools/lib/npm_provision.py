@@ -26,8 +26,10 @@ from . import (
     edge_pki,
     idp_console,
     ingress,
+    link,
     module_tls,
     paperless_gate,
+    proxies,
     sign_in,
     startgate,
     uninstall_journal,
@@ -230,11 +232,13 @@ def _entry_host(
     edge,
     found: list[ingress.Route],
     certs: _EdgeCertificates | None = None,
+    mine: proxies.Served | None = None,
 ) -> str | None:
     """Create or correct the host of the main address; its host name, or None when the
     installation has no entry page. A host at the domain that does not forward to Mein
     Bereich (another interface's, an operator's) stays as it is, with a note. Without an
-    entry page, a host setup created there is removed."""
+    entry page, a host setup created there is removed; so it is on a proxy of several
+    that does not serve the main address (`mine`)."""
     hosts = _list_proxy_hosts(base_url, token)
     domain = sign_in.main_hostname(tree)
     current = next(
@@ -242,6 +246,8 @@ def _entry_host(
         None,
     )
     main, note = sign_in.entry_and_note(tree, found)
+    if main is not None and mine is not None and not mine.serves(main.hostname):
+        main, note = None, None
     if main is None or not _is_subdomain_url(main.public_url, edge):
         if note:
             print(f"  {note}", file=sys.stderr, flush=True)
@@ -447,25 +453,41 @@ def _uninstalled_hosts(
 
 
 def _inactive_core_hosts(
-    base_url: str, token: str, config_dir: Path, active: set[str], served: set[str]
+    base_url: str, token: str, config_dir: Path, active: set[str], served: set[str],
+    elsewhere: dict[str, str] | None = None,
 ) -> bool:
     """Delete the proxy hosts of core interfaces whose profile is off. Without this the
     host of the chat kept forwarding to a running LibreChat after `setup --no-librechat`.
     A host counts only when it is the one setup creates (it forwards to the interface's
     service and port, ingress.CORE_PROXY_HOSTS) and no interface that is on serves one of
-    its names, so a host an operator pointed elsewhere stays. Each deletion is one
-    `papaia.audit/1` row. False when that failed."""
+    its names, so a host an operator pointed elsewhere stays. On a proxy of several, the
+    same holds for a core host every name of which another proxy serves (`elsewhere`:
+    host name -> node): the name moved. Each deletion is one `papaia.audit/1` row. False
+    when that failed."""
     from . import realm_sync as rs  # it imports the render path
 
     if not active:
         return True  # no profile list at all (before the first setup): nothing is "off"
     on = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] in active}
     off = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] not in active} - on
+    elsewhere = elsewhere or {}
+
+    def moved(host: dict) -> str:
+        names = [str(n).lower() for n in host.get("domain_names") or []]
+        nodes = {elsewhere.get(n) for n in names}
+        if not names or None in nodes or (host.get("forward_host"), host.get("forward_port")) \
+                not in on:  # fmt: skip
+            return ""
+        return ", ".join(sorted(n for n in nodes if n))
+
     try:
         stale = [
             host
             for host in _list_proxy_hosts(base_url, token)
-            if (host.get("forward_host"), host.get("forward_port")) in off
+            if (
+                (host.get("forward_host"), host.get("forward_port")) in off
+                or moved(host)
+            )
             and not set(host.get("domain_names") or []) & served
         ]
         if not stale:
@@ -475,10 +497,12 @@ def _inactive_core_hosts(
         ) as audit:
             for host in stale:
                 domains = sorted(host.get("domain_names") or [])
+                to = moved(host)
                 change = rs.Change(
                     "proxy-host",
                     domains[0] if domains else f"host {host.get('id')}",
-                    "removed, its profile is off",
+                    f"removed, served by the proxy on '{to}'" if to
+                    else "removed, its profile is off",
                     "delete_proxy_host",
                     effect="delete",
                 )
@@ -488,11 +512,11 @@ def _inactive_core_hosts(
                     audit.write(change, "error", "transport", host=True)
                     raise
                 audit.write(change, "allowed", host=True)
-                print(
-                    f"  removed proxy host: {', '.join(domains)} (profile of"
-                    f" {host.get('forward_host')} is off)",
-                    flush=True,
+                reason = (
+                    f"served by the proxy on '{to}'" if to
+                    else f"profile of {host.get('forward_host')} is off"
                 )
+                print(f"  removed proxy host: {', '.join(domains)} ({reason})", flush=True)
     except (rs.RealmSyncError, urllib.error.URLError, OSError, ValueError) as exc:
         print(f"Proxy hosts of profiles that are off kept: {exc}", file=sys.stderr, flush=True)
         return False
@@ -560,7 +584,8 @@ def _create_proxy_host(
 
 
 def _paperless_route(
-    base_url: str, token: str, config_dir: Path, certs: _EdgeCertificates | None = None
+    base_url: str, token: str, config_dir: Path, certs: _EdgeCertificates | None = None,
+    mine: proxies.Served | None = None,
 ) -> bool:
     """Create or correct the proxy host of the Paperless add-on: to the gate, with the
     proxy's gate secret from the included file. Only while the add-on is active and its
@@ -574,6 +599,8 @@ def _paperless_route(
     edge = ingress.edge_ports(common.parse_env_file(config_dir / ".env"))
     if not _is_subdomain_url(url, edge):
         return True
+    if mine is not None and not mine.serves(urlsplit(url).hostname or ""):
+        return True  # served by the proxy on the add-on's node
     try:
         secret = paperless_gate.read_proxy_secret(config_dir)
     except paperless_gate.GateError as exc:
@@ -956,6 +983,20 @@ def provision_npm_hosts(
     if root.get("REVERSE_PROXY_PROVIDER") != "internal_nginx":
         return True
 
+    # With several proxies, the hosts of this one (lib/proxies.py); None serves every host.
+    mine: proxies.Served | None = None
+    if config_dir is not None:
+        try:
+            mine = proxies.load_served(Path(config_dir))
+        except proxies.ProxyError as exc:
+            print(f"ERROR: NPM provisioning: {exc}", file=sys.stderr, flush=True)
+            return False
+    if mine is not None and mine.admin_host:
+        # The admin UI of this proxy, not the default one's (on the controller the root
+        # .env holds the default proxy's).
+        root = {**root, "NPM_ADMIN_HOST": mine.admin_host}
+        tree = {**tree, "": root}
+
     nginx = tree.get(_NGINX_NODE, {})
     base_url = _api_base_url(nginx)
     email = nginx.get("NPM_ADMIN_EMAIL", "admin@papaia.local")
@@ -1004,7 +1045,7 @@ def provision_npm_hosts(
             routes_error = exc
     main = _entry_host(
         base_url, token, root, tree, edge,
-        found if found is not None else ingress.core_routes(tree), certs,
+        found if found is not None else ingress.core_routes(tree), certs, mine,
     )  # fmt: skip
     existing = _existing_domains(base_url, token)
 
@@ -1026,6 +1067,8 @@ def provision_npm_hosts(
         if profile not in active_profiles:
             continue
         url = _public_url(tree, node, key)
+        if mine is not None and not mine.serves(urlsplit(url).hostname or ""):
+            continue  # another proxy serves it
         served.add(urlsplit(url).hostname or "")
         if not _is_subdomain_url(url, edge):
             skipped_port_based += 1
@@ -1087,20 +1130,25 @@ def provision_npm_hosts(
             ok = False
         else:
             # The Paperless route goes to its gate with the proxy's secret (below).
+            if mine is not None:
+                found = [r for r in found if any(mine.serves(h) for h in r.hostnames)]
             addon = [r for r in found if r.module not in ("core", paperless_gate.ADDON)]
             created += _ingress_hosts(base_url, token, addon, certs)
             served |= {h for r in found for h in r.hostnames}
             ok = _uninstalled_hosts(base_url, token, Path(config_dir), served) and ok
     if config_dir is not None:
         # After the interfaces that are on, so a name one of them serves is never deleted.
-        ok = _inactive_core_hosts(base_url, token, Path(config_dir), active_profiles, served) and ok
+        ok = _inactive_core_hosts(
+            base_url, token, Path(config_dir), active_profiles, served,
+            mine.elsewhere if mine is not None else None,
+        ) and ok  # fmt: skip
         try:
-            block = _startgate_block(tree, Path(config_dir), found or [])
+            block = _startgate_block(tree, Path(config_dir), found or [], mine)
         except startgate.StartgateError as exc:
             # Without the block the edge would forward while the gate is closed.
             print(f"ERROR: the start gate cannot be set up at the edge: {exc}", file=sys.stderr)
             return False
-        ok = _gate_steps(base_url, token, Path(config_dir), root, block, certs) and ok
+        ok = _gate_steps(base_url, token, Path(config_dir), root, block, certs, mine) and ok
     if certs is not None:
         try:
             certs.clean_up()
@@ -1188,16 +1236,24 @@ def gate_host_keys(tree: EnvTree | dict, routes: list) -> dict[str, str]:
     return keys
 
 
-def _startgate_block(tree, config_dir: Path, routes: list) -> str:
+def _startgate_block(
+    tree, config_dir: Path, routes: list, mine: proxies.Served | None = None
+) -> str:
     """The edge's start gate block while papaia-lifecycle runs, else nothing: without
-    the lifecycle profile nobody writes the lease and the edge would stay closed."""
+    the lifecycle profile nobody writes the lease and the edge would stay closed. On a
+    proxy of several, the block names the hosts of that proxy only."""
     if "lifecycle" not in common.cluster_profiles(tree.get("", {})):
         return ""
     contact = catalog.current_branding(config_dir).get("contact") or {}
     text = " ".join(
         str(contact[k]) for k in ("name", "phone") if isinstance(contact.get(k), str)
     )
-    return startgate.edge_block(gate_host_keys(tree, routes), contact=text or None)
+    keys = gate_host_keys(tree, routes)
+    if mine is not None:
+        keys = {host: key for host, key in keys.items() if mine.serves(host)}
+    return startgate.edge_block(
+        keys, contact=text or None, check_port=link.gate_check_port(config_dir)
+    )
 
 
 def _gate_steps(
@@ -1207,6 +1263,7 @@ def _gate_steps(
     root: dict[str, str],
     gate_block: str = "",
     certs: _EdgeCertificates | None = None,
+    mine: proxies.Served | None = None,
 ) -> bool:
     project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
     changed = paperless_gate.install_strip_file(project, gate_block)
@@ -1218,7 +1275,7 @@ def _gate_steps(
             file=sys.stderr,
             flush=True,
         )
-    ok = _paperless_route(base_url, token, config_dir, certs)
+    ok = _paperless_route(base_url, token, config_dir, certs, mine)
     guarded = _app_origin_guard(project, root)
     if guarded is None:
         ok = False

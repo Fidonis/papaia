@@ -1208,19 +1208,22 @@ _provisioning_step() {
     local mode
     mode="$(_topology_mode)" || exit 3
     if [ "$mode" = "distributed" ]; then
-        # The step runs where its service runs: the proxy's node, Keycloak's node.
-        local service="nginx" owner
+        # The step runs where its service runs: the node of every proxy, Keycloak's node.
+        local service="nginx" owners owner rc=0
         [ "$step" = "keycloak-role-sync" ] && service="keycloak"
-        owner="$(py_cli topology-node-of --service="$service")"
-        owner="${owner%$'\r'}"
-        if [ -z "$owner" ]; then
+        owners="$(py_cli topology-node-of --service="$service")"
+        owners="${owners//$'\r'/}"
+        if [ -z "$owners" ]; then
             # As on one host: nothing to provision for a service the installation does not
             # run (an external proxy, an external identity provider).
             info "$step skipped: this installation does not run $service."
             return 0
         fi
-        py_cli node-exec --name="$owner" hook "$step"
-        return
+        while IFS= read -r owner; do
+            [ -z "$owner" ] && continue
+            py_cli node-exec --name="$owner" hook "$step" || rc=$?
+        done <<< "$owners"
+        return "$rc"
     fi
     # The step's own exit status is the command's, so a retry that fails is visible.
     py_cli "$step"

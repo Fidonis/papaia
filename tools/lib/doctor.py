@@ -86,6 +86,7 @@ from . import (
     sql_uplink,
     status,
     subnet_pool,
+    topology,
 )
 from .status import Runner
 
@@ -1778,9 +1779,13 @@ def check_dns(ctx: Context) -> CheckResult:
     keys = [key for profile, key in _HOST_KEYS if profile is None or profile in active]
     if env.get("AUTH_PROVIDER") == "external_oidc":
         keys.append("OIDC_ISSUER")
+    urls = [env.get(key, "") for key in keys]
+    if "nginx" in active:
+        # The admin UI of every further proxy of a distributed installation.
+        urls += topology.admin_hosts_value(ctx.config_dir, env).split(",")
     hosts: list[str] = []
-    for key in keys:
-        hostname = _public_hostname(env.get(key, ""))
+    for url in urls:
+        hostname = _public_hostname(url.strip())
         if hostname and hostname not in hosts:
             hosts.append(hostname)
     if not hosts:

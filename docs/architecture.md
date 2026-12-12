@@ -1744,8 +1744,14 @@ topology:
       bind_ip: <optional>           # HOST_IP on that node (default 127.0.0.1 behind the proxy)
       ingress_ip: <optional>        # edge ports on the proxy's node (default: its address)
       gpu: none | nvidia | amd | intel | vulkan   # optional hint for LocalAI
+      npm_admin_host: <url>         # admin UI of this node's proxy, for every proxy
+                                    # after the first (several proxies only)
   placement:                        # catalogue service -> node; default: the controller
     <service>: <node>
+    nginx: <node> | [<node>, ...]   # the proxy alone may run on several nodes;
+                                    # the first is the default proxy
+  ingress:                          # optional, several proxies: host name -> proxy node
+    <host name>: <node>
 ```
 
 The unit of placement is a service of the catalogue in `tools/lib/topology.py`: a service is
@@ -1755,6 +1761,12 @@ of the whole installation for what is decided cluster-wide (realm clients, proxy
 mail relay). In distributed mode the render projects one bundle per node into
 `$PAPAIA_CONFIG_DIR/nodes/<name>/bundle/` with only that node's env files, configuration,
 certificates and overrides. The decision is recorded in ADR 0009.
+
+With several proxies every public host name is served by exactly one of them
+(`tools/lib/proxies.py`): the proxy on the node of its service or add-on, else the default
+proxy, unless `ingress` names another. Each proxy node's bundle carries `ingress-proxy.json`
+with its share, and `npm-provision` runs once per proxy node (docs/distributed.md, "Several
+proxies").
 
 ### Active set
 

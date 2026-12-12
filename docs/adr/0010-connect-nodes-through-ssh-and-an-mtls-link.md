@@ -113,6 +113,30 @@ ADR 0009 places services on several nodes. Two things are then missing:
   available. A two-machine run is still recorded separately (see
   `docs/distributed-validation.md`).
 
+## Amendment: several proxies (#585)
+
+With a proxy on more than one node (ADR 0009, amendment), the edge table is read per proxy:
+
+- `nginx -> service` crosses the link only from the proxy that serves the service's public
+  URL, and only where that proxy and the service are on different nodes. An internal URL
+  served by an internal proxy no longer passes through the edge node.
+- `nginx -> keycloak` crosses from every proxy node that has no Keycloak: each login sidecar
+  redeems its codes there.
+- `nginx -> lifecycle` (the start gate check, which every proxy asks for every request)
+  crosses from every proxy that has no papaia-lifecycle on its node, while the profile is
+  on. This holds for a single proxy too: before, a proxy at the edge with Keycloak inside
+  (`dmz-edge`) found no check and showed the maintenance page for every request. The check
+  travels on its own link port, 8081, since `localai:8080` may take 8080 on the same link;
+  the gateway on the check's node forwards to 8080.
+- The public auth host is carried to the proxy that serves it, and to no other: a name that
+  resolves to two nodes from one caller is refused, as before.
+- `topology firewall` therefore lists only the routes the layout needs. With a single proxy
+  the plan, the gateway configuration and the firewall matrix are unchanged.
+
+TLS for a public name ends at the proxy that serves it. That node holds the name's
+certificate (Let's Encrypt or the edge CA, ADR 0035); a proxy never holds the certificates
+of the names another proxy serves.
+
 ## Alternatives considered
 
 - **A resident node daemon with mTLS** — a larger attack surface at the edge and a new
