@@ -92,7 +92,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.1@sha256:2a6971a9e72d512c84d988bb3f4de13aa4642db1ed73e4d268166a819f620a5b
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.2@sha256:8d193b5e8862902ea152438bf5c8b929ab1c929e31350a020b00c389931e1fed
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
