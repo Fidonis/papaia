@@ -224,6 +224,32 @@ def chat_script(operation: str, request: dict, user: str, password: str) -> str:
     )
 
 
+# The answer line: the marker at the start of a line, after the prompts mongosh prints
+# for the piped lines (`admin> `, `rs0 [direct: primary] admin> `, `... ` for a continued
+# statement, any number of them; never a quote or a brace),
+# and one JSON object to the end of the line. An echo of the piped script never matches:
+# there a prompt is followed by the statement, and the marker in `print(...)` by a quote.
+_CHAT_ANSWER_RE = re.compile(
+    r"^(?:[^>\"'{}]{1,64}> |\.\.\. )*" + re.escape(CHAT_MARKER) + r"(\{.*\})\s*$"
+)
+
+
+def chat_answer(stdout: str) -> dict:
+    """The chat path's answer in what mongosh printed. mongosh echoes the piped script,
+    which holds the password: only the answer line is read, nothing of the output is
+    printed or kept. Exactly one answer line, or CoreError."""
+    found = [m for m in map(_CHAT_ANSWER_RE.match, stdout.splitlines()) if m]
+    if len(found) != 1 or len(found[0].group(1)) > MAX_ANSWER_BYTES:
+        raise CoreError("backend_failed")
+    try:
+        doc = json.loads(found[0].group(1))
+    except ValueError:
+        raise CoreError("invalid_answer") from None
+    if not isinstance(doc, dict):
+        raise CoreError("invalid_answer")
+    return doc
+
+
 def _run(argv: list[str], stdin: str | None, timeout: int):
     """`docker` with literal programs and the containers of this installation, the data
     on stdin, no shell (librechat_history.run_with_input)."""
@@ -273,16 +299,9 @@ class DockerCore:
              "mongodb://127.0.0.1:27017/admin"],
             script, EXEC_TIMEOUT_SECONDS,
         )  # fmt: skip
-        # mongosh echoes the piped script, which holds the password: only the marker
-        # line is read, nothing of the output is printed or kept.
-        line = next((ln for ln in (done.stdout or "").splitlines()
-                     if ln.startswith(CHAT_MARKER)), None)
-        if done.returncode != 0 or line is None or len(line) > MAX_ANSWER_BYTES:
+        if done.returncode != 0:
             raise CoreError("backend_failed")
-        try:
-            return json.loads(line[len(CHAT_MARKER):])
-        except ValueError:
-            raise CoreError("invalid_answer") from None
+        return chat_answer(done.stdout or "")
 
     def _gateway(self, operation: str, request: dict) -> dict:
         try:

@@ -82,6 +82,21 @@ höchstens 60 Minuten.
   anderen Konto gehört oder von anderen beschreibbar ist, und wenn in einem Journal eine Zeile
   eines anderen Moduls steht. Ein solches Journal spielt das Modul nicht ein: Herkunft der
   Zeile klären, erst dann die Zeile entfernen.
+- **Fehlt das Löschjournal eines Add-ons, bleibt dieses Add-on aus.** Zählt `epoch` Einträge
+  des Add-ons, seine Datei aber fehlt (ein Zurückspielen ohne sie, eine verlorene Datei),
+  legt `render` keine leere an (`journal_missing`): Sonst endete `erasure-replay` ohne Arbeit,
+  und gelöschte Personen kämen zurück. `start` und `addon start` lassen dieses Add-on aus,
+  `papaia-ctl doctor erasure_journal` meldet `fail` mit dem Modul; Kern und andere Add-ons
+  starten. Das Journal aus dem Spiegel oder der lokalen Kopie des Moduls zurückholen, dann
+  neu starten. Gibt es keine Kopie, lässt sich der Verlust einmal je Modul bewusst annehmen:
+  `papaia-ctl stop --profiles=lifecycle` und `papaia-ctl addon stop <name>`, dann
+  `papaia-ctl erasure-journal accept-loss --module=<name>` ohne `--confirm`: Es nennt die
+  Folgen und die Löschaufträge der Kern-Journale und ändert nichts. Erst mit `--confirm` legt
+  es ein leeres Journal an (eine Audit-Zeile vorab; `epoch` bleibt). Danach
+  `papaia-ctl start --addons` und die Löschungen der Liste, die nach der Sicherung lagen,
+  erneut ausführen. Ablauf und Grenzen:
+  [docs/lifecycle.md](../lifecycle.md#the-erasure-journal-identity), Absatz *The modules'
+  journals*.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.

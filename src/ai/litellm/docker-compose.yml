@@ -56,8 +56,9 @@ services:
         bind:
           create_host_path: false
       # The gateway's audit outbox: one papaia.audit/1 row per request the class guard
-      # refuses, and its source_seq counter (docs/model-gateway.md). The only files the
-      # gateway writes outside its database; `render` makes them.
+      # refuses, its source_seq counter and the quarantine of rows papaia-audit refused
+      # (docs/model-gateway.md). The only files the gateway writes outside its database;
+      # `render` makes them.
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.jsonl
         target: /run/papaia-audit/litellm.jsonl
@@ -66,6 +67,11 @@ services:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.seq
         target: /run/papaia-audit/litellm.seq
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.quarantine.jsonl
+        target: /run/papaia-audit/litellm.quarantine.jsonl
         bind:
           create_host_path: false
       # The client certificate of the audit source litellm, which `start` issues: the

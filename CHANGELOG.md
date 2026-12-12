@@ -12,6 +12,25 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- papaia-ctl now delivers its own audit outbox to `papaia-audit`. Rows an earlier core
+  wrote there outside papaia.audit/1 are refused and quarantined unchanged; they do not
+  hold the delivery. Only these shapes of 1.11.1 count as such: writer `papaia-ctl/pki`
+  with `result: "success"`, writer `papaia-ctl/npm-provision` with the object id
+  `certificate <number>` of a certificate, writer `papaia-ctl/support-bundle` with an
+  operation on a support bundle without `identity_kind`, `azp` and `catalog_id`, writer
+  `papaia-ctl/post-restore` with event `sessions_revoked` on the realm. After the
+  upgrade, `papaia-ctl doctor` warns on them (check `audit_outbox`); look at them with
+  `papaia-ctl audit quarantine` and archive them with
+  `papaia-ctl audit quarantine --source=papaia-ctl --archive` (docs/audit.md).
+- The model gateway's outbox may hold refusals its class guard wrote up to 1.11.1 for a
+  key without a usable alias, with `sub`, `service_account` and `azp` null, which
+  `papaia-audit` refuses and which held every later row of the gateway. After the upgrade
+  they are quarantined unchanged without counting toward the circuit breaker, and the
+  rows behind them are delivered. Archive them with
+  `papaia-ctl audit quarantine --source=litellm --archive` (docs/audit.md).
+
 ## [1.11.1] - 2026-12-07
 
 Release of suite 1.11.1: a security release of the core 1.11.0, with papaia-manager 1.9.0.

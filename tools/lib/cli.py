@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -55,6 +56,7 @@ from . import (
     direct_ports,
     doctor,
     envtree,
+    erasure_journal,
     erasure_mirror,
     external_proxy,
     federation,
@@ -100,12 +102,6 @@ from . import (
     upgrade,
     upgrade_stages,
 )
-
-
-def _tristate(value: str | None) -> bool | None:
-    if value is None:
-        return None
-    return value == "true"
 
 
 def _apply_voice_gpu_override(config_dir: Path, repo_root: Path, tree: dict) -> None:
@@ -455,21 +451,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
         auth_provider=args.auth_provider,
         oidc_issuer=args.oidc_issuer,
         reverse_proxy_provider=args.reverse_proxy_provider or None,
-        external_reverse_proxy=_tristate(args.external_reverse_proxy),
-        enable_librechat=_tristate(args.enable_librechat),
-        enable_web_search=_tristate(args.enable_web_search),
-        enable_local_ai=_tristate(args.enable_local_ai),
+        external_reverse_proxy=common.tristate(args.external_reverse_proxy),
+        enable_librechat=common.tristate(args.enable_librechat),
+        enable_web_search=common.tristate(args.enable_web_search),
+        enable_local_ai=common.tristate(args.enable_local_ai),
         localai_variant=args.localai_variant or None,
         localai_runtime=args.localai_runtime or None,
-        enable_manager=_tristate(args.enable_manager),
-        enable_rag=_tristate(args.enable_rag),
-        enable_voice=_tristate(args.enable_voice),
-        enable_knowledge_map=_tristate(args.enable_knowledge_map),
-        enable_me=_tristate(args.enable_me),
+        enable_manager=common.tristate(args.enable_manager),
+        enable_rag=common.tristate(args.enable_rag),
+        enable_voice=common.tristate(args.enable_voice),
+        enable_knowledge_map=common.tristate(args.enable_knowledge_map),
+        enable_me=common.tristate(args.enable_me),
         me_account_url=args.me_account_url,
-        enable_connect=_tristate(args.enable_connect),
+        enable_connect=common.tristate(args.enable_connect),
         voice_variant=args.voice_variant or None,
-        enable_smtp=_tristate(args.enable_smtp),
+        enable_smtp=common.tristate(args.enable_smtp),
         smtp_host=args.smtp_host,
         smtp_port=args.smtp_port,
         smtp_security=args.smtp_security,
@@ -2107,6 +2103,152 @@ def cmd_realm_keys_apply(args: argparse.Namespace) -> int:
     return realm_sync.apply_keys(tree, config_dir, repo_root, args.module)
 
 
+def _running_containers(project: str, service: str | None = None) -> list[str] | None:
+    """The running containers of a compose project (one service of it), None when Docker
+    cannot be asked: then nothing may be assumed stopped."""
+    argv = ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "status=running"]  # fmt: skip
+    if service:
+        argv += ["--filter", f"label=com.docker.compose.service={service}"]
+    done = status.run_command(argv)
+    return done.stdout.split() if done.returncode == 0 else None
+
+
+def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
+                     addon_project: str) -> str | None:
+    """In a distributed installation: why accept-loss may not go ahead, None when
+    papaia-lifecycle and the add-on are stopped on the nodes the topology places them on.
+    A node that cannot be asked counts as running."""
+    try:
+        cl = cluster.load(config_dir, repo_root)
+    except cluster.ClusterError as exc:
+        return f"the topology cannot be read ({exc}); nothing was changed."
+    addon_node = cl.topology.controller
+    for entry in deployment.active_addons(deployment.load(config_dir)):
+        if entry.get("name") == module:
+            addon_node = topology.addon_node(cl.topology, entry)
+    checks = (
+        ("papaia-lifecycle", cl.topology.node_of("lifecycle"),
+         lambda m: m.get("kind") == "core", {"papaia-lifecycle"},
+         "papaia-ctl stop --profiles=lifecycle"),
+        (f"add-on '{module}'", addon_node,
+         lambda m: m.get("kind") == "addon" and (m.get("name") == module
+                                                 or m.get("compose_project") == addon_project),
+         None, f"papaia-ctl addon stop {module}"),
+    )  # fmt: skip
+    reports: dict[str, dict | None] = {}
+    for what, node, is_module, services, stop in checks:
+        if node not in reports:
+            reports[node], _reason = cluster._node_json(cl, node, "status")
+        report = reports[node]
+        if report is None:
+            return (f"node '{node}' cannot be asked whether {what} runs. Stop it there "
+                    f"('{stop}'), make the node reachable, then run accept-loss again; "
+                    "nothing was changed.")  # fmt: skip
+        for item in report.get("modules") or []:
+            if not isinstance(item, dict) or not is_module(item):
+                continue
+            for container in item.get("containers") or []:
+                if (services is None or container.get("service") in services) and \
+                        container.get("state") in ("running", "restarting"):
+                    return (f"{what} is running on node '{node}'. Stop it first ('{stop}'), "
+                            "then run accept-loss again; nothing was changed.")
+    return None
+
+
+def _loss_warning(folder: Path, module: str, recorded: int) -> list[str]:
+    """What accepting the loss means, said before anything is done, with the person
+    erasures the core journaled (lib/erasure_journal.py person_erasures)."""
+    lines = [
+        f"WARNING: {recorded} erasure entr{'y' if recorded == 1 else 'ies'} of '{module}' "
+        f"{'is' if recorded == 1 else 'are'} lost; persons erased in them may reappear in "
+        f"{module} and will not be erased again; re-run those erasures.",
+    ]
+    erasures, unreadable = erasure_journal.person_erasures(folder)
+    if erasures:
+        lines.append("Person erasures the core journaled (papaia-ctl person status "
+                     "<request> names the person; those after the restored backup are the "
+                     "ones to re-run):")  # fmt: skip
+        lines += [f"  {day}  {request}" for day, request in erasures]
+    else:
+        lines.append("The core journals name no person erasure; find them in the audit "
+                     "trail (operation person.erase).")  # fmt: skip
+    if unreadable:
+        lines.append(f"Not read: the core journal(s) {', '.join(unreadable)}; the list may be "
+                     "incomplete.")  # fmt: skip
+    return lines
+
+
+def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
+    """The operator accepts that an add-on's lost erasure journal is not coming back
+    (journal_missing with neither mirror nor local copy). Fail-closed: only with
+    --confirm, with papaia-lifecycle and the add-on stopped, and with the audit row written
+    first; then the empty journal is created. `epoch` stays papaia-lifecycle's. What it
+    means is said first: persons erased in the lost entries may reappear and the start
+    gate will not erase them again."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    module = args.module
+    try:
+        folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
+    except erasure_journal.ErasureJournalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in _loss_warning(folder, module, recorded):
+        print(line)
+    if not args.confirm:
+        print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    project = status.compose_project(config_dir)
+    addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
+    # papaia-lifecycle and the add-on may run on other nodes: those are asked.
+    local = () if topology.is_distributed(config_dir) else (
+        ("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
+         "papaia-ctl stop --profiles=lifecycle"),
+        (f"add-on '{module}'", _running_containers(addon_project),
+         f"papaia-ctl addon stop {module}"),
+    )  # fmt: skip
+    if not local:
+        refused = _running_on_nodes(config_dir, repo_root, module, addon_project)
+        if refused is not None:
+            print(f"ERROR: {refused}", file=sys.stderr)
+            return 2
+    for what, running, stop in local:
+        if running is None:
+            print(f"ERROR: Docker cannot be asked whether {what} runs; nothing was changed.",
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        if running:
+            print(f"ERROR: {what} is running. Stop it first ('{stop}'), then run accept-loss "
+                  "again; nothing was changed.", file=sys.stderr)  # fmt: skip
+            return 2
+    # The decision is recorded before anything changes; without the row nothing changes.
+    try:
+        with realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                 realm_sync.new_correlation_id(),
+                                 writer="papaia-ctl/erasure-journal") as log:  # fmt: skip
+            log.write(
+                realm_sync.Change("erasure_journal", module, "loss accepted", "accept_loss"),
+                "allowed", host=True, detail={"count": recorded},
+            )  # fmt: skip
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: the audit row could not be written ({exc}); nothing was changed.",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    try:
+        erasure_journal.accept_loss(config_dir, module)
+    except (erasure_journal.ErasureJournalError, OSError) as exc:
+        print(f"ERROR: the decision is recorded, the empty journal not created: {exc}",
+              file=sys.stderr)  # fmt: skip
+        return 1
+    print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
+          f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
+          f"the add-on again ('{module}' opens), then re-run the erasures above that came "
+          "after the restored backup (docs/lifecycle.md).")  # fmt: skip
+    return 0
+
+
 def cmd_post_restore(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
@@ -3419,9 +3561,11 @@ def cmd_audit_prepare(args: argparse.Namespace) -> int:
 
 def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     """Issue the missing or unusable client certificates of the audit sources of the
-    enabled core profiles (`--profiles`, else the installation's) and of the active module
-    add-ons that are audit sources (audit.ADDON_SOURCES). Silent with nothing to do; exit 2
-    with the source and the cause when one cannot be issued.
+    enabled core profiles (`--profiles`, else the installation's) and of the active
+    add-ons that are audit sources (cli_addon.addon_source_owners: a module by its name,
+    an MCP server by the audience it serves), after revoking the MCP sources no active
+    add-on serves (cli_addon.prune_audience_sources). Silent with nothing to do; exit 2
+    with the source and the cause when one cannot be issued or revoked.
 
     A profile given with `--profiles` that no core compose file declares is refused. One
     of the installation's `.env` (misspelt, or dropped by a later release; Compose ignores
@@ -3449,6 +3593,13 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
                 print(f"WARNING: '{profile}' in the profiles of {env_file} is not a profile of "
                       "the core and is left out here; remove it or run setup again.",
                       file=sys.stderr)  # fmt: skip
+    # An MCP source no active add-on serves any more loses its certificate first.
+    try:
+        if cli_addon.prune_audience_sources(config_dir, repo_root):
+            return 2
+    except (audit.AuditError, OSError, ValueError) as exc:
+        print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
+        return 2
     try:
         result = audit.ensure_source_certificates(
             config_dir, profiles, known_profiles=known,
@@ -3459,7 +3610,7 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
         return 2
     for entry in result.issued:
         if entry.reason == "wrong_owner":
-            uid = audit.SOURCE_READERS[entry.source]
+            uid = audit.source_reader(config_dir, entry.source)
             print(f"  handed the audit certificate of {entry.source} to uid {uid} "
                   f"({entry.reason})", flush=True)  # fmt: skip
         else:
@@ -3488,22 +3639,94 @@ def cmd_audit_cert(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_audit_token_keys(args: argparse.Namespace) -> int:
-    """Fetch the realm's signing keys for the read API of papaia-audit."""
+TOKEN_KEYS_FETCH = "audit-token-keys-fetch"
+_TOKEN_KEYS_MAX_OUTPUT = 1024 * 1024
+
+
+def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object]:
+    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
+    return audit.fetch_token_keys(base_url, ctx)
+
+
+_REALM_PATH = "/realms/papaia"
+
+
+def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object, object]:
+    """The same documents from the realm's public address (OIDC_ISSUER): discovery and key
+    set need no account. For a distributed installation, whose controller (where
+    papaia-audit runs) does not reach Keycloak's admin port on another node."""
+    issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
+    parts = urllib.parse.urlsplit(issuer)
+    if parts.scheme != "https" or not parts.netloc or not issuer.endswith(_REALM_PATH):
+        raise audit.AuditError(f"OIDC_ISSUER is no https address of the realm: {issuer!r}")
+    base_url = issuer[: -len(_REALM_PATH)]
+    return audit.fetch_token_keys(base_url, keycloak_role_sync._ssl_context(config_dir))
+
+
+def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
+    """The realm's discovery document and key set. On a host where Keycloak publishes no
+    port they are fetched in the one-shot container, which prints them and writes nothing:
+    it runs under the installation's UID, which cannot write papaia-audit's folder when
+    papaia-ctl runs as root. The file is written here, by the caller."""
+    env = common.parse_env_file(config_dir / ".env")
+    if not keycloak_admin_path.needs_oneshot(env):
+        return _fetch_token_keys_here(config_dir, root)
+    code, out, err = keycloak_admin_path.run_output(env, config_dir, repo_root,
+                                                    [TOKEN_KEYS_FETCH])  # fmt: skip
+    if code != 0:
+        last = (err.strip().splitlines() or [f"exit status {code}"])[-1]
+        raise audit.AuditError(f"the one-shot container could not fetch them: {last}")
+    # The documents are the last line the step printed; anything before it is not read.
+    lines = [line for line in out.splitlines() if line.strip()]
+    try:
+        doc = json.loads(lines[-1]) if lines and len(out) <= _TOKEN_KEYS_MAX_OUTPUT else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or set(doc) != {"discovery", "jwks"}:
+        raise audit.AuditError("the one-shot container answered with no key document")
+    return doc["discovery"], doc["jwks"]
+
+
+def cmd_audit_token_keys_fetch(args: argparse.Namespace) -> int:
+    """The realm's discovery document and key set as one JSON document on stdout, nothing
+    written: the part of `audit token-keys` that runs where Keycloak is reachable."""
     config_dir = Path(args.config_dir)
     root = envtree.load_config_dir_tree(config_dir, Path(args.repo_root)).get("", {})
-    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+    try:
+        discovery, jwks = _fetch_token_keys_here(config_dir, root)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.write(json.dumps({"discovery": discovery, "jwks": jwks}) + "\n")
+    return 0
+
+
+def cmd_audit_token_keys(args: argparse.Namespace) -> int:
+    """Fetch the realm's signing keys for the read API of papaia-audit and write them to
+    service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
+    audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
+    alone. Without the file the read API refuses every token (503)."""
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
+    bundled = root.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
+    if args.when_audit and (not bundled or audit.PROFILE not in status.active_profiles(config_dir)):
+        return 0
+    if not bundled:
         print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
               file=sys.stderr)
         return 2
-    base_url, ctx = keycloak_role_sync._admin_connection(root, config_dir)
     try:
-        discovery, jwks = audit.fetch_token_keys(base_url, ctx)
+        if args.from_issuer:
+            discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
+        else:
+            discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
         path = audit.write_token_keys(config_dir, discovery, jwks)
     except (audit.AuditError, OSError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
         return 1
-    print(f"Signing keys of the realm written to {path}; papaia-audit reads them at once.")
+    if not args.when_audit:
+        print(f"Signing keys of the realm written to {path}; papaia-audit reads them at once.")
     return 0
 
 
@@ -3522,6 +3745,114 @@ def cmd_audit_run(args: argparse.Namespace) -> int:
     except audit.AuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+
+
+def cmd_audit_quarantine(args: argparse.Namespace) -> int:
+    """The rows papaia-audit refused, per source (lib/audit_outbox.py): source_seq,
+    refusal code, SHA-256 and time of each entry, never the row itself. With --archive
+    the entries whose marker papaia-audit took move to audit/quarantine/, with one audit
+    row, and `doctor audit_outbox` stops warning about them. With --resume (one --source)
+    the circuit breaker of that source is reset, with one audit row: the operator has
+    looked at the entries, and the delivery quarantines the next refused rows at once."""
+    from . import audit_outbox
+
+    config_dir = Path(args.config_dir)
+    if args.resume:
+        if args.source not in audit_outbox.SOURCES:
+            print("ERROR: --resume takes the source it resumes: --source="
+                  f"{'|'.join(audit_outbox.SOURCES)}.", file=sys.stderr)  # fmt: skip
+            return 2
+        # The audit row first: one that cannot be written leaves no resume line. A resume
+        # line that cannot be written after it is recorded by a second row, as an error.
+        change = realm_sync.Change("audit_quarantine", args.source, "circuit breaker reset",
+                                   "resume")  # fmt: skip
+        try:
+            with audit_outbox.owned_folder(config_dir) as (folder, owner):
+                log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                          realm_sync.new_correlation_id(),
+                                          writer=audit_outbox.WRITER, folder=folder,
+                                          owner=owner)  # fmt: skip
+                with log:
+                    log.write(change, "allowed", host=True)
+                    try:
+                        audit_outbox.resume(config_dir, args.source,
+                                            correlation_id=log.correlation_id,
+                                            audit_seq=log.last_seq, folder=folder,
+                                            owner=owner)  # fmt: skip
+                    except (audit_outbox.OutboxError, OSError):
+                        log.write(change, "error", "file", host=True)
+                        raise
+        except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
+            print(f"ERROR: the circuit breaker of {args.source} was not reset: {exc}",
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        print(f"{args.source}: the circuit breaker is reset; the next rows papaia-audit "
+              "refuses are quarantined at the next attempt.")  # fmt: skip
+        return 0
+    sources = [args.source] if args.source else list(audit_outbox.SOURCES)
+    for source in sources:
+        if source not in audit_outbox.SOURCES:
+            print(f"ERROR: '{source}' has no outbox here. Known: "
+                  f"{', '.join(audit_outbox.SOURCES)}.", file=sys.stderr)  # fmt: skip
+            return 2
+    try:
+        for source in sources:
+            found = audit_outbox.quarantined(config_dir, source)
+            print(f"{source}: {len(found)} rows in quarantine")
+            for entry in found:
+                print(f"  source_seq {entry.get('source_seq')}  {entry.get('reason')}  "
+                      f"sha256:{entry.get('sha256')}  {entry.get('time')}")  # fmt: skip
+            if not args.archive or not audit_outbox.archivable(config_dir, source):
+                if args.archive and found:
+                    print(f"  kept {len(found)} entries whose row still waits in the outbox")
+                continue
+            # Run as root in another account's configuration directory, the archive and its
+            # row are made as by --resume (owned_folder, lib/config_owner.py).
+            with audit_outbox.owned_folder(config_dir) as (folder, owner):
+                log = realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                          realm_sync.new_correlation_id(),
+                                          writer=audit_outbox.WRITER, folder=folder,
+                                          owner=owner)  # fmt: skip
+                with log:
+                    target, moved, kept = audit_outbox.archive(
+                        config_dir, source, folder=folder, owner=owner
+                    )
+                    if target is not None:
+                        log.write(realm_sync.Change("audit_quarantine", source,
+                                                    f"{moved} entries archived", "archive"),
+                                  "allowed", host=True)  # fmt: skip
+            if target is not None:
+                print(f"  archived {moved} entries to {target}")
+            if kept:
+                print(f"  kept {kept} entries whose row still waits in the outbox")
+    except (audit_outbox.OutboxError, realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_audit_deliver(args: argparse.Namespace) -> int:
+    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). With
+    --wait=SECONDS a papaia-audit that is still starting is asked again (after `up`).
+    --quiet: say nothing and exit 0 whatever happened (`start`). Exit 1 when rows wait."""
+    from . import audit_delivery
+
+    config_dir = Path(args.config_dir)
+    if not audit_delivery.enabled(config_dir):
+        if not args.quiet:
+            print("papaia-ctl delivers no audit rows here: the audit profile is off or the "
+                  "certificate of the source papaia-ctl is missing ('papaia-ctl start' "
+                  "issues it). The rows wait in the outbox.")  # fmt: skip
+        return 0
+    result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    if args.quiet:
+        return 0
+    print(f"papaia-ctl: {result.acknowledged} audit rows delivered"
+          + (f", {result.quarantined} quarantined" if result.quarantined else ""))
+    if result.error:
+        print(f"ERROR: rows wait in the outbox: {result.error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
@@ -4261,6 +4592,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_addon_clients.set_defaults(func=cmd_addon_clients_sync)
 
+    p_accept_loss = sub.add_parser("erasure-journal-accept-loss")
+    p_accept_loss.add_argument("--module", required=True)
+    p_accept_loss.add_argument("--confirm", action="store_true")
+    p_accept_loss.set_defaults(func=cmd_erasure_journal_accept_loss)
+
     p_post_restore = sub.add_parser("post-restore")
     p_post_restore.add_argument("--since", default=None)
     p_post_restore.set_defaults(func=cmd_post_restore)
@@ -4619,7 +4955,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_verify.set_defaults(func=cmd_audit_run, audit_command="verify")
 
     p_audit_token_keys = sub.add_parser("audit-token-keys")
+    p_audit_token_keys.add_argument("--when-audit", action="store_true")
+    p_audit_token_keys.add_argument("--from-issuer", action="store_true")
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
+    p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
+    p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
 
     p_audit_heads = sub.add_parser("audit-heads")
     p_audit_heads.set_defaults(func=cmd_audit_run, audit_command="heads")
@@ -4633,6 +4973,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_deliver = sub.add_parser("audit-deliver")
+    p_audit_deliver.add_argument("--wait", type=float, default=0.0)
+    p_audit_deliver.add_argument("--quiet", action="store_true")
+    p_audit_deliver.set_defaults(func=cmd_audit_deliver)
+    p_audit_quarantine = sub.add_parser("audit-quarantine")
+    p_audit_quarantine.add_argument("--source", default="")
+    p_audit_quarantine.add_argument("--archive", action="store_true")
+    p_audit_quarantine.add_argument("--resume", action="store_true")
+    p_audit_quarantine.set_defaults(func=cmd_audit_quarantine)
     p_audit_idmap = sub.add_parser("audit-idmap")
     p_audit_idmap.add_argument("--ticket", required=True)
     p_audit_idmap.add_argument("--pseud", default=None)
@@ -4680,9 +5029,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw)
+    written = realm_sync.ROWS_APPENDED
+    # An admin step run in the one-shot container appends its rows to the outbox there,
+    # so this process's counter does not see them: deliver after it as well.
+    handed_off = False
     try:
         elsewhere = _admin_step_elsewhere(args, raw)
         if elsewhere is not None:
+            handed_off = True
             return elsewhere
         return args.func(args)
     except render_core.RenderError as exc:
@@ -4690,6 +5044,27 @@ def main(argv: list[str] | None = None) -> int:
         # placeholder without a value: say which file, not a traceback.
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    finally:
+        if handed_off or realm_sync.ROWS_APPENDED != written:
+            _deliver_quietly(args)
+
+
+def _deliver_quietly(args: argparse.Namespace) -> None:
+    """After a command that wrote audit rows: deliver papaia-ctl's outbox to papaia-audit
+    (lib/audit_delivery.py), best effort, silent and within END_OF_COMMAND_SECONDS, so it
+    never stalls the command. Rows that do not go now wait for the next command, `start`
+    or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when they wait long. An
+    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays."""
+    from . import audit_delivery
+
+    if os.environ.get(audit_delivery.NO_DELIVERY_ENV) or args.func is cmd_audit_deliver:
+        return
+    try:
+        config_dir = Path(args.config_dir)
+        if audit_delivery.enabled(config_dir):
+            audit_delivery.deliver(config_dir, budget=audit_delivery.END_OF_COMMAND_SECONDS)
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 - never fails the command it follows
+        return
 
 
 if __name__ == "__main__":

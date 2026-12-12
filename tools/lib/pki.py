@@ -640,11 +640,14 @@ class _Audit:
                 writer="papaia-ctl/pki",
             )
 
-    def row(self, kind: str, name: str, action: str, operation: str) -> None:
+    def row(self, kind: str, name: str, action: str, operation: str,
+            detail: dict | None = None) -> None:  # fmt: skip
+        """One papaia.audit/1 row: `name` is an identifier (object_ref id), never a
+        subject or a sentence; a count goes into `detail`."""
         self.before()
         assert self.log is not None
         change = realm_sync.Change(kind, name, action, operation)
-        self.log.write(change, "success", host=True)
+        self.log.write(change, "allowed", host=True, detail=detail)
 
     def close(self) -> None:
         if self.log is not None:
@@ -806,7 +809,7 @@ def _ca_step(ca: Path, now: datetime, rotate_ca: bool, import_ca: CaImport | Non
     if import_ca is not None:
         audit.before()
         _stage(ca, now, import_ca)
-        audit.row("ca", _subject(import_ca.cert), "staged", "ca_import")
+        audit.row("ca", f"sha256:{_fingerprint(import_ca.cert)}", "staged", "ca_import")
         result.ca = "staged"
         return
     if staged is not None:
@@ -1209,7 +1212,7 @@ def purge(config_dir: Path, *, ca: bool = False) -> list[str]:
                     (root / name).unlink()
                     removed.append(name)
             if removed:
-                audit.row("pki", "issued files", "purged", "purge")
+                audit.row("pki", "issued-files", "purged", "purge")
             if ca and (root / "ca").is_dir():
                 audit.before()
                 shutil.rmtree(root / "ca")
@@ -1411,7 +1414,8 @@ def _import_bundle(config_dir: Path, pems: list[str]) -> int:
             config_dir,
             platform_bundle.read_text(encoding="utf-8") if platform_bundle.is_file() else "",
         )
-        audit.row("trust_bundle", f"{len(pems)} certificate(s)", "imported", "trust_import")
+        audit.row("trust_bundle", "company", "imported", "trust_import",
+                  detail={"count": len(pems)})
     finally:
         audit.close()
     return len(pems)

@@ -197,6 +197,7 @@ py_cli() {
         --config-dir "@CONFIG@" "$@"
 }
 source "@ADDON@"
+@PRELUDE@
 out="$(mktemp)"
 ( _addon_install_image_list mod "@BUNDLE@" "$out" ) || { rc=$?; rm -f "$out"; exit "$rc"; }
 sort "$out"
@@ -204,7 +205,7 @@ rm -f "$out"
 """
 
 
-def _list(tmp_path: Path, bundle: Path) -> subprocess.CompletedProcess:
+def _list(tmp_path: Path, bundle: Path, prelude: str = "") -> subprocess.CompletedProcess:
     if BASH is None:
         pytest.skip("bash is not available")
     if not _compose_available():
@@ -220,6 +221,7 @@ def _list(tmp_path: Path, bundle: Path) -> subprocess.CompletedProcess:
         .replace("@PYTHON@", sys.executable)
         .replace("@ADDON@", ADDON_SH.as_posix())
         .replace("@BUNDLE@", bundle.as_posix())
+        .replace("@PRELUDE@", prelude)
     )
     # A root .env of the checkout is not needed: the listing names no core variable here.
     return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60,
@@ -253,6 +255,67 @@ def test_an_empty_required_value_nothing_fills_still_fails_the_listing(tmp_path)
     assert done.returncode == 2
     assert "Could not list the images of add-on mod" in done.stderr
     assert common.parse_env_file(bundle / ".env.example")["APP_LEVEL"] == ""
+
+
+# ── a service that names the checkout's .env as its env file ─────────────────
+#
+# Fidonis/papaia-addons#137: `env_file: [.env]` (short form, required) beside the compose
+# file. `start` copies the bundle .env there before `up`; a fresh checkout has none, and
+# `config --images` refused the missing file. The long form with `required: false` needs
+# a newer Compose than the core's minimum, so the listing stands in an empty .env while it
+# runs and removes it again.
+
+
+def _with_env_file() -> dict:
+    compose = yaml.safe_load(yaml.safe_dump(_COMPOSE))
+    compose["services"]["app"]["env_file"] = [".env"]
+    return compose
+
+
+def test_a_fresh_checkout_whose_service_reads_its_env_lists_the_images(tmp_path):
+    bundle = _bundle(tmp_path, _with_env_file())
+    done = _list(tmp_path, bundle)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == sorted([IMAGE, DB_IMAGE])
+    assert not (bundle / ".env").exists() and not (bundle / ".env").is_symlink()
+
+
+def test_an_existing_env_of_the_checkout_is_left_untouched(tmp_path):
+    bundle = _bundle(tmp_path, _with_env_file())
+    env = bundle / ".env"
+    env.write_text("APP_LEVEL=debug\n", encoding="utf-8")
+    os.utime(env, (1_000_000_000, 1_000_000_000))
+    before = env.stat()
+    done = _list(tmp_path, bundle)
+    assert done.returncode == 0, done.stderr
+    after = env.stat()
+    assert env.read_text(encoding="utf-8") == "APP_LEVEL=debug\n"
+    assert (after.st_ino, after.st_mtime_ns, after.st_mode) == (
+        before.st_ino, before.st_mtime_ns, before.st_mode
+    )
+
+
+def test_a_failed_listing_removes_the_env_it_stood_in(tmp_path):
+    bundle = _bundle(tmp_path, _with_env_file(),
+                     example=_EXAMPLE.replace("APP_LEVEL=info", "APP_LEVEL="))  # fmt: skip
+    done = _list(tmp_path, bundle)
+    assert done.returncode == 2
+    assert "Could not list the images of add-on mod" in done.stderr
+    assert not (bundle / ".env").exists()
+
+
+def test_a_listing_stopped_by_a_signal_removes_the_env_it_stood_in(tmp_path):
+    """TERM while compose runs: the listing stops and its stand-in is gone."""
+    bundle = _bundle(tmp_path, _with_env_file())
+    prelude = (
+        'docker() { case " $* " in *" config "*) '
+        '[ -f "@BUNDLE@/.env" ] && echo stood-in >&2; kill -TERM "$BASHPID"; return 0 ;; '
+        '*) command docker "$@" ;; esac; }'
+    ).replace("@BUNDLE@", bundle.as_posix())
+    done = _list(tmp_path, bundle, prelude)
+    assert done.returncode == 143, done.stderr
+    assert "stood-in" in done.stderr
+    assert not (bundle / ".env").exists()
 
 
 # ── the start: a key the core fills after `up` ──────────────────────────────
@@ -322,6 +385,7 @@ def _list_at_start(tmp_path: Path, bundle: Path) -> subprocess.CompletedProcess:
         .replace("@PYTHON@", sys.executable)
         .replace("@ADDON@", ADDON_SH.as_posix())
         .replace("@BUNDLE@", bundle.as_posix())
+        .replace("@PRELUDE@", "")
     )
     return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60,
                           check=False)

@@ -3,11 +3,53 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import audit_row_check
 import pytest
 import runtime_helpers
 from stack_helpers import build_stack
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def _no_audit_delivery(monkeypatch):
+    """No command of a test delivers papaia-ctl's outbox at its end
+    (lib/audit_delivery.py); test_audit_delivery.py turns it on where it is the point."""
+    monkeypatch.setenv("PAPAIA_CTL_NO_AUDIT_DELIVERY", "1")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "refused_audit_rows: the test leaves papaia.audit/1 rows papaia-audit refuses on "
+        "purpose (audit_row_check.py)",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _audit_rows_follow_the_schema(request: pytest.FixtureRequest):
+    """Every papaia.audit/1 row a test leaves below its tmp_path is one papaia-audit takes
+    (audit_row_check.py): a writer of the core with a value outside the schema fails the
+    test that exercises it, not a host's ingest."""
+    root = None
+    if "tmp_path" in request.fixturenames:
+        root = request.getfixturevalue("tmp_path")
+    yield
+    if root is None or request.node.get_closest_marker("refused_audit_rows") is not None:
+        return
+    rep = getattr(request.node, "rep_call", None)
+    if rep is not None and rep.failed:
+        return
+    refused = audit_row_check.refused_rows(root)
+    assert not refused, "audit rows papaia-audit would refuse:\n" + "\n".join(refused[:20])
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    report = yield
+    if report.when == "call":
+        item.rep_call = report  # type: ignore[attr-defined]
+    return report
 
 
 @pytest.fixture

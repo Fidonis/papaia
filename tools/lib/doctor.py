@@ -54,6 +54,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    audit_outbox,
     backup,
     catalog,
     cli_addon,
@@ -399,13 +400,21 @@ def _kernel_clock_synchronized() -> bool | None:
 
 
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
-    """`realm sync --check` in this process: (exit code, what it printed). It reads the
-    realm with the sync account and the master admin and writes nothing."""
+    """`realm sync --check`: (exit code, what it printed). It reads the realm with the
+    sync account and the master admin and writes nothing; in this process, or on the host
+    without a published Keycloak port in the one-shot container of the admin steps."""
     import contextlib
     import io
 
-    from . import realm_sync
+    from . import keycloak_admin_path, realm_sync
 
+    root = common.parse_env_file(config_dir / ".env")
+    if keycloak_admin_path.needs_oneshot(root):
+        # On the host Keycloak publishes no port: the comparison runs where the admin
+        # steps run, in the one-shot container on the stack network.
+        return keycloak_admin_path.run_captured(
+            root, config_dir, repo_root, ["realm-sync", "--check"]
+        )
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -3750,6 +3759,16 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
         ))
     else:
         findings.extend(_journal_mounts(ctx, report, folder))
+    # A journal that existed and is gone keeps its add-on down (journal_missing).
+    try:
+        writers = erasure_journal.writer_addons(ctx.config_dir, ctx.repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        writers = []
+        findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
+    for module in writers:
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (
@@ -4163,6 +4182,35 @@ def check_halt(ctx: Context) -> CheckResult:
     )
 
 
+# ─── audit_outbox ────────────────────────────────────────────────────────
+
+
+def check_audit_outbox(ctx: Context) -> CheckResult:
+    """The audit outboxes of the host's sources (`doctor audit_outbox`, docs/audit.md,
+    lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, while a quarantine holds
+    rows papaia-audit refused and while the circuit breaker holds the rows; `fail` when a
+    quarantine is full. Reads the files only."""
+    name = "audit_outbox"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        problems, details = audit_outbox.findings(ctx.config_dir)
+    except audit_outbox.OutboxError as exc:
+        return CheckResult(name, WARN, str(exc))
+    if not details:
+        return CheckResult(name, SKIP, "no audit outbox on this host")
+    if any(d.get("quarantine_full") for d in details.values()):
+        # A full quarantine takes no entry: the next refused row holds the source for good.
+        return CheckResult(name, FAIL, "; ".join(problems), details)
+    if problems:
+        return CheckResult(name, WARN, "; ".join(problems), details)
+    waiting = sum(d["rows"] for d in details.values())
+    return CheckResult(
+        name, PASS, f"{waiting} rows waiting, none for long, nothing in quarantine", details
+    )
+
+
 # ─── ctl_runtime ─────────────────────────────────────────────────────────
 
 
@@ -4297,6 +4345,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("startgate", check_startgate),
     ("state_epoch", check_state_epoch),
     ("siem", check_siem),
+    ("audit_outbox", check_audit_outbox),
     ("approvals", check_approvals),
     ("halt", check_halt),
     ("contact_point", check_contact_point),

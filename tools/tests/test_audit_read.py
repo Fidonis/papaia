@@ -8,6 +8,8 @@ throwaway key made by `openssl` in a temporary directory.
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -1114,3 +1116,173 @@ def test_an_identity_batch_holds_at_most_500_entries_and_nothing_else(api):
     assert _identities(api, {"identities": [entry] * 501})[0] == 400
     assert _identities(api, {"identities": [entry], "more": 1})[0] == 400
     assert _identities(api, [entry])[0] == 400
+
+
+
+def _token_keys_install(tmp_path, profiles="keycloak,audit", provider="internal_keycloak"):
+    (tmp_path / ".env").write_text(
+        f"COMPOSE_PROFILES={profiles}\nAUTH_PROVIDER={provider}\n", encoding="utf-8")
+    return ["--repo-root", str(REPO), "--config-dir", str(tmp_path)]
+
+
+def _fetch_here(monkeypatch, fetch) -> None:
+    """The keys are fetched in this process by `fetch`, on any host: no one-shot
+    container (which a host with Docker and the bundled Keycloak would start), and a
+    `docker run` that is tried anyway fails the test."""
+    from lib import cli, keycloak_admin_path
+
+    monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: False)
+    monkeypatch.setattr(keycloak_admin_path, "run_output",
+                        lambda *a, **k: pytest.fail("one-shot container started"))
+    monkeypatch.setattr(cli, "_fetch_token_keys_here", fetch)
+
+
+def test_start_writes_the_signing_keys_with_the_audit_profile_and_keeps_unchanged_ones(
+    tmp_path, signer, monkeypatch
+):
+    """The read API answers 503 without service/token-keys.json and no installer ran the
+    documented command: `start` runs `audit-token-keys --when-audit` and an unchanged key
+    set leaves the file alone."""
+    from lib import cli
+
+    fetched: list[int] = []
+
+    def fetch(config_dir, root):
+        fetched.append(1)
+        return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
+
+    _fetch_here(monkeypatch, fetch)
+    base = _token_keys_install(tmp_path)
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
+    path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
+    first = path.stat().st_mtime_ns, path.stat().st_ino
+    assert read.TokenKeys.parse(json.loads(path.read_text("utf-8"))).keys == signer.keys.keys
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
+    assert (path.stat().st_mtime_ns, path.stat().st_ino) == first
+    assert len(fetched) == 2
+
+
+@pytest.mark.parametrize(("profiles", "provider"), [
+    ("keycloak", "internal_keycloak"), ("keycloak,audit", "external_oidc"),
+])
+def test_without_the_audit_profile_or_the_bundled_keycloak_start_fetches_nothing(
+    tmp_path, monkeypatch, profiles, provider
+):
+    from lib import cli
+
+    _fetch_here(monkeypatch, lambda *a: pytest.fail("fetched"))
+    base = _token_keys_install(tmp_path, profiles, provider)
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
+    assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
+
+
+def test_a_start_that_cannot_fetch_the_keys_fails_its_step(tmp_path, monkeypatch, capsys):
+    from lib import cli
+
+    def fetch(config_dir, root):
+        raise audit.AuditError("Keycloak did not answer")
+
+    _fetch_here(monkeypatch, fetch)
+    base = _token_keys_install(tmp_path)
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 1
+    assert "signing keys of the realm for papaia-audit" in capsys.readouterr().err
+
+
+def test_on_the_host_the_one_shot_only_fetches_and_papaia_ctl_writes_the_file(
+    tmp_path, signer, monkeypatch
+):
+    """papaia-ctl as root, Keycloak without a published port: the one-shot container runs
+    under the installation's UID and cannot write papaia-audit's root-owned folder. So it
+    only prints the documents, and the file is written on the host by the caller. The fake
+    container below runs the real fetch command against a folder it cannot write."""
+    import subprocess as sp
+
+    from lib import cli, common, keycloak_admin_path
+
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: True)
+    monkeypatch.setattr(cli, "_fetch_token_keys_here",
+                        lambda c, r: ({"issuer": ISSUER}, {"keys": signer.jwks["keys"]}))
+    service = tmp_path / "infra" / "audit" / "service"
+    service.mkdir(parents=True)
+    base = _token_keys_install(tmp_path)
+    argvs: list[list[str]] = []
+
+    def oneshot(argv, **kwargs):
+        argvs.append(argv)
+        assert kwargs.get("capture_output") is True
+        service.chmod(0o555)  # the folder of another account: nothing may be written
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main([*base, argv[-1]])
+        finally:
+            service.chmod(0o755)
+        assert not any(service.iterdir())
+        return sp.CompletedProcess(argv, code, out.getvalue(), "")
+
+    monkeypatch.setattr(keycloak_admin_path, "oneshot_argv",
+                        lambda root, c, r, command: ["docker", "run", *command])
+    monkeypatch.setattr(keycloak_admin_path.subprocess, "run", oneshot)
+    monkeypatch.setattr(cli.keycloak_admin_path, "needs_oneshot", lambda root: True)
+    # The fetch inside the "container" must run in place, not hand off again.
+    real_elsewhere = cli._admin_step_elsewhere
+    monkeypatch.setattr(cli, "_admin_step_elsewhere",
+                        lambda args, raw: None if argvs else real_elsewhere(args, raw))
+
+    assert cli.main([*base, "audit-token-keys"]) == 0
+
+    assert [a[-1] for a in argvs] == ["audit-token-keys-fetch"]
+    written = json.loads((service / "token-keys.json").read_text("utf-8"))
+    assert read.TokenKeys.parse(written).keys == signer.keys.keys
+
+
+def test_a_one_shot_answer_that_is_no_key_document_writes_nothing(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from lib import cli, keycloak_admin_path
+
+    monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: True)
+    monkeypatch.setattr(keycloak_admin_path, "oneshot_argv",
+                        lambda root, c, r, command: ["docker", "run", *command])
+    monkeypatch.setattr(keycloak_admin_path.subprocess, "run",
+                        lambda argv, **kw: sp.CompletedProcess(argv, 0, "Running x\n{}", ""))
+    base = _token_keys_install(tmp_path)
+    assert cli.main([*base, "audit-token-keys"]) == 1
+    assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
+
+
+def test_from_the_issuer_the_keys_come_from_the_realms_public_address(
+    tmp_path, signer, monkeypatch
+):
+    """A distributed installation: papaia-audit runs on the controller, which does not reach
+    Keycloak's admin port on another node. `--from-issuer` reads the realm's public
+    discovery and key set, which need no account."""
+    from lib import cli
+
+    seen: list[str] = []
+
+    def fetch(base_url, ctx):
+        seen.append(base_url)
+        return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
+
+    monkeypatch.setattr(audit, "fetch_token_keys", fetch)
+    monkeypatch.setattr(cli, "_fetch_token_keys", lambda *a: pytest.fail("admin path"))
+    base = _token_keys_install(tmp_path)
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={ISSUER}\n")
+    assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 0
+    assert seen == [ISSUER.removesuffix("/realms/papaia")]
+    assert (tmp_path / "infra" / "audit" / "service" / "token-keys.json").is_file()
+
+
+@pytest.mark.parametrize("issuer", ["", "http://auth.example.test/realms/papaia",
+                                    "https://auth.example.test/realms/other"])
+def test_from_the_issuer_needs_the_realms_https_address(tmp_path, monkeypatch, issuer):
+    from lib import cli
+
+    monkeypatch.setattr(audit, "fetch_token_keys", lambda *a: pytest.fail("fetched"))
+    base = _token_keys_install(tmp_path)
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={issuer}\n")
+    assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 1

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # papaia-ctl — audit store: audit cert | verify | heads | token-keys | retention | siem |
-# idmap (docs/audit.md).
+# idmap | deliver | quarantine (docs/audit.md).
 # Sourced by tools/papaia-ctl; not executable on its own.
 # shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
@@ -9,7 +9,7 @@ cmd_audit() {
     shift || true
     local config_dir="$DEFAULT_CONFIG_DIR" source="" against="" json=0
     local until="" reason="" target="" ticket="" pseud="" tid="" oid=""
-    local target_set=0 pseud_set=0 tid_set=0 oid_set=0
+    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0 from_issuer=0
     local -a positional=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -17,6 +17,9 @@ cmd_audit() {
             --source=*) source="${1#*=}" ;;
             --against=*) against="${1#*=}" ;;
             --json) json=1 ;;
+            --archive) archive=1 ;;
+            --resume) resume=1 ;;
+            --from-issuer) from_issuer=1 ;;
             --until=*) until="${1#*=}" ;;
             --reason=*) reason="${1#*=}" ;;
             --target=*) target="${1#*=}"; target_set=1 ;;
@@ -56,7 +59,11 @@ cmd_audit() {
             ;;
         token-keys)
             [ "${#positional[@]}" -eq 0 ] || { error "audit token-keys takes no arguments."; exit 2; }
-            py_cli audit-token-keys
+            if [ "$from_issuer" -eq 1 ]; then
+                py_cli audit-token-keys --from-issuer
+            else
+                py_cli audit-token-keys
+            fi
             ;;
         retention)
             [ "${#positional[@]}" -eq 0 ] || { error "audit retention takes no arguments."; exit 2; }
@@ -94,6 +101,18 @@ cmd_audit() {
             [ "$oid_set" -eq 1 ] && map_args+=(--oid="$oid")
             py_cli audit-idmap ${map_args[@]+"${map_args[@]}"}
             ;;
-        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap."; exit 2 ;;
+        deliver)
+            [ "${#positional[@]}" -eq 0 ] || { error "audit deliver takes no arguments."; exit 2; }
+            py_cli audit-deliver
+            ;;
+        quarantine)
+            [ "${#positional[@]}" -eq 0 ] || { error "audit quarantine takes only options."; exit 2; }
+            local -a quarantine_args=()
+            [ -n "$source" ] && quarantine_args+=(--source="$source")
+            [ "$archive" -eq 1 ] && quarantine_args+=(--archive)
+            [ "$resume" -eq 1 ] && quarantine_args+=(--resume)
+            py_cli audit-quarantine ${quarantine_args[@]+"${quarantine_args[@]}"}
+            ;;
+        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap, deliver, quarantine."; exit 2 ;;
     esac
 }

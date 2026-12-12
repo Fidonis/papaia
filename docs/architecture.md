@@ -916,7 +916,9 @@ realm". Alternatives:
 
 Every write is one `papaia.audit/1` line (submission form; `source`, `seq` and
 `prev_hash` are set by `papaia-audit`) in `$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl`
-(mode 0600) with one UUIDv7 correlation id per run, the host account that ran
+(mode 0600; papaia-ctl delivers it to papaia-audit itself as the source `papaia-ctl`, see
+[audit.md](audit.md#certificates-of-the-sources)) with one UUIDv7 correlation id per run,
+the host account that ran
 `papaia-ctl` as `sub`, and `result: error` for a write Keycloak refused
 (`http_<status>`) or one that failed on the way (`transport`; Keycloak may have applied
 it); event `exchange_right_changed` for exchange scopes (also their role mappings),
@@ -1009,7 +1011,14 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - A Paperless module that declares no role leaves the list empty (the gate then admits
   no name) and the run says so in a note. When no module serves `mcp-paperless` any
   more, the list is removed.
-- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync) holds
+- Before the first sync: `addon start` of the add-on serving `mcp-paperless` (also within
+  `start`, where the add-ons come up before Keycloak is ready for the sync) creates the
+  directory and, when it holds no list yet, an empty one in the same format, with one
+  audit row (`realm_sync.paperless_users.write`). The gate mounts the directory and Docker
+  refuses a bind source that does not exist; the empty list admits no name until the sync
+  writes the real one. An existing list is never touched there.
+- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync or the
+  step above) holds
   only `users.json` (mode 0644): the gate runs under a user of its own and must read it;
   only the user running `papaia-ctl` (or root) may be able to change the directory, a
   symbolic link or a directory writable by group or others stops the sync. The list is
@@ -1365,7 +1374,12 @@ client secret and the app share the same value (one source).
 
 `addon start` copies the config bundle (`.env`) into the add-on checkout so that
 `docker compose` can read variables via `env_file: ./.env`. The checkout stays
-git-pristine; the source of truth lives in the config directory.
+git-pristine; the source of truth lives in the config directory. Before that copy exists
+(the image check of `addon install` on a fresh checkout), the image listing stands in an
+empty `.env` while it runs and removes it again, also on an error or a signal; an
+existing `.env` is never touched. The short form `env_file: ./.env` therefore works from
+a fresh checkout; the long form with `required: false` needs a newer Docker Compose than
+the core's minimum.
 
 ### Keys the core owns
 

@@ -559,15 +559,17 @@ class Keycloak(FakeKeycloak):
         if base[0] == "users" and len(base) == 2 and method == "DELETE":
             self.calls.append((method, path))
             if base[1] not in self.users:
-                raise lc.HttpError(404)
+                raise lc.HttpError(self.missing_status)
             del self.users[base[1]]
+            # Admin events are stored (the realm sync turns them on): the deletion is one.
+            self.event("DELETE", base[1], 10)
             return None
         if base[0] == "users" and len(base) >= 3 and base[2] in (
             "groups", "role-mappings", "federated-identity"
         ):
             self.calls.append((method, path))
             if base[1] not in self.users:
-                raise lc.HttpError(404)
+                raise lc.HttpError(self.missing_status)
             return [{"name": "papaia-user", "path": "/papaia-persons", "id": "r1",
                      "identityProvider": "upstream", "userId": "u", "userName": "anna"}]
         if base == ["events"]:
@@ -610,6 +612,95 @@ def test_lifecycle_person_revokes_then_deletes():
         "counts": {"identity_accounts": 0}}
     assert lc.person_request(kc, {"operation": "revoke", "sub": ANNA}) == {
         "found": False, "mails": [], "counts": {}}
+
+
+def test_lifecycle_person_tells_a_deleted_account_by_its_deletion_under_fine_grained_rights():
+    """With fine-grained admin permissions the realm answers 403 for an account that is
+    gone, as for one outside papaia-persons (measured: 403 for an unknown id, 200 for a
+    member). Only a stored deletion of that very account makes the 403 a `gone`."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.add_user(ANNA)
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 1}}
+    assert lc.person_request(kc, {"operation": "delete", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 1}}
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    assert lc.person_request(kc, {"operation": "delete", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    assert lc.person_request(kc, {"operation": "export", "sub": ANNA}) == {
+        "found": False, "mails": [], "data": {"account": None}}
+    query = next(p for _, p in kc.calls if p.startswith("/admin-events?"))
+    assert f"resourcePath=users%2F{ANNA}" in query
+
+
+@pytest.mark.parametrize("events", [
+    [],
+    # The deletion of another account, an update of this one, a deletion below it.
+    [("DELETE", BEN, None), ("UPDATE", ANNA, None), ("DELETE", ANNA, f"users/{ANNA}/x")],
+])
+def test_lifecycle_person_never_reads_a_bare_403_as_deleted(events):
+    """An account outside papaia-persons, or one deleted before the stored admin events
+    reach back: the 403 is a failure, never `0 accounts`."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    for op, uid, path in events:
+        kc.event(op, uid, 5, path=path)
+    for operation in ("check", "delete", "export", "revoke"):
+        with pytest.raises(lc.HttpError):
+            lc.person_request(kc, {"operation": operation, "sub": ANNA})
+    assert all(m == "GET" for m, _ in kc.calls)
+
+
+@pytest.mark.parametrize(("later", "gone"), [
+    (None, True),
+    ("CREATE", False),   # re-created with the same id after the deletion
+    ("ACTION", False),   # imported again
+    ("UPDATE", False),
+])
+def test_lifecycle_person_takes_only_the_newest_event_of_the_account_as_its_state(later, gone):
+    """A deletion counts only when nothing happened to exactly that account after it."""
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("UPDATE", ANNA, 3)
+    kc.event("DELETE", ANNA, 5)
+    if later is not None:
+        kc.event(later, ANNA, 7)
+    request = {"operation": "check", "sub": ANNA}
+    if gone:
+        assert lc.person_request(kc, request) == {"counts": {"identity_accounts": 0}}
+    else:
+        with pytest.raises(lc.HttpError):
+            lc.person_request(kc, request)
+
+
+@pytest.mark.parametrize("when", [5, "x"])
+def test_lifecycle_person_does_not_answer_gone_on_an_event_it_cannot_order(when):
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("DELETE", ANNA, 5)
+    kc.event("CREATE", ANNA, when)  # the same time as the deletion, or no time
+    with pytest.raises(lc.HttpError):
+        lc.person_request(kc, {"operation": "check", "sub": ANNA})
+
+
+def test_lifecycle_person_asks_the_newest_events_of_the_account_first():
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.event("DELETE", ANNA, 1_765_000_000_000)
+    assert lc.person_request(kc, {"operation": "check", "sub": ANNA}) == {
+        "counts": {"identity_accounts": 0}}
+    query = next(p for _, p in kc.calls if p.startswith("/admin-events?"))
+    assert "direction=desc" in query and "operationTypes" not in query
+
+
+def test_lifecycle_person_does_not_answer_gone_when_the_events_cannot_be_read():
+    kc = Keycloak()
+    kc.missing_status = 403
+    kc.events_error = lc.HttpError(403)
+    with pytest.raises(lc.HttpError):
+        lc.person_request(kc, {"operation": "check", "sub": ANNA})
 
 
 @pytest.mark.parametrize("request_doc", [
@@ -680,3 +771,51 @@ def test_doctor_skips_the_content_check_without_the_gateway(tmp_path):
     (config / ".env").write_text("COMPOSE_PROFILES=keycloak\n", encoding="utf-8")
     assert doctor.check_model_gateway_content_file(config).status == doctor.SKIP
     assert "model_gateway_content" in doctor.CHECK_NAMES
+
+
+# What mongosh 2 prints for the piped chat script: without a terminal it does not echo the
+# input, but writes its prompt for every line read (`admin> `, `... ` while a statement
+# continues) in front of the next output, on the same line.
+_PROMPTED = (
+    "admin> admin> ... ... ... ... ... ... ... ... ... admin> admin> "
+    + person_core.CHAT_MARKER + '{"accounts":["%s"],"mails":[],"counts":{"chat_messages":2}}\n'
+    "admin> "
+) % CHAT_ID
+# The same with an echo of the script (a terminal, an older shell).
+_ECHOED = (
+    "admin> const req = {\"sub\": \"x PAPAIA_PERSON_CHAT {\\\"counts\\\": {}}\"};\n"
+    "admin> print('" + person_core.CHAT_MARKER.strip() + " ' + EJSON.stringify(out, "
+    "{relaxed: true}));\n"
+    + person_core.CHAT_MARKER + '{"accounts":[],"mails":[],"counts":{"chat_messages":0}}\n'
+)
+
+
+@pytest.mark.parametrize(("output", "messages"), [
+    (_PROMPTED, 2),
+    (_ECHOED, 0),
+    (person_core.CHAT_MARKER + '{"accounts":[],"mails":[],"counts":{"chat_messages":4}}\n', 4),
+    ("rs0 [direct: primary] admin> " + person_core.CHAT_MARKER
+     + '{"accounts":[],"mails":[],"counts":{"chat_messages":1}}\r\n', 1),
+])
+def test_the_chat_answer_is_found_behind_the_prompts_of_mongosh(install, output, messages):
+    """The marker line carries mongosh's prompt (`admin> `): read with `startswith`, every
+    request ended `partial` and the account was never deleted."""
+    core = person_core.DockerCore(install["config"], REPO, runner=Docker({"mongosh": output}))
+    answer = core.call(person_core.CHAT, "erase", {"sub": ANNA, "mails": [], "accounts": []})
+    assert answer["counts"]["chat_messages"] == messages
+
+
+@pytest.mark.parametrize("output", [
+    # Two answer lines: which one holds would be a guess.
+    person_core.CHAT_MARKER + '{"counts":{}}\n' + "admin> " + person_core.CHAT_MARKER
+    + '{"counts":{}}\n',
+    # The marker inside other output, not at the start behind prompts.
+    'admin> {"note": "' + person_core.CHAT_MARKER + '{\\"counts\\":{}}"}\n',
+    "admin> drop login failed " + person_core.CHAT_MARKER + '{"counts":{}}\n',
+    # Not one object to the end of the line.
+    "admin> " + person_core.CHAT_MARKER + '{"counts":{}} trailing\n',
+])
+def test_a_chat_answer_that_is_not_one_clear_line_is_refused(install, output):
+    core = person_core.DockerCore(install["config"], REPO, runner=Docker({"mongosh": output}))
+    with pytest.raises(person_core.CoreError):
+        core.call(person_core.CHAT, "erase", {"sub": ANNA, "mails": [], "accounts": []})

@@ -11,7 +11,8 @@
 #   papaia-manager -> papaia-docker-gate-net (internal) -> papaia-docker-gate -> socket
 #
 # Allowed: status of the containers of the named projects (DOCKER_GATE_PROJECTS, the
-# installation's own compose project) and `start`/`stop` of those containers. Refused
+# installation's own compose project; the override papaia-ctl renders from deployment.yaml
+# adds the project of every active add-on) and `start`/`stop` of those containers. Refused
 # with 403 and one `papaia.audit/1` row: `exec`, `create` (with or without host mounts),
 # containers of other projects and every other Docker API call.
 #

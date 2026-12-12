@@ -1864,6 +1864,10 @@ def _now_iso(now: float | None = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
 
+# The audit source of papaia-ctl's own outbox (lib/audit.py HOST_SOURCES).
+HOST_SOURCE = "papaia-ctl"
+
+
 def _host_account() -> str:
     """The host account that runs papaia-ctl, as the subject of the audit rows."""
     uid = os.geteuid()
@@ -1877,6 +1881,11 @@ def _host_account() -> str:
 def seq_path(outbox: Path) -> Path:
     """The counter of `source_seq` next to the outbox; it outlives a drained outbox."""
     return outbox.with_name(f"{outbox.stem}.seq")
+
+
+# Rows this process appended to an outbox (any AuditLog): lib.cli.main delivers
+# papaia-ctl's outbox at the end of a command that wrote one (lib/audit_delivery.py).
+ROWS_APPENDED = 0
 
 
 class AuditLog:
@@ -1928,6 +1937,11 @@ class AuditLog:
         except BaseException:
             self.close()
             raise
+
+    @property
+    def last_seq(self) -> int:
+        """The `source_seq` of the last row written (or found) by this log."""
+        return self._seq
 
     def _open(self, path: Path, flags: int) -> int:
         if self._folder is None:
@@ -2006,19 +2020,27 @@ class AuditLog:
         realigning the sync account), not with the sync account. `host`: the host account
         acted alone, without any identity of the realm and with no token (the platform halt,
         or a file write in the configuration directory). `detail`: counters, hashes or values
-        the event's schema allows (papaia.audit/1 `detail`), never content."""
+        the event's schema allows (papaia.audit/1 `detail`), never content.
+
+        An `operation` of the host account names papaia-ctl as the service that acted and
+        a catalog entry of its own (`papaia-ctl.<component>`): papaia.audit/1 requires
+        identity_kind, azp and catalog_id of every operation."""
+        host_operation = host and change.event == "operation"
         self.append({
             "role": "caller",
             "sub": self.host_account,
-            "identity_kind": None if master or host else "service",
-            "service_account": None if master or host else SYNC_CLIENT,
-            "azp": None if host else "admin-cli" if master else SYNC_CLIENT,
+            "identity_kind": "service" if host_operation else
+                             None if master or host else "service",
+            "service_account": HOST_SOURCE if host_operation else
+                               None if master or host else SYNC_CLIENT,
+            "azp": HOST_SOURCE if host_operation else
+                   None if host else "admin-cli" if master else SYNC_CLIENT,
             "aud": None,
             "origin_azp": None,
             "origin_source": None,
             "origin_asserted_by": None,
             "context": None,
-            "catalog_id": None,
+            "catalog_id": f"{HOST_SOURCE}.{self.operation_prefix}" if host_operation else None,
             "operation": f"{self.operation_prefix}.{change.operation}",
             "effect": change.effect,
             "object_ref": {"type": change.kind.replace("-", "_"), "id": change.name},
@@ -2057,6 +2079,8 @@ class AuditLog:
         os.ftruncate(self._fd, 0)
         os.pwrite(self._fd, f"{self._seq}\n".encode("ascii"), 0)
         os.fsync(self._fd)
+        global ROWS_APPENDED
+        ROWS_APPENDED += 1
 
 
 def audit_path(config_dir: Path) -> Path:
@@ -4031,6 +4055,27 @@ def _replace_list(dfd: int, name: str, content: bytes) -> None:
             os.unlink(tmp, dir_fd=dfd)
         raise
     os.fsync(dfd)
+
+
+def ensure_paperless_users(config_dir: Path) -> bool:
+    """Before an add-on serving mcp-paperless starts: the list's directory and, when it
+    holds no list yet, an empty one in the format the sync writes. The gate mounts the
+    directory, so Docker would refuse to start it without one (it never creates a bind
+    source), and an empty list admits no name until the next sync writes the real one.
+    An existing list, or anything else at its place, is never touched here. Returns
+    whether the empty list was written."""
+    name = paperless_users_path(config_dir).name
+    dfd = _gate_directory(config_dir, create=True)
+    assert dfd is not None  # created above
+    try:
+        if _read_list(dfd, name) is not None:
+            return False
+        doc = {"format": PAPERLESS_USERS_FORMAT, "users": []}
+        _replace_list(dfd, name, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+        os.fsync(dfd)
+        return True
+    finally:
+        os.close(dfd)
 
 
 def sync_paperless_users(

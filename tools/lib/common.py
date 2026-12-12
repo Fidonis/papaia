@@ -96,6 +96,15 @@ def cluster_profiles(root_env: dict[str, str]) -> set[str]:
     return {p.strip() for p in raw.split(",") if p.strip()}
 
 
+def tristate(value: str | None) -> bool | None:
+    """An on/off switch of the command line (choices "true"/"false", None when not given)
+    as the bool it decides, None when not given. The one reading of such a switch, for
+    `setup` and the question round alike."""
+    if value is None:
+        return None
+    return value == "true"
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     """Parse a .env-style file into a flat dict. Blank lines, comments, and
     malformed lines are silently skipped."""

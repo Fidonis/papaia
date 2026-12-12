@@ -252,7 +252,14 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   `data_class` the request class, `null` for `invalid_data_class`, `result` `denied`,
   `error_code` the code, actor `module-<name>` as `sub`, `azp` and `service_account`) in
   the gateway's own outbox `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.jsonl`, with the gapless
-  `source_seq` counted in `litellm.seq` next to it. Both files (mode 0600) are made by the
+  `source_seq` counted in `litellm.seq` next to it. The actor is the key's alias; a key
+  without one, or with one `papaia.audit/1` does not take as an identifier, is named
+  `unidentified-key:<16 hex digits>` (the start of a SHA-256 over a fixed prefix and the
+  key's hash, so the rows of one key stay together while the hash itself, which may act as
+  a credential, is never written), or `unidentified-key` when LiteLLM gives no hash.
+  Until 1.12.0 such a row carried `null` there, which `papaia-audit` refuses; see
+  [audit.md](audit.md#rows-papaia-audit-refuses) for how such rows are cleared. The outbox,
+  the counter and the quarantine `litellm.quarantine.jsonl` (mode 0600) are made by the
   render and are the only files the gateway writes outside its database. The correlation id
   is the request's `x-papaia-correlation-id` when it is 1 to 64 characters of
   `[A-Za-z0-9-]` and not shaped like a key, otherwise a new UUIDv7. The row carries no
@@ -263,7 +270,11 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   (`PAPAIA_AUDIT_URL`) on `papaia-audit-ingest-net`, with the client certificate `start`
   issues for the profile `litellm` (`infra/audit/clients/litellm`, mounted read-only at
   `/run/papaia/audit`). A row leaves the outbox only after `papaia-audit` acknowledged it;
-  until then it waits, and the gateway logs the reason code only.
+  until then it waits, and the gateway logs the reason code only. A row `papaia-audit`
+  refuses as invalid goes to the quarantine and a marker row takes its `source_seq`
+  ([audit.md](audit.md#rows-papaia-audit-refuses)); `doctor audit_outbox` warns about it.
+  A format `papaia-audit` does not know yet, a running upgrade, three quarantines within
+  the hour and a full quarantine hold the rows instead.
 
 Behaviour of the pinned LiteLLM (`1.112.3`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
@@ -280,7 +291,7 @@ Behaviour of the pinned LiteLLM (`1.112.3`), checked with the image and covered 
   headers above, its code only in the message; no feature of the kit needs it, so it is
   not on the route list of module keys.
 - The image starts as uid 65532 from 1.112 on (up to 1.110 as root). The outbox, its
-  counter and the client key of the audit source are 0600 files of the account that runs
+  counter, the quarantine and the client key of the audit source are 0600 files of the account that runs
   `papaia-ctl`, which that uid cannot open: the hook would refuse a request and log
   `audit_unavailable` without writing its row. The Compose file therefore sets
   `user: "0:0"` for the gateway, and `tools/tests/test_model_gateway_docker.py` and

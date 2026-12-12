@@ -26,6 +26,11 @@ eines Ereignisses steht damit fest und kann nicht von einer anderen Quelle vorge
 Die Ereignisse einer Quelle bilden eine Kette: Jedes Ereignis trägt den Prüfwert seines Vorgängers.
 Stündlich wird der Stand jeder Kette signiert und am Sicherungsziel abgelegt. Eine nachträgliche
 Änderung oder Lücke wird damit erkannt und mit dem ersten nicht passenden Ereignis gemeldet.
+Lehnt `papaia-audit` ein Ereignis des Modell-Gateways oder von `papaia-ctl` als ungültig ab,
+bleibt es in einer Quarantänedatei auf dem Host; in der Kette steht an seiner Stelle ein
+Markerereignis mit dem Grund und dem Prüfwert (SHA-256) des abgelehnten Ereignisses, sodass
+die Kette lückenlos bleibt. `papaia-ctl doctor audit_outbox` warnt, solange eine Quarantäne
+Einträge hat ([Der Audit-Speicher](../../audit.md#rows-papaia-audit-refuses)).
 
 ## Wer liest
 

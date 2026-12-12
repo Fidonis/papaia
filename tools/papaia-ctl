@@ -82,6 +82,10 @@
 #                            configuration directory, for in-stack callers
 #   papaia-ctl post-restore  [--since=EPOCH] [--config-dir=PATH] — revoke the sessions
 #                            and delegations a restore brought back (restore runs it)
+#   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
+#                            an add-on's lost erasure journal is not coming back: record
+#                            it (audit row first), start the add-on with an empty journal;
+#                            without --confirm only says what is lost and whom to erase again
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -222,6 +226,10 @@
 #   papaia-ctl audit siem skip --source=NAME --until=SEQ --reason=TEXT [--target=TARGET]
 #   papaia-ctl audit idmap --ticket=ID (--pseud=P-XXXXXXXX | --tid=ID --oid=ID)
 #       (token of the auditor in PAPAIA_AUDIT_TOKEN) [--config-dir=PATH]
+#   papaia-ctl audit deliver [--config-dir=PATH] — papaia-ctl's audit rows to papaia-audit
+#   papaia-ctl audit quarantine [--source=NAME] [--archive] [--config-dir=PATH] — rows
+#                            papaia-audit refused; --archive files those already replaced
+#   papaia-ctl audit quarantine --source=NAME --resume — resets the circuit breaker
 #   papaia-ctl help
 #
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
@@ -248,7 +256,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,241p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,249p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -355,6 +363,7 @@ case "$cmd" in
     restore)       cmd_restore "$@" ;;
     restore-scoped) cmd_restore_scoped "$@" ;;
     post-restore)  cmd_post_restore "$@" ;;
+    erasure-journal) cmd_erasure_journal "$@" ;;
     recover-snapshot) cmd_recover_snapshot "$@" ;;
     halt)          cmd_halt "$@" ;;
     delegations)   cmd_delegations "$@" ;;

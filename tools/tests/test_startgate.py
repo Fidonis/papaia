@@ -966,3 +966,101 @@ def test_the_override_command_reads_its_request_from_stdin_only(stack, monkeypat
     # The gate is checking, not held closed: nothing to override.
     assert run(json.dumps({**request, "single_person": False})) == 3
     assert gate.store.load()["request"] is None
+
+
+def _lost_and_accepted(target: Path, module: str) -> None:
+    """The module's journal is lost and the loss accepted: `papaia-ctl erasure-journal
+    accept-loss` creates the journal empty (0600) and leaves `epoch` alone."""
+    path = target / f"{module}.jsonl"
+    path.unlink()
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+
+
+def test_an_accepted_loss_without_a_restore_keeps_the_gate_open_and_the_other_backlog(stack):
+    """The journal is lost on a running installation (papaia-lifecycle applied it): with
+    the empty journal the gate finds nothing due for the module, keeps its seq in `epoch`
+    and still replays the backlog of another module."""
+    _running(stack, PERSON)
+    for module, seq in (("papaia-flow", 2), ("papaia-studio", 3)):
+        _module_journal(stack.target, module, seq)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert _epoch(stack)["seq"] == {"papaia-flow": 2, "papaia-studio": 3}
+
+    _lost_and_accepted(stack.target, "papaia-flow")
+    _module_journal(stack.target, "papaia-studio", 5)
+    stack.modules.applied = {"papaia-studio": 5}
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+
+    assert _open_for(stack, "core") and _open_for(stack, "papaia-flow")
+    assert _open_for(stack, "papaia-studio")
+    assert stack.gate.status()["status"] == "open"
+    # Nothing of flow is replayed or dropped; the epoch keeps what the journal held.
+    assert _epoch(stack)["seq"] == {"papaia-flow": 2, "papaia-studio": 5}
+
+
+def test_an_accepted_loss_behind_a_backup_restore_opens_the_module(stack, tmp_path):
+    """`papaia-ctl restore` from a backup: Keycloak and the add-on's data come back from
+    the restore point, papaia-lifecycle's own volume is not in the backup and keeps what
+    it applied (`compose down` without -v). With the module's journal lost and the loss
+    accepted, nothing is due for it: the gate opens the module although its restored
+    data misses the lost deletions. That is the operator's audited decision, which
+    accept-loss states before it acts; the persons are erased again by hand."""
+    _running(stack, PERSON)
+    for module, seq in (("papaia-flow", 2), ("papaia-studio", 3)):
+        _module_journal(stack.target, module, seq)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    restore_point = _keycloak_copy(stack.keycloak)
+    _module_journal(stack.target, "papaia-flow", 4)
+    _module_journal(stack.target, "papaia-studio", 5)
+    stack.modules.applied = {"papaia-flow": 4, "papaia-studio": 5}
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert _epoch(stack)["seq"] == {"papaia-flow": 4, "papaia-studio": 5}
+    # The restore: the service's volumes as they are now, Keycloak from the restore point.
+    _roll_back(stack, _snapshot(stack, tmp_path), restore_point)
+    _lost_and_accepted(stack.target, "papaia-flow")
+
+    modules = FakeModules()
+    modules.applied = {"papaia-flow": 2, "papaia-studio": 3}
+    gate = _gate(stack, modules=modules)
+    stack.service.start()
+
+    assert _open_for(stack, "core") and _open_for(stack, "papaia-studio")
+    assert _open_for(stack, "papaia-flow")
+    assert gate.status()["status"] == "open"
+    assert _epoch(stack)["seq"] == {"papaia-flow": 4, "papaia-studio": 5}
+
+
+def test_an_accepted_loss_behind_a_vm_snapshot_keeps_that_module_closed_and_no_other(
+    stack, tmp_path
+):
+    """The journal is lost and the whole VM rolled back to before its last entries,
+    papaia-lifecycle's own volume included: the module reports the seq of its restored
+    state, below what `epoch` records, so the gate keeps that module closed (the lost
+    deletions are not applied) and opens the core and the other module."""
+    _running(stack, PERSON)
+    for module, seq in (("papaia-flow", 2), ("papaia-studio", 3)):
+        _module_journal(stack.target, module, seq)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    copy = _snapshot(stack, tmp_path)
+    _module_journal(stack.target, "papaia-flow", 4)
+    _module_journal(stack.target, "papaia-studio", 5)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    _roll_back(stack, copy, _keycloak_copy(stack.keycloak))
+    _lost_and_accepted(stack.target, "papaia-flow")
+
+    modules = FakeModules()
+    modules.applied = {"papaia-flow": 2, "papaia-studio": 5}
+    gate = _gate(stack, modules=modules)
+    stack.service.start()
+
+    assert _open_for(stack, "core") and _open_for(stack, "papaia-studio")
+    assert not _open_for(stack, "papaia-flow")
+    assert gate.status()["status"] == "replay_failed"
+    assert gate.status()["failed"] == ["papaia-flow"]
+    assert _epoch(stack)["seq"]["papaia-flow"] == 4
