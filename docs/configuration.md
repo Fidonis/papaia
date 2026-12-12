@@ -277,6 +277,7 @@ reads every key through `${VAR}` interpolation (path 1). The browser address is
 | `WORK_TIME_ZONE` | Time zone the workplace shows dates in until a person picks one in Mein Bereich (default `Europe/Berlin`) |
 | `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use |
 | `WORK_PARTNER_NAME` | Name of the default conversation partner (default `papaia`) |
+| `WORK_INPUT_DATA_CLASS`, `WORK_MAIL_DATA_CLASS` | Data class of what people put in (messages, uploaded tables, personal notes) and of mail, sent with every model request in `x-papaia-data-class` (default `professional_secret`; see [the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
 | `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
