@@ -1,6 +1,6 @@
 {
   "format": "papaia.names-register-snapshot/1",
-  "source": {"package": "papaia-kit", "version": "0.2.0", "commit": "99bf55e9e26c980d6761af03b6ad1d4f91d9931d"},
+  "source": {"package": "papaia-kit", "version": "0.3.1", "commit": "b2fbce57f766bf0b65737d66efe33b65fc0d5741"},
   "entries": [
     {"name": "flow", "kind": "audience", "owner": "papaia-flow"},
     {"name": "papaia-flow-use", "kind": "audience", "owner": "papaia-flow"},
@@ -159,7 +159,7 @@
     {"name": "connections-admin", "successor": "connect-admin"}
   ],
   "exchange_scopes": {
-    "kit": "0.2.0",
+    "kit": "0.3.1",
     "prefix": "aud-",
     "scopes": [
       {"audience": "flow", "scope": "aud-flow"},
