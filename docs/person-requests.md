@@ -169,8 +169,9 @@ in a place it did not ask. One audit row `person.reconcile` with the number of f
 The realm runs fine-grained admin permissions, so it answers `403` both for an account
 that is gone and for one outside `papaia-persons`. `svc-papaia-lifecycle` takes the `403`
 as `gone` only when the newest stored admin event of exactly that account (events are
-kept seven days) is its deletion, with no creation, import or update after it; otherwise the identity row fails and is never counted as erased. A check
-more than seven days after the deletion therefore fails instead of answering `0`.
+kept seven days) is its deletion, with no creation, import or update after it; otherwise
+the identity row fails and is never counted as erased. A check more than seven days after
+the deletion therefore fails instead of answering `0`.
 
 **What the core paths do not reach.** These rows are listed as `not included`, with the
 reason and the retention, in the output and in `not_connected[]` of an archive:

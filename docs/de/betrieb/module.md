@@ -376,10 +376,21 @@ mit dem Hauptschlüssel (Chat) werden nicht geprüft.
 Jede Ablehnung ist eine Zeile `papaia.audit/1` in
 `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.jsonl` (Zähler in `litellm.seq` daneben): Modul,
 Alias, Klasse der Anfrage, Fehlercode und Korrelationskennung, nie Inhalt oder Schlüssel.
-`papaia-ctl start` legt beide Dateien an; Docker darf sie nicht anlegen. Das Gateway liefert
-die Zeilen als Audit-Quelle `litellm` an `papaia-audit`, mit dem Client-Zertifikat, das
-`start` für das Profil `litellm` ausstellt (erneuern: `papaia-ctl audit cert litellm`); eine
-Zeile verlässt die Datei erst, wenn `papaia-audit` sie bestätigt hat. Läuft das Gateway in
+`papaia-ctl start` legt beide Dateien an, dazu die Quarantäne `litellm.quarantine.jsonl`;
+Docker darf sie nicht anlegen. Das Gateway liefert die Zeilen als Audit-Quelle `litellm` an
+`papaia-audit`, mit dem Client-Zertifikat, das `start` für das Profil `litellm` ausstellt
+(erneuern: `papaia-ctl audit cert litellm`); eine Zeile verlässt die Datei erst, wenn
+`papaia-audit` sie bestätigt hat. Eine Zeile, die `papaia-audit` als ungültig ablehnt, kommt
+in die Quarantäne; eine Markerzeile übernimmt ihre `source_seq`, und
+`papaia-ctl doctor audit_outbox` warnt. Ein Format, das `papaia-audit` noch nicht kennt, ein
+laufendes Upgrade, drei Quarantänen innerhalb einer Stunde und eine volle Quarantäne halten
+die Zeilen stattdessen an. Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
+ohne Akteur, die `papaia-audit` ablehnt; nach dem Upgrade auf 1.12.0 kommen sie alle in die
+Quarantäne, als Altzeilen markiert und ohne für die drei je Stunde zu zählen, und die
+Zeilen dahinter folgen. `papaia-ctl audit quarantine --source=litellm` zeigt die Einträge;
+`--archive` legt erledigte Einträge ab, `--resume` lässt nach einem Halt wegen dreier
+Quarantänen die nächsten sofort durch (Einzelheiten:
+[docs/audit.md](../../audit.md#rows-papaia-audit-refuses)). Läuft das Gateway in
 einer verteilten Installation nicht auf dem Controller, bleiben die Zeilen in der Datei
 seines Knotens.
 
