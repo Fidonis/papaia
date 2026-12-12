@@ -288,6 +288,9 @@ Set in the compose file, not in `.env`:
 
 - `work-web` forwards documents, `/api` and `/auth` to `papaia-work-bff` at
   `http://papaia-work-bff:8000`, the service add-ons attach to offer their MCP servers.
+  Under the security profile `kritis` both listen with their certificates of the platform
+  PKI, and `work-web` forwards to `https://papaia-work-bff:8000`, checked against the
+  platform CA ([pki.md](pki.md#tls-to-the-module-services)).
 - `papaia-work-bff` signs in as `papaia-work` with the roles `work-user` and `work-admin`.
   It reads the installation's MCP servers from the platform catalog
   (`platform/services.json`) and trusts the platform PKI's bundle for them.
@@ -411,17 +414,18 @@ switch of their own. The table is the same as in that module (a test compares th
 | Realm `sslRequired` | `external` | `all` |
 | Configured public hosts | http or https | https only |
 | Offline sessions, idle / max age (days) | default 90 / 180, up to 365 / 365 | default and upper bound 7 / 30 |
-| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
+| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me, the workplace and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
 | Platform certificates | issued for every `pki:` request | issued for every `pki:` request |
 | Add-on without a `pki:` request | allowed | refused |
 | Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces
-of Flow, the assistant and Me (`me-web`) with https, checks the certificate against the
-platform CA under the service's name and presents its own client certificate; the catalog
-gives Flow, the assistant and the connection registry https addresses, so Me calls the
-assistant over TLS. A module service without a server certificate for the name it is
+of Flow, the assistant, Me (`me-web`) and the workplace (`work-web`) with https, checks the
+certificate against the platform CA under the service's name and presents its own client
+certificate; the catalog gives Flow, the assistant, the workplace's module API
+(`papaia-work-bff`) and the connection registry https addresses, so Me calls the assistant
+and the workplace over TLS. A module service without a server certificate for the name it is
 reached under stops the render ([pki.md](pki.md#tls-to-the-module-services)). Whether
 another add-on uses its certificates on its own links is up to the add-on; the other core
 services do not use their platform certificates yet.

@@ -30,6 +30,14 @@ based on merged pull requests; this file mirrors the published releases.
   they are quarantined unchanged without counting toward the circuit breaker, and the
   rows behind them are delivered. Archive them with
   `papaia-ctl audit quarantine --source=litellm --archive` (docs/audit.md).
+- Under `PAPAIA_SECURITY_PROFILE=kritis` the workplace is reached over TLS of the platform
+  CA: `papaia-work-bff` and `work-web` get server certificates of the platform PKI and
+  listen with them, the bundled proxy forwards `WORK_PUBLIC_URL` to `https://work-web:8080`,
+  the catalog gives Me the module API at `https://papaia-work-bff:8000`, and Keycloak calls
+  the workplace's back-channel logout through the proxy (docs/pki.md). Behind an external
+  proxy, forward the workplace's host name to `https://work-web:8080` and check it against
+  the platform CA, as `papaia-ctl proxy list` shows it (`tls-platform-ca`). Under
+  `standard` the PKI issues the two certificates as well; nothing else changes.
 
 ## [1.11.1] - 2026-12-07
 

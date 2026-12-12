@@ -268,6 +268,28 @@ def _entry_host(
 # The fields of a module service's host (module_tls.CORE_ROUTES) that setup owns and
 # corrects, so a change of the security profile reaches a host created before it.
 MODULE_OWNED_FIELDS = IDP_OWNED_FIELDS
+# Module services of the core whose host setup keeps as it is under `standard`, as before
+# they were reached with TLS under `kritis`; only the https upstream `kritis` left goes
+# back to the plain one. Mein Bereich's host follows the profile under both.
+KEPT_UNDER_STANDARD = frozenset({"work"})
+
+
+def _tls_left_over(base_url: str, token: str, route: ingress.Route) -> bool:
+    """Whether the host of the plain `route` still forwards to its service with https, as
+    `kritis` set it; the service no longer listens with TLS."""
+    current = next(
+        (
+            h
+            for h in _list_proxy_hosts(base_url, token)
+            if set(route.hostnames) & set(h.get("domain_names") or [])
+        ),
+        None,
+    )
+    return (
+        current is not None
+        and current.get("forward_host") == route.service
+        and current.get("forward_scheme") == "https"
+    )
 
 
 def _core_spec(label: str) -> tuple:
@@ -1032,15 +1054,17 @@ def provision_npm_hosts(
             continue
         domain = urlsplit(url).hostname or ""
         if module_tls.CORE_ROUTES.get(label) == fwd_host:
-            # Created or corrected, so the upstream follows the security profile.
             route = core_route(root, label, url)
-            if _correct_host(base_url, token, route, route_body(route),
-                             owned=MODULE_OWNED_FIELDS, certs=certs):  # fmt: skip
-                existing.add(domain)
-                created += 1
-            else:
-                skipped_existing += 1
-            continue
+            kept = not route.platform_tls and label in KEPT_UNDER_STANDARD
+            if not kept or _tls_left_over(base_url, token, route):
+                # Created or corrected, so the upstream follows the security profile.
+                if _correct_host(base_url, token, route, route_body(route),
+                                 owned=MODULE_OWNED_FIELDS, certs=certs):  # fmt: skip
+                    existing.add(domain)
+                    created += 1
+                else:
+                    skipped_existing += 1
+                continue
         route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
         if fwd_host == IDP_SERVICE:
             # Created or corrected, so an earlier host without the admin block gets it.
