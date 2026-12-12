@@ -62,21 +62,48 @@ def test_the_entry_lists_the_page_alone_and_prefs_stays_out(tmp_path):
     assert not {"address", "audience", "operations", "roles"} & set(me)
     assert [item["id"] for item in me["ui"]] == ["me"]
     assert me["content_hash"] == catalog.content_hash(me)
+    assert [e for e in services if e["provider"] == "core:me"] == [me]
     assert "prefs" not in entries
     assert all(e.get("audience") != "papaia-prefs" for e in services)
+
+
+def _core_me(data: bytes) -> list[dict]:
+    return [e for e in json.loads(data)["services"] if e["provider"] == "core:me"]
 
 
 @pytest.mark.parametrize("url", ["", "http://me.papaia.example"])
 def test_without_a_public_https_address_the_page_stays_out(tmp_path, caplog, url):
     with caplog.at_level(logging.WARNING, logger=catalog.__name__):
-        kit = parse_services(_render(tmp_path, ME_PUBLIC_URL=url))
-    assert kit.surface("me") is None
+        data = _render(tmp_path, ME_PUBLIC_URL=url)
+    assert parse_services(data).surface("me") is None
+    assert _core_me(data) == []
     assert "core:me: left out of the catalog" in caplog.text
 
 
 def test_without_the_profile_the_page_is_not_listed(tmp_path):
-    kit = parse_services(_render(tmp_path, "work", ME_PUBLIC_URL=URL))
-    assert kit.surface("me") is None
+    data = _render(tmp_path, "work", ME_PUBLIC_URL=URL)
+    assert parse_services(data).surface("me") is None
+    assert _core_me(data) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "rest"},
+        {"address": {"service": "prefs", "port": 8080, "scheme": "http"}},
+        {"audience": "papaia-prefs"},
+        {"operations": []},
+    ],
+)
+def test_a_page_file_never_carries_an_offer(tmp_path, change):
+    """A page is a `ui` entry with exactly its fields: never `kind: rest`, an address, an
+    audience or operations, so `prefs` cannot enter the catalog through it."""
+    doc = yaml.safe_load((REAL_REPO / catalog.CORE_PAGES["me"]).read_text("utf-8"))
+    doc["page"].update(change)
+    path = tmp_path / "catalog.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    with pytest.raises(catalog.CatalogError, match="must hold exactly the key page"):
+        catalog._page(path, "core:me")
 
 
 def test_an_add_on_that_declares_the_id_me_conflicts_with_the_page(tmp_path):
