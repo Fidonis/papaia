@@ -27,7 +27,8 @@ module stages run `addon upgrade` (`tools/lib/addon_upgrade.py`), and `finish` e
 lock. Every write is a `papaia.audit/1` row. What the machine can do, it does.
 
 What it cannot do reaches the operator only as prose: `CHANGELOG.md`, the add-on changelog
-that `addon upgrade --dry-run` prints, issue threads. Three kinds of change get lost there:
+that papaia-manager's upgrade review shows, issue threads. Three kinds of change get lost
+there:
 
 - **Choices.** A release adds something an installation may switch on. The paperless add-on
   is about to gain three: the `document.added` event and its relay
@@ -235,7 +236,8 @@ and warns for every known gap that applies, naming its `check`.
 them on a review page and hands its answers to the core as an answer file through a typed
 call, as it does for `addon upgrade`. Not part of this decision's first step.
 
-**Example from this release cycle.** Core 1.12.0 ships:
+**Example from this release cycle.** Written for core 1.12.0, the manifest would read (the
+check names the command proposed in Fidonis/papaia#648):
 
 ```yaml
 format: papaia.change-manifest/1
@@ -258,8 +260,9 @@ entries:
     explanation: See "Keycloak admin console window" in the README (ADR 0038).
 ```
 
-and paperless ships `paperless.events`, `paperless.export` and `paperless.model-gateway` as optional
-features (default no) and `paperless.events-setup` as a manual required action.
+and paperless would ship `paperless.events`, `paperless.export` and
+`paperless.model-gateway` as optional features (default no) and `paperless.events-setup` as
+a manual required action.
 
 ### 3. Drift of the operator's overrides from the standard
 
@@ -399,6 +402,7 @@ judging whether an override is wise. The check reports; it changes nothing on it
   release"; docs/architecture.md section 13 "Customer Overlay"
 - [ADR 0002](0002-addon-core-compatibility-gating.md),
   [ADR 0008](0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md),
+  [ADR 0022](0022-one-security-profile-for-the-whole-installation.md),
   [ADR 0038](0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md)
 - Compose specification, "Merge and override"
 - Fidonis/papaia#641, Fidonis/papaia-addons#119, Fidonis/papaia-addons#123,
