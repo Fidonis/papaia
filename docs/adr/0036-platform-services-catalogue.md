@@ -41,9 +41,10 @@ of one installation; the modules read it.
    server `qdrant.collections`), `librechat-websearch` (`src/ai/mcp-firecrawl/exposes.yaml`,
    the tool server `firecrawl`) and `connect` (`src/infra/connect/exposes.yaml`, the
    connection registry `connect`, ADR 0021). The profile `me` keeps an `exposes.yaml`
-   for the realm sync only; the catalog lists Mein Bereich as a page for persons alone,
-   from `src/infra/me/catalog.yaml` (`CORE_DECLARATIONS`), so the page frame of
-   papaia-kit links it in its account menu, and `prefs` stays out. The schemas are those of
+   for the realm sync only, and `prefs` stays out of the catalog. Mein Bereich itself is
+   listed as a page of the core for every signed-in person (`CORE_PAGES`,
+   `src/infra/me/catalog.yaml`, `visible_for_roles: []`), so the page frame of papaia-kit
+   links it in its account menu, from the brand and in the switcher. The schemas are those of
    papaia-kit 0.1.0, vendored under `tools/schemas/kit` with the sha256 of every file in
    `snapshot.json`.
 2. **Firecrawl is listed, the knowledge map follows.** The Firecrawl tool server enters

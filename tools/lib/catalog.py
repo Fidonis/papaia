@@ -3,8 +3,8 @@
 `papaia-ctl catalog render` (and every `setup`, `start` and `addon` operation, which
 render the configuration) writes the catalog from the `exposes:` declarations of the
 installed add-ons and of the active core profiles (`exposes.yaml` next to the profile's
-compose file; Mein Bereich's page alone from `src/infra/me/catalog.yaml`). Format and
-rules come from papaia-kit, whose schemas are vendored under tools/schemas/kit:
+compose file), plus the core's own pages for persons (CORE_PAGES: Mein Bereich). Format
+and rules come from papaia-kit, whose schemas are vendored under tools/schemas/kit:
 
 - `services.json` (`papaia.platform-services/1`): one entry per declared surface with
   `provider`, `version`, `state` (`running`/`stopped`, set by `addon start|stop`),
@@ -76,12 +76,15 @@ CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
-    "me": "src/infra/me",
     "work": "src/infra/work",
 }
-# Core profiles whose catalog entries are in another file of that directory: Mein Bereich
-# lists its page alone (catalog.yaml); its exposes.yaml with `prefs` is the realm sync's.
-CORE_DECLARATIONS: dict[str, str] = {"me": "catalog.yaml"}
+# Pages of the core for every signed-in person, listed by the core itself while their
+# profile is on: profile -> file holding the `ui` entry in the catalog's own form
+# (`papaia.platform-services/1`, without the fields the core sets). No module declares
+# them: they pass no exposes check, name no role (`visible_for_roles: []`) and give the
+# realm sync nothing. Mein Bereich's exposes.yaml with `prefs` stays the realm sync's.
+CORE_PAGES: dict[str, str] = {"me": "src/infra/me/catalog.yaml"}
+PAGE_FIELDS = frozenset({"id", "kind", "title", "identity", "ui"})
 # The addresses of the core's own web interfaces a `ui` item names by `host_key`: the
 # key `<HOST_KEY>_HOST` the item looks up -> the root .env key of the address.
 CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL", "ME_HOST": "ME_PUBLIC_URL"}
@@ -234,17 +237,11 @@ def _core_host_env(env: dict[str, str]) -> dict[str, str]:
     return {**env, **{k: v for k, v in derived.items() if v and not env.get(k)}}
 
 
-def core_declaration(repo_root: Path, profile: str) -> Path:
-    """The file holding the catalog entries of a core profile of CORE_PROFILES: the one
-    CORE_DECLARATIONS names, else the exposes.yaml next to its compose file."""
-    return repo_root / CORE_PROFILES[profile] / CORE_DECLARATIONS.get(profile, "exposes.yaml")
-
-
 def _served_entries(exposes: list, host_env: dict[str, str], where: str) -> list:
     """The entries of a core profile whose `ui` items have a public https address. The
-    workplace and Mein Bereich are reached only by their host names; while one has none
-    (no proxy, or plain http), its `ui` entry stays out of the catalog, with a note, and
-    the profile's other entries stay in."""
+    workplace is reached only by its host name; while it has none (no proxy, or plain
+    http), its `ui` entry stays out of the catalog, with a note, and its other entries
+    stay in."""
     kept = []
     for entry in exposes:
         items = entry.get("ui") if isinstance(entry, dict) else None
@@ -268,7 +265,7 @@ def _core_sources(
     active = _profiles(env)
     host_env = _core_host_env(env)
     for profile, directory in CORE_PROFILES.items():
-        path = core_declaration(repo_root, profile)
+        path = repo_root / directory / "exposes.yaml"
         if profile not in active or not path.is_file():
             continue
         where = f"core:{profile}"
@@ -279,10 +276,8 @@ def _core_sources(
         if not isinstance(doc, dict) or set(doc) != {"exposes"}:
             raise CatalogError(f"{where}: {path} must hold exactly the key exposes")
         exposes = doc["exposes"]
-        if served_only and isinstance(exposes, list) and exposes:
+        if served_only and isinstance(exposes, list):
             exposes = _served_entries(exposes, host_env, where)
-            if not exposes:
-                continue  # nothing of the profile is served yet (Mein Bereich without https)
         sources.append(
             Source(where, version, "platform", RUNNING, exposes,
                    repo_root / directory / "docker-compose.yml", host_env,
@@ -300,6 +295,55 @@ def _core_pki(path: Path, where: str) -> object:
     except yaml.YAMLError as exc:
         raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
     return doc.get("pki") if isinstance(doc, dict) else None
+
+
+def _page(path: Path, where: str) -> dict:
+    """The `page:` of a core page file (CORE_PAGES): one `ui` entry with PAGE_FIELDS."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise CatalogError(f"{where}: {path} is not valid YAML: {exc}") from None
+    page = doc.get("page") if isinstance(doc, dict) and set(doc) == {"page"} else None
+    if (
+        not isinstance(page, dict)
+        or set(page) != PAGE_FIELDS
+        or page["kind"] != "ui"
+        or not isinstance(page["ui"], list)
+        or not page["ui"]
+        or not all(isinstance(item, dict) for item in page["ui"])
+    ):
+        raise CatalogError(
+            f"{where}: {path} must hold exactly the key page, a ui entry with the fields "
+            f"{', '.join(sorted(PAGE_FIELDS))}"
+        )
+    return page
+
+
+def _core_pages(repo_root: Path, env: dict[str, str], version: str) -> list[dict]:
+    """The catalog entries of the core's pages (CORE_PAGES) whose profile is on. A page is
+    reached only by its host name: while it has no public https address (no proxy, or
+    plain http) it stays out of the catalog, with a note."""
+    entries = []
+    active = _profiles(env)
+    host_env = _core_host_env(env)
+    for profile, relative in CORE_PAGES.items():
+        path = repo_root / relative
+        if profile not in active or not path.is_file():
+            continue
+        where = f"core:{profile}"
+        page = _page(path, where)
+        try:
+            for number, item in enumerate(page["ui"]):
+                _public_url(item["host_key"], item["path"], host_env, f"{where}/ui/{number}")
+        except (CatalogError, KeyError, TypeError) as exc:
+            logger.warning("%s: left out of the catalog: %s", where, exc)
+            continue
+        source = Source(where, version, "platform", RUNNING, [page], path, host_env)
+        try:
+            entries.append(_entry(source, 0, page, {}))
+        except (KeyError, TypeError) as exc:
+            raise CatalogError(f"{where}: {path}: page lacks or misshapes {exc}") from None
+    return entries
 
 
 def _trust(name: str, version: str, matrix: dict | None, core_version: str | None) -> str:
@@ -725,6 +769,13 @@ def build(
                     f"{entries[declared['id']]['provider']} and {source.provider}"
                 )
             entries[declared["id"]] = _entry(source, index, declared, services, tls)
+    for page in _core_pages(repo_root, env, core.platform_version or "unversioned"):
+        if page["id"] in entries:
+            raise CatalogError(
+                f"catalog id '{page['id']}' is declared by {entries[page['id']]['provider']} "
+                f"and {page['provider']}"
+            )
+        entries[page["id"]] = page
 
     assert core.addon_api is not None  # skip_reason
     branding, _ = _branding(config_dir)
@@ -943,8 +994,8 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
                         f"{_server(server)}"
                     )
 
-    for profile in CORE_PROFILES:
-        path = core_declaration(repo_root, profile)
+    for profile, directory in CORE_PROFILES.items():
+        path = repo_root / directory / "exposes.yaml"
         if profile in profiles and path.is_file():
             try:
                 doc = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -952,6 +1003,13 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
                 continue  # the render names it; the add-on is not the cause
             if isinstance(doc, dict):
                 claim_exposes(f"core:{profile}", doc.get("exposes"))
+    for profile, relative in CORE_PAGES.items():
+        if profile in profiles and (repo_root / relative).is_file():
+            try:
+                page = _page(repo_root / relative, f"core:{profile}")
+            except CatalogError:
+                continue  # the render names it; the add-on is not the cause
+            claim_exposes(f"core:{profile}", [page])
     for entry in deployment.active_addons(deployed):
         provider = str(entry.get("name") or "")
         addon_path = deployment.resolve_addon_path(entry, repo_root)

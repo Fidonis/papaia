@@ -1,29 +1,30 @@
-# The surface of the core profile `me` in the platform catalog (ADR 0036): Mein Bereich as a
-# page for persons. The page frame of papaia-kit takes the address of the `ui` item `me` for
-# the entry "My area" of its account menu and for the brand link (`catalog.surface("me")`);
-# the kit's reference catalog lists the same item. `tools/lib/catalog.py` reads this file for
-# the profile (CORE_DECLARATIONS), never the `exposes.yaml` beside it: the REST offer `prefs`
-# declared there stays out of the catalog, and the realm sync reads only that file.
+# Mein Bereich in the platform catalog (ADR 0036): a page for every signed-in person. The
+# page frame of papaia-kit takes the address of the `ui` item `me` for the entry "My area"
+# of its account menu, for the brand link and for the switcher (`catalog.surface("me")`);
+# the kit's reference catalog lists the same entry.
 #
-# The entry is rendered while the profile is on and ME_PUBLIC_URL is an https address (host
-# key `me`, CORE_HOST_KEYS); without one it stays out of the catalog, with a note. The kit
-# schema asks for one role at least in `visible_for_roles`: `user`, the realm role every
-# person holds through `default-roles-papaia`. No module's token scope carries it, so the
-# switcher leaves Mein Bereich out; the account menu and the brand link look at no role.
-exposes:
-  - id: me
-    kind: ui
-    title: {de: "Mein Bereich", en: "My area"}
-    identity: [person]
-    ui:
-      - id: me
-        title: {de: "Mein Bereich", en: "My area"}
-        summary:
-          de: "Eigene Einstellungen, Benachrichtigungen und Daten"
-          en: "Own settings, notifications and data"
-        icon: me
-        order: 60
-        host_key: me
-        path: /
-        visible_for_roles: [user]
-        opens_in: same_tab
+# `tools/lib/catalog.py` (CORE_PAGES) lists it while the profile `me` is on and
+# ME_PUBLIC_URL is an https address (host key `me`, CORE_HOST_KEYS); without one it stays
+# out of the catalog, with a note. It is in the catalog's own form
+# (`papaia.platform-services/1`; the core adds provider, version, state, trust, public_url
+# and content_hash), not a module declaration: it passes no exposes check and names no
+# role, since `visible_for_roles: []` is the catalog's form for every signed-in person. The
+# realm sync reads `exposes.yaml` beside this file alone, and the REST offer `prefs`
+# declared there stays out of the catalog.
+page:
+  id: me
+  kind: ui
+  title: {de: "Mein Bereich", en: "My area"}
+  identity: [person]
+  ui:
+    - id: me
+      title: {de: "Mein Bereich", en: "My area"}
+      summary:
+        de: "Eigene Einstellungen, Benachrichtigungen und Daten"
+        en: "Own settings, notifications and data"
+      icon: me
+      order: 60
+      host_key: me
+      path: /
+      visible_for_roles: []
+      opens_in: same_tab
