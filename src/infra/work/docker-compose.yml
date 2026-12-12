@@ -42,7 +42,7 @@ services:
 
   work-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-web:0.1.0@sha256:9b6fbb88d7ad9a665f6717a06784215b1648a90e2cb03cf474b733f98b75d032
+    image: ghcr.io/fidonis/papaia-work-web:0.2.0@sha256:a863074554c3a28084325325b7c21314123a756a1d09015f2ca868d58fdc3286
     restart: unless-stopped
     depends_on:
       papaia-work-bff:
@@ -67,7 +67,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-bff:0.1.0@sha256:2fae94a385330c3e92cc8d108c382c450f5cee49957e77f9a1822d7b63bcd00d
+    image: ghcr.io/fidonis/papaia-work-bff:0.2.0@sha256:53e9d0e40c55f611be84f7961c57a3efeddd3c60b9f5e9bad4adf173aebfc6b3
     restart: unless-stopped
     depends_on:
       work-db:
@@ -97,6 +97,11 @@ services:
       WORK_LITELLM_API_KEY: ${WORK_LITELLM_API_KEY:-}
       WORK_MODELS: ${WORK_MODELS:-}
       WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
+      # The data class every model request names in x-papaia-data-class: the highest of
+      # these two, the classes of the tool results and the class the conversation holds
+      # (docs/model-gateway.md). Not in .env.example, like the other WORK settings.
+      WORK_INPUT_DATA_CLASS: ${WORK_INPUT_DATA_CLASS:-professional_secret}
+      WORK_MAIL_DATA_CLASS: ${WORK_MAIL_DATA_CLASS:-professional_secret}
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.
       WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}

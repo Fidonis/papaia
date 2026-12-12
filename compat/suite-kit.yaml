@@ -22,13 +22,15 @@
 #
 # Suite 1.10.1 names Studio, Data, Flow and the assistant again (suite 1.10.0 left them
 # out), so the file names them as modules next to Me. Suite 1.11.0 keeps them; papaia-me
-# 0.2.0 vendors kit 0.2.0.
+# 0.2.0 vendors kit 0.2.0. Suite 1.12.0 leaves them out again: they vendor kit 0.1.0, and
+# kit 0.3.0 changes how kit UI renders. papaia-manager 1.10.0, papaia-me 0.2.1 and the
+# workplace papaia-work 0.2.0, a module of the suite since 1.12.0, vendor kit 0.3.1.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
 # same release and its commit (tools/tests/test_kit_vendor.py). docs/compatibility.md
 # explains the file.
 schema: papaia.suite-bom/1
-suite: 1.11.0
+suite: 1.12.0
 repos:
   - name: papaia
     role: core
@@ -42,57 +44,30 @@ repos:
   - name: papaia-manager
     role: manager
     kit:
-      version: 0.1.0
+      version: 0.3.1
       renders_ui: true
     kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+      version: 0.3.1
+      commit: b2fbce57f766bf0b65737d66efe33b65fc0d5741
+      wheel_sha256: cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c
   - name: papaia-me
     role: module
     kit:
-      version: 0.2.0
+      version: 0.3.1
       renders_ui: true
     kit_build:
-      version: 0.2.0
-      commit: 99bf55e9e26c980d6761af03b6ad1d4f91d9931d
-      wheel_sha256: 0c84ad9eadac4ca28047cac21774c18a47c9642eee5e9ad47fa5f1dc2547bb7d
-  - name: papaia-studio
+      version: 0.3.1
+      commit: b2fbce57f766bf0b65737d66efe33b65fc0d5741
+      wheel_sha256: cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c
+  - name: papaia-work
     role: module
     kit:
-      version: 0.1.0
+      version: 0.3.1
       renders_ui: true
     kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
-  - name: papaia-data
-    role: module
-    kit:
-      version: 0.1.0
-      renders_ui: true
-    kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
-  - name: papaia-flow
-    role: module
-    kit:
-      version: 0.1.0
-      renders_ui: true
-    kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
-  - name: papaia-assist
-    role: module
-    kit:
-      version: 0.1.0
-      renders_ui: true
-    kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+      version: 0.3.1
+      commit: b2fbce57f766bf0b65737d66efe33b65fc0d5741
+      wheel_sha256: cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c
   - name: papaia-connect
     role: registry
     kit:

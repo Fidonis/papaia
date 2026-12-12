@@ -183,9 +183,12 @@ it made or checked the keys, and the doctor check names it like an add-on.
 
 **The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
 `papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
-person puts in. Its model calls name no class of their own yet, so the gateway judges each
-request as `professional_secret`, and on a route that takes less (the default is `internal`)
-it answers `403 class_exceeded`. The workplace gets an answer only after the operator gives
+person puts in. Since papaia-work 0.2.0 every model request names its class in
+`x-papaia-data-class`: the highest of `WORK_INPUT_DATA_CLASS` (what people put in),
+`WORK_MAIL_DATA_CLASS` (beside a mailbox), the classes of the tool results and the class the
+conversation already holds, which never drops. Both settings default to
+`professional_secret`, so on a route that takes less (the default is `internal`) the gateway
+answers `403 class_exceeded`. The workplace gets an answer only after the operator gives
 the two routes that class, in the overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
 
@@ -204,8 +207,10 @@ model_list:
 `PAPAIA_MODEL_MAX_CLASS=professional_secret` in the root `.env`, then `papaia-ctl start`.
 Do this only for a model that may receive such data, a model that runs inside the
 installation, for example; the class of a route is the operator's decision and is not
-raised by a module. `papaia-ctl doctor model_gateway_classes` shows whether the routes
-take what the workplace declares.
+raised by a module. Where people put in nothing above a lower class, the operator lowers
+`WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` to it instead, and routes of that class
+serve. `papaia-ctl doctor model_gateway_classes` shows whether the routes take what the
+workplace declares.
 
 ## Refusal above the route class
 

@@ -12,8 +12,28 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.12.0] - 2026-12-12
+
+Release of suite 1.12.0: the workplace papaia-work 0.2.0 joins the suite as a module,
+papaia-manager 1.10.0 and papaia-me 0.2.1 move to papaia-kit 0.3.1 with it, and the
+add-ons of papaia-addons 1.6.0 come with their images. Studio, Data, Flow and the
+assistant are no part of this suite.
+
 ### Upgrade notes
 
+- **Back up the volumes yourself before an upgrade from 1.11.x when the installation was
+  ever restored or rolled back.** The restore point of an upgrade is still written by the
+  installed release. A restore creates the volumes without the Compose label, and the
+  backup of 1.11.x then leaves every such volume out, warns "declared volume does not
+  exist, skipping" and reports success (#610, fixed in 1.12.0 for every backup it writes).
+  A rollback of the upgrade could then not reset the databases. Before the upgrade, run
+  `papaia-ctl backup` with the installed release and read its result: where it skips
+  volumes that `docker volume ls` lists, save those volumes by other means first.
+- **papaia-data, papaia-flow and papaia-assist are not part of suite 1.12.0.** `upgrade`
+  checks the images of every active add-on against the bill of materials of 1.12.0 before
+  it changes anything, so with one of them active it stops at that check and changes
+  nothing. Keep a host with one of them active on 1.11.x until these modules release on
+  papaia-kit 0.3.x. Pairings confirmed under 1.11.x stay in `security/pairings.yaml`.
 - papaia-ctl now delivers its own audit outbox to `papaia-audit`. Rows an earlier core
   wrote there outside papaia.audit/1 are refused and quarantined unchanged; they do not
   hold the delivery. Only these shapes of 1.11.1 count as such: writer `papaia-ctl/pki`
@@ -38,6 +58,159 @@ based on merged pull requests; this file mirrors the published releases.
   proxy, forward the workplace's host name to `https://work-web:8080` and check it against
   the platform CA, as `papaia-ctl proxy list` shows it (`tls-platform-ca`). Under
   `standard` the PKI issues the two certificates as well; nothing else changes.
+- The workplace names the data class of every model request (`x-papaia-data-class`). The
+  new settings `WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` default to
+  `professional_secret`, so requests go out with the class the gateway assumed for them
+  so far: the routes `papaia-chat` and `papaia-structured` still need that class, or the
+  operator lowers the two settings to the highest class people put in
+  (docs/model-gateway.md, docs/configuration.md).
+- `papaia-ctl upgrade` does not confirm pairings. After the upgrade,
+  `papaia-ctl pairing list` shows the list of 1.12.0, and
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records the pairings it adds:
+  `papaia-manager -> papaia-prefs` (r, w) for the manager's writes of the language and the
+  appearance, and `papaia-work -> mcp-qdrant` and `papaia-work -> mcp-paperless`
+  (r, w, d, x) for the tool servers of the Qdrant and Paperless add-ons in the workplace. A
+  second host account then approves the write pairings with `papaia-ctl pairing approve`.
+- After `papaia-ctl addon install` or `addon start` of the Qdrant add-on, run
+  `papaia-ctl start`: only the core's start attaches `papaia-work-bff` to the add-on's
+  network and brings the realm up to date, so the workplace offers the add-on's tool server
+  from then on.
+
+### Release
+
+- `VERSION` is `1.12.0`. The own images papaia-audit, papaia-chat-relay,
+  papaia-docker-gate, papaia-egress, papaia-lifecycle, papaia-people and papaia-replay are
+  built reproducibly with `tools/build-images build` for linux/amd64 and linux/arm64 and
+  pinned as `<name>:1.12.0@sha256:<digest>`; the tag run publishes them to
+  `ghcr.io/fidonis/` and signs them.
+- The signed bill of materials `compat/suite-1.12.0.yaml` lists every image of the
+  delivery, and each digest is signed with the release key in
+  `ghcr.io/fidonis/papaia-signatures`, so `start` and `upgrade` check every image without
+  `--insecure-images`. It names papaia-work as a module with its images papaia-work-bff
+  and papaia-work-web, papaia-addons 1.6.0, qdrant-mcp-rbac 0.5.2 and
+  paperless-mcp-rbac 0.2.2, and the pairings above.
+- Suite 1.12.0 serves the add-on contract window 1..21. It names papaia-manager
+  `>=1.10.0,<1.11.0`, papaia-me `>=0.2.1,<0.3.0`, papaia-work `>=0.2.0,<0.3.0`,
+  papaia-connect `>=0.1.0,<0.2.0`, and paperless and the Qdrant add-ons qdrant and
+  qdrant-connect `>=3.0.0,<4.0.0`. `compat/suite-kit.yaml` describes the same suite.
+- papaia-studio, papaia-data, papaia-flow and papaia-assist are no part of suite 1.12.0:
+  they vendor kit 0.1.0, and kit 0.3.0 changes how kit UI renders, so the kit's suite
+  check refuses them next to the modules on kit 0.3.1. The matrix keeps them as
+  components, and core 1.12.0 judges an installed one by the row of suite 1.11.0.
+- papaia-manager 1.10.0 and papaia-me 0.2.1 (kit 0.3.1, the fixed glibc and util-linux
+  packages) are pinned by their published digests. The workplace runs papaia-work 0.2.0
+  from its published images papaia-work-bff and papaia-work-web: every model request names
+  its data class, both images serve TLS under kritis, and the conversation sits in the
+  kit's side panel. The core passes `WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS`
+  through to `papaia-work-bff`.
+- qdrant-mcp-rbac 0.5.2 and qdrant-ingest 1.1.2 replace 0.5.1 and 1.1.1 in the profile `rag`
+  (the fixed glibc packages).
+- `postgres:17.12-alpine3.24` (`papaia-audit-db`) is re-pinned again: upstream re-published
+  the tag after #599, and the pin follows the digest the tag names today.
+- The core tools vendor papaia-kit 0.3.1.
+- Every pin resolves at its registry: `tools/check-image-pins check --mode=release`
+  passes, and `compat/release-day-images.yaml` is empty.
+
+### Known issue: the start gate shows the maintenance page behind a proxy on another node
+
+With the profile `lifecycle` on, every proxy asks `papaia-startgate-check` for every
+request, and the check runs on the node with Keycloak. A proxy on another node (the role
+`dmz-edge`) does not reach it and shows the maintenance page for every request. A
+distributed installation with `dmz-edge` keeps `lifecycle` off until a later release
+carries the check to every proxy node.
+
+### Known issue: the workplace passes only its own roles to the tool servers
+
+A token the workplace exchanges for a tool server carries the roles of the workplace's
+role scope only: its own roles `work-user` and `work-admin`, the roles that installed
+modules show their entries for, and `papaia-confirm`. Roles such as `qdrant-admin` or the
+roles of a hand-made access list do not reach the server. A rule of `qdrant-mcp-rbac` takes
+effect through the workplace only when it names `work-user` or `work-admin`
+([#649](https://github.com/Fidonis/papaia/issues/649)).
+
+### Known issue: with the core's RAG, the workplace does not reach the Qdrant tool server
+
+With the profile `rag` on, the pairing `papaia-work -> mcp-qdrant` stays inactive: the
+conflict check counts the core's RAG as the provider of the audience, and the realm sync
+does not. Through the workplace, the tool server of the Qdrant add-on 3.0.1 is the one
+that works.
+
+### Known issue: the core does not yet erase or export a person's data in the workplace
+
+papaia-work 0.2.0 can keep an erasure journal, erase a person and export everything of a
+person, but the core binds the journal's key and folders and calls the erasure of a person
+only in a later release. Until then the workplace in the papaia stack runs without the
+journal, as 0.1.0 did, and `papaia-ctl person erase` and `person export` do not cover it
+([#521](https://github.com/Fidonis/papaia/issues/521)).
+
+### Known issue: paperless-mcp-rbac 0.2.2 ships a library with an advisory without a fix
+
+paperless-mcp-rbac 0.2.2 ships python-jose 3.5.0, for which a critical advisory has no
+fixed version yet; replacing the library is tracked in
+[Fidonis/paperless-mcp-rbac#38](https://github.com/Fidonis/paperless-mcp-rbac/issues/38).
+
+### Changes of the 1.12.0 milestone merged into this release
+
+- feat(keycloak): `papaia-ctl keycloak-console` opens Keycloak's administration console at
+  the edge for a window of at most `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0, off;
+  at most 120) and records it. The edge refuses `/admin` again by itself when the window
+  ends, also with papaia-ctl and the manager stopped; opening, closing, refusals and expiry
+  are audit rows, and kritis, another identity provider or proxy and a distributed
+  installation allow no window (ADR 0038, #629).
+- feat(edge): under kritis the core reaches the workplace only over TLS of the platform
+  PKI, as Flow, the assistant, Mein Bereich and the connection registry (ADR 0022, #653).
+- feat(catalog): the Firecrawl tool server is listed in the platform catalogue while the
+  profile `librechat-websearch` runs (#588).
+- feat(breakglass): `breakglass create` and `rotate` take `--test-password-file=FILE` on
+  pre-release cores only, for unattended tests of a release candidate (#605).
+- feat(localai): LocalAI v5.2.0 for the CPU image, the five GPU variants and the native
+  macOS runtime, with its add-ons, server-side chats and collections switched off (#601).
+- fix(audit): a row `papaia-audit` refuses as invalid no longer holds its source: the model
+  gateway and papaia-ctl quarantine it and keep the chain gapless, `audit deliver` and
+  `audit quarantine` are new, the manager gets its source certificate, MCP source
+  certificates go only to the add-on that serves the audience, and the Docker gate names
+  the compose projects of the active add-ons (#644).
+- fix(backup): the backup plans volumes without a Compose label, as a restore creates them,
+  instead of reporting success without their data (#611).
+- fix(backup): `upgrade` stops on an incomplete restore point before anything changes, a
+  full backup target is named as such, and `backup` and `upgrade` take
+  `--exclude-volume` (#592).
+- fix(upgrade): an `external_proxy` installation that crosses 1.10 stops in the preflight
+  before the stack is touched, with `--external-proxy-checked` to go on (#591); the
+  documentation names the checks the first upgrade to 1.12.0 lacks (#608).
+- fix(ctl): papaia-ctl trusts the checkout for git when another account owns it, so
+  `upgrade` from the manager or as root no longer reports a missing checkout (#643).
+- fix(ctl): `start` removes the containers and the proxy host of a profile that is off,
+  and the realm sync disables the chat's client while the chat is off (#589).
+- fix(ctl): `addon install` refuses a name other than the manifest's name (#598).
+- fix(chat): the chat and the other services that read the identity provider's
+  configuration at its edge address reach that address and trust the edge CA (#602).
+- fix(catalog): Mein Bereich is listed in the catalog, so framed modules link it in the
+  account menu (#652).
+- fix(realm-sync): service accounts that declare `papaia-prefs` may read there, and the
+  manager gets the platform pairing `papaia-manager -> papaia-prefs` (r) (#593).
+- fix(keycloak): `papaia-admin` may read clients for the delegation overview of the
+  manager's Modules page (#607).
+- fix(model-gateway): `doctor model_gateway_classes` and the start check judge the
+  workplace's classes against its routes (#596); the gateway runs as root again, so the
+  class guard writes its audit row with LiteLLM 1.112.3 (#590).
+- fix(service-account): `service-account rotate` checks the new key with the issuer as
+  audience (#594).
+- fix(federation): the status sync reaches a directory at a private address once its range
+  is opened (#595, #563).
+- fix(topology): `topology firewall` names the targets of the SIEM export and the status
+  sync (#587).
+- fix(egress): a protected name without an answer is tried again after 3 seconds instead
+  of 30 (#600).
+- fix(images): the Debian-based own images take the fixed glibc (#613), papaia-audit takes
+  sqlite-libs 3.54.1-r0 (#604), papaia-audit-db follows the rebuilt postgres
+  17.12-alpine3.24 (#599), and the tag exceptions of the Firecrawl images state their
+  tagging (#597).
+- test: a bill of materials must lie inside its matrix row (#586).
+- docs(adr): ADR 0039 proposes guided upgrades with change manifests (#645).
+- chore(deps): curlimages/curl 8.23.0 (#574), firecrawl 2.11.900 (#572); CI actions
+  setup-uv 10.4.2, cosign-installer 4.1.4, action-semantic-pull-request 6.1.4
+  (#569–#571); papaia-kit 0.3.1 in the core tools (#654).
 
 ## [1.11.1] - 2026-12-07
 
