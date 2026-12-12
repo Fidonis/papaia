@@ -29,7 +29,11 @@ assistant are no part of this suite.
   A rollback of the upgrade could then not reset the databases. Before the upgrade, run
   `papaia-ctl backup` with the installed release and read its result: where it skips
   volumes that `docker volume ls` lists, save those volumes by other means first.
-- <UPGRADE_NOTE_DATA_FLOW_ASSIST>
+- **papaia-data, papaia-flow and papaia-assist are not part of suite 1.12.0.** `upgrade`
+  checks the images of every active add-on against the bill of materials of 1.12.0 before
+  it changes anything, so with one of them active it stops at that check and changes
+  nothing. Keep a host with one of them active on 1.11.x until these modules release on
+  papaia-kit 0.3.x. Pairings confirmed under 1.11.x stay in `security/pairings.yaml`.
 - papaia-ctl now delivers its own audit outbox to `papaia-audit`. Rows an earlier core
   wrote there outside papaia.audit/1 are refused and quarantined unchanged; they do not
   hold the delivery. Only these shapes of 1.11.1 count as such: writer `papaia-ctl/pki`

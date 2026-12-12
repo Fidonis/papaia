@@ -53,7 +53,11 @@ Studio, Data, Flow and the assistant are no part of suite 1.12.0 either: they ve
 0.1.0, and kit 0.3.0, which papaia-manager 1.10.0, papaia-me 0.2.1 and papaia-work 0.2.0
 vendor, changes how kit UI renders, so `pk-check bom` refuses the mix. Core 1.12.0 judges
 an installed module by the row of suite 1.11.0, so the matrix keeps it. The bill of
-materials of suite 1.12.0 lists none of their images: <UPGRADE_NOTE_DATA_FLOW_ASSIST>
+materials of suite 1.12.0 lists none of their images: `upgrade` stops at its first check,
+before any change, while one of them is active, and installing one under 1.12.0 takes
+`papaia-ctl addon install <name> --accept-unlisted-images`, which accepts exactly those
+digests for that add-on. A host that runs one of them stays on 1.11.x until these modules
+release on kit 0.3.x.
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
