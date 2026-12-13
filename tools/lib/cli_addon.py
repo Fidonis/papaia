@@ -1782,11 +1782,12 @@ def cmd_addon_action(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
         return 2
     if module_actions.is_reserved(args.action):
-        runner = (
-            "papaia-ctl person export|erase runs it for one person"
-            if args.action in module_actions.PERSON_ACTIONS
-            else "only restore runs it, before the add-on starts"
-        )
+        if args.action in module_actions.PERSON_ACTIONS:
+            runner = "papaia-ctl person export|erase runs it for one person"
+        elif args.action == module_actions.CHECK_ACTION:
+            runner = "papaia-ctl person verify-erasures runs it"
+        else:
+            runner = "only restore runs it, before the add-on starts"
         print(
             f"ERROR: '{args.action}' of addon '{args.name}' is a reserved step: {runner}.",
             file=sys.stderr,
