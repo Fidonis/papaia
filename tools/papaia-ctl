@@ -55,6 +55,8 @@
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 #   papaia-ctl upgrade --release-lock [-y] — after going back to R0
 #   papaia-ctl upgrade --finalize [-y] — delete the rollback key before its window ends
+#   papaia-ctl upgrade --verify-changes — the verify of the open required actions of the
+#                            change manifests (stage 0 asks them, or reads --answers=FILE)
 #   papaia-ctl rollback      [--restore-point=R0] [--identity=FILE|-] [--accept-data-loss] [-y]
 #                            [--config-dir=PATH] — back to R0 of the last upgrade
 #   papaia-ctl uninstall     [--clean-up] [--addons] [-y] [--config-dir=PATH]
@@ -258,7 +260,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,251p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,253p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
