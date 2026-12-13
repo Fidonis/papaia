@@ -286,6 +286,26 @@ def test_an_account_erased_after_the_restore_point_that_came_back_is_one_finding
     assert level == "fail" and "held closed" in line
 
 
+def test_an_older_lifecycle_image_without_the_hold_is_named_and_the_run_ends(install):
+    """A restore on a stack whose papaia-lifecycle predates the hold: its argparse refuses
+    the subcommand (exit 2). The run ends with the finding and the text, not a stop."""
+    install.journal("account_delete", ANNA, at=AFTER)
+
+    def old_image(args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args, 2, "", "lifecycle.py: error: invalid choice")
+
+    install.plan(trigger="restore", point=POINT)
+    tree = {"": {"AUTH_PROVIDER": "internal_keycloak"}}
+    result = ev.finish(
+        install.config, Path("."), install.work, tree,
+        keycloak=_keycloak(install, {ANNA: {"enabled": True, "groups": []}}),
+        hold_runner=old_image, gate_runner=_no_docker, sleep=lambda _s: None,
+    )  # fmt: skip
+    assert result["exit_code"] == 1 and result["hold"] == "failed"
+    assert "older than this papaia-ctl" in ev.render(result)
+    assert install.audit()[0]["detail"]["hold"] == "failed"
+
+
 def test_a_restore_without_returned_data_is_clean_and_lifts_an_earlier_hold(install):
     install.journal("account_delete", ANNA, at=AFTER)
     install.plan(trigger="restore", point=POINT)

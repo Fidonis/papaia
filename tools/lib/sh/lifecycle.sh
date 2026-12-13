@@ -1157,8 +1157,8 @@ _erasure_verify_after() {
     ( _person_verify "${flags[@]}" ) || rc=$?
     case "$rc" in
         0|3) ;;
-        1) warn "Data of erased persons is back (see above); the start gate stays closed until"
-           warn "it is erased again or acknowledged: papaia-ctl person verify-erasures --ack --reason=<text>" ;;
+        1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"
+           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
         *) warn "The erasure check could not check every part (see above); run"
            warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
     esac

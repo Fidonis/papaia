@@ -789,7 +789,8 @@ def render(result: dict) -> str:
             "kept": "The start gate stays closed (held by an earlier run).",
             "lifted": "The hold on the start gate is lifted.",
             "failed": "The start gate could not be held closed: papaia-lifecycle does not "
-                      "run. Keep the platform closed by hand until this is resolved."}
+                      "run or is older than this papaia-ctl and does not know the hold. Keep "
+                      "the platform closed by hand until this is resolved."}
     if result["hold"] in hold:
         lines.append(hold[result["hold"]])
     return "\n".join(lines)
