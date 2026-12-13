@@ -359,6 +359,122 @@ def test_one_probe_per_network_and_one_request_pair_per_address(stack, stubs):
     assert len(module.requests) == 2 and len(core.requests) == 2
 
 
+# ─────────────────────────────────────────────────────────────────────────
+# modules: core profiles (#667, #609)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def core_container(service: str, status_text: str = "Up 2 hours (healthy)") -> str:
+    return ps_line(f"papaia-{service}-1", "running", status_text, service, f"papaia-{service}")
+
+
+@pytest.mark.parametrize(
+    ("status_text", "expected", "state"),
+    [
+        ("Up 2 hours (healthy)", PASS, "is healthy"),
+        ("Up 5 seconds (health: starting)", WARN, "is starting"),
+        ("Up 2 hours (unhealthy)", FAIL, "is unhealthy"),
+    ],
+)
+def test_a_core_module_off_the_core_network_reports_its_container(
+    stack, status_text, expected, state
+):
+    """The connection registry is not on the core network and asks every caller for a
+    client certificate: the probe would never get an answer, so the container's health
+    is reported instead of "the network path is missing"."""
+    write_runner_image(stack)
+    write_catalog(stack, entry("core:connect", "https://connect:8080", entry_id="connect"))
+    docker = Docker(healthy_core() + [core_container("connect", status_text)] + healthy_addon(),
+                    networks={"papaia-net": ["papaia-keycloak-1"]})
+    report = run(stack, docker)
+
+    assert docker.probe_runs == []
+    check = result(report, "modules")
+    assert check.status == expected
+    row = next(r for r in check.details["modules"] if r["module"] == "core:connect")
+    assert row["health"] == [{
+        "origin": "https://connect:8080", "network": "papaia-net", "status": expected,
+        "text": "https://connect:8080 not probed: papaia-connect-1 is not on network "
+                f"papaia-net; its container papaia-connect-1 {state}",
+    }]
+    assert "network path is missing" not in check.summary
+    revocations = result(report, "revocations_age")
+    assert revocations.status == SKIP
+    assert revocations.details["modules"][0]["text"] == (
+        "https://connect:8080: not probed (papaia-connect-1 is not on network papaia-net)"
+    )
+
+
+def test_a_core_module_on_the_core_network_is_probed(stack, stubs):
+    write_runner_image(stack)
+    module = stubs()
+    write_catalog(stack, entry("core:me", module.address, entry_id="me"))
+    docker = Docker(healthy_core() + [core_container("localhost")] + healthy_addon(),
+                    networks={"papaia-net": ["papaia-localhost-1"]})
+    report = run(stack, docker)
+
+    assert [c[c.index("--network") + 1] for c in docker.probe_runs] == ["papaia-net"]
+    assert result(report, "modules").status == PASS
+    assert result(report, "revocations_age").status == PASS
+    assert len(module.requests) == 2
+
+
+def test_a_core_tool_server_without_kit_endpoints_reports_its_container(stack, stubs):
+    """The web search server answers neither /healthz nor /metrics: no standing warning
+    on a healthy installation, its container's health instead."""
+    write_runner_image(stack)
+    module = stubs(healthz_code=404, healthz_body="", metrics_code=404, metrics_text="")
+    write_catalog(stack, entry("core:librechat-websearch", module.address,
+                               entry_id="firecrawl"))
+    docker = Docker(healthy_core() + [core_container("localhost")] + healthy_addon())
+    report = run(stack, docker)
+
+    check = result(report, "modules")
+    assert check.status == PASS
+    row = next(r for r in check.details["modules"]
+               if r["module"] == "core:librechat-websearch")
+    assert row["health"][0]["text"] == (
+        f"http://localhost:{module.port} serves no kit health endpoint; "
+        "its container papaia-localhost-1 is healthy"
+    )
+    revocations = result(report, "revocations_age")
+    assert revocations.status == SKIP
+    assert revocations.details["modules"][0]["text"] == (
+        f"http://localhost:{module.port}: serves no kit /metrics"
+    )
+
+
+def test_an_unhealthy_core_tool_server_without_kit_endpoints_is_fail(stack, stubs):
+    write_runner_image(stack)
+    module = stubs(healthz_code=404, healthz_body="", metrics_code=404, metrics_text="")
+    write_catalog(stack, entry("core:rag", module.address, entry_id="qdrant"))
+    docker = Docker(healthy_core() + healthy_addon()
+                    + [core_container("localhost", "Up 1 hour (unhealthy)")])
+    check = result(run(stack, docker), "modules")
+    assert check.status == FAIL
+    assert "serves no kit health endpoint; its container papaia-localhost-1 is unhealthy" in (
+        check.summary
+    )
+
+
+@pytest.mark.parametrize("provider", ["core:rag", "stub"])
+def test_a_missing_healthz_stays_a_warning_without_a_known_core_container(
+    stack, stubs, provider
+):
+    """An add-on is a kit module and serves the kit endpoints; a core entry whose container
+    Docker does not report keeps the warning too."""
+    write_runner_image(stack)
+    add_addon(stack, "stub")
+    module = stubs(healthz_code=404, healthz_body="", metrics_code=404, metrics_text="")
+    write_catalog(stack, entry(provider, module.address))
+    report = run(stack, Docker(healthy_core() + healthy_addon()))
+    assert result(report, "modules").status == WARN
+    assert "serves no /healthz" in result(report, "modules").summary
+    assert result(report, "revocations_age").status == (
+        SKIP if provider == "core:rag" else WARN
+    )
+
+
 def test_the_probe_container_is_locked_down(stack, stubs):
     stub_stack(stack, stubs)
     docker = Docker(healthy_core() + healthy_addon())
