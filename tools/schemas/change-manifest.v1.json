@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "papaia-change-manifest.v1.json",
+  "title": "papaia.change-manifest/1",
+  "description": "What one release of the core (changes/<x.y.z>.yaml at the repository root) or of an add-on (changes/<x.y.z>.yaml next to its papaia-app.yaml) needs from the operator beyond its migrations: things to read, features to opt into, steps no migration can take, known gaps (ADR 0039). `papaia-ctl upgrade` collects the entries of every release between the installed and the target version and records the answers. tools/lib/change_manifest.py checks the same rules at run time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "component", "version", "entries"],
+  "properties": {
+    "format": { "const": "papaia.change-manifest/1" },
+    "component": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$",
+      "description": "\"core\" or the add-on name."
+    },
+    "version": {
+      "$ref": "#/$defs/version",
+      "description": "The release the file belongs to; must equal the file name without .yaml."
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A check without a shell: a papaia-ctl subcommand of the target checkout (ctl) or an action the add-on declares (action, run as `addon run` runs it). Exit 0 passes, 1 fails, anything else counts as failed.",
+      "oneOf": [{ "required": ["ctl"] }, { "required": ["action"] }],
+      "properties": {
+        "ctl": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:=/,@+-]{0,127}$" }
+        },
+        "action": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+        "timeout": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    },
+    "applies_to": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Keys are AND-ed, list items OR-ed; env is equality on the component's .env after the answers of the same run. Missing: applies everywhere.",
+      "properties": {
+        "profiles": { "$ref": "#/$defs/names" },
+        "addons": { "$ref": "#/$defs/names" },
+        "security_profile": {
+          "type": "array", "minItems": 1, "items": { "enum": ["standard", "kritis"] }
+        },
+        "topology": {
+          "type": "array", "minItems": 1, "items": { "enum": ["single", "distributed"] }
+        },
+        "env": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]{0,63}$" },
+          "additionalProperties": { "type": "string", "maxLength": 256 }
+        }
+      }
+    },
+    "names": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "title", "explanation"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,79}$",
+          "description": "Unique per component across all its files, never reused."
+        },
+        "kind": { "enum": ["info", "optional_feature", "required_action", "known_gap"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "explanation": { "$ref": "#/$defs/text" },
+        "applies_to": { "$ref": "#/$defs/applies_to" },
+        "since": { "$ref": "#/$defs/version" },
+        "until": { "$ref": "#/$defs/version" },
+        "migration": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+        "verify": { "$ref": "#/$defs/command" },
+        "check": { "$ref": "#/$defs/command" },
+        "answer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key"],
+          "properties": {
+            "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+            "default": { "const": "no", "description": "An optional feature stays off without an explicit yes." }
+          }
+        },
+        "sets": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "What a yes changes: keys of the component's .env and, for the core, profiles to add. Nothing else.",
+          "properties": {
+            "env": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]{0,63}$" },
+              "additionalProperties": { "type": "string", "maxLength": 256, "pattern": "^[^\\n\\r]*$" }
+            },
+            "profiles": { "$ref": "#/$defs/names" }
+          }
+        },
+        "automatic": { "type": "boolean" },
+        "after_lock": { "type": "boolean" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "optional_feature" } } },
+          "then": { "required": ["sets"] },
+          "else": { "not": { "anyOf": [{ "required": ["sets"] }, { "required": ["answer"] }] } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "required_action" } } },
+          "then": { "required": ["automatic"] },
+          "else": {
+            "not": {
+              "anyOf": [
+                { "required": ["automatic"] }, { "required": ["after_lock"] },
+                { "required": ["steps"] }, { "required": ["verify"] },
+                { "required": ["migration"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "known_gap" } } },
+          "then": { "required": ["check"] },
+          "else": { "not": { "required": ["check"] } }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": { "const": "required_action" }, "automatic": { "const": false }
+            },
+            "required": ["automatic"]
+          },
+          "then": { "required": ["steps", "verify"] }
+        }
+      ]
+    }
+  }
+}
