@@ -213,6 +213,7 @@ def test_the_script_is_private_and_holds_no_key(tmp_path):
         "LOCALAI_ADDONS_ENABLED=false",
         "LOCALAI_DISABLE_CHATS=true",
         "LOCALAI_DISABLE_COLLECTIONS=true",
+        "LOCALAI_PROMPT_CACHE_DISK=false",
     ):
         assert line in text
         assert line.split("=")[0] in exported
@@ -268,6 +269,41 @@ def test_install_for_prepares_the_home_of_the_installation(tmp_path, repo_root):
     assert result.script == home / "run-localai"
     assert (home / "models").is_dir() and (home / "backends").is_dir()
     assert localai_native.installed_version(home) == VERSION
+
+
+def test_install_for_removes_the_prompt_cache_an_earlier_release_wrote(tmp_path, repo_root):
+    config = _config_with_key(tmp_path)
+    (config / ".env").write_text(
+        "\n".join(f"{k}={v}" for k, v in _root(tmp_path).items()) + "\n", encoding="utf-8"
+    )
+    home = tmp_path / "workspace" / "localai" / "papaia"
+    entry = home / "data" / "prompt-cache" / "llama-cpp" / "pin-model" / "a.cache"
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"kv")
+    other = home / "data" / "other.json"
+    other.write_text("{}", encoding="utf-8")
+
+    localai_native.install_for(config, repo_root, opener=FakeOpener())
+
+    assert not (home / "data" / "prompt-cache").exists()
+    assert other.read_text(encoding="utf-8") == "{}"
+    assert localai_native.remove_prompt_cache_on_disk(home) is False
+
+
+def test_the_prompt_cache_removal_deletes_a_link_but_not_its_target(tmp_path):
+    home = tmp_path / "home"
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep").write_text("x", encoding="utf-8")
+    (home / "data").mkdir(parents=True)
+    try:
+        (home / "data" / "prompt-cache").symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert localai_native.remove_prompt_cache_on_disk(home) is True
+    assert not (home / "data" / "prompt-cache").exists()
+    assert (target / "keep").read_text(encoding="utf-8") == "x"
 
 
 def test_a_changed_key_is_noticed_through_its_fingerprint(tmp_path, repo_root):

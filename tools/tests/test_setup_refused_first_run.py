@@ -293,11 +293,11 @@ def _record_writes(monkeypatch, stop_at: int | None = None) -> list[Path]:
     for name in ("atomic_write", "atomic_write_private"):
         original = getattr(common, name)
 
-        def writer(path, content, _original=original):
+        def writer(path, content, _original=original, **kwargs):
             if len(writes) == stop_at:
                 raise _Killed
             writes.append(path)
-            return _original(path, content)
+            return _original(path, content, **kwargs)
 
         monkeypatch.setattr(common, name, writer)
     return writes
@@ -358,10 +358,10 @@ def test_a_password_change_cut_short_still_recreates_the_relay(repo, tmp_path, m
         for name in ("atomic_write", "atomic_write_private"):
             original = getattr(common, name)
 
-            def writer(path, content, _original=original):
+            def writer(path, content, _original=original, **kwargs):
                 if path == stop:
                     raise _Killed
-                return _original(path, content)
+                return _original(path, content, **kwargs)
 
             patch.setattr(common, name, writer)
         patch.setenv("PAPAIA_SMTP_PASSWORD", "new-password")

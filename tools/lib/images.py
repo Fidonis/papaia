@@ -59,7 +59,7 @@ asks the registry nothing. Rate limits and server errors are "not reachable": st
 refuses, doctor warns.
 
 `--insecure-images` skips the check for one command: a banner on stderr and one
-`papaia.audit/1` row in the configuration directory; the flag is never stored.
+row in the host's audit journal; the flag is never stored.
 Add-on images from a repository the bill of materials does not list can be
 accepted at `addon install` with `--accept-unlisted-images`: by exact digest, for
 that add-on only, recorded and audited once the add-on is registered.
@@ -94,7 +94,12 @@ EXCEPTIONS_SCHEMA = "papaia.image-exceptions/1"
 MAX_EXCEPTION_DAYS = 90
 MIRROR_VAR = "PAPAIA_IMAGE_MIRROR"
 SIGNATURES_VAR = "PAPAIA_IMAGE_SIGNATURES"
+# The host's audit journal. It stays on the host and is never delivered to
+# papaia-audit, so its rows have a format of their own, not papaia.audit/1:
+# tools/schemas/host-journal.v1.schema.json. Lines of a core before it say
+# "papaia.audit/1" with the same fields; readers take both.
 AUDIT_LOG = Path("audit") / "papaia-ctl.jsonl"
+JOURNAL_FORMAT = "papaia.host-journal/1"
 ROTATION_PATH = Path("compat") / "release-key-rotation.yaml"
 ROTATION_SCHEMA = "papaia.release-key-rotation/1"
 SIGNATURES_PATH = Path("compat") / "image-signatures.yaml"
@@ -1138,10 +1143,11 @@ def correlation_id(value: str | None) -> str:
 
 
 def _row(command: str, event: str, detail: dict, correlation: str | None) -> dict:
+    """One row of the host's audit journal (JOURNAL_FORMAT), effect `configure`."""
     now = time.time()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
     return {
-        "format": "papaia.audit/1",
+        "format": JOURNAL_FORMAT,
         "time": stamp,
         "correlation_id": correlation_id(correlation),
         "writer": "papaia-ctl",
@@ -1160,7 +1166,7 @@ def _row(command: str, event: str, detail: dict, correlation: str | None) -> dic
 
 
 def audit_row(command: str, images: int, correlation: str | None = None) -> dict:
-    """The `papaia.audit/1` row of a skipped check. No image names or content."""
+    """The journal row of a skipped check. No image names or content."""
     return _row(command, "image_verification_skipped",
                 {"command": command, "images": images, "flag": "--insecure-images"},
                 correlation)
@@ -1184,7 +1190,7 @@ def confirming_user() -> str:
 
 
 def acceptance_row(addon: str, refs: list[str], correlation: str | None = None) -> dict:
-    """The `papaia.audit/1` row of add-on images accepted outside the bill of
+    """The journal row of add-on images accepted outside the bill of
     materials: the exact references and who confirmed them, so the decision can be
     traced."""
     return _row("addon-install", "addon_images_accepted",
@@ -1194,13 +1200,13 @@ def acceptance_row(addon: str, refs: list[str], correlation: str | None = None) 
 
 
 def forget_row(addon: str, refs: list[str], correlation: str | None = None) -> dict:
-    """The `papaia.audit/1` row of an acceptance dropped at `addon uninstall`."""
+    """The journal row of an acceptance dropped at `addon uninstall`."""
     return _row("addon-uninstall", "addon_images_forgotten",
                 {"addon": addon, "images": sorted(set(refs))}, correlation)
 
 
 def audit_line(row: dict) -> bytes:
-    """One row of the host's audit journal as it is appended."""
+    """One row of the host's audit journal as it is appended (JOURNAL_FORMAT)."""
     return (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
 
 

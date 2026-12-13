@@ -123,7 +123,7 @@ def test_add_and_remove_recipients_keep_the_rest_of_the_env_file(tmp_path: Path)
     assert [r["event"] for r in rows] == ["backup_recipient_added"] * 2 + [
         "backup_recipient_removed"
     ]
-    assert all(r["format"] == "papaia.audit/1" and r["correlation_id"] for r in rows)
+    assert all(r["format"] == "papaia.host-journal/1" and r["correlation_id"] for r in rows)
 
 
 def test_the_last_recipient_cannot_be_removed(tmp_path: Path):
@@ -529,7 +529,7 @@ def test_key_check_reads_the_identity_from_standard_input(tmp_path: Path, monkey
     checked = [r for r in rows if r["event"] == "backup_key_checked"]
     assert len(checked) == 1
     row = checked[0]
-    assert row["format"] == "papaia.audit/1" and row["correlation_id"]
+    assert row["format"] == "papaia.host-journal/1" and row["correlation_id"]
     assert row["operation"] == "backup-key-check" and row["result"] == "allowed"
     # It updates the record of checked keys, so it is a write.
     assert row["effect"] == "write"

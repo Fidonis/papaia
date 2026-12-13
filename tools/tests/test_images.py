@@ -716,7 +716,7 @@ def test_insecure_images_shows_a_banner_and_writes_one_audit_row(tmp_path, keypa
     rows = _audit_rows(config)
     assert len(rows) == 1
     row = rows[0]
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["event"] == "image_verification_skipped"
     assert row["operation"] == "start"
     assert row["result"] == "allowed"
