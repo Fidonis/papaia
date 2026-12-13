@@ -30,7 +30,7 @@ from papaia_kit.erasure import (
 from stack_helpers import FakeDocker, build_stack, healthy_addon, healthy_core, ps_line
 from test_doctor import probes
 
-from lib import compat, doctor, erasure_journal, gen_override
+from lib import compat, doctor, erasure_journal, gen_override, startgate
 from lib.status import CommandResult
 
 REPO = Path(__file__).resolve().parents[2]
@@ -874,32 +874,53 @@ def test_the_lifecycle_creator_asks_the_running_service_with_a_fixed_command(tmp
     config = tmp_path / "papaia-config"
     config.mkdir()
     (config / ".env").write_text("COMPOSE_PROJECT_NAME=acme\n", "utf-8")
-    calls: list[tuple[list[str], str | None]] = []
-    answers = {"ps": (0, "c0ffee\n", ""), "exec": (0, '{"created": true}\n', "")}
+    calls: list[list[str]] = []
+    answer = [0, '{"created": true}\n', ""]
 
-    def run(argv: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
-        calls.append((argv, stdin))
-        code, out, err = answers["ps" if argv[1] == "ps" else "exec"]
-        return subprocess.CompletedProcess(argv, code, out, err)
+    def run(args: list[str]) -> subprocess.CompletedProcess:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, *answer)
 
     create = erasure_journal.lifecycle_creator(config, run=run)
     assert create("gamma") is None
-    assert "label=com.docker.compose.project=acme" in calls[0][0]
-    assert "label=com.docker.compose.service=papaia-lifecycle" in calls[0][0]
-    argv, stdin = calls[1]
-    assert argv[:4] == ["docker", "exec", "-i", "c0ffee"]
-    assert argv[4:] == list(erasure_journal.LIFECYCLE_CREATE)
-    assert json.loads(stdin) == {"module": "gamma"}  # the name never on the command line
+    assert calls == [["journal-create", "--module=gamma"]]
+    # What papaia-lifecycle reads on stdin; the name is never on its command line.
+    assert json.loads(startgate._exec_request(calls[0])) == {"module": "gamma"}
     # Not running, an older image, a refusal: a reason each, no exception.
-    answers["ps"] = (0, "", "")
+    answer[:] = [1, "", "papaia-lifecycle does not run"]
     assert create("gamma") == "papaia-lifecycle does not run"
-    answers["ps"] = (0, "c0ffee\n", "")
-    answers["exec"] = (2, "", "lifecycle.py: error: argument command: invalid choice")
+    answer[:] = [2, "", "lifecycle.py: error: argument command: invalid choice"]
     assert "older than this papaia-ctl" in create("gamma")
-    answers["exec"] = (2, "", "refused: journal create: the epoch records entries")
+    answer[:] = [2, "", "refused: journal create: the epoch records entries"]
     assert create("gamma") == "papaia-lifecycle refused to create it"
     with pytest.raises(erasure_journal.ErasureJournalError):
         create("../epoch")
+
+
+def test_the_journal_request_takes_an_add_on_name_only():
+    for bad in ([], ["--module=Gamma"], ["--module=../epoch"], ["--module=a", "--x=1"],
+                ["--name=gamma"]):
+        with pytest.raises(startgate.StartgateError):
+            startgate._exec_request(["journal-create", *bad])
+
+
+def test_the_runner_runs_the_fixed_create_command_in_the_service(monkeypatch):
+    seen: list[tuple[list[str], str | None]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((argv, kwargs.get("input")))
+        out = "c0ffee\n" if argv[1] == "ps" else '{"created": true}\n'
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(startgate.subprocess, "run", fake_run)
+    run = startgate.lifecycle_runner("acme")
+    assert run(["journal-create", "--module=gamma"]).returncode == 0
+    ps, (exec_argv, stdin) = seen[0][0], seen[1]
+    assert "label=com.docker.compose.project=acme" in ps
+    assert exec_argv[:4] == ["docker", "exec", "-i", "c0ffee"]
+    assert exec_argv[4:] == ["python3", "-I", "/opt/papaia-lifecycle/lifecycle.py",
+                             "journal-create", "--key-dir=/var/lib/papaia-lifecycle"]
+    assert json.loads(stdin) == {"module": "gamma"}
 
 
 def test_doctor_warns_when_a_module_reads_every_journal(tmp_path):

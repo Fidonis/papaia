@@ -234,47 +234,30 @@ def missing_journal(folder: Path, module: str) -> str | None:
     )
 
 
-# papaia-lifecycle's own command for an empty add-on journal (lifecycle.py
-# journal-create): fixed, with the name as JSON on stdin.
-LIFECYCLE_SERVICE = "papaia-lifecycle"
-LIFECYCLE_CREATE = (
-    "python3", "-I", "/opt/papaia-lifecycle/lifecycle.py", "journal-create",
-    "--key-dir=/var/lib/papaia-lifecycle",
-)
-
 Creator = Callable[[str], "str | None"]
 
 
 def lifecycle_creator(config_dir: Path, *, run=None) -> Creator:
     """Where the journal folder is read-only (papaia-manager), papaia-lifecycle, the one
-    core service that mounts it read-write, creates an add-on's empty journal through
-    `docker exec` into the running service of this installation. The callable returns
-    None once papaia-lifecycle made the file or found one, otherwise why not."""
+    core service that mounts it read-write, creates an add-on's empty journal: `docker
+    exec` of the fixed `lifecycle.py journal-create` into the running service of this
+    installation, the name as JSON on stdin (`startgate.lifecycle_runner`). The callable
+    returns None once papaia-lifecycle made the file or found one, otherwise why not."""
+    from . import startgate
+
     root = common.parse_env_file(Path(config_dir) / ".env")
-    project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
-
-    def default(argv: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=60,
-                              check=False)  # fmt: skip
-
-    call = run or default
+    call = run or startgate.lifecycle_runner(root.get("COMPOSE_PROJECT_NAME") or "papaia")
 
     def create(module: str) -> str | None:
-        request = json.dumps({"module": check_module_name(module)})
+        name = check_module_name(module)
         try:
-            found = call([
-                "docker", "ps", "-q",
-                "--filter", f"label=com.docker.compose.project={project}",
-                "--filter", f"label=com.docker.compose.service={LIFECYCLE_SERVICE}",
-            ])  # fmt: skip
-            ids = (found.stdout or "").split()
-            if found.returncode != 0 or len(ids) != 1:
-                return "papaia-lifecycle does not run"
-            done = call(["docker", "exec", "-i", ids[0], *LIFECYCLE_CREATE], request)
-        except (OSError, subprocess.SubprocessError) as exc:
+            done = call(["journal-create", f"--module={name}"])
+        except (OSError, subprocess.SubprocessError, startgate.StartgateError) as exc:
             return f"papaia-lifecycle could not be asked ({exc.__class__.__name__})"
         if done.returncode == 0:
             return None
+        if (done.stderr or "").strip() == "papaia-lifecycle does not run":
+            return "papaia-lifecycle does not run"
         if "invalid choice" in (done.stderr or ""):
             return "papaia-lifecycle is older than this papaia-ctl and cannot create it"
         return "papaia-lifecycle refused to create it"

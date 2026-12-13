@@ -46,6 +46,8 @@ WRITER = "papaia-ctl/startgate"
 GATE_STATUSES = ("checking", "open", "behind", "unverified", "replay_failed", "override")
 PROFILES = ("standard", "kritis")
 _SUB_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+# An add-on's journal name, as lifecycle.py takes it (`_MODULE_JOURNAL_RE`).
+_MODULE_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 _REASON_RE = re.compile(r"^[^\x00-\x1f\x7f-\x9f]{1,500}$")
 _KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 _HOST_RE = re.compile(
@@ -139,7 +141,7 @@ def _check_sub(value: object, flag: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-EXEC_COMMANDS = ("startgate-override", "startgate-acknowledge")
+EXEC_COMMANDS = ("startgate-override", "startgate-acknowledge", "journal-create")
 _OVERRIDE = "startgate_override"
 _ACKNOWLEDGE = "startgate_override_acknowledged"
 
@@ -302,11 +304,24 @@ _EXEC_FLAGS = {
 }  # fmt: skip
 
 
+def _journal_request(args: list[str]) -> str:
+    """`--module=NAME`: the stdin of `lifecycle.py journal-create` (lib/erasure_journal.py
+    has papaia-lifecycle create an add-on's empty journal where the folder is read-only)."""
+    values = dict(arg.partition("=")[::2] for arg in args)
+    if len(args) != 1 or set(values) != {"--module"}:
+        raise StartgateError("journal-create needs --module")
+    if not _MODULE_RE.match(values["--module"]):
+        raise StartgateError("--module is not an add-on name")
+    return json.dumps({"module": values["--module"]})
+
+
 def _exec_request(args: list[str]) -> str:
     """The stdin of `lifecycle.py startgate-override` or `startgate-acknowledge` for the
     arguments open_unverified or acknowledge build."""
     if not args or args[0] not in EXEC_COMMANDS:
         raise StartgateError("not a start gate request")
+    if args[0] == "journal-create":
+        return _journal_request(args[1:])
     command, flags = args[0], _EXEC_FLAGS[args[0]]
     values: dict = {"single_person": False} if command == "startgate-override" else {}
     for arg in args[1:]:
