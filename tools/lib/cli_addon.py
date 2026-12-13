@@ -1491,7 +1491,11 @@ def cmd_addon_upgrade_record(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
         return 2
     new_manifest, _ = deployment.load_addon_manifest(Path(args.path))
-    detail = addon_upgrade.audit_detail(entry, new_manifest, args.outcome)
+    registered, _ = deployment.load_addon_manifest(
+        deployment.resolve_addon_path(entry, Path(args.repo_root)))
+    detail = addon_upgrade.audit_detail(
+        entry, new_manifest, args.outcome,
+        registered_version=addon_upgrade.manifest_version(registered or {}))
     _audit_addon_upgrade(config_dir, detail, args.correlation_id)
     if args.outcome == "completed" and entry.pop(addon_upgrade.PENDING_KEY, None) is not None:
         deployment.save(config_dir, deployed)

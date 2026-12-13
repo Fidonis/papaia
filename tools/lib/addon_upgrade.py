@@ -442,14 +442,18 @@ def apply_upgrade(
 
 
 def audit_detail(entry: dict, new_manifest: dict | None, outcome: str, *,
+                 registered_version: str | None = None,
                  restore_point: str | None = None) -> dict:
     """The detail of an `addon_upgrade` audit row: the add-on, the version it moves from
-    (while the entry is not switched the registered one, once it is the one `previous`
-    records) and to (the new directory's manifest), and the outcome. No values of the
-    add-on."""
+    (while the entry is not switched the registered one, `registered_version` read from
+    its manifest, else the entry's; once it is switched the one `previous` records) and
+    to (the new directory's manifest), and the outcome. No values of the add-on."""
     switched = bool(entry.get(PENDING_KEY))
     previous = entry.get("previous") if isinstance(entry.get("previous"), dict) else {}
-    old = previous.get("version") if switched else entry.get("version")
+    if switched:
+        old = previous.get("version")
+    else:
+        old = registered_version or entry.get("version")
     detail: dict = {
         "addon": entry.get("name"),
         "from": str(old) if old is not None else None,
