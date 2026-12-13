@@ -277,6 +277,22 @@ client_addresses:                  # optional (addon_api 18): sign-in addresses 
     web_origin: true               # optional (default false): the host as web origin
                                    # (docs/client-addresses.md, ADR 0028)
 
+events:                            # optional (addon_api 23): event deliveries between
+  send:                            # add-ons (docs/events.md). Provider side:
+    - entry: paperless.documents   # an own exposes entry that declares events
+      url_env: PAPERLESS_EVENTS_TARGET_URL   # gets the receiver's address
+      secret_env: PAPERLESS_EVENTS_SECRET    # gets the signing secret
+  receive:                         # Consumer side:
+    entry: flow.links              # an own exposes entry with an address, or
+                                   # address: {service, port, scheme}
+    path: /links/{entry_slug}/events   # {provider} {entry} {entry_slug}
+    secret_env_prefix: FLOW_EVENT_SECRET_  # one key per provider entry
+    secrets_env: FLOW_EVENT_SECRETS    # optional: every secret in one key
+                                   # The core keeps the secret at security/events/
+                                   # <entry>/<consumer>/secret (0600, sticky) and
+                                   # renders both bundles; `papaia-ctl events list`
+                                   # and `events rotate` (docs/events.md)
+
 local_ca_env:                      # optional: env vars pointing at the local
   <service>: [SSL_CERT_FILE]       # Keycloak CA certificate — cleared via override
                                    # when auth_provider=external_oidc
@@ -319,6 +335,9 @@ env_prompts:                       # optional: metadata per .env.example key
                                    # integration.nginx entries is the address the core
                                    # gives it unless the Core .env sets the key. A
                                    # CHANGE_ME key named so needs no default_from_core.
+    optional: true                 # a CHANGE_ME / REPLACE_WITH_ value left in this key
+                                   # does not stop `addon start` (the add-on copes
+                                   # without it); any other key with such a value does
   OTHER_API_KEY:
     secret: true
     default_from_addon: "other-addon:OTHER_API_KEY"
@@ -470,7 +489,8 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
 > (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
-> (18) or `optional` in a `networks.join_addons` entry (22) is `INCOMPATIBLE` on
+> (18), `optional` in a `networks.join_addons` entry (22) or `events` (23) is
+> `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
 > the core serves. The reason names every missing generation and its meaning,
@@ -501,7 +521,8 @@ README, generation 14 (the reserved actions `erasure-replay` and
 generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.md),
 generation 20 (azp allow lists, module audit certificates and suite mode) under "azp
 allow lists of the add-on servers" below and in [`audit.md`](audit.md), generation 22
-(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md).
+(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md),
+generation 23 (`events`) in [`events.md`](events.md).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -527,6 +548,7 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md), generati
 | 20 | azp allow lists, module audit certificates and suite mode: the core writes the allow list of every audience an add-on declares in `exposes` (`security/addon-azp/<audience>/`), issues the audit client certificate of a module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`) | — |
 | 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
 | 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
+| 23 | Event signing secrets: `events.send` and `events.receive`; the core keeps one secret per provider entry and receiver (`security/events/<entry>/<consumer>/`) and renders it with the receiver's address into both bundles | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -573,11 +595,11 @@ The core holds the proxy's and meets this contract (`tools/lib/paperless_gate.py
 | Part | Core behaviour |
 |---|---|
 | Header strip | `npm-provision` writes `more_clear_input_headers "X-Papaia-Remote-User" "X-Papaia-Gate";` as a managed block into the proxy manager's `server_proxy.conf` (included in every proxy host, also hand-made ones), through the proxy container; core-created hosts carry the line themselves. `proxy_set_header` at server level is ignored by the proxy manager's own `location /` and is not used |
-| Paperless route | While the add-on `paperless` is active and `PAPERLESS_PUBLIC_URL` (add-on bundle `.env`) is a host name without a port: proxy host to `paperless:8001` (the gate, reached through the Paperless service name), advanced configuration with its own `location /` that clears the identity header and includes `/run/papaia/paperless-gate/nginx.conf`. An existing host for that name with other settings is corrected. Without a valid secret the route is not created and `npm-provision` exits 1 |
-| Secret | `setup` generates it once (sticky): `$PAPAIA_CONFIG_DIR/secrets/paperless-gate/proxy/secret` (raw value, for the gate) and `nginx.conf` (`more_set_input_headers "X-Papaia-Gate: …";`), directory 0700, files 0600. 32–512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; a file that is a symbolic link, larger than 4 KiB or not of that form is refused and never passed on. The proxy mounts the directory read-only at `/run/papaia/paperless-gate`; no other core service mounts it. It ships with the proxy to its node in a distributed installation |
+| Paperless route | While the add-on `paperless` is active and `PAPERLESS_PUBLIC_URL` (add-on bundle `.env`) is a host name without a port: proxy host to `paperless:8001` (the gate, reached through the Paperless service name), advanced configuration with its own `location /` that blanks the identity header (`proxy_set_header X-Papaia-Remote-User "";`) and includes `/run/papaia/paperless-gate/nginx.conf`. Both act on the proxied request only, never with headers-more on the client request: the core start gate's `auth_request` subrequest works on a copy of the request's header list, and the server-wide strip removing a header that headers-more had put there crashed the proxy's nginx workers (assertion of headers-more 0.39, Fidonis/papaia#630). An existing host for that name with other settings is corrected; `npm-provision` also rewrites an include of an older form from the stored secret and reloads the proxy. Without a valid secret the route is not created and `npm-provision` exits 1 |
+| Secret | `setup` generates it once (sticky): `$PAPAIA_CONFIG_DIR/secrets/paperless-gate/proxy/secret` (raw value, for the gate) and `nginx.conf` (`proxy_set_header X-Papaia-Gate "…";`), directory 0700, files 0600. 32–512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; a file that is a symbolic link, larger than 4 KiB or not of that form is refused and never passed on. The proxy mounts the directory read-only at `/run/papaia/paperless-gate`; no other core service mounts it. It ships with the proxy to its node in a distributed installation |
 | Rotation | `papaia-ctl secrets rotate paperless-gate/proxy`: new value in both files, reload of the running proxy; the gate reads the new value when the add-on starts again |
 | App-host writes | `npm-provision` also writes the refusal of writes from Studio app hosts (`tools/lib/edge_guard.py`): maps and the audit log format into `http_top.conf`, `access_log`, `add_header` and `return 403` for a non-`GET`/`HEAD`/`OPTIONS` request with an app-host `Origin` into `server_proxy.conf` after the header strip and the core start gate (when the `lifecycle` profile is on); `nginx -t` before the reload, rollback when it fails. Audit lines in `/data/logs/papaia-audit.log` |
-| Audit | One `papaia.audit/1` row in `audit/papaia-ctl.jsonl` for the creation (`paperless_gate_secret_created`) and each rotation (`paperless_gate_secret_rotated`), with the correlation id and the target, never the value |
+| Audit | One row of the host's audit journal `audit/papaia-ctl.jsonl` (`papaia.host-journal/1`) for the creation (`paperless_gate_secret_created`) and each rotation (`paperless_gate_secret_rotated`), with the correlation id and the target, never the value |
 | Networks | For `paperless`, only `nginx-proxy-manager` joins the add-on's `app_network`. Every other core service in `networks.attach` joins `${PAPAIA_PROJECT:-papaia}-paperless-front` (external in the core override); the add-on side (`overrides/addons/docker-compose.paperless-front.override.yml`, applied at `addon start`) creates that network with `paperless-mcp` on it. Without `paperless-mcp` in the add-on's compose file the other services are not attached at all |
 
 The gate's port (8001), the mount of the secret directory into the gate and the MCP
@@ -1067,6 +1089,21 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - Audit: each write or removal of the list is one `papaia.audit/1` row (operation
   `realm_sync.paperless_users.write` or `.delete`, `object_ref` type `file`, `azp`
   `admin-cli`), with the run's correlation id and without any user name.
+- External identity provider (`AUTH_PROVIDER=external_oidc`, Fidonis/papaia#615): there
+  is no realm to read, so the list follows the names the operator keeps in
+  `security/paperless-gate-users.yaml` (`format: papaia.paperless-gate-users/1`, `users`;
+  `tools/lib/paperless_gate_users.py`). The file grants access like `pairings.yaml`: it
+  and its directory must belong to the user running `papaia-ctl` (or root) and must not be
+  writable by group or others, a symbolic link is refused, and a name must pass the same
+  header-safety rule (an unusable entry refuses the run, exit 2, nothing changed). The
+  external path of the sync (`setup`, `start`, the add-on commands, `realm sync`) writes
+  `users.json` from it while a module serves `mcp-paperless` and removes it otherwise;
+  `--check` reports a stale list. While the operator file does not exist, the names of an
+  existing `users.json` (kept by hand under older cores) are taken over into it first
+  (`paperless_gate_users.create`, host account, no names in the row); a `users.json` the
+  core cannot read completely stops the run without a change. The audit rows of these
+  writes name the host account (`host: true`), not the master admin. `doctor
+  paperless_gate` reports a missing, unreadable, stale (external) or empty list.
 ### Declared service accounts
 
 A module declares each service account it needs in `service_accounts[]` of an `exposes`
@@ -1287,6 +1324,31 @@ read-only; the core is their only writer.
   add-on with exit 2, leaving `deployment.yaml` and the catalog unchanged. The
   installation has no catalog while the core serves no generation 7 or `OIDC_ISSUER`
   is not an https address.
+- **Data class ceilings.** A provider declares the highest class of each operation
+  without knowing what an installation holds (Paperless: `professional_secret` for
+  every content operation). The operator may lower it for one entry or one of its
+  operations in `security/class-ceilings.yaml` (`papaia.class-ceilings/1`,
+  lib/class_ceiling.py): `papaia-ctl catalog ceiling request --entry=ID
+  [--operation=NAME] --class=CLASS --justification=TEXT` records it as waiting, `approve`
+  by another host account than the one that requested it confirms it (whatever
+  `approvals.four_eyes` says), `revoke` removes it, `list [--json]` shows them. The
+  render gives each operation the lower of its declared `data_class_max` and the
+  confirmed ceilings naming it (an entry's ceiling also lowers its events), never a
+  higher one, and adds one notice `class-ceiling.<id>` (level `info`) per entry it
+  lowered; consumers read the effective class unchanged. A waiting ceiling, one for an
+  entry or operation the catalog does not hold and one not below the declaration have
+  no effect; a malformed file stops the render. At most 16 entries carry a ceiling.
+  Every decision and every refused attempt is one audit row (writer
+  `papaia-ctl/class-ceiling`, `class_ceiling.request|approve|revoke`, event
+  `config_changed`, object `class_ceiling` `<entry>`, `data_class` the ceiling,
+  `detail.statement_hash` the sha256 over entry, operation, class, justification and the
+  requesting account). The justification stays in the file: the audit trail carries no
+  text. The file follows the folder rules of `pairings.yaml` (also under `sudo`, ADR
+  0034). Responsibility: lowering a class is the operator's statement about the content
+  of the installation; a ceiling that is too low lets operations reach model routes and
+  consumers meant for less sensitive data. The account that owns the configuration
+  directory can edit the file by hand, as it can `pairings.yaml`; the second person is
+  an organizational control with evidence, not a technical barrier against that account.
 - **`groups.json`** (`papaia.platform-groups/1`). `realm sync` reads the groups of
   the realm through the master administrator and writes `id`, `path`, `display_name`
   (group attributes `papaia.display_name.de` and `.en`, else the name) and `technical`
@@ -1352,7 +1414,7 @@ No Core changes required.
 | `papaia-ctl addon install <name> --path=` | Seed config bundle → register in `deployment.yaml` → generate override → render Core → print Keycloak checklist. **Starts nothing.** |
 | `papaia-ctl addon components [<name>] [--json]` | Read-only. List the software each registered add-on bundles (the manifest's `components`: name, version, role, image variable), with the tag the add-on's `.env` pins instead of the catalog's marked as overridden. |
 | `papaia-ctl addon check [--target-core=PATH]` | Evaluate all active add-ons against the current — or a candidate — Core and print OK / INCOMPATIBLE / UNKNOWN. Exit 2 if any are incompatible. |
-| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` |
+| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` → on one host with the core running: recreate the running core services the add-on attaches (after the image check) → `npm-provision` → `keycloak-role-sync` (each failure a warning) |
 | `papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]]` | Move the add-on to the version in `DIR`: preconditions → compatibility gate → plan (`--dry-run` stops here) → values for new `CHANGE_ME` keys → add-on scoped restore point → seed the new keys, repoint `path`/`version`, keep the old ones as `previous` → render → `docker compose up -d --remove-orphans` if it was running. Nothing changes before the restore point; a failed start is not rolled back. |
 | `papaia-ctl addon rollback <name> [--restore-data]` | Repoint to `previous` (the gate runs against the current core), forget it, recreate the add-on. With `--restore-data`: also restore the restore point the upgrade took (`restore-scoped`). |
 | `papaia-ctl addon list [--json]` | Read-only. Every registered add-on with path, version, components, compatibility verdict and `previous`. |

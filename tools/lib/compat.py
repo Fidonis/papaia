@@ -125,6 +125,11 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " offers only while that add-on is installed, active and offering it; the target"
         " needs no `requires.addons` entry, and its absence is no warning"
     ),
+    23: (
+        "event signing secrets: `events.send` and `events.receive`; the core keeps one"
+        " secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)"
+        " and renders it with the receiver's address into both bundles"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -163,6 +168,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 22 refuses the field as unknown; named here so the gate of this core
     # tells an older target core's window apart and names the generation.
     "networks.join_addons.optional": 22,
+    # A core below 23 would install the add-on and never provision the secret or the
+    # address its events need.
+    "events": 23,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -171,6 +179,7 @@ JOIN_AXIS = "networks.join_addons"
 ERASURE_JOURNAL_AXIS = "erasure_journal"
 EXPOSES_AXIS = "exposes"
 KNOWLEDGE_AXIS = "knowledge"
+EVENTS_AXIS = "events"
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
 
 MODE_ENFORCE = "enforce"
@@ -790,7 +799,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     `integration.nginx`; the other keys are only detected here, their schema
     is checked where they are rendered."""
     used: list[tuple[str, int]] = []
-    for key in ("exposes", "personal_settings", "pki", "volumes"):
+    for key in ("exposes", "personal_settings", "pki", "volumes", "events"):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
     networks = manifest.get("networks")
@@ -972,6 +981,15 @@ def evaluate_addon(
         join_entries(manifest, core.networks)
     except ValueError as exc:
         return CompatResult(name, STATUS_ERROR, axis=JOIN_AXIS, reason=str(exc))
+
+    # Event deliveries (generation 23): a declaration that names no own exposes entry, an
+    # entry without events or address, or an environment key the core owns is malformed.
+    from . import events  # events reaches deployment, which imports this module
+
+    try:
+        events.check_manifest(manifest, name, addon_path)
+    except events.EventsError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=EVENTS_AXIS, reason=str(exc))
 
     # Sign-in addresses (generation 18): a client the add-on does not own, a core client, a
     # client that signs nobody in through the browser, an unknown host key or a path that

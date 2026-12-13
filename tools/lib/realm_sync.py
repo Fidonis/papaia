@@ -88,6 +88,8 @@ What it manages:
   deactivated or loses the role is gone after the next run, and removed when no module
   serves `mcp-paperless` any more. Keycloak's accounts are read with the master admin
   (the sync account holds no `view-users`); the list is the only thing that reads them.
+  With an external identity provider the list follows the names the operator keeps in
+  `security/paperless-gate-users.yaml` instead (lib/paperless_gate_users.py).
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
@@ -4168,11 +4170,29 @@ def sync_paperless_users(
     """Compare the Paperless name list with the realm behind `call` (the master admin);
     with `apply`, rewrite it (or remove it when no module serves mcp-paperless). One
     audit row per write or removal, never with a name. Returns the deviation, if any."""
+    users = None
+    if plan.paperless_roles is not None:
+        users = paperless_users(call, plan.paperless_roles)
+    return write_paperless_users(users, config_dir, apply=apply, audit=audit, master=True)
+
+
+def write_paperless_users(
+    users: list[str] | None,
+    config_dir: Path,
+    *,
+    apply: bool,
+    audit: AuditLog | None = None,
+    master: bool = False,
+) -> list[Change]:
+    """Compare the Paperless name list with `users` (None: no module serves
+    mcp-paperless, the list goes); with `apply`, rewrite or remove it. `master`: the
+    names were read with the master admin, otherwise the host account acted alone (the
+    operator's list with an external identity provider, lib/paperless_gate_users.py).
+    One audit row per write or removal, never with a name. Returns the deviation."""
     name = paperless_users_path(config_dir).name
-    if plan.paperless_roles is None:
+    if users is None:
         target = None
     else:
-        users = paperless_users(call, plan.paperless_roles)
         doc = {"format": PAPERLESS_USERS_FORMAT, "users": users}
         target = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
     dfd = _gate_directory(config_dir, create=apply and target is not None)
@@ -4180,7 +4200,7 @@ def sync_paperless_users(
         current = _read_list(dfd, name)
         if current == target:
             return []
-        if target is None:
+        if users is None:
             change = Change(
                 "file",
                 PAPERLESS_USERS_REF,
@@ -4201,6 +4221,7 @@ def sync_paperless_users(
         if not apply:
             return [change]
         assert dfd is not None  # created above, or the list to remove exists
+        actor = {"master": True} if master else {"host": True}
         try:
             if target is None:
                 os.unlink(name, dir_fd=dfd)
@@ -4208,10 +4229,10 @@ def sync_paperless_users(
                 _replace_list(dfd, name, target)
         except OSError:
             if audit:
-                audit.write(change, "error", "io", master=True)
+                audit.write(change, "error", "io", **actor)
             raise
         if audit:
-            audit.write(change, "allowed", master=True)
+            audit.write(change, "allowed", **actor)
         return [change]
     finally:
         if dfd is not None:
@@ -4567,9 +4588,16 @@ def sync_external_allowlist(
     provider lets the client exchange for the audience is the operator's manual step (the
     checklist of the external provider names each pairing); the core cannot read it, so
     the list is the second lock behind the provider, not a statement that the exchange
-    works. 0: in line (or written), 1: --check found a deviation, 2: a declaration was
-    refused (nothing changed)."""
-    from . import audit_report_account, me_area, people_account  # they import this module
+    works. The name list of the Paperless gate follows the names the operator keeps in
+    `security/paperless-gate-users.yaml` (lib/paperless_gate_users.py, Fidonis/papaia#615).
+    0: in line (or written), 1: --check found a deviation or a write failed, 2: a
+    declaration or the operator's list was refused (nothing changed)."""
+    from . import (  # they import this module
+        audit_report_account,
+        me_area,
+        paperless_gate_users,
+        people_account,
+    )
 
     root = tree.get("", {})
     try:
@@ -4589,26 +4617,40 @@ def sync_external_allowlist(
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
+        # Checked before the first write: a refused operator list changes nothing.
+        paperless_gate_users.names(config_dir)
         audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())
     except (RealmSyncError, OSError) as exc:
         print(
-            f"Allow-list of prefs refused: {exc}. Nothing was changed.",
+            f"Allow-list of prefs and Paperless name list refused: {exc}. Nothing was changed.",
             file=sys.stderr,
             flush=True,
         )
         return 2
-    with audit or contextlib.nullcontext():
-        changes = me_area.sync_allowlist(
-            plan,
-            pairings + me_area.platform_pairings(tree),
-            config_dir,
-            enabled=me_area.enabled(root),
-            apply=not check,
-            audit=audit,
-        )
+    try:
+        with audit or contextlib.nullcontext():
+            changes = me_area.sync_allowlist(
+                plan,
+                pairings + me_area.platform_pairings(tree),
+                config_dir,
+                enabled=me_area.enabled(root),
+                apply=not check,
+                audit=audit,
+            )
+            changes += paperless_gate_users.sync(
+                config_dir,
+                serves=plan.paperless_roles is not None,
+                apply=not check,
+                audit=audit,
+            )
+    except (RealmSyncError, OSError) as exc:
+        print(f"Allow-list of prefs and Paperless name list stopped: {exc}", file=sys.stderr,
+              flush=True)  # fmt: skip
+        return 1
     if check:
         print(
-            f"Allow-list of prefs: {'fail' if changes else 'ok'} ({len(changes)} deviation(s)).",
+            f"Allow-list of prefs and Paperless name list: {'fail' if changes else 'ok'} "
+            f"({len(changes)} deviation(s)).",
             flush=True,
         )
         return 1 if changes else 0

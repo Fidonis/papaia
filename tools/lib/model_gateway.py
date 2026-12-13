@@ -23,8 +23,8 @@ Modules reach models through LiteLLM alone and name aliases, never a model or a 
   so a restored database cannot bring the key back unnoticed. A revocation LiteLLM
   cannot take at that moment is kept and done at the next `start`.
 
-Every key that is made or revoked is one `papaia.audit/1` row in the host's audit
-journal, with the key id and never the key.
+Every key that is made or revoked is one row in the host's audit journal, with the
+key id and never the key.
 """
 
 from __future__ import annotations
@@ -677,8 +677,7 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
-    common.atomic_write(path, text)
-    os.chmod(path, 0o600)
+    common.atomic_write(path, text, mode=0o600)
 
 
 def _listed(admin, module: str) -> list[dict]:
@@ -824,8 +823,7 @@ def _save_pending(config_dir: Path, items: list[dict[str, str]]) -> None:
     unique = {(i["key_id"], i["module"]) for i in items}
     doc = {"tokens": [{"key_id": t, "module": m} for t, m in sorted(unique)]}
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    common.atomic_write(path, json.dumps(doc) + "\n")
-    os.chmod(path, 0o600)
+    common.atomic_write(path, json.dumps(doc) + "\n", mode=0o600)
 
 
 def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, reason: str,

@@ -3,6 +3,11 @@ backend: llama-cpp
 context_size: 4096
 threads: 4
 f16: true
+# Bound the prompt cache llama.cpp keeps in host RAM (8 GiB per model by default) and
+# its context checkpoints (32 per slot); src/ai/README.md says how to raise them.
+options:
+  - cache_ram:2048
+  - ctx_checkpoints:4
 parameters:
   model: qwen2.5-1.5b-instruct-q4_k_m.gguf
   seed: -1
