@@ -2090,7 +2090,9 @@ def check_addon_compat(ctx: Context) -> CheckResult:
 def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, str]]:
     """The joins of offered networks (addon_api 17) that `addon start` leaves out because
     the network does not exist: one {addon, target, network} per network named in an
-    active add-on's offer override (gen_override.usable_addon_override_files)."""
+    active add-on's offer override (gen_override.usable_addon_override_files). An optional
+    docking (addon_api 22) is not listed: the add-on is built to run without the module,
+    and a stopped module shows up in container_health."""
     missing: list[dict[str, str]] = []
     for addon in deployment.active_addons(deployed):
         consumer = addon.get("name")
@@ -2098,7 +2100,7 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
             continue
         for path in deployment.addon_override_files(ctx.config_dir, consumer, deployed):
             target = gen_override.offer_target(path, consumer)
-            if target is None:
+            if target is None or gen_override.is_optional_docking(path):
                 continue
             for network in gen_override.external_networks(path):
                 found = ctx.run(

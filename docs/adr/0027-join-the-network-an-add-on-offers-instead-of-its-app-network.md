@@ -107,6 +107,20 @@ networks:
 - **Let an older core fall back to the app network.** Rejected: an older core would widen
   the join silently. Refusing makes the operator upgrade the core first.
 
+## Addendum (2026-12-13): optional docking, generation 22
+
+An entry with `network` may carry `optional: true`. The target then needs no
+`requires.addons` entry, and every add-on stays optional: the consumer installs, starts
+and passes the gate without the target, without a warning. The join is rendered only
+while the target is installed, active and offering the network; a target that does not
+offer it is ignored with a note instead of refusing the consumer, so a module that drops
+its offer cannot block an add-on that merely docks onto it. Optional entries need
+`network`: docking onto an app network would hand the consumer the target's whole API.
+The consumer starts after the targets it docks onto. The offer override carries
+`x-papaia-docking: optional`, so a missing network at `addon start` is a note, and
+`doctor` leaves it out. First user: the Paperless event relay sending to Flow's link
+receiver over Flow's internal network instead of its public address.
+
 ## References
 
 - [ADR 0002](0002-addon-core-compatibility-gating.md) — contract generations and the gate
