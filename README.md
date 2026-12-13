@@ -3674,6 +3674,13 @@ the overlay's items are added after the shipped ones, and the last value of an o
 `cache_ram:0` turns the cache off. A model of your own starts without a bound unless its YAML
 sets one. The native LocalAI on a Mac reads the same YAMLs.
 
+The prompt cache lives in memory only. LocalAI 5 can also keep the prompts it evicts, with
+their KV state, on disk for up to seven days; the stack starts it with
+`LOCALAI_PROMPT_CACHE_DISK=false` (container and native runtime), so LocalAI writes no
+prompt to disk. From 1.13.0 on, `start` also removes
+`prompt-cache/` from LocalAI's data directory (the `localai-data` volume, or `data/` of a
+native LocalAI), which LocalAI 5.2 of release 1.12.0 filled; the rest of that directory stays.
+
 A YAML you delete from the overlay leaves the rendered directory on the next render. The next
 `start` removes it from LocalAI's models directory and recreates LocalAI, which would list the
 model until then (restart a [native LocalAI](#native-localai-on-apple-silicon) yourself). Only
