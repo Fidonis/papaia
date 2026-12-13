@@ -1752,12 +1752,12 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
     except images.ImageError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    except (suite.SuiteError, OSError, yaml.YAMLError) as exc:
+        print(f"ERROR: image list not readable: {exc}", file=sys.stderr)
+        return 2
     if accept_specs and (args.command != "upgrade" or args.insecure_images):
         print("ERROR: --accept-unlisted is for the image check of an upgrade, without "
               "--insecure-images", file=sys.stderr)
-        return 2
-    except (suite.SuiteError, OSError, yaml.YAMLError) as exc:
-        print(f"ERROR: image list not readable: {exc}", file=sys.stderr)
         return 2
     total = sum(len(refs) for _, refs in groups)
     if total > images.MAX_IMAGES:
