@@ -577,6 +577,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
+    workspace_warning = envtree.workspace_dir_warning(tree, repo_root)
+    if workspace_warning:
+        print(f"WARNING: {workspace_warning}", file=sys.stderr)
     # After stamp_workspace_dir: the derived default is <workspace>/backup.
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
@@ -3734,11 +3737,29 @@ def cmd_audit_token_keys_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _token_keys_distributed(config_dir: Path, node: str | None) -> tuple[bool, bool]:
+    """(distributed, due) for `audit token-keys --when-audit` after a `start`: in a
+    distributed installation the keys are due when the start took in the node of
+    papaia-audit (the controller) or of Keycloak; `node` is the one `start --node` named,
+    None for every node."""
+    topo = topology.load_config(config_dir)
+    if not topo.distributed:
+        return False, True
+    if not node:
+        return True, True
+    return True, node in {topo.node_of("audit"), topo.node_of("keycloak")}
+
+
 def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     """Fetch the realm's signing keys for the read API of papaia-audit and write them to
     service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
     audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
-    alone. Without the file the read API refuses every token (503)."""
+    alone. Without the file the read API refuses every token (503).
+
+    In a distributed installation papaia-audit runs on the controller, which does not
+    reach Keycloak's admin port on another node: there `start` (--when-audit) fetches the
+    keys from the realm's public address, as --from-issuer does, when it started the
+    controller or Keycloak's node (--node)."""
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
@@ -3749,8 +3770,18 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
         print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
               file=sys.stderr)
         return 2
+    from_issuer = args.from_issuer
+    if args.when_audit:
+        try:
+            distributed, due = _token_keys_distributed(config_dir, args.node)
+        except topology.TopologyError as exc:
+            print(f"ERROR: deployment.yaml: {exc}", file=sys.stderr)
+            return 1
+        if not due:
+            return 0
+        from_issuer = from_issuer or distributed
     try:
-        if args.from_issuer:
+        if from_issuer:
             discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
         else:
             discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
@@ -4458,6 +4489,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_plan.add_argument("--json", action="store_true")
     p_addon_upgrade_plan.add_argument("--answers-file", default=None)
     p_addon_upgrade_plan.add_argument("--answers-out", default=None)
+    # The result of the image check of the new version that bash ran for a dry run.
+    p_addon_upgrade_plan.add_argument("--images", default=None,
+                                      choices=("verified", "refused", "not-checked"))
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -4466,7 +4500,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--force", action="store_true")
     p_addon_upgrade_apply.add_argument("--answers-file", default=None)
     p_addon_upgrade_apply.add_argument("--restore-point", default=None)
+    p_addon_upgrade_apply.add_argument("--correlation-id", default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
+
+    p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
+    p_addon_upgrade_record.add_argument("--name", required=True)
+    p_addon_upgrade_record.add_argument("--path", required=True)
+    p_addon_upgrade_record.add_argument(
+        "--outcome", required=True,
+        choices=("images-refused", "completed", "rolled-back", "recreate-failed"))
+    p_addon_upgrade_record.add_argument("--correlation-id", default=None)
+    p_addon_upgrade_record.set_defaults(func=cli_addon.cmd_addon_upgrade_record)
 
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
@@ -4994,6 +5038,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_token_keys = sub.add_parser("audit-token-keys")
     p_audit_token_keys.add_argument("--when-audit", action="store_true")
     p_audit_token_keys.add_argument("--from-issuer", action="store_true")
+    # The node `start --node` named, in a distributed installation (with --when-audit).
+    p_audit_token_keys.add_argument("--node", default=None)
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
     p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
