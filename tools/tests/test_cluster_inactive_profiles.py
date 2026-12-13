@@ -151,3 +151,20 @@ def test_a_listing_that_fails_fails_the_verb(distributed, monkeypatch, capsys):
     assert run(ctx, "compose-prune") != 0
     assert "cannot connect to the Docker daemon" in capsys.readouterr().err
     assert ctx.run.calls == []
+
+
+def test_a_listing_reads_what_the_command_prints(tmp_path):
+    script = tmp_path / "list.sh"
+    script.write_text("printf 'librechat\\n\\n  searxng  \\n'\n", encoding="utf-8")
+
+    assert node_shell._listing(["sh", str(script)]) == ["librechat", "searxng"]
+
+
+def test_a_listing_that_exits_non_zero_raises(tmp_path):
+    with pytest.raises(node_shell.Failed, match=r"exit 3"):
+        node_shell._listing(["sh", "-c", "exit 3"])
+
+
+def test_a_listing_of_a_missing_program_raises():
+    with pytest.raises(node_shell.Failed, match="not found on this node"):
+        node_shell._listing(["papaia-no-such-program"])

@@ -663,14 +663,15 @@ def verb_compose_down(ctx: Context, args: list[str]) -> int:
 
 
 def _listing(argv: list[str], env: dict[str, str] | None = None) -> list[str]:
-    """The lines a listing command prints; Failed when it fails."""
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)  # noqa: S603
-    except FileNotFoundError as exc:
-        raise Failed(f"{argv[0]} not found on this node") from exc
-    if done.returncode != 0:
-        raise Failed((done.stderr or "docker compose failed").strip())
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    """The lines a listing command prints, through _run: its output goes to a temporary
+    file, its errors stream to this process's stderr. Failed when it fails."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
+        code = _run(argv, env=env, stdout=out)
+        if code != 0:
+            raise Failed(f"{' '.join(argv[:2])} {argv[-1]} failed (exit {code}), see above")
+        out.seek(0)
+        text = out.read()
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def verb_compose_prune(ctx: Context, args: list[str]) -> int:
