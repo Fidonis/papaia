@@ -179,6 +179,11 @@ papaia-ctl doctor
 - `papaia-ctl pairing list` zeigt danach die Kopplungen, die das neue Modul mitbringt;
   `papaia-ctl pairing confirm --approve-pairings=<sha256>` gibt sie frei; den Prüfwert nennt
   `pairing list`.
+- Aufgabenquellen („Meine Aufgaben“) sind Kopplungen mit der Wirkung `r` (lesen), keine
+  Schreibkopplungen. Die Stücklisten der Suites 1.10.1 bis 1.11.1 führen `flow-console` ->
+  `papaia-data` mit `r`; Suite 1.12.0 führt keine Kopplung von Flow oder Data. Wer beide
+  betreibt, ergänzt sie mit `papaia-ctl pairing approve --client=flow-console
+  --audience=papaia-data --effects=r`; ein Konto des Hosts bestätigt sie.
 
 ## Der Chat
 
