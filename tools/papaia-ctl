@@ -237,6 +237,11 @@
 #                            needs a second person; --roles: realm roles of the person
 #                            that reach the audience in an exchanged token (ADR 0040)
 #   papaia-ctl pairing revoke --client=NAME --audience=NAME [--config-dir=PATH]
+#   papaia-ctl paperless-gate list [--json] [--config-dir=PATH] — service accounts admitted
+#                            to the Paperless gate and those waiting for a second person
+#   papaia-ctl paperless-gate approve --account=svc-<module>-<purpose> [--effects=read]
+#                            [--config-dir=PATH] — the first person requests, a second approves
+#   papaia-ctl paperless-gate revoke --account=svc-<module>-<purpose> [--config-dir=PATH]
 #   papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
 #                              [--config-dir=PATH]
 #   papaia-ctl audit cert    <source> [--config-dir=PATH]
@@ -280,7 +285,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,273p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,278p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -327,6 +332,8 @@ source "$SH_LIB/settings.sh"
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
 source "$SH_LIB/pairing.sh"
+# shellcheck source=lib/sh/paperless_gate.sh
+source "$SH_LIB/paperless_gate.sh"
 # shellcheck source=lib/sh/delegations.sh
 source "$SH_LIB/delegations.sh"
 # shellcheck source=lib/sh/report.sh
@@ -410,6 +417,7 @@ case "$cmd" in
     librechat)     cmd_librechat "$@" ;;
     audit)         cmd_audit "$@" ;;
     pairing)       cmd_pairing "$@" ;;
+    paperless-gate) cmd_paperless_gate "$@" ;;
     addon)
         sub="${1:-}"; shift || true
         case "$sub" in

@@ -1066,7 +1066,8 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - Who is listed: the user name of every active account of the `papaia` realm that holds
   a role declared by the module serving the audience `mcp-paperless`, directly, through a
   group or through a composite role (Keycloak's effective realm roles). Deactivated
-  accounts and service accounts are never listed. A user name that cannot be compared
+  accounts and service accounts are never listed (approved service accounts go to
+  `services.json`, see "Service accounts at the Paperless gate" below). A user name that cannot be compared
   with a header value safely (anything outside letters, digits and `._@+-`, a leading
   separator, more than 255 characters) is left out and named in a note by account id.
 - When it changes: an account that is deleted, deactivated or loses the role is gone
@@ -1113,6 +1114,67 @@ names on a list that the realm sync writes on every run, also on every `start`:
   core cannot read completely stops the run without a change. The audit rows of these
   writes name the host account (`host: true`), not the master admin. `doctor
   paperless_gate` reports a missing, unreadable, stale (external) or empty list.
+
+### Service accounts at the Paperless gate
+
+A module's service account with the audience `mcp-paperless` is declared like any other
+(`service_accounts[]`, below), but the declaration alone never admits it to the gate
+(Fidonis/papaia#619). The admission is an explicit decision of two host accounts, recorded
+in `$PAPAIA_CONFIG_DIR/security/paperless-gate-services.yaml`:
+
+```yaml
+format: papaia.paperless-gate-services/1
+admissions:
+  - account: svc-flow-events
+    effects: [read]
+    state: approved            # requested | approved
+    requested_by: host:anna
+    approved_by: host:ben      # another host account than requested_by
+```
+
+- Decisions: `papaia-ctl paperless-gate approve --account=...` by a first host account records
+  the admission as `requested`; by a second one it becomes `approved`. The same account is
+  refused (audit row `paperless_gate.approve`, result `denied`, error `same_person`).
+  `revoke` removes an admission. The only effect is `read`; `write` and `delete` are refused
+  until the approval of destructive operations exists (Fidonis/papaia-kit#77). The account
+  must be a service account of the naming register.
+- The file is trusted like `pairings.yaml` (owner, no write for group or others, no symbolic
+  link) and written only by these commands, under the lock of the pairing commands. As root
+  they write through descriptors and hand what they create to the owner of the configuration
+  directory, as the pairing commands do. The realm sync reads it before its first write; a
+  file it refuses stops the run with exit 2 and changes nothing.
+- The list: the realm sync (bundled Keycloak) writes
+  `security/paperless-gate/services.json` beside `users.json`, with the same rules for the
+  directory, the mode (0644) and the atomic replacement:
+
+  ```json
+  {
+    "format": "papaia.paperless-services/1",
+    "services": [
+      {"name": "service-account-svc-flow-events", "account": "svc-flow-events", "effects": ["read"]}
+    ]
+  }
+  ```
+
+  `name` is the user name Keycloak gives the account's service-account user, the name its
+  tokens carry as `preferred_username`: an account with `mcp-paperless` as an installed
+  audience also gets the default scope `profile`, since the Paperless MCP server names
+  the caller by that claim and refuses a token without it. Listed is every approved admission whose account an active module declares
+  with `mcp-paperless` as an installed audience, with the approved effects the account also
+  declares; an account approved for an effect it does not declare is left out with a note.
+  Without such an admission, or when no module serves `mcp-paperless`, the file does not
+  exist. A revocation removes the account on the next run; `--check` reports a stale list.
+- `users.json` keeps the format `papaia.paperless-users/1`: a gate that does not read
+  `services.json` admits every person as before and no service account. Admitting a listed
+  account (only GET and HEAD for `read`) and a Paperless account for it are the add-on's part.
+- With an external identity provider the core creates no service accounts and writes no
+  `services.json`.
+- Audit: every decision is one `papaia.audit/1` row of the host account (writer
+  `papaia-ctl/paperless-gate`, event `approval_changed`, operation `paperless_gate.request`,
+  `.approve` or `.revoke`, `object_ref` type `service_account`); every write or removal of
+  `services.json` one row of the realm sync (`realm_sync.paperless_services.write` or
+  `.delete`, `object_ref` type `file`), without any user name.
+
 ### Declared service accounts
 
 A module declares each service account it needs in `service_accounts[]` of an `exposes`
@@ -1145,7 +1207,7 @@ The realm sync creates one client per account and keeps it to the declaration:
 |---|---|
 | Flows | service account (`client_credentials`) only: no code flow, no implicit flow, no password grant, no token exchange, `fullScopeAllowed: false` |
 | Client authentication | `private_key_jwt` (`client-jwt`, ES256). Keycloak holds the public key as a JWK set in the client (`jwks.string`); the private key is in `$PAPAIA_CONFIG_DIR/security/service-accounts/<id>/private-key.pem` (mode 0600, folder 0700) and nowhere else. A missing key file gets a new key pair; any other registered key is removed. |
-| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`. |
+| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`; an account with the installed audience `mcp-paperless` also `profile`, for `preferred_username` (see "Service accounts at the Paperless gate"). |
 | Roles | The declared realm roles that exist, in the client's token scope and in the service-account user's role mappings, and nothing else: no client role (so no `realm-management` role), no group, no role whose composite reaches further. |
 | Record | Attributes `papaia.owner_sub`, `papaia.deputy_sub`, `papaia.purpose`, `papaia.effects`, `papaia.rotation_days` (90) and `papaia.key_rotated_at`. |
 | Last use | Keycloak stores `CLIENT_LOGIN` events while any account is declared (added to the event types an operator chose; kept 180 days when the realm stored no events before). |
