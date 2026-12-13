@@ -4380,6 +4380,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--version", default=None)
     p_addon_install.add_argument("--force", action="store_true")
     p_addon_install.add_argument("--node", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030, amendment 4).
+    p_addon_install.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                 default=None)
+    p_addon_install.add_argument("--correlation-id", default=None)
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
 
     p_addon_start = sub.add_parser("addon-start")
