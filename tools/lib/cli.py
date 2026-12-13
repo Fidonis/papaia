@@ -577,6 +577,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
+    workspace_warning = envtree.workspace_dir_warning(tree, repo_root)
+    if workspace_warning:
+        print(f"WARNING: {workspace_warning}", file=sys.stderr)
     # After stamp_workspace_dir: the derived default is <workspace>/backup.
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:

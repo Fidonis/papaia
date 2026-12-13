@@ -827,9 +827,16 @@ account), not a barrier against that account.
 Task sources ("My tasks", `GET /api/v1/me/tasks[/summary]`, read with the person's
 token) are pairings like any other: Me (`papaia-me`) on `flow` and `papaia-studio`;
 Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
-(`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The module
-serving the audience limits such a pairing to these two routes (any other route is
-answered with 403). `flow-console` may be paired with these two audiences only; a
+(`flow-console`) on `papaia-data` and `papaia-studio`. A task route only reads, so a
+task source carries the effect `r` and is no write pairing: the bills of materials of
+suites 1.10.1 to 1.11.1 list `flow-console` -> `papaia-data` with `r`, the one task-source
+pairing a bill of materials names. Suite 1.12.0 lists no pairing of Flow or Data, so an
+operator who runs both adds it with `papaia-ctl pairing approve --client=flow-console
+--audience=papaia-data --effects=r` (one host account confirms it). A pair that serves a
+module API for Me as well holds that API's effects too, because a client and audience
+pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
+audience limits a task-source pairing to these two routes (any other route is answered
+with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
 Data serves its module API for Me under its own audience `papaia-data` as well, and a

@@ -47,8 +47,9 @@ und für die Liste der DNS-Namen vor der Installation (`papaia-ctl hostnames`).
 ### Adressbereiche der Docker-Netze
 
 Ohne Einstellung erhält jedes Netz der Installation einen Bereich aus den Standard-Pools von
-Docker. Überschneiden sich diese mit dem Unternehmensnetz oder sollen zwei Installationen auf
-einem Host in fest geplanten Bereichen bleiben, bekommt die Installation einen eigenen Pool:
+Docker. Überschneiden sich diese mit dem Unternehmensnetz, sollen zwei Installationen auf
+einem Host in fest geplanten Bereichen bleiben oder sind die Standard-Pools erschöpft, bekommt
+die Installation einen eigenen Pool:
 
 ```sh
 tools/papaia-ctl setup --subnet-pool=10.240.0.0/16
@@ -92,6 +93,18 @@ tools/papaia-ctl start
 - Für eine verteilte Installation steht die Option nicht zur Verfügung. Alternative ohne
   papaia-ctl: `default-address-pools` im Docker-Daemon; das startet alle Container des
   Hosts neu.
+- **Standard-Pools erschöpft:** Ohne eigenen Pool nimmt jedes Netz eines Moduls, das keinen
+  eigenen Bereich festlegt, einen Bereich aus den Standard-Pools von Docker, neben den Netzen
+  aller anderen Compose-Projekte des Hosts. Paperless 3.1.0 (papaia-addons 1.6.0) legt
+  sieben Netze an, drei mehr als 3.0.0 (`paperless-model-net`, `paperless-bridge-net`,
+  `paperless-bridge-out`). Sind die Standard-Pools aufgebraucht, scheitern `start`,
+  `addon start` oder `addon upgrade` beim Anlegen eines Netzes mit der Meldung von Docker
+  `could not find an available, non-overlapping IPv4 address pool among the defaults to
+  assign to the network`. Dann einen eigenen Pool setzen, auch bei laufender Installation:
+  `setup --subnet-pool=CIDR`, `stop --clean-up --addons` und `start` wie unter „Pool
+  ändern“; danach liegen alle Netze der Installation, auch die der Module, im Pool. Auf
+  einem Host mit vielen Netzen das vor `addon upgrade paperless` auf 3.1.0 erledigen oder
+  `default-address-pools` des Docker-Daemons erweitern.
 
 ### Noch nicht umgesetzt
 
