@@ -60,7 +60,6 @@ KEYCLOAK_STEP = "erasure-verify-keycloak"
 IDENTITY = "identity"
 KEY_FILE = Path("security") / "erasure-hmac"
 LIFECYCLE_PROFILE = "lifecycle"
-WRITER = "papaia-ctl"
 ENV_SINCE = "PAPAIA_ERASURE_SINCE"
 ENV_CORRELATION = "PAPAIA_CORRELATION_ID"
 TRIGGERS = module_actions.TRIGGERS
@@ -486,25 +485,11 @@ def _save_state(config_dir: Path, doc: dict) -> None:
 
 def _audit(config_dir: Path, cid: str, event: str, effect: str, detail: dict,
            *, error: str | None = None) -> None:
-    now = time.time()
-    images.append_audit(Path(config_dir), {
-        "format": "papaia.audit/1",
-        "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
-        + f".{int(now % 1 * 1000):03d}Z",
-        "correlation_id": cid,
-        "writer": WRITER,
-        "role": "operator",
-        "sub": None,
-        "identity_kind": "host",
-        "azp": None,
-        "catalog_id": None,
-        "operation": event,
-        "effect": effect,
-        "result": "error" if error else "allowed",
-        "error_code": error,
-        "event": event,
-        "detail": {**detail, "confirmed_by": images.confirming_user()},
-    })
+    """One row of the host journal, built as every other writer builds it (`images._row`
+    keeps the format and the field names in one place)."""
+    row = images._row(event, event, {**detail, "confirmed_by": images.confirming_user()}, cid)
+    row.update(effect=effect, result="error" if error else "allowed", error_code=error)
+    images.append_audit(Path(config_dir), row)
 
 
 def _project(config_dir: Path) -> str:
