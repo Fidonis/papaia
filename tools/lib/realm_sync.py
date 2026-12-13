@@ -853,6 +853,44 @@ def core_profile_modules(config_dir: Path, repo_root: Path) -> list[Module]:
     return found
 
 
+def core_profile_audiences(
+    config_dir: Path, repo_root: Path, register: Register
+) -> dict[str, frozenset[str]]:
+    """The registered audiences the core serves under its active profiles without a module
+    of their own, audience -> the identity kinds its entry admits: the servers of the
+    platform catalog's core profiles (lib/catalog.py CORE_PROFILES), such as the tool server
+    of `rag` with `mcp-qdrant`. The conflict check of `addon install` counts the same
+    servers, so an audience is installed here exactly when an add-on may not serve it as
+    well (Fidonis/papaia#666). Their clients come from the realm template and are not
+    managed here; a server without a registered audience (the web crawler tool server) gives
+    nothing. The profiles of CORE_PROFILE_MODULES are left out: they are modules."""
+    from . import catalog  # it imports this module through the render path
+
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found: dict[str, set[str]] = {}
+    for profile, directory in catalog.CORE_PROFILES.items():
+        if profile in CORE_PROFILE_MODULES or profile not in active:
+            continue
+        path = repo_root / directory / "exposes.yaml"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise RealmSyncError(f"core profile {profile}: {path} cannot be read: {exc}") from None
+        if not isinstance(doc, dict) or set(doc) != {"exposes"} or not isinstance(
+            doc["exposes"], list
+        ):
+            raise RealmSyncError(f"core profile {profile}: {path} must hold exactly exposes")
+        for entry in doc["exposes"]:
+            if not isinstance(entry, dict):
+                raise RealmSyncError(f"core profile {profile}: an exposes entry must be a mapping")
+            audience = entry.get("audience")
+            if not isinstance(audience, str) or audience not in register.audiences:
+                continue
+            identity = _check_identity(entry, f"core profile {profile}, entry {entry.get('id')}")
+            found.setdefault(audience, set()).update(identity or ())
+    return {audience: frozenset(kinds) for audience, kinds in found.items()}
+
+
 @dataclass
 class ClientSpec:
     client_id: str
@@ -1390,6 +1428,7 @@ def build_plan(
     pairings: list[Pairing],
     *,
     core_audiences: frozenset[str] = frozenset(),
+    profile_audiences: dict[str, frozenset[str]] | None = None,
     platform_pairings: list[Pairing] | tuple[Pairing, ...] = (),
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
@@ -1398,6 +1437,9 @@ def build_plan(
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
     the audiences the core serves itself under its active profiles (persons only);
+    `profile_audiences` the audiences of the servers of core profiles without a module,
+    with the identity kinds they admit (core_profile_audiences), served like an add-on's
+    but with the client of the realm template;
     `platform_pairings` the exchange rights the sync sets itself for them.
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
     add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
@@ -1514,6 +1556,16 @@ def build_plan(
         identities.setdefault(audience, set()).add("person")
         person_audiences.add(audience)
         manage(audience, "papaia")
+
+    # The servers of core profiles without a module (the tool server of `rag`): installed,
+    # so a confirmed pairing to them is active as with the add-on that serves the same
+    # audience; their client stays the one of the realm template (Fidonis/papaia#666).
+    for audience, admitted in sorted((profile_audiences or {}).items()):
+        register.check(audience, "audience", "core profile audience")
+        audiences.add(audience)
+        identities.setdefault(audience, set()).update(admitted)
+        if audience in PERSON_ONLY_AUDIENCES or set(admitted) == {"person"}:
+            person_audiences.add(audience)
 
     _plan_chat_relay(
         register,
@@ -4286,6 +4338,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
+            profile_audiences=core_profile_audiences(config_dir, repo_root, register),
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree),
             relay_eligible=relay_eligible,
@@ -4493,6 +4546,7 @@ def sync_external_allowlist(
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
+            profile_audiences=core_profile_audiences(config_dir, repo_root, register),
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree),
             relay_eligible=relay_eligible,
