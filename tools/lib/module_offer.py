@@ -21,9 +21,11 @@ gate, and with a signed bill of materials in the checkout that bill must list th
 well (`install_refusal`). So neither a release without the gate nor an add-on version
 without it reaches Paperless by another route.
 
-On a pre-release core, `setup --test-trust-anchor=FILE` hands the anchor to the offer: the
-bill of materials of scope `test` is then read against that key, refused on a release core
-and audited (lib/prerelease_anchor.py, ADR 0030). Nothing else of the offer changes.
+On a pre-release core, `setup --test-trust-anchor=FILE` hands the anchor to the offer (in
+the question round and after the pairing step) and `addon install --test-trust-anchor=FILE`
+to its offer check: the bill of materials of scope `test` is then read against that key,
+refused on a release core and audited as `module-offer` (lib/prerelease_anchor.py, ADR
+0030, amendment 4). Nothing else of the offer changes.
 """
 
 from __future__ import annotations
@@ -104,16 +106,32 @@ def load_anchored(repo_root: Path, config_dir: Path, key_file: object,
         raise OfferError(str(exc)) from None
 
 
-def install_refusal(name: str, repo_root: Path) -> str | None:
+def load_for(repo_root: Path, config_dir: Path | None, key_file: object | None,
+             correlation: str | None) -> dict | None:
+    """The bill of materials the offer reads: with a test trust anchor (`key_file`) the one
+    of scope `test` verified against it and audited in `config_dir`, else the delivery one
+    (`load`)."""
+    if key_file is None:
+        return load(repo_root)
+    if config_dir is None:
+        raise OfferError("a test trust anchor needs the configuration directory")
+    return load_anchored(repo_root, config_dir, key_file, correlation)
+
+
+def install_refusal(name: str, repo_root: Path, config_dir: Path | None = None,
+                    key_file: object | None = None,
+                    correlation: str | None = None) -> str | None:
     """Why `addon install <name>` is refused by the bill of materials, or None.
 
     Only a module that needs a component is checked, and only when the checkout carries a
-    bill of materials; without one the add-on's own files are checked instead."""
+    bill of materials; without one the add-on's own files are checked instead. With a test
+    trust anchor (`key_file`, `addon install --test-trust-anchor=FILE` on a pre-release
+    core) the bill of materials of scope `test` is read against it."""
     needed = REQUIRED_COMPONENTS.get(name)
     if needed is None:
         return None
     try:
-        doc = load(repo_root)
+        doc = load_for(repo_root, config_dir, key_file, correlation)
     except OfferError as exc:
         return f"the bill of materials of this checkout cannot be trusted: {exc}"
     if doc is None:
@@ -123,11 +141,8 @@ def install_refusal(name: str, repo_root: Path) -> str | None:
 
 def cmd_offer(args: argparse.Namespace) -> int:
     try:
-        if args.test_trust_anchor is None:
-            doc = load(Path(args.repo_root))
-        else:
-            doc = load_anchored(Path(args.repo_root), Path(args.config_dir),
-                                args.test_trust_anchor, args.correlation_id)
+        doc = load_for(Path(args.repo_root), Path(args.config_dir), args.test_trust_anchor,
+                       args.correlation_id)
     except OfferError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

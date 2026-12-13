@@ -233,6 +233,72 @@ def test_a_draft_that_is_not_a_mapping_would_replace_the_whole_file_so_it_is_ref
         render_core.preview(config_dir, repo_root, LIBRECHAT, draft)
 
 
+RENAMED = (
+    "mcpServers:\n"
+    "  mcp-qdrant:\n"
+    "    type: streamable-http\n"
+    "    url: http://qdrant-mcp:8000/mcp\n"
+    "modelSpecs:\n"
+    "  list:\n"
+    "    - name: knowledge-nextcloud\n"
+    "      label: Knowledge + Nextcloud\n"
+    "      mcpServers: [Qdrant, FirecrawlMCP]\n"
+    "      preset: {endpoint: Private-LLM, model: mammouth-chat}\n"
+)
+
+
+def test_a_model_spec_that_names_a_renamed_mcp_server_stops_the_render(
+    repo_root: Path, config_dir: Path
+) -> None:
+    """A server renamed in the overlay (Qdrant -> mcp-qdrant) while a spec kept the old
+    name: LibreChat would let the spec answer without the knowledge base (#635)."""
+    _setup_minimal(repo_root, config_dir)
+    render_core.render(config_dir, repo_root)
+    before = (config_dir / LIBRECHAT).read_bytes()
+    _overlay(config_dir, LIBRECHAT, RENAMED)
+
+    with pytest.raises(render_core.RenderError) as caught:
+        render_core.render(config_dir, repo_root)
+
+    assert str(caught.value) == (
+        f"{LIBRECHAT}: model spec 'knowledge-nextcloud' names the MCP server(s) Qdrant, which "
+        "mcpServers does not define (defined: FirecrawlMCP, mcp-qdrant)"
+    )
+    assert (config_dir / LIBRECHAT).read_bytes() == before
+    with pytest.raises(render_core.RenderError, match="'knowledge-nextcloud' names"):
+        render_core.preview(config_dir, repo_root, LIBRECHAT, RENAMED)
+
+
+def test_a_model_spec_that_names_defined_mcp_servers_renders(
+    repo_root: Path, config_dir: Path
+) -> None:
+    _setup_minimal(repo_root, config_dir)
+    _overlay(config_dir, LIBRECHAT, RENAMED.replace("[Qdrant, FirecrawlMCP]",
+                                                    "[mcp-qdrant, FirecrawlMCP]"))
+    render_core.render(config_dir, repo_root)
+    rendered = yaml.safe_load((config_dir / LIBRECHAT).read_text(encoding="utf-8"))
+    assert rendered["modelSpecs"]["list"][0]["mcpServers"] == ["mcp-qdrant", "FirecrawlMCP"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("{label: Unnamed, mcpServers: [Nowhere]}",
+         "model spec #1 names the MCP server(s) Nowhere, which"),
+        ("{name: s, mcpServers: Qdrant}", "model spec 's': mcpServers is not a list"),
+        ("{name: s, mcpServers: [1]}", "model spec 's': mcpServers is not a list"),
+    ],
+)
+def test_a_model_spec_with_unusable_mcp_servers_is_refused(
+    repo_root: Path, config_dir: Path, spec: str, message: str
+) -> None:
+    _setup_minimal(repo_root, config_dir)
+    draft = f"modelSpecs:\n  list:\n    - {spec}\n"
+    with pytest.raises(render_core.RenderError) as caught:
+        render_core.preview(config_dir, repo_root, LIBRECHAT, draft)
+    assert message in str(caught.value)
+
+
 @pytest.mark.parametrize(
     ("target", "message"),
     [

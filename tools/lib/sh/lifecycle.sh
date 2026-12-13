@@ -1218,19 +1218,22 @@ _provisioning_step() {
     local mode
     mode="$(_topology_mode)" || exit 3
     if [ "$mode" = "distributed" ]; then
-        # The step runs where its service runs: the proxy's node, Keycloak's node.
-        local service="nginx" owner
+        # The step runs where its service runs: the node of every proxy, Keycloak's node.
+        local service="nginx" owners owner rc=0
         [ "$step" = "keycloak-role-sync" ] && service="keycloak"
-        owner="$(py_cli topology-node-of --service="$service")"
-        owner="${owner%$'\r'}"
-        if [ -z "$owner" ]; then
+        owners="$(py_cli topology-node-of --service="$service")"
+        owners="${owners//$'\r'/}"
+        if [ -z "$owners" ]; then
             # As on one host: nothing to provision for a service the installation does not
             # run (an external proxy, an external identity provider).
             info "$step skipped: this installation does not run $service."
             return 0
         fi
-        py_cli node-exec --name="$owner" hook "$step"
-        return
+        while IFS= read -r owner; do
+            [ -z "$owner" ] && continue
+            py_cli node-exec --name="$owner" hook "$step" || rc=$?
+        done <<< "$owners"
+        return "$rc"
     fi
     # The step's own exit status is the command's, so a retry that fails is visible.
     py_cli "$step"
@@ -1628,9 +1631,56 @@ _physical_path() {
     printf '%s' "$path"
 }
 
+# The setup gate of every command that needs one. A configuration this host account cannot
+# read is not a missing setup: the gate then names the path and the account, so nobody is
+# sent to run setup over an installation that is there. $1 (optional) replaces the hint
+# for that case, for a command with a more specific way in (pairing: sudo).
 _require_setup_done() {
+    local unreadable
+    if unreadable="$(_setup_unreadable_path)"; then
+        error "Cannot read $unreadable as $(_host_account): permission denied."
+        error "${1:-This command reads the configuration of the installation: run it as the host account that ran 'papaia-ctl setup', or through sudo.}"
+        exit 2
+    fi
     if [ ! -f "$CONFIG_DIR/.env" ] || [ ! -f "$CONFIG_DIR/deployment.yaml" ]; then
         error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first."
         exit 2
     fi
+}
+
+# Prints what keeps this host account from reading the setup in $CONFIG_DIR and succeeds:
+# the configuration directory or a directory above it that it cannot search, or a `.env`
+# or `deployment.yaml` it cannot read. Fails and prints nothing when all of that can be
+# read, also when there is no setup. `[ -f ]` alone is false in both cases.
+_setup_unreadable_path() {
+    local dir="$CONFIG_DIR" parent name
+    if [ -d "$dir" ]; then
+        if [ ! -x "$dir" ] || [ ! -r "$dir" ]; then
+            printf '%s' "$dir"
+            return 0
+        fi
+        for name in .env deployment.yaml; do
+            if [ -e "$dir/$name" ] && [ ! -r "$dir/$name" ]; then
+                printf '%s' "$dir/$name"
+                return 0
+            fi
+        done
+        return 1
+    fi
+    # Not to be seen as a directory: it is missing, or a directory above it cannot be
+    # searched. The nearest directory above it that can be seen decides.
+    while parent="$(dirname "$dir")" && [ "$parent" != "$dir" ]; do
+        if [ -d "$parent" ]; then
+            [ -x "$parent" ] && return 1
+            printf '%s' "$parent"
+            return 0
+        fi
+        dir="$parent"
+    done
+    return 1
+}
+
+# The host account this command runs as, for messages.
+_host_account() {
+    id -un 2>/dev/null || id -u
 }
