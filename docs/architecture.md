@@ -230,6 +230,12 @@ networks:
                                    # generations from 17 on. Written to overrides/
                                    # addons/docker-compose.<name>-offer-<add-on>.
                                    # override.yml (docs/offered-networks.md)
+      optional: true               # optional (addon_api 22): dock onto a module that
+                                   # may be absent. Needs `network`; the add-on needs
+                                   # no requires.addons entry. Joined only while the
+                                   # module is installed, active, running and offering
+                                   # the network; otherwise left out without a warning
+                                   # (docs/offered-networks.md, "Optional docking")
   egress:                          # optional (addon_api 7): the add-on's way out
                                    # through papaia-egress (docs/egress.md)
     network: ${PAPAIA_PROJECT:-papaia}-<name>-egress
@@ -442,11 +448,13 @@ Only values that differ from the `.env.example` literal are written to the confi
 > and its manifest `version` must satisfy the entry's range; a missing, inactive
 > or too old add-on is `INCOMPATIBLE`, a malformed entry an error. Each
 > `networks.join_addons` entry must name an add-on from `requires.addons` and
-> list at least one service, and has no fields but `addon`, `services` and
-> `network`; anything else is a malformed manifest. An entry with `network`
-> (generation 17) must name a network the target offers through an `exposes`
-> entry, or it is a malformed manifest too (see
-> [offered-networks.md](offered-networks.md)). A `client_addresses` entry
+> list at least one service, and has no fields but `addon`, `services`,
+> `network` and `optional`; anything else is a malformed manifest. An entry with
+> `network` (generation 17) must name a network the target offers through an
+> `exposes` entry, or it is a malformed manifest too (see
+> [offered-networks.md](offered-networks.md)). An entry with `optional: true`
+> (generation 22) needs `network` and no `requires.addons` entry; a target that is
+> absent or does not offer the network is left out with a note, never refused. A `client_addresses` entry
 > (generation 18) that names a client the add-on does not own in the names
 > register, a core client, a public, bearer-only or exchange-only client, a host
 > key outside the add-on's `integration.nginx` list or a path that is not
@@ -461,8 +469,8 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `personal_settings` (8), `pki` (11), the ingress-entry list of
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
-> (16), `network` in a `networks.join_addons` entry (17) or `client_addresses`
-> (18) is `INCOMPATIBLE` on
+> (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
+> (18) or `optional` in a `networks.join_addons` entry (22) is `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
 > the core serves. The reason names every missing generation and its meaning,
@@ -492,7 +500,8 @@ README, generation 14 (the reserved actions `erasure-replay` and
 (`networks.join_addons[].network`) in [`offered-networks.md`](offered-networks.md),
 generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.md),
 generation 20 (azp allow lists, module audit certificates and suite mode) under "azp
-allow lists of the add-on servers" below and in [`audit.md`](audit.md).
+allow lists of the add-on servers" below and in [`audit.md`](audit.md), generation 22
+(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -517,6 +526,7 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md).
 | 19 | `actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs before the add-on's containers and volumes are removed | — |
 | 20 | azp allow lists, module audit certificates and suite mode: the core writes the allow list of every audience an add-on declares in `exposes` (`security/addon-azp/<audience>/`), issues the audit client certificate of a module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`) | — |
 | 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
+| 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -712,7 +722,16 @@ last part of every `keycloak-role-sync` step, so of every `start`) reconciles th
 - the `exposes:` sections of the active add-ons (generation 7): the module is the
   add-on's name in `deployment.yaml`, and the manifest's `name` must be the same (an
   add-on installed as `foo` whose manifest says `papaia-flow` is refused); its `roles`, the
-  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`;
+  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`.
+  A module declares a role, a service account, `client_keys` or `client_addresses` of a
+  client, and gets the clients of the register managed, only for entries it may declare:
+  the owner is the accountable repository, and an entry may name the modules allowed to
+  declare it (`modules`, Fidonis/papaia-kit#75), for example
+  `modules: [paperless, paperless-connect]` for names owned by the component
+  `paperless-mcp-rbac`. An entry without `modules` is declared only by the module named
+  like its owner. Any other module is refused (exit 2) with the owner and the allowed
+  modules in the message. When two allowed modules are installed at once, the clients of
+  the entry are claimed twice and the sync is refused as well;
 - `$PAPAIA_CONFIG_DIR/security/pairings.yaml`, which client may exchange tokens for
   which audience. The file grants exchange rights: it and its directory must belong to
   the user running `papaia-ctl` (or root) and must not be writable by group or others; a
@@ -808,9 +827,16 @@ account), not a barrier against that account.
 Task sources ("My tasks", `GET /api/v1/me/tasks[/summary]`, read with the person's
 token) are pairings like any other: Me (`papaia-me`) on `flow` and `papaia-studio`;
 Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
-(`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The module
-serving the audience limits such a pairing to these two routes (any other route is
-answered with 403). `flow-console` may be paired with these two audiences only; a
+(`flow-console`) on `papaia-data` and `papaia-studio`. A task route only reads, so a
+task source carries the effect `r` and is no write pairing: the bills of materials of
+suites 1.10.1 to 1.11.1 list `flow-console` -> `papaia-data` with `r`, the one task-source
+pairing a bill of materials names. Suite 1.12.0 lists no pairing of Flow or Data, so an
+operator who runs both adds it with `papaia-ctl pairing approve --client=flow-console
+--audience=papaia-data --effects=r` (one host account confirms it). A pair that serves a
+module API for Me as well holds that API's effects too, because a client and audience
+pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
+audience limits a task-source pairing to these two routes (any other route is answered
+with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
 Data serves its module API for Me under its own audience `papaia-data` as well, and a
@@ -846,7 +872,7 @@ What the sync manages:
 | Object | Rule |
 |---|---|
 | Clients | Every register client of an installed module and the resource-server client of each registered audience a module declares. Attribute `papaia.managed=true` (a fixed value, no wildcard), `papaia.owner=<module>`, `fullScopeAllowed: false`, no implicit flow, no password grant; `standard.token.exchange.enabled` only where the register grants it; PKCE S256 on every managed client (the client policy `papaia-hardening` refuses an update of a managed client without it). Resource servers are bearer-only. A client-level mapper that adds an audience (audience mapper, audience resolve, any mapper writing `aud`) is removed: audiences come only from `aud-*` scopes. So is a client-level mapper that adds a role whatever the token scope says (hardcoded role, role name mapper, script mappers, any other mapper writing `roles`, `realm_access` or `resource_access`); Keycloak's own realm and client role mappers stay, they only show roles already in the token scope. Keycloak puts a client's own client roles, with their composites, into its token scope whatever `fullScopeAllowed` says; module roles are realm roles, so a client role of a managed client may include only other roles of that client, and every other composite (a realm role, a `realm-management` role) is removed, one audit row each. |
-| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed; protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role: Keycloak adds a scope's mapped roles to every token issued with it, also an exchanged one, so every realm or client role mapped into a managed `aud-*` scope is removed (one audit row each). An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role: Keycloak adds a scope's mapped roles to every token issued with it, also an exchanged one, so every realm or client role mapped into a managed `aud-*` scope is removed (one audit row each). An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
 | `offline_access` | Only `flow-engine` and `assist-gate`, and only while Flow (`flow.*`) or the assistant (`assist.*`) is installed and declares `delegation` with purposes of its own. It is removed from every other client that can obtain a token, including a holder client whose module is not installed, and from the realm's default scopes for new clients. A manifest of any other module that declares `delegation`, or a purpose of the other holder, is refused. |
 | Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`; `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it. |
 | Token scope | A sign-in client's token carries its module's roles, every existing role of a `visible_for_roles` and `papaia-confirm`. `papaia-admin` never enters a module client's scope (it is a composite of every module's admin role and of `realm-management` roles); an admin gets the module's own admin role through it. A role whose composite reaches outside that set or into client roles is left out and named in a note, and client roles are removed from a module client's scope, so an admin's token of a module client carries nothing of `realm-management` and no other module's admin role. A `visible_for_roles` entry of a module that is not installed waits until its role exists. |
@@ -1775,8 +1801,14 @@ topology:
       bind_ip: <optional>           # HOST_IP on that node (default 127.0.0.1 behind the proxy)
       ingress_ip: <optional>        # edge ports on the proxy's node (default: its address)
       gpu: none | nvidia | amd | intel | vulkan   # optional hint for LocalAI
+      npm_admin_host: <url>         # admin UI of this node's proxy, for every proxy
+                                    # after the first (several proxies only)
   placement:                        # catalogue service -> node; default: the controller
     <service>: <node>
+    nginx: <node> | [<node>, ...]   # the proxy alone may run on several nodes;
+                                    # the first is the default proxy
+  ingress:                          # optional, several proxies: host name -> proxy node
+    <host name>: <node>
 ```
 
 The unit of placement is a service of the catalogue in `tools/lib/topology.py`: a service is
@@ -1786,6 +1818,12 @@ of the whole installation for what is decided cluster-wide (realm clients, proxy
 mail relay). In distributed mode the render projects one bundle per node into
 `$PAPAIA_CONFIG_DIR/nodes/<name>/bundle/` with only that node's env files, configuration,
 certificates and overrides. The decision is recorded in ADR 0009.
+
+With several proxies every public host name is served by exactly one of them
+(`tools/lib/proxies.py`): the proxy on the node of its service or add-on, else the default
+proxy, unless `ingress` names another. Each proxy node's bundle carries `ingress-proxy.json`
+with its share, and `npm-provision` runs once per proxy node (docs/distributed.md, "Several
+proxies").
 
 ### Active set
 

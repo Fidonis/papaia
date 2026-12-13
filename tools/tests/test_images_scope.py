@@ -703,18 +703,19 @@ def _insecure(call: str) -> str:
 
 def test_addon_upgrade_passes_insecure_images_to_the_check(tmp_path):
     done, calls = addon_cli._run(
-        tmp_path, "cmd_addon_upgrade paperless --path=/v2/paperless -y --insecure-images")
+        tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y --insecure-images")
     assert done.returncode == 0, done.stderr
     checks = _image_calls(calls)
-    assert len(checks) == 1
-    assert checks[0].startswith("image-verify addon-upgrade ")
-    assert _insecure(checks[0]) == "1"
+    # Before the switch to the new version, and again before its containers start.
+    assert len(checks) == 2
+    assert all(check.startswith("image-verify addon-upgrade ") for check in checks)
+    assert [_insecure(check) for check in checks] == ["1", "1"]
 
 
 def test_addon_upgrade_without_the_flag_checks(tmp_path):
-    done, calls = addon_cli._run(tmp_path, "cmd_addon_upgrade paperless --path=/v2/paperless -y")
+    done, calls = addon_cli._run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y")
     assert done.returncode == 0, done.stderr
-    assert _insecure(_image_calls(calls)[0]) == "0"
+    assert [_insecure(check) for check in _image_calls(calls)] == ["0", "0"]
 
 
 def test_addon_rollback_passes_insecure_images_to_the_check(tmp_path):

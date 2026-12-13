@@ -24,6 +24,14 @@ is described by the `topology` block of `deployment.yaml`:
         smtp: edge
         litellm: edge
 
+**More than one proxy.** `nginx` alone may name a list of nodes (`nginx: [edge, internal]`):
+every node of the list runs a Nginx Proxy Manager of its own. The first is the default
+proxy. Every public URL is served by exactly one of them: by the proxy on the node of its
+service, else by the default proxy; the optional `ingress` block (host name -> node)
+overrides that per URL. Each proxy after the first needs the URL of its admin UI,
+`nodes.<name>.npm_admin_host`; the default proxy keeps `NPM_ADMIN_HOST`. With a single
+proxy nothing of this is written, and every file stays as it was.
+
 A missing block means `single`. `setup` and `upgrade` never add the block to an existing
 `deployment.yaml`; it is written once, by a distributed `setup` of a new installation.
 
@@ -286,6 +294,8 @@ CONTROLLER_ONLY = (
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"
+# The catalogue service of the proxy: the one service that may run on several nodes.
+PROXY_SERVICE = "nginx"
 
 # Placed together: web search is a LibreChat feature and talks to nothing else;
 # papaia-lifecycle reaches Keycloak only over an internal network of that node, and
@@ -344,6 +354,9 @@ class Node:
     # when users reach it on another interface than node.address. Empty: derived.
     ingress_ip: str = ""
     gpu: str = ""
+    # The public URL of this node's proxy admin UI, for every proxy but the default one
+    # (which keeps NPM_ADMIN_HOST). Empty on a node without a proxy.
+    npm_admin_host: str = ""
 
     @property
     def is_local(self) -> bool:
@@ -372,6 +385,8 @@ class Node:
             data["ingress_ip"] = self.ingress_ip
         if self.gpu:
             data["gpu"] = self.gpu
+        if self.npm_admin_host:
+            data["npm_admin_host"] = self.npm_admin_host
         return data
 
 
@@ -382,26 +397,96 @@ class Topology:
     nodes: dict[str, Node] = field(default_factory=dict)
     placement: dict[str, str] = field(default_factory=dict)
     link_port: int = DEFAULT_LINK_PORT
+    # Every node that runs a proxy, the default one first, when `placement.nginx` names
+    # more than one. Empty otherwise: the proxy runs on node_of("nginx") alone.
+    proxies: tuple[str, ...] = ()
+    # Public host name -> the proxy node that serves it, where the default rule does not.
+    ingress: dict[str, str] = field(default_factory=dict)
 
     @property
     def distributed(self) -> bool:
         return self.mode == DISTRIBUTED
 
     def node_of(self, service: str) -> str:
-        """The node a service runs on: its placement, else the controller."""
+        """The node a service runs on: its placement, else the controller. For `nginx`
+        with several proxies, the node of the default proxy."""
         return self.placement.get(service) or self.controller
 
+    @property
+    def proxy_nodes(self) -> tuple[str, ...]:
+        """Every node that runs a proxy, the default one first."""
+        return self.proxies or (self.node_of(PROXY_SERVICE),)
+
+    @property
+    def multi_proxy(self) -> bool:
+        return len(self.proxy_nodes) > 1
+
+    def nodes_of(self, service: str) -> tuple[str, ...]:
+        """Every node a service runs on: one, except for the proxy."""
+        if service == PROXY_SERVICE:
+            return self.proxy_nodes
+        return (self.node_of(service),)
+
     def services_on(self, node: str, active: list[str]) -> list[str]:
-        return [service for service in active if self.node_of(service) == node]
+        return [service for service in active if node in self.nodes_of(service)]
+
+    def proxy_of(self, service: str) -> str:
+        """The proxy that serves a service's public URL by default: the one on the
+        service's node, else the default proxy."""
+        node = self.node_of(service)
+        return node if node in self.proxy_nodes else self.proxy_nodes[0]
+
+    def proxy_of_host(self, hostname: str, service: str | None = None) -> str:
+        """The proxy that serves `hostname`: its `ingress` entry, else the proxy of
+        `service`, else the default proxy."""
+        override = self.ingress.get(hostname.lower()) if self.multi_proxy else None
+        if override:
+            return override
+        return self.proxy_of(service) if service else self.proxy_nodes[0]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        placement: dict[str, Any] = dict(self.placement)
+        if self.proxies:
+            placement[PROXY_SERVICE] = list(self.proxies)
+        data: dict[str, Any] = {
             "mode": self.mode,
             "controller": self.controller,
             "link": {"port": self.link_port},
             "nodes": {name: node.to_dict() for name, node in self.nodes.items()},
-            "placement": dict(self.placement),
+            "placement": placement,
         }
+        if self.ingress:
+            data["ingress"] = dict(self.ingress)
+        return data
+
+
+# Root .env key, in every bundle of an installation with several proxies: the admin URL of
+# every proxy, the default one first. The realm gives each its login callback.
+ADMIN_HOSTS_KEY = "NPM_ADMIN_HOSTS"
+
+
+def admin_hosts(topo: Topology, default_admin: str) -> list[str]:
+    """The admin URL of every proxy, the default one first; empty with a single proxy."""
+    if not topo.multi_proxy:
+        return []
+    found = [default_admin] if default_admin else []
+    for name in topo.proxy_nodes[1:]:
+        url = topo.nodes[name].npm_admin_host if name in topo.nodes else ""
+        if url and url not in found:
+            found.append(url)
+    return found
+
+
+def admin_hosts_value(config_dir: Path, root: dict[str, str]) -> str:
+    """ADMIN_HOSTS_KEY for the realm: from the bundle a node holds, or on the controller
+    from its topology. Empty with a single proxy."""
+    if root.get(ADMIN_HOSTS_KEY):
+        return root[ADMIN_HOSTS_KEY]
+    try:
+        topo = load_config(config_dir)
+    except (TopologyError, yaml.YAMLError, OSError, AttributeError, TypeError):
+        return ""
+    return ",".join(admin_hosts(topo, root.get("NPM_ADMIN_HOST", "")))
 
 
 def root_problem(root: str) -> str:
@@ -468,7 +553,46 @@ def _parse_node(name: str, raw: Any) -> Node:
         bind_ip=_str(raw.get("bind_ip"), f"topology.nodes.{name}.bind_ip"),
         ingress_ip=_str(raw.get("ingress_ip"), f"topology.nodes.{name}.ingress_ip"),
         gpu=_str(raw.get("gpu"), f"topology.nodes.{name}.gpu").lower(),
+        npm_admin_host=_str(raw.get("npm_admin_host"), f"topology.nodes.{name}.npm_admin_host"),
     )
+
+
+def _placement(raw: Any) -> tuple[dict[str, str], tuple[str, ...]]:
+    """`topology.placement`: service -> node, and the proxy nodes when `nginx` names a
+    list. A list of one is the same as its node."""
+    if not isinstance(raw, dict):
+        raise TopologyError("topology.placement must be a mapping of service to node")
+    placement: dict[str, str] = {}
+    proxies: tuple[str, ...] = ()
+    for service, node in raw.items():
+        service = str(service)
+        if not isinstance(node, list):
+            placement[service] = _str(node, f"topology.placement.{service}")
+            continue
+        if service != PROXY_SERVICE:
+            raise TopologyError(
+                f"topology.placement.{service} must name one node; only"
+                f" '{PROXY_SERVICE}' may run on more than one"
+            )
+        names = tuple(_str(n, f"topology.placement.{service}[]") for n in node)
+        if not names or not all(names):
+            raise TopologyError(f"topology.placement.{service} must name at least one node")
+        placement[service] = names[0]
+        if len(names) > 1:
+            proxies = names
+    return placement, proxies
+
+
+def _ingress(raw: Any) -> dict[str, str]:
+    """`topology.ingress`: public host name -> the proxy node that serves it."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TopologyError("topology.ingress must be a mapping of host name to node")
+    return {
+        str(host).strip().lower(): _str(node, f"topology.ingress.{host}")
+        for host, node in raw.items()
+    }
 
 
 def parse(raw: Any) -> Topology:
@@ -484,13 +608,7 @@ def parse(raw: Any) -> Topology:
     if not isinstance(nodes_raw, dict):
         raise TopologyError("topology.nodes must be a mapping of node name to node")
     nodes = {str(name): _parse_node(str(name), body) for name, body in nodes_raw.items()}
-    placement_raw = raw.get("placement") or {}
-    if not isinstance(placement_raw, dict):
-        raise TopologyError("topology.placement must be a mapping of service to node")
-    placement = {
-        str(service): _str(node, f"topology.placement.{service}")
-        for service, node in placement_raw.items()
-    }
+    placement, proxies = _placement(raw.get("placement") or {})
     link = raw.get("link") or {}
     if not isinstance(link, dict):
         raise TopologyError("topology.link must be a mapping")
@@ -500,6 +618,8 @@ def parse(raw: Any) -> Topology:
         nodes=nodes,
         placement=placement,
         link_port=_int(link.get("port", DEFAULT_LINK_PORT), "topology.link.port"),
+        proxies=proxies,
+        ingress=_ingress(raw.get("ingress")),
     )
 
 
@@ -529,11 +649,12 @@ def is_distributed(config_dir: Path) -> bool:
 # Building a topology from setup's flags
 # ─────────────────────────────────────────────────────────────────────────
 
-_NODE_OPTIONS = ("ssh", "root", "gpu", "bind_ip", "ingress_ip")
+_NODE_OPTIONS = ("ssh", "root", "gpu", "bind_ip", "ingress_ip", "npm_admin_host")
 
 
 def parse_node_spec(spec: str) -> tuple[str, dict[str, str]]:
-    """`NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,bind_ip=IP][,ingress_ip=IP]`."""
+    """`NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,bind_ip=IP][,ingress_ip=IP]
+    [,npm_admin_host=URL]`."""
     name, sep, rest = spec.partition("=")
     if not sep or not name or not rest:
         raise TopologyError(f"--node needs NAME=ADDRESS[,ssh=USER@HOST[:PORT]], got {spec!r}")
@@ -559,6 +680,7 @@ def _node_from_spec(name: str, values: dict[str, str], *, local: bool) -> Node:
             bind_ip=values.get("bind_ip", ""),
             ingress_ip=values.get("ingress_ip", ""),
             gpu=values.get("gpu", ""),
+            npm_admin_host=values.get("npm_admin_host", ""),
         )
     user, host, port = DEFAULT_SSH_USER, "", DEFAULT_SSH_PORT
     ssh = values.get("ssh", "")
@@ -585,6 +707,7 @@ def _node_from_spec(name: str, values: dict[str, str], *, local: bool) -> Node:
         bind_ip=values.get("bind_ip", ""),
         ingress_ip=values.get("ingress_ip", ""),
         gpu=values.get("gpu", ""),
+        npm_admin_host=values.get("npm_admin_host", ""),
     )
 
 
@@ -597,7 +720,8 @@ def from_flags(
     link_port: int | None,
 ) -> Topology:
     """The topology a distributed `setup` asks for. A node without `ssh=` is local, which
-    only the controller may be; `--controller` names it when that is ambiguous."""
+    only the controller may be; `--controller` names it when that is ambiguous.
+    `--place=nginx=EDGE,INTERNAL` puts a proxy on each node named, the first the default."""
     parsed = [parse_node_spec(spec) for spec in node_specs]
     names = [name for name, _ in parsed]
     duplicates = sorted({n for n in names if names.count(n) > 1})
@@ -615,6 +739,7 @@ def from_flags(
         name: _node_from_spec(name, values, local=name == controller) for name, values in parsed
     }
     placement: dict[str, str] = {}
+    proxies: tuple[str, ...] = ()
     if preset:
         others = [n for n in nodes if n != controller]
         if len(others) != 1:
@@ -627,15 +752,29 @@ def from_flags(
         service, sep, node = place.partition("=")
         if not sep or not service or not node:
             raise TopologyError(f"--place needs SERVICE=NODE, got {place!r}")
-        placement[service.strip()] = node.strip()
-    # A service placed on the controller is the default; keep the block short.
-    placement = {s: n for s, n in placement.items() if n != controller}
+        service = service.strip()
+        names = tuple(n.strip() for n in node.split(","))
+        if len(names) > 1 and service != PROXY_SERVICE:
+            raise TopologyError(
+                f"--place={place}: only '{PROXY_SERVICE}' may run on more than one node"
+            )
+        if not all(names):
+            raise TopologyError(f"--place needs SERVICE=NODE, got {place!r}")
+        placement[service] = names[0]
+        if service == PROXY_SERVICE:
+            proxies = names if len(names) > 1 else ()
+    # A service placed on the controller is the default; keep the block short. Several
+    # proxies stay listed, whichever node comes first.
+    placement = {
+        s: n for s, n in placement.items() if n != controller or (s == PROXY_SERVICE and proxies)
+    }
     return Topology(
         mode=DISTRIBUTED,
         controller=controller,
         nodes=nodes,
         placement=placement,
         link_port=link_port or DEFAULT_LINK_PORT,
+        proxies=proxies,
     )
 
 
@@ -746,6 +885,93 @@ def _published_ports(repo_root: Path, profiles: set[str], env: dict[str, str]) -
     return found
 
 
+def _is_url(url: str) -> bool:
+    try:
+        urlsplit(url).port  # noqa: B018 - raises ValueError for a bad port
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_proxies(
+    topo: Topology, found: Findings, active_profiles: list[str], env: dict[str, str]
+) -> None:
+    """The proxy list, the admin URL of every proxy after the default one and the
+    `ingress` overrides."""
+    if topo.proxies:
+        seen: list[str] = []
+        for name in topo.proxies:
+            if name not in topo.nodes:
+                found.errors.append(f"placement puts '{PROXY_SERVICE}' on unknown node '{name}'")
+            elif name in seen:
+                found.errors.append(f"placement names '{PROXY_SERVICE}' on node '{name}' twice")
+            seen.append(name)
+        if PROXY_PROFILE not in active_profiles:
+            found.errors.append(
+                f"'{PROXY_SERVICE}' is placed on {len(topo.proxies)} nodes, but the bundled"
+                " Nginx Proxy Manager is not switched on (an external proxy is one proxy)"
+            )
+    admin_urls: dict[str, str] = {}
+    default_admin = env.get("NPM_ADMIN_HOST", "")
+    if default_admin and topo.multi_proxy:
+        admin_urls[_host_of(default_admin)] = topo.proxy_nodes[0]
+    for node in topo.nodes.values():
+        where = f"node '{node.name}'"
+        if not topo.multi_proxy or node.name not in topo.proxy_nodes:
+            if node.npm_admin_host:
+                found.warnings.append(
+                    f"{where}: npm_admin_host has no effect, no second proxy runs on this node"
+                )
+            continue
+        if node.name == topo.proxy_nodes[0]:
+            if node.npm_admin_host:
+                found.warnings.append(
+                    f"{where}: npm_admin_host has no effect on the default proxy, which"
+                    " keeps NPM_ADMIN_HOST"
+                )
+            continue
+        if not node.npm_admin_host:
+            found.errors.append(
+                f"{where}: the proxy there needs the URL of its admin UI"
+                f" (nodes.{node.name}.npm_admin_host, e.g. https://npm-{node.name}.example.org)"
+            )
+            continue
+        if not _is_subdomain_url(node.npm_admin_host):
+            found.errors.append(
+                f"{where}: npm_admin_host {node.npm_admin_host!r} must be a URL with a host"
+                " name and no port"
+            )
+            continue
+        host = _host_of(node.npm_admin_host)
+        if host in admin_urls:
+            found.errors.append(
+                f"{where}: npm_admin_host {node.npm_admin_host} is already the admin URL of"
+                f" the proxy on '{admin_urls[host]}'"
+            )
+        admin_urls[host] = node.name
+    for host, node in topo.ingress.items():
+        where = f"ingress '{host}'"
+        if not topo.multi_proxy:
+            found.warnings.append(f"{where}: has no effect with a single proxy")
+            continue
+        if node not in topo.proxy_nodes:
+            found.errors.append(
+                f"{where}: '{node}' runs no proxy (the proxies run on"
+                f" {', '.join(topo.proxy_nodes)})"
+            )
+        if host in admin_urls:
+            found.errors.append(
+                f"{where}: an admin UI is served by its own proxy and cannot be moved"
+            )
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def validate(
     topo: Topology,
     *,
@@ -835,9 +1061,10 @@ def validate(
             found.warnings.append(
                 f"placement of '{service}' has no effect: the service is not switched on"
             )
+    _validate_proxies(topo, found, active_profiles, env)
     for node in topo.nodes.values():
         if node.ingress_ip and (
-            PROXY_PROFILE not in active or topo.node_of(PROXY_PROFILE) != node.name
+            PROXY_PROFILE not in active or node.name not in topo.proxy_nodes
         ):
             found.warnings.append(
                 f"node '{node.name}': ingress_ip has no effect, the edge proxy does not run"
@@ -937,10 +1164,11 @@ def validate(
                 continue
             url = env.get(spec.public_url[1], "")
             if url and not _is_subdomain_url(url):
+                host = (urlsplit(url).hostname or "") if _is_url(url) else ""
                 found.errors.append(
                     f"the public URL of {spec.label} ({url}) must be a host name without a"
                     " port in distributed mode: Nginx Proxy Manager serves it on"
-                    f" '{topo.node_of('nginx')}'"
+                    f" '{topo.proxy_of_host(host, service)}'"
                 )
     elif active:
         found.warnings.append(
@@ -1060,13 +1288,14 @@ def placement_problem(
     topo: Topology, repo_root: Path, manifest: dict, node: str, active: list[str]
 ) -> str | None:
     """Why an add-on cannot run on `node`, or None. An add-on's network exists on one
-    Docker daemon only, so every core service it attaches to has to run on its node."""
+    Docker daemon only, so every core service it attaches to has to run on its node. With
+    several proxies, the proxy on the add-on's node is the one it attaches to."""
     if node not in topo.nodes:
         return f"unknown node '{node}'"
     elsewhere = [
-        f"{service} ({topo.node_of(service)})"
+        f"{service} ({', '.join(topo.nodes_of(service))})"
         for service in attached_services(repo_root, manifest)
-        if service in active and topo.node_of(service) != node
+        if service in active and node not in topo.nodes_of(service)
     ]
     if elsewhere:
         return (
@@ -1078,9 +1307,21 @@ def placement_problem(
 
 def default_addon_node(topo: Topology, repo_root: Path, manifest: dict, active: list[str]) -> str:
     """Where an add-on goes when `--node` is not given: the node of the services it attaches
-    to when they share one, else the controller."""
-    nodes = {topo.node_of(s) for s in attached_services(repo_root, manifest) if s in active}
-    return nodes.pop() if len(nodes) == 1 else topo.controller
+    to when they share one, else the controller. Where several proxies leave more than
+    one node, the controller wins when it is one of them (the data stays internal), else
+    the proxy listed first."""
+    shared: set[str] | None = None
+    for service in attached_services(repo_root, manifest):
+        if service in active:
+            nodes = set(topo.nodes_of(service))
+            shared = nodes if shared is None else shared & nodes
+    if not shared:
+        return topo.controller
+    if len(shared) == 1:
+        return shared.pop()
+    if topo.controller in shared:
+        return topo.controller
+    return next(n for n in topo.proxy_nodes if n in shared)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1244,6 +1485,11 @@ def project_node(
     root["PAPAIA_NODE"] = node.name
     root["HOST_IP"] = _bind_ip(node, cluster_profiles)
     root["INGRESS_HOST_IP"] = _ingress_bind_ip(node, services)
+    if topo.multi_proxy:
+        root[ADMIN_HOSTS_KEY] = ",".join(admin_hosts(topo, root.get("NPM_ADMIN_HOST", "")))
+        if node.name in topo.proxy_nodes[1:] and node.npm_admin_host:
+            # The admin UI of this node's own proxy: its login sidecar's callback.
+            root["NPM_ADMIN_HOST"] = node.npm_admin_host
     root.update(_node_paths(topo, node, config_dir, root))
     librechat_url = tree.get("ai/librechat", {}).get("DOMAIN_SERVER", "")
     if librechat_url:
@@ -1399,8 +1645,8 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     if not topo.distributed:
         return []
     require_file_modes(config_dir)
-    # Local import: link builds on this module's model.
-    from . import images, link
+    # Local import: link and proxies build on this module's model.
+    from . import images, link, proxies
 
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
@@ -1415,11 +1661,17 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     except (images.ImageError, link.LinkError, OSError, yaml.YAMLError) as exc:
         raise TopologyError(f"link gateway image: {exc}") from exc
 
+    hosts = proxies.assignment_files(config_dir, repo_root, topo, tree)
+
     def writer_for(node: Node) -> Callable[[Path], None]:
         bundle_root = node_bundle_root(topo, node, config_dir)
-        return lambda staging: link.write_node_files(
-            staging, config_dir, link_plan, node, bundle_root, gateway
-        )
+
+        def write(staging: Path) -> None:
+            link.write_node_files(staging, config_dir, link_plan, node, bundle_root, gateway)
+            if node.name in hosts:
+                proxies.write_assignment(staging, hosts[node.name])
+
+        return write
 
     bundles = [
         project_node(
@@ -1460,7 +1712,17 @@ def validation_env(config_dir: Path, repo_root: Path) -> dict[str, str]:
 def validate_config(config_dir: Path, repo_root: Path, topo: Topology) -> Findings:
     env = validation_env(config_dir, repo_root)
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
-    return validate(topo, active_profiles=profiles, env=env, repo_root=repo_root)
+    found = validate(topo, active_profiles=profiles, env=env, repo_root=repo_root)
+    if found.ok and topo.multi_proxy:
+        # Local import: proxies builds on this module's model.
+        from . import proxies
+
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        try:
+            proxies.assignments(config_dir, repo_root, topo, tree)
+        except proxies.ProxyError as exc:
+            found.errors.append(f"proxies: {exc}")
+    return found
 
 
 # ─────────────────────────────────────────────────────────────────────────
