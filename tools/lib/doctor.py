@@ -81,6 +81,7 @@ from . import (
     model_gateway,
     module_health,
     pki,
+    render_core,
     semver,
     setup_answers,
     smtp,
@@ -4253,6 +4254,45 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     )
 
 
+# ─── rendered_files ──────────────────────────────────────────────────────
+
+# Paths shown in the summary of rendered_files; all of them are in the details.
+RENDERED_SHOWN = 3
+
+
+def check_rendered_files(ctx: Context) -> CheckResult:
+    """The rendered files the containers mount (`doctor rendered_files`,
+    render_core.CONTAINER_READ_PATHS): `fail` for a file not everyone may read or a folder
+    not everyone may list, which Keycloak and every other container that runs as an account
+    of its own cannot open (a render under `umask 077` before 1.13.0 left them 0600 and
+    0700). The next render writes them with 644 and 755."""
+    name = "rendered_files"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if os.name == "nt":
+        return CheckResult(name, SKIP, "file modes are not checked on Windows")
+    if not any(
+        (ctx.config_dir / rel).exists() or (ctx.config_dir / rel).is_symlink()
+        for rel in render_core.CONTAINER_READ_PATHS
+    ):
+        return CheckResult(name, SKIP, "nothing rendered yet ('papaia-ctl start' renders)")
+    try:
+        found = render_core.unreadable_paths(ctx.config_dir)
+    except OSError as exc:
+        return CheckResult(name, FAIL, f"the rendered files cannot be checked: {exc}")
+    if not found:
+        return CheckResult(name, PASS, "the containers can read every rendered file they mount",
+                           {"unreadable": []})
+    shown = ", ".join(found[:RENDERED_SHOWN])
+    more = f" (+{len(found) - RENDERED_SHOWN} more)" if len(found) > RENDERED_SHOWN else ""
+    return CheckResult(
+        name, FAIL,
+        f"{len(found)} rendered path(s) a container that does not run as root cannot read: "
+        f"{shown}{more}; 'papaia-ctl start' renders them again with mode 644 (folders 755)",
+        {"unreadable": found},
+    )
+
+
 # ─── realm ───────────────────────────────────────────────────────────────
 
 # Lines `realm sync --check` prints for a deviation; more are cut off in the details.
@@ -4360,6 +4400,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("edge_app_origin", check_edge_app_origin),
     ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
+    ("rendered_files", check_rendered_files),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

@@ -252,9 +252,23 @@ def file_mode_problem(directory: Path) -> str | None:
     return None
 
 
-def atomic_write(path: Path, content: str) -> None:
+# The mode of a file papaia-ctl writes for the stack, whatever the umask of the shell that
+# runs it: a container that runs as an account of its own (Keycloak, LibreChat) reads the
+# configuration it mounts only when everyone may read it. A secret that only the host reads
+# is written with atomic_write_private or mode=0o600. A folder such a container mounts gets
+# SHARED_DIR_BITS (share_tree).
+SHARED_FILE_MODE = 0o644
+SHARED_DIR_BITS = 0o755
+
+
+def atomic_write(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> None:
     """Write `content` to `path` atomically (write to a sibling temp file,
     then os.replace) so a crash mid-write never leaves a half-written file.
+
+    The file gets `mode`, not what the umask of the calling shell leaves: with `umask 077`
+    a rendered keycloak.conf would be 0600 and Keycloak, which does not run as root, could
+    not read it. The temp file is created 0600 and gets `mode` before it replaces `path`,
+    so a private mode is never preceded by a wider one.
 
     Self-heals a directory sitting at `path`: Docker auto-vivifies a bind
     mount's host source as an empty directory when a container with
@@ -266,7 +280,23 @@ def atomic_write(path: Path, content: str) -> None:
     legitimately a directory, so removing it here is always correct."""
     ensure_dir(path.parent)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(content, encoding="utf-8", newline="\n")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content.encode("utf-8"))
+    os.chmod(tmp_path, mode)  # also over the mode a pre-existing temp file had
     if path.is_dir():
         shutil.rmtree(path)
     os.replace(tmp_path, path)
+
+
+def share_tree(top: Path) -> None:
+    """Give `top` and every folder below it read and search for everyone (SHARED_DIR_BITS
+    added to the mode it has): a container that mounts the folder and runs as an account of
+    its own lists it only then. A folder made under `umask 077` is 0700. Symbolic links are
+    not followed; the files are not touched (atomic_write gives them their mode)."""
+    if os.name == "nt" or top.is_symlink() or not top.is_dir():
+        return
+    for folder, _, _ in os.walk(top, followlinks=False):
+        current = stat.S_IMODE(os.lstat(folder).st_mode)
+        if current & SHARED_DIR_BITS != SHARED_DIR_BITS:
+            os.chmod(folder, current | SHARED_DIR_BITS)

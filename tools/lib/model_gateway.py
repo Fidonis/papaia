@@ -677,8 +677,7 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
-    common.atomic_write(path, text)
-    os.chmod(path, 0o600)
+    common.atomic_write(path, text, mode=0o600)
 
 
 def _listed(admin, module: str) -> list[dict]:
@@ -824,8 +823,7 @@ def _save_pending(config_dir: Path, items: list[dict[str, str]]) -> None:
     unique = {(i["key_id"], i["module"]) for i in items}
     doc = {"tokens": [{"key_id": t, "module": m} for t, m in sorted(unique)]}
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    common.atomic_write(path, json.dumps(doc) + "\n")
-    os.chmod(path, 0o600)
+    common.atomic_write(path, json.dumps(doc) + "\n", mode=0o600)
 
 
 def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, reason: str,
