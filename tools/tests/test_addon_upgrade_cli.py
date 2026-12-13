@@ -161,6 +161,7 @@ def test_a_dry_run_asks_for_the_plan_only_after_checking_the_images(tmp_path: Pa
     v2 = (tmp_path / "v2" / "paperless").as_posix()
     assert _verbs(calls) == [
         "py_cli new-correlation-id",
+        *_RUNNING_CHECK,  # the real run checks the images only when it recreates
         "py_cli addon-image-env",  # listed twice, as addon install lists them
         "py_cli addon-project",
         "py_cli addon-image-mirror",
@@ -190,6 +191,17 @@ def test_a_dry_run_reports_a_refused_image_check_to_the_plan(tmp_path: Path) -> 
 
     assert calls[-1].endswith("--images=refused")
     assert not any("addon-upgrade-record" in c for c in calls)
+
+
+def test_a_dry_run_of_an_add_on_that_is_not_running_leaves_the_images_to_its_start(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ --dry-run",
+                       RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert not any(c.startswith("image-verify") for c in calls)
+    assert calls[-1].endswith("--images=not-checked")
 
 
 def test_a_dry_run_with_insecure_images_checks_nothing_and_writes_nothing(
@@ -238,6 +250,13 @@ def test_the_name_and_the_path_are_both_required(tmp_path: Path, args: str) -> N
     assert calls == []
 
 
+_RUNNING_CHECK = [
+    "py_cli addon-path",
+    "py_cli addon-project",  # the add-on's Compose project, for every call below
+    "py_cli addon-image-mirror",  # PAPAIA_IMAGE_MIRROR, also for every call below
+    "docker compose",  # ps: is it running?
+]
+
 _IMAGE_CHECK = [
     "py_cli addon-image-env",  # the image check lists twice (lib/sh/addon.sh)
     "py_cli addon-project",
@@ -260,11 +279,8 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
     assert _verbs(calls) == [
         "py_cli new-correlation-id",
         "py_cli addon-upgrade-plan",
+        *_RUNNING_CHECK,
         *_IMAGE_CHECK,  # the new version, before anything is written
-        "py_cli addon-path",
-        "py_cli addon-project",  # the add-on's Compose project, for every call below
-        "py_cli addon-image-mirror",  # PAPAIA_IMAGE_MIRROR, also for every call below
-        "docker compose",  # ps: is it running?
         "cmd_backup --only=addon:paperless",
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
@@ -304,6 +320,7 @@ def test_refused_images_of_the_new_version_stop_before_anything_is_written(
     assert _verbs(calls) == [
         "py_cli new-correlation-id",
         "py_cli addon-upgrade-plan",
+        *_RUNNING_CHECK,
         *_IMAGE_CHECK,
         "py_cli addon-upgrade-record",
     ]
@@ -367,7 +384,8 @@ def test_without_a_terminal_an_upgrade_needs_the_flag_to_confirm(tmp_path: Path)
     assert done.returncode == 2
     assert "Re-run with -y" in done.stderr
     assert _verbs(calls) == [
-        "py_cli new-correlation-id", "py_cli addon-upgrade-plan", *_IMAGE_CHECK,
+        "py_cli new-correlation-id", "py_cli addon-upgrade-plan", *_RUNNING_CHECK,
+        *_IMAGE_CHECK,
     ]
 
 
@@ -405,6 +423,8 @@ def test_an_add_on_that_was_not_running_is_not_started(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any(" up " in c for c in calls)
+    # Nothing is recreated: `addon start` checks the images, as before.
+    assert not any(c.startswith("image-verify") for c in calls)
     assert "was not running" in done.stdout
     assert calls[-1].endswith("--outcome=completed")
 
@@ -413,8 +433,7 @@ def test_no_restart_leaves_the_containers_alone(tmp_path: Path) -> None:
     done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ --no-restart -y")
 
     assert done.returncode == 0, done.stderr
-    # Only the image check's listing (config --images) reaches compose.
-    assert all(" config " in c for c in calls if c.startswith("docker"))
+    assert not any(c.startswith(("docker", "image-verify")) for c in calls)
     assert calls[-1].endswith("--outcome=completed")
 
 

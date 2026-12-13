@@ -874,15 +874,16 @@ cmd_addon_upgrade() {
     if [ "$dry_run" -eq 1 ]; then
         local -a extra=()
         [ "$json" -eq 1 ] && extra+=(--json)
-        # The same image check as the real run, before the plan, so the plan reports it
+        # The image check the real run makes, before the plan, so the plan reports it
         # (and `blocked` with --json, whose document alone goes to standard output). A
-        # dry run skips no check and writes no audit row: --insecure-images leaves the
-        # images unchecked here.
+        # dry run writes no audit row: --insecure-images leaves the images unchecked here.
         local images=verified
         if [ "$insecure_images" -eq 1 ]; then
             images=not-checked
         elif [ ! -d "$new_path" ]; then
             images=not-checked  # the plan names the missing directory
+        elif ! _addon_upgrade_recreates "$addon_name" "$no_restart"; then
+            images=not-checked  # nothing is recreated: `addon start` checks them
         elif [ "$json" -eq 1 ]; then
             _addon_upgrade_images "$addon_name" "$new_path" 0 >&2 || images=refused
         else
@@ -905,8 +906,14 @@ cmd_addon_upgrade() {
     py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} ${plan_extra[@]+"${plan_extra[@]}"}
 
     # The images of the new version, before the confirmation, the restore point or any
-    # write, as stage 0 of the core's upgrade checks them: a refusal changes nothing.
-    if ! _addon_upgrade_images "$addon_name" "$new_path" "$insecure_images"; then
+    # write, as stage 0 of the core's upgrade checks them: a refusal changes nothing. Only
+    # when the containers are recreated from the new version (they run, no --no-restart);
+    # otherwise the next `addon start` checks them, as before (with --test-trust-anchor
+    # for a candidate, which this command does not take).
+    local was_running=0
+    _addon_upgrade_recreates "$addon_name" "$no_restart" && was_running=1
+    if [ "$was_running" -eq 1 ] &&
+            ! _addon_upgrade_images "$addon_name" "$new_path" "$insecure_images"; then
         py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=images-refused || true
         error "The images of the new version of $addon_name may not be started. Nothing was changed."
         exit 2
@@ -921,12 +928,6 @@ cmd_addon_upgrade() {
             error "Aborted."
             exit 3
         fi
-    fi
-
-    local was_running=0 old_path
-    old_path="$(_addon_path "$addon_name")"
-    if [ "$no_restart" -eq 0 ] && _addon_running "$addon_name" "$old_path"; then
-        was_running=1
     fi
 
     if [ "$no_backup" -eq 0 ]; then
@@ -957,6 +958,16 @@ cmd_addon_upgrade() {
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
     success "addon upgrade complete: $addon_name"
+}
+
+# Whether `addon upgrade` of add-on $1 recreates its containers ($2 1 for --no-restart):
+# they run now. An add-on that is not registered (the plan refuses it) recreates nothing.
+_addon_upgrade_recreates() {
+    local addon_name="$1" no_restart="$2" old_path
+    [ "$no_restart" -eq 0 ] || return 1
+    old_path="$(_addon_path "$addon_name" 2>/dev/null)" || return 1
+    [ -n "$old_path" ] || return 1
+    _addon_running "$addon_name" "$old_path"
 }
 
 # The image check of the new version of add-on $1 at $2 before the add-on is switched to it

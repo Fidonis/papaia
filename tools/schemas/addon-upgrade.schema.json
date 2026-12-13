@@ -157,7 +157,7 @@
     },
     "images": {
       "type": "object",
-      "description": "The image check of the new version against the bill of materials, which the upgrade runs before it changes anything. not-checked: --insecure-images, or the directory is missing. Absent in plans of earlier versions.",
+      "description": "The image check of the new version against the bill of materials, which the upgrade runs before it changes anything. not-checked: --insecure-images, the directory is missing, or the upgrade recreates no container (the add-on is not running, or --no-restart), so the next addon start checks them. Absent in plans of earlier versions.",
       "required": ["status"],
       "properties": {
         "status": { "enum": ["verified", "refused", "not-checked"] }

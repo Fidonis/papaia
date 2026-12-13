@@ -1875,17 +1875,20 @@ The steps, in this order:
    and stops; `--dry-run --json` prints it for machines
    ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
    image check under `images`), also when the gate or the image check refuses
-   (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images` it
-   leaves the images unchecked (`"status": "not-checked"`).
+   (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
+   when the real run would recreate nothing, it leaves the images unchecked
+   (`"status": "not-checked"`).
 4. **Values.** A new `CHANGE_ME` key whose `env_prompts` entry has no `default` (or a
    `default_from_core` the core can fill) needs a value, from a prompt or without a terminal from
    `--answers-file` (`KEY=VALUE` lines, only keys the plan asks about, mode 0600 recommended,
    never printed). A missing value exits 2.
 5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
-   listed with the `.env` the upgrade will leave in place, as `addon install` lists them: the
-   bundle's, completed with the keys of the new `.env.example`. A refusal exits 2 before the
+   when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
+   the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
+   completed with the keys of the new `.env.example`. A refusal exits 2 before the
    confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
-   `"outcome": "images-refused"`).
+   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
+   next `addon start`.
 6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
@@ -4005,8 +4008,8 @@ list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, 
 install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
 `cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
 reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images again after
-the switch to the other version. To upgrade a candidate add-on, stop it, run `addon
+`addon upgrade` and `addon rollback` refuse it, since they check the images when they
+recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
 upgrade --no-restart` and start it with the option.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
