@@ -86,7 +86,7 @@ class Docker:
         cmd = list(cmd)
         self.calls.append(cmd)
         if cmd[:2] == ["docker", "ps"]:
-            service = next(f.split("=", 1)[1] for f in cmd if "compose.service=" in f)
+            service = next(f.rsplit("=", 1)[1] for f in cmd if "compose.service=" in f)
             return CommandResult(0, f"id-{service}\n" if service in self.running else "")
         if cmd[:2] == ["docker", "exec"]:
             return self.results.get(cmd[3], CommandResult(0))
