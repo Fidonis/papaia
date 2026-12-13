@@ -166,8 +166,8 @@ def test_a_holder_without_roles_withholds_every_role_of_the_scope():
     )
 
     assert plan.scope_roles == {}
-    assert any("roles acl-readers are not mapped; flow-engine also holds" in n
-               for n in plan.notes)
+    assert any("roles acl-readers are not mapped; aud-mcp-paperless is also held without "
+               "them by flow-engine" in n for n in plan.notes)
 
 
 def test_a_pending_pairing_maps_no_role():

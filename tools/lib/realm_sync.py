@@ -1755,7 +1755,7 @@ def _plan_scope_roles(
                 others = sorted(c for c, roles in declared.items() if not set(withheld) <= roles)
                 notes.append(
                     f"pairing {client} -> {exchange_scopes[scope]}: roles {', '.join(withheld)} "
-                    f"are not mapped; {', '.join(others)} also hold {scope} without them"
+                    f"are not mapped; {scope} is also held without them by {', '.join(others)}"
                 )
         if common:
             planned[scope] = common
