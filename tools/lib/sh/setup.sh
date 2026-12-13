@@ -894,6 +894,9 @@ cmd_setup() {
 # checked at once (only a failed question is asked again), then the host measured against
 # the chosen size profile -- all before anything is written. Sets ROUND_* and
 # SETUP_ROUND_RECORD (a private temporary file Python moves into the configuration).
+# With `setup --test-trust-anchor=FILE` the modules of row 6 come from the bill of
+# materials of scope `test` read against that key, as in _setup_module_offer; its audit
+# row is the one thing the round writes (ADR 0030, amendment 4).
 # $1 answer file or empty, $2 1 with a terminal to ask on, $3 the switches, by name.
 _setup_round() {
     local answers="$1" interactive="$2" flags="$3" record
@@ -901,6 +904,10 @@ _setup_round() {
     local -a extra=(--record-out="$record" --flags="$flags")
     [ -n "$answers" ] && extra+=(--answers="$answers")
     [ "$interactive" -eq 1 ] && extra+=(--interactive)
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        extra+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+        [ -n "${IMAGES_CORRELATION_ID:-}" ] && extra+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    fi
     if ! py_cli setup-round ${extra[@]+"${extra[@]}"}; then
         rm -f "$record"
         return 2

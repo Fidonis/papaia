@@ -426,11 +426,14 @@ def _paperless_gate_missing(name: str, addon_path: Path) -> bool:
     return True
 
 
-def _bom_withholds(name: str, repo_root: Path) -> bool:
+def _bom_withholds(name: str, repo_root: Path,
+                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """A module the signed bill of materials of this checkout does not offer is not
     put in place by another route either: Paperless only when the bill of materials
-    lists its gate (lib/module_offer.py). Not forcible."""
-    reason = module_offer.install_refusal(name, repo_root)
+    lists its gate (lib/module_offer.py). Not forcible. `anchored` is (configuration
+    directory, test trust anchor, correlation id) of `addon install
+    --test-trust-anchor=FILE` on a pre-release core (ADR 0030, amendment 4)."""
+    reason = module_offer.install_refusal(name, repo_root, *(anchored or ()))
     if reason is None:
         return False
     print(f"ERROR: addon '{name}' is not offered: {reason}.", file=sys.stderr)
@@ -438,12 +441,15 @@ def _bom_withholds(name: str, repo_root: Path) -> bool:
     return True
 
 
-def _gate_refuses(name: str, addon_path: Path, repo_root: Path) -> bool:
+def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
+                  anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
     version they would put in place: Paperless only with its gate in the add-on's
     compose file and, with a signed bill of materials in the checkout, in that bill too.
     Not forcible."""
-    return _paperless_gate_missing(name, addon_path) or _bom_withholds(name, repo_root)
+    return _paperless_gate_missing(name, addon_path) or _bom_withholds(
+        name, repo_root, anchored
+    )
 
 
 def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
@@ -794,7 +800,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    if _gate_refuses(name, addon_path, repo_root):
+    anchor = getattr(args, "test_trust_anchor", None)
+    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
+    if _gate_refuses(name, addon_path, repo_root, anchored):
         return 2
 
     node = getattr(args, "node", None)

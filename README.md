@@ -3997,9 +3997,12 @@ post-restore step, the images of each restored add-on before it starts and, for 
 restore, the check of the `start` it ends with. Without the option, a candidate whose bill
 of materials has the scope `test` still stops the restore with exit code 3 before Keycloak
 starts. In `setup` the option reaches only
-the two steps that read the bill of materials: the pairing step (`pairing list --digest`,
-`pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the terminal,
-`pairing confirm`) and the module offer after it; every other step of setup is unchanged.
+the steps that read the bill of materials: the modules on offer in the question round
+(`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
+--digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
+terminal, `pairing confirm`) and the module offer after it; every other step of setup is
+unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
+bill of materials lists its gate).
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;
