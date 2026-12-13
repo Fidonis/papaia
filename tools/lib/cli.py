@@ -1927,6 +1927,14 @@ def cmd_override_external_nets(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_override_services(args: argparse.Namespace) -> int:
+    """Print the core services one add-on override attaches (one per line), for
+    `addon start` to recreate the running ones."""
+    for service in gen_override.attached_services(Path(args.file)):
+        print(service)
+    return 0
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -4662,6 +4670,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_nets = sub.add_parser("override-external-nets")
     p_override_nets.add_argument("--file", required=True)
     p_override_nets.set_defaults(func=cmd_override_external_nets)
+
+    p_override_services = sub.add_parser("override-services")
+    p_override_services.add_argument("--file", required=True)
+    p_override_services.set_defaults(func=cmd_override_services)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)

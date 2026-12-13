@@ -532,6 +532,102 @@ _docker_gate_refresh() {
     fi
 }
 
+# After `addon start` on one host while the core runs, the add-on is usable at once,
+# without a `papaia-ctl start` of the core:
+# 1. the running core services its override attaches (`networks.attach`, the proxy of its
+#    host names, the services of its isolated networks) join its networks: recreated with
+#    every usable core override, after the image check `start` runs; a core service that
+#    does not run (its profile is off) stays off;
+# 2. npm-provision creates the proxy hosts of its host names;
+# 3. keycloak-role-sync, with the realm sync at its end, gives the realm its clients,
+#    `aud-*` scopes, exchange policies and azp allow lists, so confirmed pairings with it
+#    take effect.
+# A step that fails is reported, not fatal: the add-on runs, and the message names the
+# command that completes it. With the core down, or in a distributed installation, the
+# next `papaia-ctl start` does all three, and the command says so.
+# $1 = addon name, $2 = 1 for --insecure-images
+_addon_connect_core() {
+    local addon_name="$1" insecure="${2:-0}" mode
+    mode="$(_topology_mode)" || mode=""
+    if [ "$mode" != "single" ]; then
+        info "The next 'papaia-ctl start' connects $addon_name to the core (networks, proxy"
+        info "hosts, realm)."
+        return 0
+    fi
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    local running
+    running="$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running --quiet \
+        2>/dev/null)" || running=""
+    if [ -z "$running" ]; then
+        info "The core does not run: the next 'papaia-ctl start' connects $addon_name to it"
+        info "(networks, proxy hosts, realm)."
+        return 0
+    fi
+    _addon_attach_core "$addon_name" "$insecure" ${core_args[@]+"${core_args[@]}"}
+    local step
+    for step in npm-provision keycloak-role-sync; do
+        if ! ( cmd_"${step//-/_}" --config-dir="$CONFIG_DIR" ); then
+            case "$step" in
+                npm-provision) warn "npm-provision did not finish: the proxy may not serve the host names of $addon_name yet." ;;
+                *) warn "keycloak-role-sync did not finish: the realm may lack the clients, scopes and pairings of $addon_name." ;;
+            esac
+            warn "Run 'papaia-ctl $step' (or 'papaia-ctl start') to complete it."
+        fi
+    done
+}
+
+# Step 1 of _addon_connect_core. $1 = addon name, $2 = 1 for --insecure-images,
+# rest = the `docker compose` file and env arguments of the core
+_addon_attach_core() {
+    local addon_name="$1" insecure="$2"; shift 2
+    local -a core_args=("$@")
+    local override="$CONFIG_DIR/overrides/docker-compose.$addon_name.override.yml"
+    [ -f "$override" ] || return 0
+    local entry found=0
+    for entry in ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}; do
+        [ "$entry" = "$override" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+        warn "A network of $addon_name does not exist; the core services it attaches join it"
+        warn "at the next 'papaia-ctl start'."
+        return 0
+    fi
+    local service listed
+    local -a services=()
+    listed="$(py_cli override-services --file="$override")" || listed=""
+    while IFS= read -r service; do
+        service="${service//$'\r'/}"
+        [ -z "$service" ] && continue
+        # Naming a service to `up` would start it even with its profile off.
+        if [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+                --quiet "$service" 2>/dev/null)" ]; then
+            services+=("$service")
+        fi
+    done <<< "$listed"
+    [ "${#services[@]}" -gt 0 ] || return 0
+    info "Joining ${services[*]} to the networks of $addon_name"
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} config --images "${services[@]}" \
+            > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The images of ${services[*]} did not pass the check; they join the networks of"
+        warn "$addon_name at the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps "${services[@]}"; then
+        warn "${services[*]} did not join the networks of $addon_name; run 'papaia-ctl start'"
+        warn "to complete it."
+    fi
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -567,6 +663,7 @@ cmd_addon_start() {
     _addon_compose_up "$addon_name" "$addon_path"
     _egress_attach "$addon_name"
     _docker_gate_refresh "$addon_name" start "$insecure_images"
+    _addon_connect_core "$addon_name" "$insecure_images"
     success "addon start complete: $addon_name"
 }
 
