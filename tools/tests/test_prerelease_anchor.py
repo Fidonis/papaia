@@ -170,7 +170,7 @@ def test_start_accepts_a_test_bill_signed_with_the_given_key(
 
     (row,) = _anchor_rows(config)
     bom = root / "compat" / "suite-1.10.0.yaml"
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["operation"] == "start"
     assert row["result"] == "allowed"
     assert row["correlation_id"]

@@ -149,7 +149,7 @@ def _write(config_dir: Path, secret: str) -> None:
 
 
 def _audit(config_dir: Path, operation: str, event: str, correlation: str | None) -> None:
-    """One `papaia.audit/1` row per write; the value is never part of it."""
+    """One journal row per write; the value is never part of it."""
     row = images._row(operation, event, {"target": ROTATE_TARGETS[0]}, correlation)
     row["effect"] = "write"
     images.append_audit(config_dir, row)

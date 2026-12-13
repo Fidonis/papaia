@@ -145,7 +145,7 @@ def audit_row(
     *,
     result: str = "allowed",
 ) -> dict:
-    """The `papaia.audit/1` row of one use of the anchor. No key material, no content of
+    """The journal row of one use of the anchor. No key material, no content of
     the bill of materials: its digest only."""
     row = images._row(
         _label(command),
