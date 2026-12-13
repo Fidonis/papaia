@@ -576,7 +576,7 @@ def test_a_checkout_without_a_bill_of_materials_has_nothing_to_confirm(tmp_path,
     assert _cli(root, config, "pairing-list", "--json") == 0
     listing = json.loads(capsys.readouterr().out)
     assert listing == {"bom": False, "pairings": [], "digest": None, "suite": None,
-                       "pending_decision": False}
+                       "pending_decision": False, "recorded": []}
 
 
 # ─────────────────────────────────────────────────────────────────────────
