@@ -1041,6 +1041,21 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - Audit: each write or removal of the list is one `papaia.audit/1` row (operation
   `realm_sync.paperless_users.write` or `.delete`, `object_ref` type `file`, `azp`
   `admin-cli`), with the run's correlation id and without any user name.
+- External identity provider (`AUTH_PROVIDER=external_oidc`, Fidonis/papaia#615): there
+  is no realm to read, so the list follows the names the operator keeps in
+  `security/paperless-gate-users.yaml` (`format: papaia.paperless-gate-users/1`, `users`;
+  `tools/lib/paperless_gate_users.py`). The file grants access like `pairings.yaml`: it
+  and its directory must belong to the user running `papaia-ctl` (or root) and must not be
+  writable by group or others, a symbolic link is refused, and a name must pass the same
+  header-safety rule (an unusable entry refuses the run, exit 2, nothing changed). The
+  external path of the sync (`setup`, `start`, the add-on commands, `realm sync`) writes
+  `users.json` from it while a module serves `mcp-paperless` and removes it otherwise;
+  `--check` reports a stale list. While the operator file does not exist, the names of an
+  existing `users.json` (kept by hand under older cores) are taken over into it first
+  (`paperless_gate_users.create`, host account, no names in the row); a `users.json` the
+  core cannot read completely stops the run without a change. The audit rows of these
+  writes name the host account (`host: true`), not the master admin. `doctor
+  paperless_gate` reports a missing, unreadable, stale (external) or empty list.
 ### Declared service accounts
 
 A module declares each service account it needs in `service_accounts[]` of an `exposes`

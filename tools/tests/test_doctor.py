@@ -288,6 +288,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "source_protection",
         "identity",
         "realm",
+        "paperless_gate",
         "rollback_window",
         "person_export",
         "erasure_journal",

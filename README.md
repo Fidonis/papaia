@@ -2042,6 +2042,7 @@ raw values behind its summary in `details`.
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
 | `rollback_window` | The rollback key of the last upgrade (see *Rollback key* under [`upgrade`](#upgrade)): how long `rollback` still works without the operator key, and the window (`PAPAIA_ROLLBACK_WINDOW_HOURS`). | `fail` for a key still there after its window or after its run ended, for a key file or folder others can read, a key without a recorded upgrade older than 168 h and a window outside 24–168 h; `warn` for a younger key without a recorded upgrade; `skip` without a rollback key |
+| `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` with external OIDC, before the sync account exists, inside a container and while Keycloak is not healthy |
 | `person_export` | Archives of information requests without an account in `state/person-export/` (see [docs/person-requests.md](docs/person-requests.md)). | `warn` while an archive waits for its hand-over; `fail` for one older than 14 days or a folder others can open; `pass` without any |
 | `erasure_journal` | Only while the `lifecycle` profile is on: every file of `$PAPAIA_BACKUP_DIR/erasure-journal` and the bind mounts of every container of the core and the add-ons (see *Each module reaches its own journal alone* under [`restore`](#restore)). | `fail` for a missing folder (target not mounted), a container other than `papaia-lifecycle` that can write the folder, the backup target, `epoch` or a journal not its own (a shared read-write mount), a journal or `epoch` that is a link, has a second name, belongs to another account or can be written by others, and a journal holding a line of another module; `warn` for an add-on that can read journals not its own and when Docker does not answer; `skip` while the profile is off |
@@ -2858,6 +2859,36 @@ With an external proxy (`external_proxy`), configure the same yourself: clear bo
 on every host, set `X-Papaia-Gate` to the content of
 `$PAPAIA_CONFIG_DIR/secrets/paperless-gate/proxy/secret` only on the Paperless host, and
 forward that host to the gate.
+
+#### The Paperless gate's name list with an external identity provider
+
+The gate admits only the people on its name list, `$PAPAIA_CONFIG_DIR/security/paperless-gate/
+users.json`. With the bundled Keycloak the realm sync writes it from the people who hold a
+role of the Paperless add-on. With an external identity provider (`--auth-provider=
+external_oidc`) the core cannot read the provider's accounts, so you keep the names in
+`$PAPAIA_CONFIG_DIR/security/paperless-gate-users.yaml`:
+
+```yaml
+format: papaia.paperless-gate-users/1
+users:
+  - anna
+  - bert
+```
+
+A name is the user name the provider's tokens carry. `setup`, `start`, the add-on commands
+and `papaia-ctl realm sync` write `users.json` from this file while an active add-on serves
+`mcp-paperless`, and remove `users.json` when none does; `papaia-ctl realm sync --check`
+exits 1 while the two differ, and `papaia-ctl doctor paperless_gate` reports a missing,
+unreadable or stale list. The file grants access to the archive: it and the `security`
+folder must belong to the owner of the configuration directory (or root) and must not be
+writable by group or others; a symbolic link is refused.
+
+**Upgrade note:** cores up to 1.12 never wrote `users.json` with an external provider, so you
+may have kept it by hand. The first run after the upgrade takes its names over into
+`security/paperless-gate-users.yaml` (an audit row records it, without the names) and keeps
+the list as it is; from then on edit the YAML file, not `users.json`. A `users.json` the core
+cannot read completely stops the run without a change: move its names into the YAML file
+yourself.
 
 ### Studio app hosts at the edge
 
