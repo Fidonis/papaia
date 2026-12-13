@@ -197,7 +197,8 @@ mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signier
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
 - Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
   bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
-  weil sie die Images erst nach dem Wechsel auf die andere Version prüfen. Für ein Upgrade
+  weil sie die Images beim Neuerstellen der Container prüfen, `addon upgrade` schon vor dem
+  Wechsel auf die neue Version. Für ein Upgrade
   eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
   der Option starten.
 

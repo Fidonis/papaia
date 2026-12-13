@@ -40,6 +40,27 @@ KEY_LITERAL = "literal"
 
 _SECRET_HINTS = ("PASS", "SECRET", "TOKEN", "KEY")
 
+# Set on the entry by apply_upgrade and cleared once the upgrade has completed
+# (`addon-upgrade-record --outcome=completed`): while it is set, no container has been
+# recreated from the version the entry points at, so a retry of that upgrade (the same
+# directory, `in_place`) keeps `previous` and its restore point.
+PENDING_KEY = "upgrade_pending"
+
+# Outcomes of `addon upgrade` in the audit journal (event `addon_upgrade`): the result
+# and error code of each row.
+OUTCOMES = {
+    "images-refused": ("denied", "images_refused"),
+    "switched": ("allowed", None),
+    "completed": ("allowed", None),
+    "rolled-back": ("failed", "images_refused_after_switch"),
+    "recreate-failed": ("failed", "recreate_failed"),
+}
+
+# What `addon upgrade --dry-run` says about the image check of the new version.
+IMAGES_VERIFIED = "verified"
+IMAGES_REFUSED = "refused"
+IMAGES_NOT_CHECKED = "not-checked"
+
 
 class UpgradeError(Exception):
     """A precondition of upgrade or rollback is not met. Nothing was changed."""
@@ -400,7 +421,11 @@ def apply_upgrade(
 
     new_version = manifest_version(candidate.new_manifest)
     if plan["in_place"]:
-        entry.pop("previous", None)
+        # A retry of an upgrade that never got as far as its containers (the entry is
+        # still pending) keeps the version to go back to; any other upgrade in place
+        # leaves nothing to go back to.
+        if not entry.get(PENDING_KEY):
+            entry.pop("previous", None)
     else:
         previous: dict = {
             "path": entry["path"],
@@ -412,7 +437,33 @@ def apply_upgrade(
     entry["path"] = str(candidate.new_path)
     if new_version is not None:
         entry["version"] = new_version
+    entry[PENDING_KEY] = True
     return entry
+
+
+def audit_detail(entry: dict, new_manifest: dict | None, outcome: str, *,
+                 registered_version: str | None = None,
+                 restore_point: str | None = None) -> dict:
+    """The detail of an `addon_upgrade` audit row: the add-on, the version it moves from
+    (while the entry is not switched the registered one, `registered_version` read from
+    its manifest, else the entry's; once it is switched the one `previous` records) and
+    to (the new directory's manifest), and the outcome. No values of the add-on."""
+    switched = bool(entry.get(PENDING_KEY))
+    previous = entry.get("previous") if isinstance(entry.get("previous"), dict) else {}
+    if switched:
+        old = previous.get("version")
+    else:
+        old = registered_version or entry.get("version")
+    detail: dict = {
+        "addon": entry.get("name"),
+        "from": str(old) if old is not None else None,
+        "to": manifest_version(new_manifest or {}),
+        "outcome": outcome,
+    }
+    point = restore_point or (previous.get("restore_point") if switched else None)
+    if point:
+        detail["restore_point"] = point
+    return detail
 
 
 def rollback_target(deployed: dict, repo_root: Path, name: str) -> tuple[dict, Path, dict]:
@@ -440,6 +491,7 @@ def apply_rollback(entry: dict, target: Path, manifest: dict, *, config_dir: Pat
     if version is not None:
         entry["version"] = version
     del entry["previous"]
+    entry.pop(PENDING_KEY, None)
     return entry
 
 
@@ -499,6 +551,14 @@ def format_plan(plan: dict) -> str:
         )
     if plan["needs_input"]:
         lines.append("Needs a value before it can run: " + ", ".join(plan["needs_input"]))
+    images = plan.get("images")
+    if images:
+        lines.append("Images of the new version: " + {
+            IMAGES_VERIFIED: "verified against the bill of materials",
+            IMAGES_REFUSED: "REFUSED (see above); the upgrade would stop before anything"
+                            " is changed",
+            IMAGES_NOT_CHECKED: "not checked",
+        }[images["status"]])
     return "\n".join(lines)
 
 
