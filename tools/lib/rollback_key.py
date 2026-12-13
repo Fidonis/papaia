@@ -55,7 +55,7 @@ class RollbackKeyError(Exception):
 
 
 def _audit(config_dir: Path, event: str, detail: dict, effect: str = "write") -> None:
-    """One `papaia.audit/1` row per write; ids and the public key only."""
+    """One journal row per write; ids and the public key only."""
     backup_crypt.audit(config_dir, "rollback-key", event, detail, effect=effect)
 
 

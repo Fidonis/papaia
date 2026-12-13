@@ -331,7 +331,7 @@ def test_backup_with_keep_writes_one_audit_row_per_write_and_delete(tmp_path: Pa
     assert done.returncode == 0, done.stderr + done.stdout
 
     rows = _audit(stack["config"])
-    assert all(r["format"] == "papaia.audit/1" for r in rows)
+    assert all(r["format"] == "papaia.host-journal/1" for r in rows)
     events = [r["event"] for r in rows]
     assert events == ["backup_recipient_added", "backup_target_confirmed", "backup_written",
                       "backup_deleted", "backup_deleted"]

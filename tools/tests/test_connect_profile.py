@@ -443,7 +443,7 @@ def test_rotation_reseals_every_credential_in_the_running_registry(config_dir):
                      "papaia_connect.main", "rotate-keys"]  # fmt: skip
     (row,) = _audit_rows(config_dir)
     assert (row["format"], row["operation"], row["event"], row["effect"], row["result"]) == (
-        "papaia.audit/1",
+        "papaia.host-journal/1",
         "secrets-rotate",
         "connect_credentials_rotated",
         "write",
