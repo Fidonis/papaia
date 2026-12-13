@@ -60,6 +60,9 @@ ADMIN_COMMANDS = frozenset(
         # The realm's signing keys for papaia-audit's read API, fetched where the admin
         # steps reach Keycloak and printed; papaia-ctl writes them on the host.
         "audit-token-keys-fetch",
+        # `person verify-erasures`: whether accounts the erasure journal deleted,
+        # deactivated or took out of a group are back; references and states only.
+        "erasure-verify-keycloak",
     }
 )
 

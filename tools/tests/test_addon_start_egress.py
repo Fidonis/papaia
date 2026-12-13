@@ -40,6 +40,8 @@ _topology_mode() { echo "@MODE@"; }
 _stopped_containers_go_stale() { return 1; }
 _pull_quietly() { return 1; }
 _addon_path() { echo "@ADDON_PATH@"; }
+# The core services, proxy hosts and realm step after the add-on (test_addon_start_core.py).
+_addon_connect_core() { :; }
 py_cli() {
     case "$1" in
         addon-project) echo "${2#--name=}"; return 0 ;;

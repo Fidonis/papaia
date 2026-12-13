@@ -2,6 +2,11 @@ name: mistral-7b-instruct-v0.3
 backend: llama-cpp
 context_size: 8192
 f16: true
+# Bound the prompt cache llama.cpp keeps in host RAM (8 GiB per model by default) and
+# its context checkpoints (32 per slot); src/ai/README.md says how to raise them.
+options:
+  - cache_ram:2048
+  - ctx_checkpoints:4
 parameters:
   model: Mistral-7B-Instruct-v0.3-Q5_K_M.gguf
   seed: -1

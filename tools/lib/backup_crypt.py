@@ -108,11 +108,11 @@ def _own_correlation() -> str:
 
 def audit(config_dir: Path, operation: str, event: str, detail: dict,
           effect: str = "write", result: str = "allowed") -> None:
-    """One `papaia.audit/1` row for a write of the backup commands. Public keys, ids and
+    """One journal row for a write of the backup commands. Public keys, ids and
     counts only; never a private key or archive content."""
     now = time.time()
     row = {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         + f".{int(now % 1 * 1000):03d}Z",
         "correlation_id": _correlation(),

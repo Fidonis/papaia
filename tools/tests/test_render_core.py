@@ -639,6 +639,45 @@ def test_an_overlay_copy_of_a_shipped_model_yaml_falls_back_to_the_shipped_one(
     assert yaml.safe_load(rendered.read_text()) == yaml.safe_load(shipped.read_text())
 
 
+def _backend_option(options: list, name: str) -> str | None:
+    """The value llama.cpp's gRPC server takes for `name`: it reads the options in order, so
+    the last `name:value` wins."""
+    values = [o.split(":", 1)[1] for o in options if o.split(":", 1)[0] == name]
+    return values[-1] if values else None
+
+
+def test_every_shipped_chat_model_bounds_the_prompt_cache_in_host_ram():
+    """Without `cache_ram`, llama.cpp keeps up to 8 GiB of prompt cache per model in host RAM
+    (#634)."""
+    chat = []
+    for path in sorted((REAL_REPO / "src" / "ai" / "localai" / "models").glob("*.yaml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if doc.get("embeddings"):
+            continue
+        chat.append(path.name)
+        options = doc.get("options") or []
+        assert _backend_option(options, "cache_ram") == "2048", path.name
+        assert _backend_option(options, "ctx_checkpoints") == "4", path.name
+    assert "qwen2.5-7b-instruct-q4.yaml" in chat and "qwen2.5-7b-instruct-q8.yaml" in chat
+
+
+def test_an_overlay_raises_the_prompt_cache_of_a_shipped_model(repo_root, config_dir):
+    """The documented way up: an overlay of the same name with only `options`. The lists are
+    merged, so the overlay's value comes last and wins."""
+    _install_localai(repo_root, "")
+    _setup_minimal(repo_root, config_dir)
+    _localai_overlay(
+        config_dir, "models/qwen2.5-1.5b-instruct.yaml", 'options: ["cache_ram:8192"]\n'
+    )
+    render_core.render(config_dir, repo_root)
+
+    rendered = config_dir / "ai" / "localai" / "models" / "qwen2.5-1.5b-instruct.yaml"
+    doc = yaml.safe_load(rendered.read_text(encoding="utf-8"))
+    assert _backend_option(doc["options"], "cache_ram") == "8192"
+    assert _backend_option(doc["options"], "ctx_checkpoints") == "4"
+    assert doc["parameters"]["model"] == "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+
+
 def test_only_model_yamls_are_removed_from_the_rendered_models(repo_root, config_dir):
     """Files the init job never copies are not the render's to delete."""
     _install_localai(repo_root, "")

@@ -58,6 +58,7 @@
 # QUARANTINE_LIMIT quarantines within QUARANTINE_WINDOW seconds or a full quarantine,
 # which say that something other than one bad row is wrong.
 
+import bisect
 import calendar
 import fcntl
 import hashlib
@@ -536,6 +537,10 @@ QUARANTINE_WINDOW = 3600
 # for longer than the window nor fills it.
 QUARANTINE_SKEW = 300
 _QUARANTINE_MAX_BYTES = 64 * 1024 * 1024
+# The bytes just before the end of what a delivery has read of the quarantine, which it
+# compares at its next round: equal, the file only grew and only the new lines are read;
+# otherwise (an archive or an entry taken back rewrote it) it is read again whole.
+_QUARANTINE_SAMPLE = 4096
 _LOCK_MAX_BYTES = 64 * 1024
 # What one entry may take: the longest line JSON-escaped and the marker.
 _ENTRY_RESERVE = _ROW_MAX_BYTES * 6 + 4096
@@ -788,6 +793,16 @@ class _Delivery:
         # current window.
         self._quarantine_size = 0
         self._recent = 0
+        # What has been read of the quarantine (quarantined), so a round reads only the
+        # lines appended since: the file's identity, the bytes read up to the last
+        # complete line, the last of those bytes, the markers, and the times of the
+        # entries that count for the breaker and of the resume lines, both sorted.
+        self._read_key = None
+        self._read_offset = 0
+        self._read_sample = b""
+        self._markers = {}
+        self._stamps = []
+        self._resumes = []
         self._send = send if send is not None else HttpsIngest(url)
         self.idle, self.base, self.cap = idle, base, cap
         self._rng = rng or random.Random()  # noqa: S311 - jitter, not a secret
@@ -821,29 +836,28 @@ class _Delivery:
             os.close(self._fd)  # releases the lock
             self._fd = None
 
-    def quarantined(self):
-        """source_seq -> the marker line of every row in the quarantine. A line that is
-        no entry (a write cut short) is passed over; the first entry of a source_seq
-        counts. Notes the size and the entries of the current window for the breaker (an
-        entry of a legacy row does not count)."""
-        self._quarantine_size, self._recent = 0, 0
-        try:
-            fd = os.open(self.quarantine_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except FileNotFoundError:
-            return {}
-        with os.fdopen(fd, "rb") as fh:
-            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                raise OSError("the quarantine is not a file")
-            # `papaia-ctl audit quarantine --archive` rewrites the file under this lock.
-            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
-            data = fh.read(_QUARANTINE_MAX_BYTES + 1)
-        if len(data) > _QUARANTINE_MAX_BYTES:
-            raise OSError("the quarantine is too large")
-        self._quarantine_size = len(data)
-        now = self._clock()
-        since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
-        markers, stamps = {}, []
-        for raw in data.split(b"\n")[:-1]:
+    def _forget_quarantine(self, key=None):
+        """Read the quarantine from its start at the next round (a new or rewritten file)."""
+        self._read_key, self._read_offset, self._read_sample = key, 0, b""
+        self._markers, self._stamps, self._resumes = {}, [], []
+
+    def _read_on(self, fd, info):
+        """Whether the quarantine only grew since the last read: the same file, not
+        shorter, and the bytes before the end of that read unchanged. An archive or an
+        entry taken back rewrites the file in place (it is a single-file mount)."""
+        if self._read_key != (info.st_dev, info.st_ino) or info.st_size < self._read_offset:
+            return False
+        sample = self._read_sample
+        return os.pread(fd, len(sample), self._read_offset - len(sample)) == sample
+
+    def _take_lines(self, data):
+        """Note the complete lines of `data`, read from the end of the last read: the
+        markers (the first entry of a source_seq counts), the times of the entries that
+        count for the breaker (not those of a legacy row) and of the resume lines. A line
+        that is no entry (a write cut short) is passed over; a last line without its
+        newline is read again at the next round."""
+        end = data.rfind(b"\n") + 1
+        for raw in data[:end].split(b"\n")[:-1]:
             try:
                 entry = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
             except (UnicodeDecodeError, ValueError):
@@ -852,19 +866,67 @@ class _Delivery:
                 continue
             stamp = _entry_time(entry.get("time"))
             if entry.get("format") == RESUME_FORMAT:
-                # `papaia-ctl audit quarantine --resume`: the entries up to here are seen.
-                if stamp is not None and stamp <= until:
-                    since = max(since, stamp + 1)
+                if stamp is not None:
+                    bisect.insort(self._resumes, stamp)
                 continue
             if entry.get("format") != QUARANTINE_FORMAT:
                 continue
             if stamp is not None and entry.get("legacy") is not True:
-                stamps.append(stamp)
+                bisect.insort(self._stamps, stamp)
             seq, marker = entry.get("source_seq"), entry.get("marker")
             if _positive(seq) and isinstance(marker, dict) and marker.get("source_seq") == seq:
-                markers.setdefault(seq, json.dumps(marker, sort_keys=True).encode("utf-8"))
-        self._recent = sum(1 for stamp in stamps if since <= stamp <= until)
-        return markers
+                self._markers.setdefault(
+                    seq, json.dumps(marker, sort_keys=True).encode("utf-8")
+                )
+        tail = data[max(0, end - _QUARANTINE_SAMPLE) : end]
+        self._read_sample = (self._read_sample + tail)[-_QUARANTINE_SAMPLE:]
+        self._read_offset += end
+
+    def quarantined(self):
+        """source_seq -> the marker line of every row in the quarantine. A line that is
+        no entry (a write cut short) is passed over; the first entry of a source_seq
+        counts. Notes the size and the entries of the current window for the breaker (an
+        entry of a legacy row does not count).
+
+        Each round reads only the lines appended since the last one (_read_on); what the
+        earlier ones held is kept, so a large quarantine is not parsed again every second."""
+        self._quarantine_size, self._recent = 0, 0
+        try:
+            fd = os.open(self.quarantine_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            self._forget_quarantine()
+            return {}
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise OSError("the quarantine is not a file")
+            # `papaia-ctl audit quarantine --archive` rewrites the file under this lock.
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            info = os.fstat(fh.fileno())
+            if info.st_size > _QUARANTINE_MAX_BYTES:
+                raise OSError("the quarantine is too large")
+            if not self._read_on(fh.fileno(), info):
+                self._forget_quarantine((info.st_dev, info.st_ino))
+            data, position = [], self._read_offset
+            while position < info.st_size:
+                chunk = os.pread(fh.fileno(), info.st_size - position, position)
+                if not chunk:
+                    break
+                data.append(chunk)
+                position += len(chunk)
+        self._take_lines(b"".join(data))
+        self._quarantine_size = info.st_size
+        now = self._clock()
+        since, until = now - QUARANTINE_WINDOW, now + QUARANTINE_SKEW
+        # `papaia-ctl audit quarantine --resume`: the entries up to the newest resume line
+        # (not dated beyond the skew) are seen.
+        seen = bisect.bisect_right(self._resumes, until)
+        if seen:
+            since = max(since, self._resumes[seen - 1] + 1)
+        if since <= until:
+            self._recent = bisect.bisect_right(self._stamps, until) - bisect.bisect_left(
+                self._stamps, since
+            )
+        return self._markers
 
     def upgrade_underway(self):
         """Whether the write lock of a staged upgrade is on: a file that cannot be read or

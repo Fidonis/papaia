@@ -65,8 +65,8 @@ their images there; the table below covers the Core only.
 | `ghcr.io/devnen/chatterbox-tts-server` | sha-915ae28-cpu (digest-pinned; accelerator tags `-cu128`/`-rocm` of the same commit selectable via `--voice-variant`) | MIT | `ai/voice` | text-to-speech (profile `voice`); Chatterbox model code and the multilingual weights (Resemble AI) are MIT, the embedded Perth watermarker is MIT |
 | `ghcr.io/firecrawl/firecrawl-mcp-server` | (digest-pinned) | AGPL-3.0 | `ai/mcp-firecrawl` | used as network service |
 | `ghcr.io/firecrawl/firecrawl` | 2.11.900 | AGPL-3.0 | `services/firecrawl` | used as network service |
-| `ghcr.io/firecrawl/playwright-service` | (digest-pinned) | Apache-2.0 | `services/firecrawl` | |
-| `ghcr.io/firecrawl/nuq-postgres` | (digest-pinned) | PostgreSQL License | `services/firecrawl` | |
+| `ghcr.io/firecrawl/playwright-service` | sha-8b950c45c8ca | Apache-2.0 | `services/firecrawl` | |
+| `ghcr.io/firecrawl/nuq-postgres` | sha-416bd00e6e3f | PostgreSQL License | `services/firecrawl` | |
 | `redis` | 8.8.0-alpine | RSALv2 / SSPLv1 / AGPLv3 | `services/firecrawl` | used as network service; Redis 8 is tri-licensed (AGPLv3 is OSI-approved) |
 | `rabbitmq` | 3-management | MPL-2.0 | `services/firecrawl` | |
 | `searxng/searxng` | 2026.7.10-6a4d5148d | AGPL-3.0 | `services/searxng` | used as network service |

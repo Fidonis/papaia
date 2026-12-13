@@ -39,6 +39,15 @@ Die GPU-Variante braucht einen NVIDIA-Treiber mit CUDA und das NVIDIA Container 
 dem Host; in einer virtuellen Maschine muss die GPU durchgereicht werden. Das Modell wird
 beim ersten Start heruntergeladen (siehe [Ausgangsliste](netz.md#ausgangsliste)).
 
+Jedes ausgelieferte Chatmodell begrenzt den Prompt-Zwischenspeicher, den llama.cpp im
+Arbeitsspeicher des Hosts hält, auf 2 GiB je Modell (`cache_ram:2048` unter `options`; ohne
+diese Angabe 8 GiB) und vier Kontext-Checkpoints je Slot. Das gilt auch, wenn das Modell ganz
+auf der GPU läuft. Wie der Wert für ein Modell angehoben wird, steht in `src/ai/README.md`.
+Der Prompt-Zwischenspeicher liegt nur im Arbeitsspeicher; LocalAI schreibt keine Prompts auf
+die Platte (`LOCALAI_PROMPT_CACHE_DISK=false`). Was LocalAI 5.2 unter Release 1.12.0 im
+Verzeichnis `prompt-cache` des Volumes `localai-data` abgelegt hat (bis zu 20 GiB), entfernt
+der erste Start von 1.13.0.
+
 ## Anteil je Kern-Profil
 
 Gezählt aus den Compose-Dateien des Kerns: Container sind die Dienste des Profils (einmalige

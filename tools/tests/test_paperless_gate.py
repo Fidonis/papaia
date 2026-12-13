@@ -193,7 +193,7 @@ def test_creating_the_secret_writes_one_audit_row_without_the_value(config_dir):
     rows = _audit_rows(config_dir)
     assert len(rows) == 1
     row = rows[0]
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["event"] == "paperless_gate_secret_created"
     assert row["effect"] == "write"
     assert row["correlation_id"] == "00000000-0000-4000-8000-000000000000"
