@@ -108,4 +108,46 @@ current core cannot close this path for an older one.
 - **The target stops offering the network** (after an upgrade): the render drops the join
   with a warning naming the entry; the services join nothing instead.
 
+## Optional docking
+
+Contract generation 22. An add-on that reaches a module only when that module is there
+(the Paperless event relay sending to Flow's link receiver) docks onto the module's offered
+network without making the module a requirement:
+
+```yaml
+requires:
+  addon_api: [22]
+networks:
+  join_addons:
+    - addon: papaia-flow           # no requires.addons entry needed
+      services: [paperless-bridge]
+      network: ${PAPAIA_PROJECT:-papaia}-papaia-flow-modules
+      optional: true
+```
+
+- `optional: true` needs `network`: an add-on docks only onto a network the module
+  offers, never onto its app network. The module keeps control; the rules of
+  "What a target offers" apply unchanged.
+- The compatibility gate does not ask for the module. An add-on with only optional
+  dockings installs, starts and passes `addon check` without it, without a warning.
+- The add-on starts after the modules it docks onto, so the offered network exists when
+  both start together (`papaia-ctl start --addons`).
+- **Module not installed or not active:** the docking is left out without a word. When
+  the module goes away (`addon remove`, `addon uninstall`), the next render prints a
+  note that the add-on leaves the network at its next `addon start`.
+- **Module installed, active and offering the network:** the render writes the offer
+  override, marked `x-papaia-docking: optional`, and prints a note the first time, so
+  the operator knows that the next `addon start <name>` joins the network. The listed
+  services then reach the module's service on that network by its name or alias.
+- **Module stopped** (the network does not exist at `addon start`): the override is
+  left out with a note, and the add-on starts without it. `doctor addon_compat` does not
+  report it; a stopped module shows up in `container_health`.
+- **Module does not offer the network** (an older module, or one that stopped offering
+  it): the docking is ignored with a note at every render; the services join nothing.
+
+An entry with `optional` is checked like every other entry otherwise: an unknown field,
+a network that is not scoped to the module, a core network or a `requires.addon_api`
+below 17 is a malformed manifest. A core below generation 22 refuses the add-on
+(`INCOMPATIBLE` naming `networks.join_addons[<i>].optional`, or the unknown field).
+
 Single host only: a network cannot span two nodes of a distributed installation.

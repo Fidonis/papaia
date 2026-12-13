@@ -1111,6 +1111,7 @@ py_cli() {
         return 1
     fi
     if [ "$1" = "cluster-start" ]; then echo "cluster-up"; fi
+    if [ "$1" = "audit-token-keys" ] && [ -n "${FAIL_TOKEN_KEYS:-}" ]; then return 1; fi
     return 0
 }
 cmd_start @ARGS@
@@ -1118,7 +1119,7 @@ cmd_start @ARGS@
 
 
 def _run_start(tmp_path: Path, args: str, *, mode: str = "single", fail: bool = False,
-               compose_profiles: str | None = None):  # fmt: skip
+               compose_profiles: str | None = None, fail_token_keys: bool = False):  # fmt: skip
     harness = (
         _HARNESS.replace("@CONFIG@", tmp_path.as_posix())
         .replace("@LIFECYCLE@", LIFECYCLE.as_posix())
@@ -1127,7 +1128,10 @@ def _run_start(tmp_path: Path, args: str, *, mode: str = "single", fail: bool = 
     )
     env = {**os.environ}
     env.pop("FAIL_SOURCE_CERTS", None)
+    env.pop("FAIL_TOKEN_KEYS", None)
     env.pop("COMPOSE_PROFILES", None)
+    if fail_token_keys:
+        env["FAIL_TOKEN_KEYS"] = "1"
     if compose_profiles is not None:
         env["COMPOSE_PROFILES"] = compose_profiles
     if fail:
@@ -1205,6 +1209,32 @@ def test_a_failed_issue_stops_the_distributed_start_before_the_nodes(tmp_path):
     assert result.returncode == 2
     assert "py_cli cluster-start" not in "\n".join(result.stdout.splitlines())
     assert "nothing was started" in result.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [("", "py_cli audit-token-keys --when-audit"),
+     ("--node=edge", "py_cli audit-token-keys --when-audit --node=edge")],
+)  # fmt: skip
+def test_the_distributed_start_writes_the_token_keys_after_the_nodes(tmp_path, args, expected):
+    """papaia/650: a distributed `start` writes service/token-keys.json on the controller
+    as well (lib.cli audit-token-keys decides whether it is due for --node)."""
+    result = _run_start(tmp_path, args, mode="distributed")
+
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    assert _index(calls, "py_cli cluster-start") < calls.index(expected)
+    assert calls[-1] == expected
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+def test_a_distributed_start_without_the_token_keys_ends_with_exit_3(tmp_path):
+    result = _run_start(tmp_path, "", mode="distributed", fail_token_keys=True)
+
+    assert result.returncode == 3
+    assert "cluster-up" in result.stdout.splitlines()
+    assert "papaia-ctl audit token-keys --from-issuer" in result.stderr
 
 
 def test_audit_cert_keeps_rotating_a_usable_certificate(tmp_path):
