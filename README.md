@@ -813,7 +813,7 @@ holds a copy; for the others the module's generated values stay as they are.
 tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
-  [--addon-path=NAME=DIR ...] [--config-dir=PATH]
+  [--addon-path=NAME=DIR ...] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
 tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 tools/papaia-ctl upgrade --release-lock [-y]
 tools/papaia-ctl upgrade --finalize [-y]
@@ -843,7 +843,11 @@ The run, in order:
    bill of materials, and that bill against the release key of the installed checkout
    (digest and signature, see [Image pinning and
    signatures](#image-pinning-and-signatures)); a mismatch aborts before anything is
-   changed. `--force` does not lift this; only `--insecure-images` does.
+   changed. `--force` does not lift this; only `--insecure-images` does, for every image of
+   the run. An active add-on that the target's delivery does not include (the target's bill
+   of materials lists none of its image repositories) can be accepted for this upgrade
+   alone with `--accept-unlisted-images=ADDON`, once per add-on (see *Add-ons outside the
+   target's delivery* below).
    Then stage 0 makes the rollback key of this upgrade (see *Rollback key* below); with
    `--no-rollback-key` the backup key of the operator is checked instead, and without a
    matching key nothing is started.
@@ -897,6 +901,38 @@ With `--force` the upgrade goes ahead, and that module is stopped, set inactive 
 `blocked` in `deployment.yaml` (with the reason); its data is not touched. Install a version
 the target accepts with `addon install` and start it to bring it back. A module that is not
 installed is not installed by the upgrade.
+
+**Add-ons outside the target's delivery.** An add-on that the installed release lists and
+the target does not (a module that is not part of the target's suite) stops the upgrade at
+stage 0: the target's bill of materials lists none of its image repositories, and
+`addon install --accept-unlisted-images` checks against the bill of the installed release
+only. `--accept-unlisted-images=ADDON` applies the rule of `addon install` to one active
+add-on during the upgrade:
+
+```bash
+tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data --dry-run
+tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data \
+  --accept-unlisted-images=papaia-flow -y
+```
+
+- The option names one active add-on, never the core, and is repeated for another one;
+  it does not go with `--insecure-images`, `--resume`, `--release-lock` or `--finalize`.
+- It accepts exactly the digests the add-on runs now whose repositories the target's bill
+  of materials does not list at all. An image of a repository the target lists (another
+  tag or digest, no valid signature) is refused as before, and the unlisted images of an
+  add-on the option does not name still stop the upgrade; the refusal names the add-ons
+  the option could accept.
+- Stage 0 shows what is accepted as `addon install` does: origin, digests, the declared
+  operations with their effect and the networks the add-on asks for. `--dry-run` shows
+  the same and accepts nothing.
+- The acceptance is written to `$PAPAIA_CONFIG_DIR/trust/accepted-images.json`, in addition
+  to what the add-on was accepted with before, with one `papaia.audit/1` row per add-on
+  (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
+  correlation id), only after stage 0 has passed and R0 is taken. A refused upgrade
+  accepts nothing, and a rollback to R0 leaves no acceptance of the upgrade behind.
+- The option is never stored: the next upgrade asks again for what its target does not
+  list. Stage 0 runs in the installed release, so the option works for upgrades started
+  from a release that has it (1.13.0 or newer).
 
 **Rollback key (stage 0).** Stage 0 makes a one-off age key pair for the upgrade. Restore
 point R0 is encrypted to the backup recipients **and** to this key, so `papaia-ctl rollback`
@@ -4219,7 +4255,9 @@ not list: a repository of the delivery is never accepted from elsewhere.
 
 An add-on whose image repositories the bill of materials does not list at all (one that is
 not part of the delivery) is refused with its origin, the image digests, the operations it
-declares with their effect and the networks it asks for. `addon install
+declares with their effect and the networks it asks for. `upgrade` accepts such images with
+`--accept-unlisted-images=ADDON` (see *Add-ons outside the target's delivery* under
+[`upgrade`](#upgrade)). `addon install
 --accept-unlisted-images` accepts exactly those digests for that add-on: once the add-on is
 registered (a failed install accepts nothing) they are recorded in
 `$PAPAIA_CONFIG_DIR/trust/accepted-images.json` (mode `0600`) with a `papaia.audit/1` row

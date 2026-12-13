@@ -1639,6 +1639,63 @@ def _write_pending(path: Path, refs: list[str]) -> None:
         os.close(fd)
 
 
+def _accept_unlisted_specs(values: list[str] | None) -> dict[str, tuple[Path, Path]]:
+    """`--accept-unlisted=NAME=PENDING_FILE=ADDON_PATH` of `image-verify` for an upgrade:
+    per add-on named with `upgrade --accept-unlisted-images=NAME`, the file its images
+    are handed to and the directory it runs from. Raises ImageError on a malformed value."""
+    specs: dict[str, tuple[Path, Path]] = {}
+    for value in values or []:
+        name, _, rest = value.partition("=")
+        pending, _, addon_path = rest.partition("=")
+        if not images.ADDON_NAME_RE.match(name) or not pending or not addon_path:
+            raise images.ImageError("--accept-unlisted: NAME=PENDING_FILE=ADDON_PATH expected")
+        specs[name] = (Path(pending), Path(addon_path))
+    return specs
+
+
+def _upgrade_unlisted(problems: list[images.Problem], owners: list[str | None],
+                      mirror: str, specs: dict[str, tuple[Path, Path]]) -> int:
+    """upgrade with add-on images from repositories the target's bill of materials does
+    not list at all, each of an add-on named with --accept-unlisted-images: shown as
+    `addon install` shows them and handed to each add-on's pending file. Nothing is
+    accepted here: upgrade.sh records the acceptance with `image-accept` once stage 0 has
+    passed and R0 is taken, so a refused run or a rollback leaves nothing accepted."""
+    by_addon: dict[str, list[str]] = {}
+    for problem, owner in zip(problems, owners, strict=True):
+        assert owner is not None
+        ref = problem.ref.removeprefix(mirror) if mirror else problem.ref
+        by_addon.setdefault(owner, []).append(ref)
+    for name, refs in by_addon.items():
+        pending, addon_path = specs[name]
+        manifest, error = deployment.load_addon_manifest(addon_path)
+        if manifest is None or not isinstance(manifest, dict):
+            print(f"ERROR: {error or 'add-on manifest is not a mapping'}", file=sys.stderr)
+            return 2
+        print(f"Add-on {name} runs image(s) whose repositories the bill of materials of the "
+              "target does not list:")
+        for line in images.addon_disclosure(name, addon_path, manifest, refs):
+            print(line)
+        _write_pending(pending, refs)
+        print(f"{len(refs)} image(s) of add-on {name} are accepted for it once stage 0 has "
+              f"passed (--accept-unlisted-images={name}).")
+    return 0
+
+
+def _unlisted_hint(problems: list[images.Problem], owners: list[str | None]) -> None:
+    """At an upgrade: name the add-ons whose refused images are all from repositories the
+    target does not list, which --accept-unlisted-images=NAME could accept."""
+    refused: dict[str, bool] = {}
+    for problem, owner in zip(problems, owners, strict=True):
+        if owner is None:
+            continue
+        refused[owner] = refused.get(owner, True) and problem.unlisted
+    for name in sorted(n for n, all_unlisted in refused.items() if all_unlisted):
+        print(f"Add-on {name} is not part of the target's delivery. If you trust it, re-run "
+              f"'papaia-ctl upgrade' with --accept-unlisted-images={name}: exactly the digests "
+              "it runs now are then accepted for it, and the decision is audited.",
+              file=sys.stderr)
+
+
 def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
                     mirror: str) -> int:
     """addon install with images from repositories the bill of materials does not list:
@@ -1731,11 +1788,16 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
     try:
         correlation = images.correlation_id(args.correlation_id)
         groups = _image_groups(args, repo_root, config_dir)
+        accept_specs = _accept_unlisted_specs(getattr(args, "accept_unlisted", None))
     except images.ImageError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except (suite.SuiteError, OSError, yaml.YAMLError) as exc:
         print(f"ERROR: image list not readable: {exc}", file=sys.stderr)
+        return 2
+    if accept_specs and (args.command != "upgrade" or args.insecure_images):
+        print("ERROR: --accept-unlisted is for the image check of an upgrade, without "
+              "--insecure-images", file=sys.stderr)
         return 2
     total = sum(len(refs) for _, refs in groups)
     if total > images.MAX_IMAGES:
@@ -1785,8 +1847,14 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
             and all(p.unlisted for p in problems)
             and all(owner == args.addon for owner in owners)):
         return _addon_unlisted(args, problems, mirror)
+    if (accept_specs and problems
+            and all(p.unlisted and owner in accept_specs
+                    for p, owner in zip(problems, owners, strict=True))):
+        return _upgrade_unlisted(problems, owners, mirror, accept_specs)
     if problems:
         _print_refusal(problems, total)
+        if args.command == "upgrade":
+            _unlisted_hint(problems, owners)
         print(f"Nothing was started. To start anyway for this one command, re-run "
               f"'{_retry_hint(args.command)}' with --insecure-images.", file=sys.stderr)
         return 2
@@ -1849,12 +1917,21 @@ def cmd_image_accept(args: argparse.Namespace) -> int:
         refs = _read_image_lines(args.pending_file)
         for ref in refs:
             images.parse_ref(ref)
-        bom = images.load_trusted_bom(repo_root)
-        images.accept_images(config_dir, args.addon, refs, bom)
+        upgrade = getattr(args, "command", "addon-install") == "upgrade"
+        # At an upgrade this tree is the target, vouched for by the installed release key.
+        bom = images.load_trusted_bom(repo_root,
+                                      anchor=getattr(args, "anchor_fingerprint", None))
+        images.accept_images(config_dir, args.addon, refs, bom, keep=upgrade)
     except (images.ImageError, suite.SuiteError, OSError) as exc:
         print(f"ERROR: image accept: {exc}", file=sys.stderr)
         return 2
-    row = images.append_audit(config_dir, images.acceptance_row(args.addon, refs, correlation))
+    if upgrade:
+        target = getattr(args, "target_version", None)
+        row = images.append_audit(config_dir, images.acceptance_row(
+            args.addon, refs, correlation, command="upgrade", target=target))
+    else:
+        row = images.append_audit(config_dir,
+                                  images.acceptance_row(args.addon, refs, correlation))
     print(f"Accepted {len(refs)} image(s) of add-on {args.addon} outside the bill of "
           f"materials. Audit: {row}")
     return 0
@@ -4572,6 +4649,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_image_verify.add_argument("--pending-file", default=None)
     p_image_verify.add_argument("--addon-images", action="append", default=None)
     p_image_verify.add_argument("--test-trust-anchor", default=None)
+    # upgrade --accept-unlisted-images=NAME: NAME=PENDING_FILE=ADDON_PATH per add-on.
+    p_image_verify.add_argument("--accept-unlisted", action="append", default=None)
     p_image_verify.set_defaults(func=cmd_image_verify)
 
     p_installation_images = sub.add_parser("installation-images")
@@ -4582,6 +4661,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_image_accept.add_argument("--pending-file", default=None)
     p_image_accept.add_argument("--forget", action="store_true")
     p_image_accept.add_argument("--correlation-id", default=None)
+    # upgrade: added to what the add-on was accepted with, checked against this tree
+    # (the target) under the installed release key, audited with the target version.
+    p_image_accept.add_argument("--command", choices=("addon-install", "upgrade"),
+                                default="addon-install")
+    p_image_accept.add_argument("--target-version", default=None)
+    p_image_accept.add_argument("--anchor-fingerprint", default=None)
     p_image_accept.set_defaults(func=cmd_image_accept)
 
     p_image_anchor = sub.add_parser("image-trust-anchor")
