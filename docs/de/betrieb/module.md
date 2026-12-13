@@ -225,6 +225,12 @@ papaia-ctl start
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
   zugeordnete oder entfernte Rolle eine (`<scope>/<rolle>`).
+- Das getauschte Token nennt die Rollen zweimal: in `realm_access.roles` und im flachen Claim
+  `roles`, den jeder Scope `aud-<audience>` schreibt. Werkzeug-Server auf Basis von papaia-kit
+  lesen die Modulrollen nur aus `roles`. Beide nennen dieselben Rollen; der Claim fügt keine
+  hinzu. Ein Scope aus einem älteren Kern bekommt ihn beim nächsten `papaia-ctl realm sync`
+  (der auch bei jedem `papaia-ctl start` läuft); bis dahin lehnt ein solcher Server jede Person
+  wegen fehlender Rolle ab, und Mein Bereich zeigt für die Verbindung keinen Zugriff.
 
 ## Der Chat
 
