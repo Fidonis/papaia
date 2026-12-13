@@ -129,6 +129,11 @@ def _register_text(release: dict[str, str], names: Any) -> str:
             row["token_exchange"] = True
         if entry.test_profile_only:
             row["test_profile_only"] = True
+        # The modules that may declare the entry, once the kit names them
+        # (Fidonis/papaia-kit#75); a release without the field writes none.
+        modules = getattr(entry, "modules", None)
+        if modules:
+            row["modules"] = sorted(modules)
         entries.append(row)
     builtin = [{"name": e.name, "kind": e.kind.value} for e in names.BUILTIN]
     removed = []

@@ -169,8 +169,9 @@ def _register():
 
 
 def check_owner(declarations: list[Declaration], owner: str, register=None) -> None:
-    """Every client is a registered confidential sign-in client of `owner`: not a client
-    of the core, of another module, a public, bearer-only or exchange-only client."""
+    """Every client is a registered confidential sign-in client the module `owner` may
+    declare (its register owner, or a module the entry names): not a client of the core,
+    of another module, a public, bearer-only or exchange-only client."""
     from . import realm_hardening as rh
     from . import realm_sync as rs
 
@@ -184,10 +185,8 @@ def check_owner(declarations: list[Declaration], owner: str, register=None) -> N
                 f"{decl.label}: {decl.client} is a client of the core; its addresses come from"
                 " the core's own settings"
             )
-        if entry.owner != owner:
-            raise ClientAddressError(
-                f"{decl.label}: {decl.client} belongs to {entry.owner}, not {owner}"
-            )
+        if not entry.declared_by(owner):
+            raise ClientAddressError(f"{decl.label}: {decl.client} {entry.refusal()}, not {owner}")
         kind = rs.client_kind(register, decl.client)
         if kind == "public":
             raise ClientAddressError(

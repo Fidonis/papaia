@@ -90,6 +90,50 @@ and its output, a log excerpt).
       sets no `nbf` claim, so only `exp` moves. On VMs, pause the guest agent first
       (it re-syncs the clock within seconds and undoes `date -s`).
 
+## Second pass: two proxies
+
+Run this pass after the checks above, on the same two VMs with a fresh throwaway config
+directory. It checks a second Nginx Proxy Manager on B (`nginx: [edge, internal]`) and the
+add-ons that need it.
+
+1. Set up with the proxy on both nodes and an admin URL for the one on B:
+
+   ```sh
+   export PAPAIA_ALLOW_UNTAGGED_CHECKOUT=1
+   tools/papaia-ctl setup --config-dir=/tmp/papaia-validate-2 --topology=distributed \
+       --node=internal=<B address>,npm_admin_host=https://npm-internal.<test domain> \
+       --node=edge=<A address>,ssh=papaia@<A address> \
+       --preset=dmz-split --place=nginx=edge,internal \
+       --app-host=https://papaia.<test domain> --npm-admin-host=https://npm.<test domain> \
+       --auth-host=https://auth.<test domain> --librechat-host=https://chat.<test domain> \
+       --litellm-host=https://llm.<test domain> \
+       --manager --manager-host=https://manager.<test domain> -y
+   tools/papaia-ctl topology validate --config-dir=/tmp/papaia-validate-2
+   tools/papaia-ctl topology firewall --config-dir=/tmp/papaia-validate-2
+   ```
+
+2. Point the DNS names at the node `topology validate` names for each (chat, manager and
+   `npm-internal` at B; auth, llm and `npm` at A), open the printed rules plus 80/443 from the
+   clients to **both** VMs, enrol A and start.
+
+- [ ] **Host names per proxy.** `topology validate` names a proxy for every public URL. The
+      admin UI of each proxy lists exactly the hosts its node serves; no name is on both.
+- [ ] **Admin UIs.** Both admin URLs sign in through Keycloak (each has its own callback in
+      the realm client `oauth2-proxy`).
+- [ ] **No detour.** The chat on B loads and streams through B's proxy;
+      `docker logs <project>-link-gateway-1` on A shows no session for `librechat`.
+- [ ] **Firewall.** `topology firewall` lists no `librechat`, `papaia-manager` or `qdrant` from
+      edge to internal. Close the edge-to-internal link rule: the chat still works.
+- [ ] **Add-ons on B.** MediaWiki, n8n (with `dmz-edge` for n8n, whose Keycloak must share
+      its node) and Paperless install with `--node=internal` and are reached by their host
+      names through B's proxy.
+- [ ] **Operations.** `status` and `doctor` list `nginx-proxy-manager` on both nodes;
+      `backup` holds the proxy data of both; `restore --only=node:edge` and
+      `restore --only=node:internal` bring back each proxy's hosts and certificates.
+- [ ] **Moving a name.** Add `ingress: {chat.<test domain>: edge}` to the topology in
+      `deployment.yaml`, run `start`: the chat's host is removed from B's proxy, created on A's,
+      and `topology firewall` lists `librechat:3080` from edge to internal again.
+
 ## Report
 
 Post it as a comment on the validation issue.
