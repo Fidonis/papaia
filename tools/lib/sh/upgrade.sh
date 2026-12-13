@@ -118,11 +118,67 @@ _upgrade_addon_check() {
     return 1
 }
 
+# upgrade --accept-unlisted-images=NAME: each NAME an active add-on, given once, with a
+# fresh upgrade (not --release-lock, --finalize, --resume or the second phase) that checks
+# images (not --insecure-images). $1 insecure flag, $2 non-empty and not all zeros for
+# another mode, $3 the second phase's --resume-from, rest the names. Returns 2 refused.
+_upgrade_accept_check() {
+    local insecure="$1" modes="$2" resume_from="$3" name active seen=" "
+    shift 3
+    if [ "$insecure" -eq 1 ]; then
+        error "--accept-unlisted-images goes with the image check; --insecure-images skips it."
+        return 2
+    fi
+    if [[ "$modes" == *1* ]] || [ -n "$resume_from" ]; then
+        error "--accept-unlisted-images belongs to the upgrade itself, not to --release-lock,"
+        error "--finalize or --resume: stage 0 already accepted the images of this run."
+        return 2
+    fi
+    active=" $(py_cli active-addons 2>/dev/null | tr -d '\r' | tr '\n' ' ') "
+    for name in "$@"; do
+        if [[ "$seen" == *" $name "* ]]; then
+            error "--accept-unlisted-images=$name is given twice."
+            return 2
+        fi
+        seen+="$name "
+        if [ -z "$name" ] || [[ "$name" == *" "* ]] || [[ "$active" != *" $name "* ]]; then
+            error "--accept-unlisted-images=$name: $name is not an active add-on. It names one"
+            error "active add-on, never the core. Nothing has been changed."
+            return 2
+        fi
+    done
+}
+
+# Record what stage 0 handed to the pending files of --accept-unlisted-images, with the
+# target's checks (image-accept of the worktree, under the installed release key), one
+# audit row per add-on. A failure stops the upgrade under the write lock, before the
+# stack is stopped or the checkout moves. $1 worktree, $2 target, $3 installed version,
+# rest the add-on names.
+_upgrade_accept_record() {
+    local worktree="$1" target="$2" current="$3" name pending
+    shift 3
+    for name in "$@"; do
+        pending="$_UPGRADE_TMPDIR/accept-$name"
+        [ -s "$pending" ] || continue
+        local -a accept=(--addon="$name" --pending-file="$pending" --command=upgrade
+            --target-version="$target" --correlation-id="$IMAGES_CORRELATION_ID")
+        [ -n "$IMAGES_ANCHOR" ] && accept+=(--anchor-fingerprint="$IMAGES_ANCHOR")
+        if ! _py_cli_at "$worktree" image-accept ${accept[@]+"${accept[@]}"}; then
+            py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
+            error "The images of $name could not be accepted for $target. The stack still runs"
+            error "and the checkout is unchanged; end the write lock with"
+            error "'papaia-ctl upgrade --release-lock -y' before you try again."
+            _upgrade_log "$current" "$target" failed "stage=accept-images addon=$name"
+            exit 3
+        fi
+    done
+}
+
 cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
     local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
-    local -a addon_paths=()
+    local -a addon_paths=() accept_addons=()
     local resume_from="" resume_target="" resume_restore_point=""
     local resume_anchor="" resume_correlation="" resume_stages="" resume_started=""
     while [ $# -gt 0 ]; do
@@ -147,6 +203,8 @@ cmd_upgrade() {
             --external-proxy-checked) external_proxy_checked=1 ;;
             --dry-run) dry_run=1 ;;
             --insecure-images) insecure_images=1 ;;
+            # Never stored: names one active add-on whose images the target does not list.
+            --accept-unlisted-images=*) accept_addons+=("${1#*=}") ;;
             -y|--yes) assume_yes=1 ;;
             --resume-from=*) resume_from="${1#*=}" ;;
             --resume-target=*) resume_target="${1#*=}" ;;
@@ -162,6 +220,10 @@ cmd_upgrade() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    if [ "${#accept_addons[@]}" -gt 0 ]; then
+        _upgrade_accept_check "$insecure_images" "$release_lock$finalize$resume" \
+            "$resume_from" ${accept_addons[@]+"${accept_addons[@]}"} || exit 2
+    fi
     local distributed=0 mode
     mode="$(_topology_mode)" || exit 3
     [ "$mode" = "distributed" ] && distributed=1
@@ -437,8 +499,16 @@ cmd_upgrade() {
     local verified=0 tree=installed
     [ "$distributed" -eq 1 ] && tree=1
     _addon_image_flags
+    # --accept-unlisted-images=NAME: images of NAME the target does not list are shown and
+    # handed to a pending file, accepted only once stage 0 has passed and R0 is taken.
+    local -a accept_flags=()
+    local accept_name
+    for accept_name in ${accept_addons[@]+"${accept_addons[@]}"}; do
+        accept_flags+=("--accept-unlisted=$accept_name=$_UPGRADE_TMPDIR/accept-$accept_name=$(_addon_path "$accept_name")")
+    done
     ( _verify_images upgrade "$worktree" "" "$tree" "$insecure_images" \
-        ${ADDON_IMAGE_FLAGS[@]+"${ADDON_IMAGE_FLAGS[@]}"} ) || verified=$?
+        ${ADDON_IMAGE_FLAGS[@]+"${ADDON_IMAGE_FLAGS[@]}"} \
+        ${accept_flags[@]+"${accept_flags[@]}"} ) || verified=$?
     _addon_image_files_remove
     if [ "$verified" -ne 0 ]; then
         error "Nothing has been changed."
@@ -497,6 +567,9 @@ cmd_upgrade() {
         elif [ -z "$identity" ]; then
             info "Stage 0 needs the backup key of a recipient: there is no rollback key for"
             info "this upgrade, so pass --identity=FILE (or --identity=- for standard input)."
+        fi
+        if [ "${#accept_addons[@]}" -gt 0 ]; then
+            info "The images shown above are not accepted by a dry run."
         fi
         _upgrade_cleanup
         success "dry run complete — nothing was changed."
@@ -580,6 +653,12 @@ cmd_upgrade() {
     info "Write lock on: every module accepts reads only until the upgrade ends."
     local stage_started
     stage_started="$(date +%s)"
+
+    # Stage 0 has passed and R0 holds the acceptances as they were: the images accepted
+    # with --accept-unlisted-images are recorded now, checked once more against the
+    # target's bill of materials, so the second phase's start runs them and a rollback to
+    # R0 leaves none of them behind.
+    _upgrade_accept_record "$worktree" "$target" "$current" ${accept_addons[@]+"${accept_addons[@]}"}
 
     # --- stop + move the checkout -----------------------------------------
     # --clean-up, i.e. `docker compose down`: the containers are REMOVED, not
