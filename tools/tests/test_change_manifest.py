@@ -575,7 +575,8 @@ def test_a_json_dry_run_puts_only_the_listing_on_standard_output(tmp_path):
     assert done.returncode == 0, done.stderr
     assert len(calls) == 1 and " change-walk " in calls[0], calls
     assert "--json" in calls[0] and "--dry-run" in calls[0]
-    assert "dry run complete" in done.stderr
+    # What else the dry run says (here the calls of the other stage-0 checks) is on stderr.
+    assert "upgrade-preflight" in done.stderr
 
 
 def test_json_needs_a_dry_run(tmp_path):
