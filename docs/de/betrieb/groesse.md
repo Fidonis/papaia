@@ -39,6 +39,11 @@ Die GPU-Variante braucht einen NVIDIA-Treiber mit CUDA und das NVIDIA Container 
 dem Host; in einer virtuellen Maschine muss die GPU durchgereicht werden. Das Modell wird
 beim ersten Start heruntergeladen (siehe [Ausgangsliste](netz.md#ausgangsliste)).
 
+Jedes ausgelieferte Chatmodell begrenzt den Prompt-Zwischenspeicher, den llama.cpp im
+Arbeitsspeicher des Hosts hält, auf 2 GiB je Modell (`cache_ram:2048` unter `options`; ohne
+diese Angabe 8 GiB) und vier Kontext-Checkpoints je Slot. Das gilt auch, wenn das Modell ganz
+auf der GPU läuft. Wie der Wert für ein Modell angehoben wird, steht in `src/ai/README.md`.
+
 ## Anteil je Kern-Profil
 
 Gezählt aus den Compose-Dateien des Kerns: Container sind die Dienste des Profils (einmalige

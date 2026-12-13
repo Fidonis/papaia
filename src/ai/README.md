@@ -88,6 +88,11 @@ variable reference is in [`docs/configuration.md`](../../docs/configuration.md).
 - The models to download are listed in `localai/models.txt`; per-model YAML
   lives next to it in `localai/models/`. Both are render targets, so an
   `overlay/` copy survives every upgrade.
+- The shipped chat models set `options: [cache_ram:2048, ctx_checkpoints:4]`: llama.cpp keeps
+  at most 2 GiB of prompt cache in host RAM per model (LocalAI's default is 8 GiB) and four
+  context checkpoints per slot (default 32). An overlay YAML of the same name with
+  `options: ["cache_ram:8192"]` raises the limit, because the last value of an option wins;
+  `cache_ram:0` turns the cache off.
 - LocalAI 5 adds an add-on owner, server-side chats, connectors and collections to the
   engine. The stack runs LocalAI as the inference engine behind LiteLLM, with LibreChat as
   the chat surface, so it starts with `LOCALAI_ADDONS_ENABLED=false`,
