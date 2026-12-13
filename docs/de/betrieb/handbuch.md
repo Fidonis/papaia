@@ -30,7 +30,11 @@ Handbuch steht kurz `papaia-ctl …`.
 Die Installation eines Servers braucht sieben Befehle für den Kern und je Modul einen
 weiteren (Einzelheiten: README, Abschnitt „Fresh installation“):
 
-1. Kern-Repo in der freigegebenen Version holen (`git clone --branch v<Version> …`).
+1. Kern-Repo in der freigegebenen Version holen (`git clone --branch v<Version> …`), in ein
+   Verzeichnis namens `papaia`: Nur unter diesem Namen leitet `setup` `PAPAIA_WORKSPACE_DIR`
+   und daraus das Standard-Sicherungsziel ab. Unter einem anderen Namen bleibt der Platzhalter
+   `/srv/papaia/workspace` stehen, `setup` warnt, und papaia-manager findet den Checkout nicht
+   (README, Abschnitt „Host requirements“).
 2. `papaia-ctl hostnames` nennt die DNS-Namen, die vor der Installation angelegt werden.
 3. `papaia-ctl doctor` prüft den Host gegen das kleinste Größenprofil (Prüfpunkt
    `profile_size`, siehe [Größe und Profile](groesse.md)). Liegt der Host darunter, bricht

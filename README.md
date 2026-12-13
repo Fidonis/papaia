@@ -2513,9 +2513,9 @@ the same thing inside the container as on the host — **path parity**:
   only when the checkout's directory is named `papaia`, because the manager imports `lib.*`
   from the fixed path `${PAPAIA_WORKSPACE_DIR}/papaia/tools`. Under any other name (`git
   clone … papaia-1.12`, a directory called `install`) the placeholder `/srv/papaia/workspace`
-  of `src/.env.example` stays in the root `.env` without a word: the manager then finds
-  neither the checkout nor `tools/` (its log says "workspace bootstrap skipped" and "not a
-  git checkout"), its add-on and upgrade actions do not work, and without `--backup-dir` the
+  of `src/.env.example` stays in the root `.env`, and `setup` warns about it (`WARNING:
+  PAPAIA_WORKSPACE_DIR stays …`): the manager then finds neither the checkout nor `tools/`
+  (its log says "workspace bootstrap skipped" and "not a git checkout"), its add-on and upgrade actions do not work, and without `--backup-dir` the
   backup target becomes `/srv/papaia/workspace/backup`. Either clone into a directory named
   `papaia`, or set `PAPAIA_WORKSPACE_DIR` in the root `.env` by hand to a directory whose
   entry `papaia` is the checkout, and pass `--backup-dir`; a value set by hand is kept on
