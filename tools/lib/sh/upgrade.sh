@@ -141,7 +141,7 @@ _upgrade_accept_check() {
             return 2
         fi
         seen+="$name "
-        if [[ "$active" != *" $name "* ]]; then
+        if [ -z "$name" ] || [[ "$name" == *" "* ]] || [[ "$active" != *" $name "* ]]; then
             error "--accept-unlisted-images=$name: $name is not an active add-on. It names one"
             error "active add-on, never the core. Nothing has been changed."
             return 2
