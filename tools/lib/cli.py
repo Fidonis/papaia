@@ -83,6 +83,7 @@ from . import (
     post_restore,
     prerelease_anchor,
     privacy_pack,
+    proxies,
     realm_sync,
     recover_snapshot,
     render_core,
@@ -1356,14 +1357,41 @@ def cmd_topology_show(args: argparse.Namespace) -> int:
         return 3
     env = topology.validation_env(config_dir, Path(args.repo_root))
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
+    served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
     if args.json:
         active = topology.active_services(profiles)
         document = topo.to_dict()
-        document["services"] = {service: topo.node_of(service) for service in active}
+        document["services"] = {
+            service: (
+                list(topo.nodes_of(service)) if len(topo.nodes_of(service)) > 1
+                else topo.node_of(service)
+            )
+            for service in active
+        }
+        if served:
+            document["proxies"] = list(topo.proxy_nodes)
+            document["served_by"] = [a.as_dict() for a in served]
         print(json.dumps(document, indent=2))
     else:
         print(topology.format_table(topo, profiles))
+        if served:
+            print("\nPublic host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0
+
+
+def _proxy_assignments(
+    config_dir: Path, repo_root: Path, topo: topology.Topology
+) -> list[proxies.Assignment]:
+    """Which proxy serves which host name, with more than one proxy; empty otherwise or
+    when it cannot be decided (`topology validate` names why)."""
+    if not topo.distributed or not topo.multi_proxy:
+        return []
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    try:
+        return proxies.assignments(config_dir, repo_root, topo, tree)
+    except proxies.ProxyError:
+        return []
 
 
 def cmd_topology_validate(args: argparse.Namespace) -> int:
@@ -1376,6 +1404,10 @@ def cmd_topology_validate(args: argparse.Namespace) -> int:
     _print_findings(findings)
     if findings.ok:
         print("Topology is valid." if topo.distributed else "Topology: single (one host).")
+        served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
+        if served:
+            print("Public host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0 if findings.ok else 2
 
 
@@ -1394,7 +1426,8 @@ def cmd_topology_node_of(args: argparse.Namespace) -> int:
         # Manager to provision then.
         active = [s for s in active if s != "nginx"]
     # Empty for a service the installation does not run (external OIDC, an external proxy).
-    print(topo.node_of(args.service) if args.service in active else "")
+    # One line per node: the proxy may run on several.
+    print("\n".join(topo.nodes_of(args.service)) if args.service in active else "")
     return 0
 
 
@@ -4375,6 +4408,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--version", default=None)
     p_addon_install.add_argument("--force", action="store_true")
     p_addon_install.add_argument("--node", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030, amendment 4).
+    p_addon_install.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                 default=None)
+    p_addon_install.add_argument("--correlation-id", default=None)
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
 
     p_addon_start = sub.add_parser("addon-start")
