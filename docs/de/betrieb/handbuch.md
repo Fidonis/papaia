@@ -96,6 +96,15 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
   nur Listener an der Adresse der Bridge). Dann `--host-ip` auf `0.0.0.0` oder die Adresse des
   Hosts setzen. Eine verteilte Installation deckt das Override nicht ab.
+- **Add-on-Dienste mit Anmeldung.** Ein Add-on nennt die Dienste, die sich über den
+  Anmeldedienst anmelden, mit den Variablen für ihre lokale CA unter `local_ca_env` in seinem
+  Manifest. Für ein registriertes Add-on schreiben `setup` und `render`
+  `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<Add-on>-edge-reach.override.yml`, das
+  `addon start` und `start --addons` mit dem Add-on anwenden: denselben Namen auf dem Host für
+  diese Dienste und, wo eine solche Variable `local-ca.crt` im eingehängten Verzeichnis
+  `certs/` der Konfiguration nennt, `edge-trust.crt` daneben. Eine leere oder auf eine andere
+  Datei gesetzte Variable behält ihren Wert. Die Datei eines nicht mehr registrierten Add-ons
+  wird entfernt.
 - **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
   Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
 - **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
@@ -188,7 +197,8 @@ mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signier
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
 - Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
   bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
-  weil sie die Images erst nach dem Wechsel auf die andere Version prüfen. Für ein Upgrade
+  weil sie die Images beim Neuerstellen der Container prüfen, `addon upgrade` schon vor dem
+  Wechsel auf die neue Version. Für ein Upgrade
   eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
   der Option starten.
 
