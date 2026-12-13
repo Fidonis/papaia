@@ -337,6 +337,19 @@ gate key in `X-Papaia-Gate-Service`, `GET /maintenance` the maintenance page (50
 that is missing, unreadable, `closed` or expired, and a check service that does not
 answer, show the maintenance page.
 
+**The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
+persons back after `restore`, `rollback` or `recover-snapshot`
+([person-requests.md](person-requests.md#erasure-check-after-a-restore)), it writes
+`startgate-hold.json` (`papaia.startgate-hold/1`: `{reason, findings, correlation_id, at}`,
+0600) to the service's key volume through `docker exec … lifecycle.py startgate-hold`
+(one JSON object on stdin). While the file is there, a lease that would be `open` is
+`closed` with the code `BLOCKED`; a file that cannot be read holds as well. The hold is a
+file of its own, so `startgate-state.json` keeps its format and stays readable for an
+older image. The health report carries it as `startgate.hold` (counts only) and `doctor
+startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`. A clean run of the check or `person
+verify-erasures --ack --reason=<text>` removes the file; the edge opens at the next lease
+(within 30 s).
+
 **The edge.** `papaia-ctl npm-provision` (also run by `start`) adds a managed block to
 the proxy's `server_proxy.conf`, which every proxy host includes, while the `lifecycle`
 profile is on: `auth_request` to the check service for every request, the host name

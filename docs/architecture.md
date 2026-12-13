@@ -580,7 +580,7 @@ The core holds the proxy's and meets this contract (`tools/lib/paperless_gate.py
 | Secret | `setup` generates it once (sticky): `$PAPAIA_CONFIG_DIR/secrets/paperless-gate/proxy/secret` (raw value, for the gate) and `nginx.conf` (`more_set_input_headers "X-Papaia-Gate: …";`), directory 0700, files 0600. 32–512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; a file that is a symbolic link, larger than 4 KiB or not of that form is refused and never passed on. The proxy mounts the directory read-only at `/run/papaia/paperless-gate`; no other core service mounts it. It ships with the proxy to its node in a distributed installation |
 | Rotation | `papaia-ctl secrets rotate paperless-gate/proxy`: new value in both files, reload of the running proxy; the gate reads the new value when the add-on starts again |
 | App-host writes | `npm-provision` also writes the refusal of writes from Studio app hosts (`tools/lib/edge_guard.py`): maps and the audit log format into `http_top.conf`, `access_log`, `add_header` and `return 403` for a non-`GET`/`HEAD`/`OPTIONS` request with an app-host `Origin` into `server_proxy.conf` after the header strip and the core start gate (when the `lifecycle` profile is on); `nginx -t` before the reload, rollback when it fails. Audit lines in `/data/logs/papaia-audit.log` |
-| Audit | One `papaia.audit/1` row in `audit/papaia-ctl.jsonl` for the creation (`paperless_gate_secret_created`) and each rotation (`paperless_gate_secret_rotated`), with the correlation id and the target, never the value |
+| Audit | One row of the host's audit journal `audit/papaia-ctl.jsonl` (`papaia.host-journal/1`) for the creation (`paperless_gate_secret_created`) and each rotation (`paperless_gate_secret_rotated`), with the correlation id and the target, never the value |
 | Networks | For `paperless`, only `nginx-proxy-manager` joins the add-on's `app_network`. Every other core service in `networks.attach` joins `${PAPAIA_PROJECT:-papaia}-paperless-front` (external in the core override); the add-on side (`overrides/addons/docker-compose.paperless-front.override.yml`, applied at `addon start`) creates that network with `paperless-mcp` on it. Without `paperless-mcp` in the add-on's compose file the other services are not attached at all |
 
 The gate's port (8001), the mount of the secret directory into the gate and the MCP
@@ -1290,6 +1290,31 @@ read-only; the core is their only writer.
   add-on with exit 2, leaving `deployment.yaml` and the catalog unchanged. The
   installation has no catalog while the core serves no generation 7 or `OIDC_ISSUER`
   is not an https address.
+- **Data class ceilings.** A provider declares the highest class of each operation
+  without knowing what an installation holds (Paperless: `professional_secret` for
+  every content operation). The operator may lower it for one entry or one of its
+  operations in `security/class-ceilings.yaml` (`papaia.class-ceilings/1`,
+  lib/class_ceiling.py): `papaia-ctl catalog ceiling request --entry=ID
+  [--operation=NAME] --class=CLASS --justification=TEXT` records it as waiting, `approve`
+  by another host account than the one that requested it confirms it (whatever
+  `approvals.four_eyes` says), `revoke` removes it, `list [--json]` shows them. The
+  render gives each operation the lower of its declared `data_class_max` and the
+  confirmed ceilings naming it (an entry's ceiling also lowers its events), never a
+  higher one, and adds one notice `class-ceiling.<id>` (level `info`) per entry it
+  lowered; consumers read the effective class unchanged. A waiting ceiling, one for an
+  entry or operation the catalog does not hold and one not below the declaration have
+  no effect; a malformed file stops the render. At most 16 entries carry a ceiling.
+  Every decision and every refused attempt is one audit row (writer
+  `papaia-ctl/class-ceiling`, `class_ceiling.request|approve|revoke`, event
+  `config_changed`, object `class_ceiling` `<entry>`, `data_class` the ceiling,
+  `detail.statement_hash` the sha256 over entry, operation, class, justification and the
+  requesting account). The justification stays in the file: the audit trail carries no
+  text. The file follows the folder rules of `pairings.yaml` (also under `sudo`, ADR
+  0034). Responsibility: lowering a class is the operator's statement about the content
+  of the installation; a ceiling that is too low lets operations reach model routes and
+  consumers meant for less sensitive data. The account that owns the configuration
+  directory can edit the file by hand, as it can `pairings.yaml`; the second person is
+  an organizational control with evidence, not a technical barrier against that account.
 - **`groups.json`** (`papaia.platform-groups/1`). `realm sync` reads the groups of
   the realm through the master administrator and writes `id`, `path`, `display_name`
   (group attributes `papaia.display_name.de` and `.en`, else the name) and `technical`

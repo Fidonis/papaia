@@ -157,7 +157,7 @@ def test_open_records_the_window_corrects_the_proxy_and_writes_one_row(config_di
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     [row] = _audit(config_dir)
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["event"] == idp_console.EVENT
     assert row["operation"] == "keycloak-console.open"
     assert row["result"] == "allowed" and row["sub"] == "anna"

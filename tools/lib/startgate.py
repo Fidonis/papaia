@@ -100,6 +100,13 @@ MESSAGES = {
         "Prüfen Sie die Übersteuerung mit der zweiten Person und bestätigen Sie die Prüfung "
         "mit papaia-ctl startgate acknowledge (siehe Handbuch §S-10).",
     ),
+    "CORE-STARTGATE-ERASURE-HOLD": (
+        "Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden "
+        "({findings} Befunde); die Plattform bleibt geschlossen.",
+        "Löschen Sie erneut und prüfen Sie mit papaia-ctl person verify-erasures, oder "
+        "bestätigen Sie mit papaia-ctl person verify-erasures --ack --reason=<Text> "
+        "(siehe Handbuch §S-10).",
+    ),
     "CORE-STARTGATE-OVERRIDE-DENIED": (
         "Die Übersteuerung wurde nicht ausgeführt; sie braucht eine zweite Person mit "
         "papaia-admin.",
@@ -141,7 +148,12 @@ def _check_sub(value: object, flag: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-EXEC_COMMANDS = ("startgate-override", "startgate-acknowledge", "journal-create")
+EXEC_COMMANDS = (
+    "startgate-override",
+    "startgate-acknowledge",
+    "startgate-hold",
+    "journal-create",
+)
 _OVERRIDE = "startgate_override"
 _ACKNOWLEDGE = "startgate_override_acknowledged"
 
@@ -322,6 +334,8 @@ def _exec_request(args: list[str]) -> str:
         raise StartgateError("not a start gate request")
     if args[0] == "journal-create":
         return _journal_request(args[1:])
+    if args[0] == "startgate-hold":
+        return _hold_request(args[1:])
     command, flags = args[0], _EXEC_FLAGS[args[0]]
     values: dict = {"single_person": False} if command == "startgate-override" else {}
     for arg in args[1:]:
@@ -338,6 +352,22 @@ def _exec_request(args: list[str]) -> str:
         if key != "reason":
             _check_sub(values.get(key), flag)
     return json.dumps(values, ensure_ascii=True)
+
+
+def _hold_request(args: list[str]) -> str:
+    """`--clear`, or `--findings=N --correlation-id=ID`: the stdin of `lifecycle.py
+    startgate-hold` (lib/erasure_verify.py sets and lifts the hold)."""
+    if args == ["--clear"]:
+        return json.dumps({"hold": False, "findings": 0, "correlation_id": ""})
+    values = dict(arg.partition("=")[::2] for arg in args)
+    if len(args) != 2 or set(values) != {"--findings", "--correlation-id"}:
+        raise StartgateError("a hold needs --findings and --correlation-id, or --clear")
+    findings, cid = values["--findings"], values["--correlation-id"]
+    if not findings.isdigit() or not 0 < int(findings) <= 1_000_000:
+        raise StartgateError("--findings must be a count above 0")
+    if not _SUB_RE.match(cid):
+        raise StartgateError("--correlation-id is not an id")
+    return json.dumps({"hold": True, "findings": int(findings), "correlation_id": cid})
 
 
 def lifecycle_runner(project: str) -> Callable[[list[str]], subprocess.CompletedProcess]:
@@ -410,6 +440,18 @@ def doctor_result(gate: object) -> tuple[str, str]:
     )
     fails: list[str] = []
     warns: list[str] = []
+    hold = gate.get("hold")
+    if hold is not None:
+        if not isinstance(hold, dict):
+            raise ValueError("hold")
+        found = hold.get("findings")
+        fails.append(
+            message(
+                "CORE-STARTGATE-ERASURE-HOLD",
+                str(hold.get("correlation_id") or cid),
+                findings=str(found) if type(found) is int else "?",
+            )
+        )
     status = gate["status"]
     if status == "checking":
         fails.append(message("CORE-STARTGATE-CHECK", cid))
