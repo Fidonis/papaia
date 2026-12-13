@@ -923,6 +923,34 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_placeholders(config_dir: Path, name: str, manifest: dict) -> bool:
+    """Name the keys of add-on `name` that still hold CHANGE_ME or REPLACE_WITH_ once the
+    start has filled what it fills itself, and say where to set them. True when there is
+    one: the add-on is not started."""
+    keys = addons.unset_placeholders(config_dir, name, manifest)
+    if not keys:
+        return False
+    env_path = config_dir / "addons" / name / ".env"
+    print(
+        f"ERROR: addon '{name}' is not started: {len(keys)} key(s) of its .env still hold "
+        "a placeholder:",
+        file=sys.stderr,
+    )
+    bundle = common.parse_env_file(env_path)
+    for key in keys:
+        what = (
+            "the secret of its Keycloak client, copied from Keycloak after the client import"
+            if bundle.get(key, "").startswith("REPLACE_WITH_")
+            else "a value to supply"
+        )
+        print(f"  {key}: {what}", file=sys.stderr)
+    print(
+        f"  Set them in {env_path} and run 'papaia-ctl addon start {name}'.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def cmd_addon_start(args: argparse.Namespace) -> int:
     """Materialize .env into checkout and re-render. Docker compose up is done by bash."""
     config_dir = Path(args.config_dir)
@@ -981,10 +1009,17 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     # is generated before the .env is materialized, so the containers start with the value
     # the client gets. `start` creates the clients in its own keycloak-role-sync step after
     # `up` and passes --no-keycloak: on a cold start Keycloak is not up yet at this point.
-    if keycloak_role_sync.managed_clients(manifest):
+    managed = keycloak_role_sync.managed_clients(manifest)
+    if managed:
         keycloak_role_sync.fill_client_secrets(
             manifest, config_dir / "addons" / name / ".env", name
         )
+    # A value only the operator can supply keeps the add-on down: started with CHANGE_ME
+    # it restarts in a loop or runs with a placeholder for a key. `start` leaves it out
+    # and starts the rest.
+    if _refuse_placeholders(config_dir, name, manifest):
+        return 2
+    if managed:
         if not args.no_keycloak:
             tree = envtree.load_config_dir_tree(config_dir, repo_root)
             if not _sync_addon_clients(tree, config_dir, repo_root, {name}):
