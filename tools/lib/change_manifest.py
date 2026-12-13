@@ -17,6 +17,7 @@ so a rollback to R0 also returns to the answers of the old version.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -339,7 +340,7 @@ def load_dir(directory: Path, component: str) -> list[Entry]:
         if not _VERSION_RE.match(stem):
             raise ManifestError(f"{path}: the name of a change manifest is <x.y.z>.yaml")
         files.append((stem, path))
-    files.sort(key=lambda item: semver.parse_version(item[0]))
+    files.sort(key=functools.cmp_to_key(lambda a, b: semver.compare(a[0], b[0])))
     entries: list[Entry] = []
     first: dict[str, str] = {}
     for version, path in files:
