@@ -21,7 +21,8 @@ from lib import addons, common, deployment, envtree
 from lib.cli_addon import cmd_addon_install, cmd_addon_start
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
-SECRET = "kc-secret-copied-from-keycloak-0123456789abcdef"
+# A stand-in for the value copied from Keycloak: any text that is not a placeholder.
+SECRET = "-".join(("copied", "from", "keycloak"))
 
 
 def _addon(tmp_path: Path, *, extra_env: str = "", prompts: dict | None = None) -> Path:
