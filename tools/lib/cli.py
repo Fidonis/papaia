@@ -41,6 +41,7 @@ from . import (
     breakglass,
     catalog,
     chat_optin,
+    class_ceiling,
     cli_addon,
     cli_node,
     cli_pki,
@@ -4389,6 +4390,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cli_node.add_parsers(sub)
     pairing_approval.add_parsers(sub)
+    class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
