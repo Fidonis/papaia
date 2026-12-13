@@ -84,6 +84,7 @@ from . import (
     post_restore,
     prerelease_anchor,
     privacy_pack,
+    proxies,
     realm_sync,
     recover_snapshot,
     render_core,
@@ -577,6 +578,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
+    workspace_warning = envtree.workspace_dir_warning(tree, repo_root)
+    if workspace_warning:
+        print(f"WARNING: {workspace_warning}", file=sys.stderr)
     # After stamp_workspace_dir: the derived default is <workspace>/backup.
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
@@ -1359,14 +1363,41 @@ def cmd_topology_show(args: argparse.Namespace) -> int:
         return 3
     env = topology.validation_env(config_dir, Path(args.repo_root))
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
+    served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
     if args.json:
         active = topology.active_services(profiles)
         document = topo.to_dict()
-        document["services"] = {service: topo.node_of(service) for service in active}
+        document["services"] = {
+            service: (
+                list(topo.nodes_of(service)) if len(topo.nodes_of(service)) > 1
+                else topo.node_of(service)
+            )
+            for service in active
+        }
+        if served:
+            document["proxies"] = list(topo.proxy_nodes)
+            document["served_by"] = [a.as_dict() for a in served]
         print(json.dumps(document, indent=2))
     else:
         print(topology.format_table(topo, profiles))
+        if served:
+            print("\nPublic host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0
+
+
+def _proxy_assignments(
+    config_dir: Path, repo_root: Path, topo: topology.Topology
+) -> list[proxies.Assignment]:
+    """Which proxy serves which host name, with more than one proxy; empty otherwise or
+    when it cannot be decided (`topology validate` names why)."""
+    if not topo.distributed or not topo.multi_proxy:
+        return []
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    try:
+        return proxies.assignments(config_dir, repo_root, topo, tree)
+    except proxies.ProxyError:
+        return []
 
 
 def cmd_topology_validate(args: argparse.Namespace) -> int:
@@ -1379,6 +1410,10 @@ def cmd_topology_validate(args: argparse.Namespace) -> int:
     _print_findings(findings)
     if findings.ok:
         print("Topology is valid." if topo.distributed else "Topology: single (one host).")
+        served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
+        if served:
+            print("Public host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0 if findings.ok else 2
 
 
@@ -1397,7 +1432,8 @@ def cmd_topology_node_of(args: argparse.Namespace) -> int:
         # Manager to provision then.
         active = [s for s in active if s != "nginx"]
     # Empty for a service the installation does not run (external OIDC, an external proxy).
-    print(topo.node_of(args.service) if args.service in active else "")
+    # One line per node: the proxy may run on several.
+    print("\n".join(topo.nodes_of(args.service)) if args.service in active else "")
     return 0
 
 
@@ -4388,6 +4424,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--version", default=None)
     p_addon_install.add_argument("--force", action="store_true")
     p_addon_install.add_argument("--node", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030, amendment 4).
+    p_addon_install.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                 default=None)
+    p_addon_install.add_argument("--correlation-id", default=None)
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
 
     p_addon_start = sub.add_parser("addon-start")
@@ -4462,6 +4502,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_plan.add_argument("--json", action="store_true")
     p_addon_upgrade_plan.add_argument("--answers-file", default=None)
     p_addon_upgrade_plan.add_argument("--answers-out", default=None)
+    # The result of the image check of the new version that bash ran for a dry run.
+    p_addon_upgrade_plan.add_argument("--images", default=None,
+                                      choices=("verified", "refused", "not-checked"))
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -4470,7 +4513,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--force", action="store_true")
     p_addon_upgrade_apply.add_argument("--answers-file", default=None)
     p_addon_upgrade_apply.add_argument("--restore-point", default=None)
+    p_addon_upgrade_apply.add_argument("--correlation-id", default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
+
+    p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
+    p_addon_upgrade_record.add_argument("--name", required=True)
+    p_addon_upgrade_record.add_argument("--path", required=True)
+    p_addon_upgrade_record.add_argument(
+        "--outcome", required=True,
+        choices=("images-refused", "completed", "rolled-back", "recreate-failed"))
+    p_addon_upgrade_record.add_argument("--correlation-id", default=None)
+    p_addon_upgrade_record.set_defaults(func=cli_addon.cmd_addon_upgrade_record)
 
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)

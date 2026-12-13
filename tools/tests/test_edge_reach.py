@@ -168,3 +168,225 @@ def test_the_trust_variables_are_the_ones_the_compose_files_use():
         assert profile in service["profiles"]
         assert service["environment"][variable] == "/certs/local-ca.crt"
         assert any("host.docker.internal" in h for h in service["extra_hosts"])
+
+
+# ── add-ons: the services under `local_ca_env` ───────────────────────────────
+
+CERTS = "${PAPAIA_CONFIG_DIR}/certs:/certs:ro"
+HOST = "auth.itest.papaia.localhost:host-gateway"
+# As papaia-addons' paperless: the app and its MCP server talk to the identity provider.
+PAPERLESS = {
+    "services": {
+        "paperless": {
+            "environment": {"REQUESTS_CA_BUNDLE": "/certs/local-ca.crt", "OTHER": "x"},
+            "extra_hosts": ["host.docker.internal:host-gateway"],
+            "volumes": [CERTS, "paperless-data:/usr/src/paperless/data"],
+        },
+        "paperless-mcp": {
+            "environment": ["SSL_CERT_FILE=/certs/local-ca.crt", "OIDC_ISSUER_URL=${OIDC_ISSUER}"],
+            "volumes": [CERTS],
+        },
+        "broker": {"image": "redis"},
+    }
+}
+PAPERLESS_CA_ENV = {"paperless": ["REQUESTS_CA_BUNDLE"], "paperless-mcp": ["SSL_CERT_FILE"]}
+
+
+def _addon(
+    tmp_path: Path, config: Path, name: str, compose: dict, local_ca_env=None,
+    env: str = "", active: bool = True, **entry,
+) -> Path:
+    path = tmp_path / "addons" / name
+    path.mkdir(parents=True)
+    manifest = {"name": name}
+    if local_ca_env is not None:
+        manifest["local_ca_env"] = local_ca_env
+    (path / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
+    (path / "docker-compose.yml").write_text(yaml.safe_dump(compose))
+    if env:
+        (config / "addons" / name).mkdir(parents=True)
+        (config / "addons" / name / ".env").write_text(env)
+    deployed = yaml.safe_load((config / "deployment.yaml").read_text()) if (
+        config / "deployment.yaml"
+    ).exists() else {"addons": []}
+    deployed["addons"].append({"name": name, "path": str(path), "active": active, **entry})
+    (config / "deployment.yaml").write_text(yaml.safe_dump(deployed))
+    return path
+
+
+def _addon_written(config: Path, name: str) -> dict | None:
+    path = edge_reach.addon_override_path(config, name)
+    return yaml.safe_load(path.read_text())["services"] if path.exists() else None
+
+
+def test_an_addon_service_naming_the_local_ca_gets_the_name_and_the_bundle(tmp_path):
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV)
+
+    written = edge_reach.generate_addon_overrides(config, tmp_path)
+
+    path = config / "overrides" / "addons" / "docker-compose.paperless-edge-reach.override.yml"
+    assert written == [path]
+    assert _addon_written(config, "paperless") == {
+        "paperless": {
+            "extra_hosts": [HOST],
+            "environment": {"REQUESTS_CA_BUNDLE": "/certs/edge-trust.crt"},
+        },
+        "paperless-mcp": {
+            "extra_hosts": [HOST],
+            "environment": {"SSL_CERT_FILE": "/certs/edge-trust.crt"},
+        },
+    }
+    assert edge_pki.trust_bundle_path(config).read_text() == PLATFORM_CA
+
+
+def test_the_addon_override_is_applied_with_the_addon(tmp_path):
+    # `addon start` and `start --addons` hand the add-on's files in overrides/addons/ to
+    # docker compose after its own compose file.
+    from lib import deployment
+
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV)
+    edge_reach.generate_addon_overrides(config, tmp_path)
+
+    assert deployment.addon_override_files(config, "paperless") == [
+        edge_reach.addon_override_path(config, "paperless")
+    ]
+
+
+def test_a_variable_left_to_the_systems_roots_is_left_alone(tmp_path):
+    # As qdrant-connect: SSL_CERT_FILE stays empty unless the operator sets the local CA.
+    compose = {
+        "services": {
+            "qdrant-mcp": {
+                "environment": {"SSL_CERT_FILE": "${QDRANT_MCP_SSL_CERT_FILE:-}"},
+                "volumes": [CERTS],
+            }
+        }
+    }
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "qdrant-connect", compose, {"qdrant-mcp": ["SSL_CERT_FILE"]})
+    edge_reach.generate_addon_overrides(config, tmp_path)
+    assert _addon_written(config, "qdrant-connect") == {"qdrant-mcp": {"extra_hosts": [HOST]}}
+
+
+def test_a_variable_the_operator_points_at_the_local_ca_gets_the_bundle(tmp_path):
+    compose = {
+        "services": {
+            "qdrant-mcp": {
+                "environment": {"SSL_CERT_FILE": "${QDRANT_MCP_SSL_CERT_FILE:-}"},
+                "volumes": [CERTS],
+            }
+        }
+    }
+    config = _config(tmp_path)
+    _addon(
+        tmp_path, config, "qdrant-connect", compose, {"qdrant-mcp": "SSL_CERT_FILE"},
+        env="QDRANT_MCP_SSL_CERT_FILE=/certs/local-ca.crt\n",
+    )
+    edge_reach.generate_addon_overrides(config, tmp_path)
+    assert _addon_written(config, "qdrant-connect")["qdrant-mcp"]["environment"] == {
+        "SSL_CERT_FILE": "/certs/edge-trust.crt"
+    }
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        "${PAPAIA_CONFIG_DIR:-/srv/papaia}/certs:/etc/papaia-ca:ro",
+        {"type": "bind", "source": "${PAPAIA_CONFIG_DIR}/certs", "target": "/etc/papaia-ca"},
+    ],
+)
+def test_the_bundle_is_named_where_the_service_mounts_the_certs(tmp_path, volume):
+    compose = {
+        "services": {
+            "wiki": {
+                "environment": {"MW_OIDC_CA_FILE": "/etc/papaia-ca/local-ca.crt"},
+                "volumes": [volume],
+            }
+        }
+    }
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "mediawiki", compose, {"wiki": ["MW_OIDC_CA_FILE"]})
+    edge_reach.generate_addon_overrides(config, tmp_path)
+    assert _addon_written(config, "mediawiki")["wiki"]["environment"] == {
+        "MW_OIDC_CA_FILE": "/etc/papaia-ca/edge-trust.crt"
+    }
+
+
+def test_a_service_without_the_certs_directory_only_gets_the_name(tmp_path):
+    # A single mounted file has no bundle beside it in the container.
+    compose = {
+        "services": {
+            "app": {
+                "environment": {"SSL_CERT_FILE": "/ca/local-ca.crt"},
+                "volumes": ["${PAPAIA_CONFIG_DIR}/certs/local-ca.crt:/ca/local-ca.crt:ro"],
+            }
+        }
+    }
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "single", compose, {"app": ["SSL_CERT_FILE"], "missing": ["X"]})
+    edge_reach.generate_addon_overrides(config, tmp_path)
+    assert _addon_written(config, "single") == {"app": {"extra_hosts": [HOST]}}
+
+
+def test_an_addon_on_a_domain_gets_the_trust_but_no_host_mapping(tmp_path):
+    config = _config(
+        tmp_path,
+        PAPAIA_HOST="https://papaia.example.org",
+        OIDC_ISSUER="https://auth.papaia.example.org/realms/papaia",
+    )
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV)
+    edge_reach.generate_addon_overrides(config, tmp_path)
+    assert _addon_written(config, "paperless")["paperless"] == {
+        "environment": {"REQUESTS_CA_BUNDLE": "/certs/edge-trust.crt"}
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"OIDC_ISSUER": "https://host.docker.internal:8110/realms/papaia"},
+        {"REVERSE_PROXY_PROVIDER": "no_proxy"},
+        {"AUTH_PROVIDER": "external_oidc", "OIDC_ISSUER": "https://idp.example.org/realms/x"},
+        {"OIDC_ISSUER": ""},
+    ],
+)
+def test_no_addon_override_where_the_provider_is_reached_another_way(tmp_path, changes):
+    config = _config(tmp_path, **changes)
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV)
+    stale = edge_reach.addon_override_path(config, "paperless")
+    stale.parent.mkdir(parents=True)
+    stale.write_text("services: {}\n")
+    assert edge_reach.generate_addon_overrides(config, tmp_path) == []
+    assert not stale.exists()
+
+
+def test_an_addon_without_local_ca_env_gets_none(tmp_path):
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "plain", PAPERLESS)
+    assert edge_reach.generate_addon_overrides(config, tmp_path) == []
+    assert _addon_written(config, "plain") is None
+
+
+def test_the_file_of_an_addon_no_longer_registered_goes(tmp_path):
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV)
+    folder = config / "overrides" / "addons"
+    folder.mkdir(parents=True)
+    gone = folder / "docker-compose.n8n-edge-reach.override.yml"
+    gone.write_text("services: {}\n")
+    own = folder / "docker-compose.n8n-ports.override.yml"  # an operator's own file
+    own.write_text("services: {}\n")
+
+    edge_reach.generate_addon_overrides(config, tmp_path)
+
+    assert not gone.exists() and own.exists()
+    assert _addon_written(config, "paperless") is not None
+
+
+def test_the_addon_overrides_are_part_of_the_core_overrides_run(tmp_path):
+    config = _config(tmp_path)
+    _addon(tmp_path, config, "paperless", PAPERLESS, PAPERLESS_CA_ENV, active=False)
+    gen_override.generate_overrides(config, Path(__file__).resolve().parents[2])
+    assert _addon_written(config, "paperless") is not None
