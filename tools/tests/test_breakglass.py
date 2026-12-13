@@ -685,7 +685,7 @@ def test_create_on_a_pre_release_core_writes_the_file_a_banner_and_one_audit_row
     assert "ended with exit code 0" in captured.err
 
     (row,) = _journal(config)
-    assert row["format"] == "papaia.audit/1" and row["event"] == bg.TEST_EVENT
+    assert row["format"] == "papaia.host-journal/1" and row["event"] == bg.TEST_EVENT
     assert row["operation"] == "breakglass-create" and row["result"] == "allowed"
     assert row["detail"] == {
         "command": "breakglass create", "flag": FLAG, "core_version": RC, "operator": "ops",

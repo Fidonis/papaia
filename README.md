@@ -1374,7 +1374,7 @@ and stays due: the next `start --addons` or `addon start <name>` runs it again f
 are idempotent). A pending file that cannot be read keeps every add-on with a pending step down;
 a scoped restore does not replace it either (it may hold steps of add-ons outside the selection)
 and stops with exit code 3 without starting the stack. Only a whole restore replaces it.
-`addon run` neither lists nor runs these two actions. Each run is one `papaia.audit/1` row
+`addon run` neither lists nor runs these two actions. Each run is one row
 (`module_action_run`, with add-on, action, trigger, restore point and exit code) in the host's
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
 (accounts, chat, model gateway) are applied by the core start gate, not here.
@@ -1720,7 +1720,7 @@ tools/papaia-ctl secrets rotate connect/credentials [--config-dir=PATH]
 `paperless-gate/proxy` replaces the proxy's own secret for the Paperless gate and reloads the running proxy, which
 then sends the new value. The Paperless gate reads it when the add-on starts again
 (`papaia-ctl addon start paperless`); until then requests through the proxy to Paperless are
-refused. The secret is never printed. Each rotation writes one `papaia.audit/1` row (target
+refused. The secret is never printed. Each rotation writes one journal row (target
 and event, not the value) to `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. See
 [Paperless behind the proxy](#paperless-behind-the-proxy).
 
@@ -4026,7 +4026,7 @@ reachable": `start` and `upgrade` refuse, `doctor` warns. Docker Hub limits anon
 tightly; log in on the host if the check runs into the limit.
 
 **`--insecure-images`** skips the check for this one command (`start`, `upgrade`, `restore`,
-`addon install`, `addon start`, `addon upgrade`, `addon rollback`). It prints a banner and writes one `papaia.audit/1` row (event
+`addon install`, `addon start`, `addon upgrade`, `addon rollback`). It prints a banner and writes one journal row (event
 `image_verification_skipped`, the command and the number of images; no image content) to
 `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` (mode `0600`). The flag is not stored anywhere:
 the next command checks again. `upgrade --insecure-images` writes two such rows, one when it
@@ -4071,7 +4071,7 @@ the images must be signed with it. The rules
   it does not combine with `--insecure-images`. Every other command refuses it.
 - A banner on standard error opens and closes the command (key fingerprint, scope `test`,
   `NOT FOR PRODUCTION`). Each check of a bill of materials with the anchor writes one
-  `papaia.audit/1` row (event `test_trust_anchor_used`: command, key fingerprint, digest of
+  journal row (event `test_trust_anchor_used`: command, key fingerprint, digest of
   the bill of materials, core version, operator, correlation id; `allowed` or `denied`) to
   `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`.
 
@@ -4103,7 +4103,7 @@ password to a file as well. It is limited the same way as the test trust anchor
   and the audit row `breakglass_change` stay as they are: the second factor is set up at the
   first sign-in, as for any operator. A terminal that is attached still shows the password
   as before, but the command no longer needs one.
-- A banner on standard error opens and closes the command. One `papaia.audit/1` row (event
+- A banner on standard error opens and closes the command. One journal row (event
   `test_password_file_used`: command, operator, core version, correlation id; never the
   password or the file) is written to `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` before
   Keycloak is called, under the correlation id of the `breakglass_change` row.

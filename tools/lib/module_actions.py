@@ -25,7 +25,7 @@ restore does), and the stack is not started again.
 `PAPAIA_ERASURE_TRIGGER` and their correlation id in `PAPAIA_CORRELATION_ID`. An
 `erasure-replay` that prints its kit row `erasure_replayed` as one JSON line on standard
 output has its counts in the audit row and in the operator output. Every run is one
-`papaia.audit/1` row in the host's audit journal, with the exit code and without content.
+row in the host's audit journal, with the exit code and without content.
 """
 
 from __future__ import annotations
@@ -261,7 +261,7 @@ def _row(operation: str, event: str, effect: str, result: str, error_code: str |
          detail: dict, correlation_id: str) -> dict:
     now = time.time()
     return {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         + f".{int(now % 1 * 1000):03d}Z",
         "correlation_id": correlation_id,
