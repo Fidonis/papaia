@@ -108,7 +108,7 @@ def check_removable(config_dir: Path, repo_root: Path, name: str) -> Topology:
         raise NodeError(f"'{name}' is the controller and cannot be removed")
     profiles = topology.validation_env(config_dir, repo_root).get("COMPOSE_PROFILES", "")
     active = topology.active_services([p for p in profiles.split(",") if p])
-    placed = [s for s, n in topo.placement.items() if n == name and s in active]
+    placed = [s for s in active if name in topo.nodes_of(s) and s in topo.placement]
     if placed:
         raise NodeError(
             f"node '{name}' still runs {', '.join(placed)}; place them on another node first"

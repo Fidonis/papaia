@@ -697,7 +697,8 @@ cmd_backup_delete() {
 RESTORE_TRIGGER="restore"
 
 # Is there a setup in $CONFIG_DIR? Asks _require_setup_done itself, in a subshell so its
-# exit only ends that.
+# exit only ends that. Also false for a configuration this account cannot read: cmd_restore
+# tells the two apart (_setup_unreadable_path).
 _restore_setup_present() {
     ( _require_setup_done ) >/dev/null 2>&1
 }
@@ -749,6 +750,11 @@ cmd_restore() {
     # After the loss of the host there is no setup, only the target and the key: the
     # restore point brings the configuration back (BE-18a).
     if ! _restore_setup_present; then
+        # A configuration this account cannot read is no lost host: the gate stops with
+        # the reason, before a restore point is written over a setup that is there.
+        if _setup_unreadable_path >/dev/null; then
+            _require_setup_done
+        fi
         if [ -z "$backup_dir" ]; then
             error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first, or restore"
             error "after the loss of the host with 'papaia-ctl restore --from=<target>"

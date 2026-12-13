@@ -179,7 +179,9 @@ each need without a declared class; the key is made all the same. `papaia-ctl do
 model_gateway_classes` reports the same as `warn` and fails when the route file is missing,
 malformed or differs from the rendered configuration. Both cover the core modules as well:
 `papaia-ctl start` prints the warning for the workplace (`core module 'papaia-work'`) after
-it made or checked the keys, and the doctor check names it like an add-on.
+it made or checked the keys, and the doctor check names it like an add-on. The workplace is
+judged by the class its settings make each request name (below), never above the class it
+declares; a setting off the scale is a `fail` of the doctor check.
 
 **The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
 `papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
@@ -208,9 +210,13 @@ model_list:
 Do this only for a model that may receive such data, a model that runs inside the
 installation, for example; the class of a route is the operator's decision and is not
 raised by a module. Where people put in nothing above a lower class, the operator lowers
-`WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` to it instead, and routes of that class
-serve. `papaia-ctl doctor model_gateway_classes` shows whether the routes take what the
-workplace declares.
+`WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in `$PAPAIA_CONFIG_DIR/infra/work/.env` to
+it instead, and routes of that class serve; the key keeps the declared ceiling, so a
+conversation that a tool result raises above the route is refused with `class_exceeded`.
+`papaia-ctl doctor model_gateway_classes` and the warning of `papaia-ctl start` judge the
+workplace by the higher of the two settings (an empty value is the default), capped at the
+declared class: they name a route that refuses what the settings make a request name, and
+stay silent once the settings or the routes meet.
 
 ## Refusal above the route class
 
