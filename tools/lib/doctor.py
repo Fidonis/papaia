@@ -4494,6 +4494,26 @@ def check_realm(ctx: Context) -> CheckResult:
                        details)
 
 
+def check_paperless_gate(ctx: Context) -> CheckResult:
+    """The name list of the Paperless gate (Fidonis/papaia#615) while an active add-on
+    serves mcp-paperless: it exists and is in the gate's format, and with an external
+    identity provider it matches the operator's names (lib/paperless_gate_users.py).
+    `fail` for a missing, unreadable or stale list, `warn` for an empty one; skipped
+    without such an add-on and inside a container."""
+    name = "paperless_gate"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if ctx.probes.in_container():
+        return CheckResult(name, SKIP, "the name list is only checked on the host")
+    from . import paperless_gate_users
+
+    level, message, details = paperless_gate_users.health(
+        ctx.config_dir, ctx.repo_root, ctx.tree.get("", {})
+    )
+    status_of = {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}
+    return CheckResult(name, status_of[level], message, details)
+
+
 CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("docker_version", check_docker_version),
     ("disk_space", check_disk_space),
@@ -4533,6 +4553,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("source_protection", check_source_protection),
     ("identity", check_identity),
     ("realm", check_realm),
+    ("paperless_gate", check_paperless_gate),
     ("rollback_window", check_rollback_window),
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
