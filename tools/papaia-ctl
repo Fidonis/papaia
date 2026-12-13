@@ -213,7 +213,9 @@
 #                            signed bill of materials, their state and the sha256 of the list
 #   papaia-ctl pairing confirm --approve-pairings=SHA256 [--config-dir=PATH]
 #   papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx]
-#                            [--config-dir=PATH] — a write pairing needs a second person
+#                            [--roles=ROLE,...] [--config-dir=PATH] — a write pairing
+#                            needs a second person; --roles: realm roles of the person
+#                            that reach the audience in an exchanged token (ADR 0040)
 #   papaia-ctl pairing revoke --client=NAME --audience=NAME [--config-dir=PATH]
 #   papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
 #                              [--config-dir=PATH]

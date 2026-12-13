@@ -13,6 +13,10 @@ the confirmed ones. This module is the only writer of that file:
   waiting; a waiting write pairing is confirmed only by another host account than the one
   that requested it. The same person is refused, whatever the four-eyes setting says.
 - `papaia-ctl pairing revoke` removes a pairing.
+- `papaia-ctl pairing approve --roles=<role>,...` records the realm roles of the person
+  that may reach the audience in a token the client exchanges (ADR 0040). They are part
+  of the pairing and approved with it: a write pairing with roles waits for a second
+  person like any other. Roles of a recorded pairing change only by revoking it first.
 - The chat relay's pairings (`papaia-chat-relay` with an add-on's audience) are the
   operator's opt-in of an add-on for the chat; they have exactly one path,
   `papaia-ctl addon chat allow|revoke` (lib/chat_optin.py), and are refused here and in
@@ -42,7 +46,7 @@ import os
 import pwd
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -86,7 +90,8 @@ def _sorted_effects(effects) -> tuple[str, ...]:
 
 
 def describe(pairing: rs.Pairing) -> str:
-    return f"{pairing.client} -> {pairing.audience} ({_effects_text(pairing.effects)})"
+    text = f"{pairing.client} -> {pairing.audience} ({_effects_text(pairing.effects)})"
+    return f"{text} roles {', '.join(pairing.roles)}" if pairing.roles else text
 
 
 def bom_pairings(doc: dict, register: rs.Register) -> list[rs.Pairing]:
@@ -291,6 +296,8 @@ def _row(pairing: rs.Pairing) -> dict:
         row["requested_by"] = pairing.requested_by
     if pairing.confirmed_by:
         row["confirmed_by"] = pairing.confirmed_by
+    if pairing.roles:
+        row["roles"] = list(pairing.roles)
     return row
 
 
@@ -436,6 +443,15 @@ def _check_effects(effects: list[str] | None) -> tuple[str, ...] | None:
     return _sorted_effects(effects)
 
 
+def _check_roles(roles: list[str] | None) -> tuple[str, ...] | None:
+    if roles is None:
+        return None
+    try:
+        return rs.pairing_roles(roles, "roles")
+    except rs.RealmSyncError as exc:
+        raise PairingError(str(exc)) from None
+
+
 def _names(client: object, audience: object, command: str) -> None:
     for label, value in (("client", client), ("audience", audience)):
         if not isinstance(value, str) or not _REGISTER_NAME_RE.match(value):
@@ -455,12 +471,15 @@ def approve(
     effects: list[str] | None,
     *,
     person: str,
+    roles: list[str] | None = None,
 ) -> str:
     """Approve one pairing; returns "confirmed" or "waiting" (a write pairing that now
     needs a second person). `effects` is needed for a pairing the file does not hold yet
-    and must match a recorded one."""
+    and must match a recorded one; so must `roles` where given (ADR 0040: the roles are
+    approved with the pairing, a recorded pairing keeps its own)."""
     _names(client, audience, "allow")
     wanted = _check_effects(effects)
+    wanted_roles = _check_roles(roles)
     pid = _pid(client, audience)
     with _locked(config_dir) as place:
         current = _load(config_dir, register, place)
@@ -469,22 +488,25 @@ def approve(
         if index is None:
             if wanted is None:
                 raise PairingError(f"{client} -> {audience} is not recorded; name its --effects")
-            existing = rs.Pairing(client, audience, wanted, False)
+            existing = rs.Pairing(client, audience, wanted, False, roles=wanted_roles or ())
         else:
             existing = current[index]
             if wanted is not None and wanted != _sorted_effects(existing.effects):
                 raise PairingError(
                     f"{describe(existing)} is recorded with other effects; revoke it first"
                 )
+            if wanted_roles is not None and wanted_roles != existing.roles:
+                raise PairingError(
+                    f"{describe(existing)} is recorded with other roles; revoke it first"
+                )
         if existing.confirmed:
             return "confirmed"
         if not existing.writes:
-            updated = rs.Pairing(client, audience, existing.effects, True,
-                                 existing.requested_by, _named(person))
+            updated = replace(existing, confirmed=True, confirmed_by=_named(person))
             operation, outcome = "approve", "confirmed"
         elif existing.requested_by is None:
-            updated = rs.Pairing(client, audience, existing.effects, False,
-                                 requested_by=_named(person))
+            updated = replace(existing, confirmed=False, requested_by=_named(person),
+                              confirmed_by=None)
             operation, outcome = "request", "waiting"
         elif person == existing.requested_by or not rs._PAIRING_PERSON_RE.match(person):
             with _audit(config_dir, person, place) as audit:
@@ -494,8 +516,7 @@ def approve(
                 f"{existing.requested_by}: a second person must approve it"
             )
         else:
-            updated = rs.Pairing(client, audience, existing.effects, True,
-                                 existing.requested_by, person)
+            updated = replace(existing, confirmed=True, confirmed_by=person)
             operation, outcome = "approve", "confirmed"
         pairings = list(current)
         if index is None:
@@ -505,6 +526,10 @@ def approve(
         with _audit(config_dir, person, place) as audit:
             _store(config_dir, register, pairings, place)
             audit.write(_change(pid, operation), "allowed", host=True)
+            # One row per role it carries: the roles are part of what was decided.
+            for role in updated.roles:
+                audit.write(_change(f"{pid}/{role}", operation, "pairing-role"), "allowed",
+                            host=True)
     return outcome
 
 
@@ -603,8 +628,16 @@ def cmd_list(args: argparse.Namespace) -> int:
     digest = list_digest(entries) if entries else None
     rows = [
         {"client": p.client, "audience": p.audience, "effects": _effects_text(p.effects),
-         "kind": "write" if p.writes else "read", "state": _state(p, recorded)}
+         "kind": "write" if p.writes else "read", "state": _state(p, recorded),
+         "roles": list(_recorded_roles(p, recorded))}
         for p in entries
+    ]
+    listed = {(p.client, p.audience) for p in entries}
+    others = [
+        {"client": p.client, "audience": p.audience, "effects": _effects_text(p.effects),
+         "kind": "write" if p.writes else "read", "state": _state(p, recorded),
+         "roles": list(p.roles)}
+        for key, p in sorted(recorded.items()) if key not in listed
     ]
     pending = any(row["state"] == "not recorded" for row in rows)
     if args.digest:
@@ -613,8 +646,13 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
     if args.json:
         print(json.dumps({"bom": doc is not None, "suite": doc["suite"] if doc else None,
-                          "pairings": rows, "digest": digest, "pending_decision": pending}))
+                          "pairings": rows, "digest": digest, "pending_decision": pending,
+                          "recorded": others}))
         return 0
+    if others:
+        print("Recorded pairings outside the bill of materials:")
+        for row in others:
+            print(_list_line(row))
     if doc is None:
         print("No signed bill of materials in this checkout; no pairings to confirm.")
         return 0
@@ -623,12 +661,23 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
     print(f"Pairings of the signed bill of materials (suite {doc['suite']}):")
     for row in rows:
-        print(f"  {row['kind']:<5}  {row['client']} -> {row['audience']} ({row['effects']})"
-              f"  [{row['state']}]")
+        print(_list_line(row))
     print(f"sha256 of the list: {digest}")
     print("Confirming this list confirms the read pairings; each write pairing then waits "
           "for a second person ('papaia-ctl pairing approve').")
     return 0
+
+
+def _recorded_roles(pairing: rs.Pairing, recorded: dict[tuple[str, str], rs.Pairing]
+                    ) -> tuple[str, ...]:
+    found = recorded.get((pairing.client, pairing.audience))
+    return found.roles if found is not None else ()
+
+
+def _list_line(row: dict) -> str:
+    line = (f"  {row['kind']:<5}  {row['client']} -> {row['audience']} ({row['effects']})"
+            f"  [{row['state']}]")
+    return f"{line}  roles: {', '.join(row['roles'])}" if row["roles"] else line
 
 
 def cmd_confirm(args: argparse.Namespace) -> int:
@@ -668,11 +717,19 @@ def _effects_arg(value: str | None) -> list[str] | None:
     return list(value)
 
 
+def _roles_arg(value: str | None) -> list[str] | None:
+    """`--roles=a,b`; an empty value names no roles (it must match a pairing without)."""
+    if value is None:
+        return None
+    return [r.strip() for r in value.split(",")] if value.strip() else []
+
+
 def cmd_approve(args: argparse.Namespace) -> int:
     register = rs.load_register()
     try:
         outcome = approve(Path(args.config_dir), register, args.client, args.audience,
-                          _effects_arg(args.effects), person=acting_person())
+                          _effects_arg(args.effects), person=acting_person(),
+                          roles=_roles_arg(args.roles))
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -716,4 +773,5 @@ def add_parsers(sub) -> None:
         p.add_argument("--audience", required=True)
         if name == "pairing-approve":
             p.add_argument("--effects", default=None)
+            p.add_argument("--roles", default=None)
         p.set_defaults(func=func)
