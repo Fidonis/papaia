@@ -2790,6 +2790,14 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   to the host's address. A distributed installation is not covered by the override; with
   `no_proxy` or direct port access the services use `https://host.docker.internal:<port>`
   and need none of this.
+- Add-on services that sign in through the identity provider are named with the variables
+  for their local CA under `local_ca_env` in the add-on's manifest. For a registered add-on
+  `setup` and `render` write
+  `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<add-on>-edge-reach.override.yml`,
+  which `addon start` and `start --addons` apply with the add-on: the same name on the host
+  for these services and, where such a variable names `local-ca.crt` in the mounted `certs/`
+  directory of the configuration, `edge-trust.crt` beside it. A variable left empty or set to
+  another file keeps its value. The file of an add-on that is no longer registered is removed.
 - Check a name: `openssl s_client -connect 127.0.0.1:<edge port> -servername
   auth.<env>.papaia.localhost -CAfile "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt"
   -verify_return_error`. `doctor certs` and `certs status` list the edge CA and its
