@@ -238,6 +238,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # realm: no realm sync account in the fixture
         SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # rollback_window: no rollback key on this host
+        SKIP,  # upgrade_changes: no change manifests in the fixture checkout
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
         SKIP,  # edge_app_origin: the bundled proxy is not enabled
@@ -292,6 +293,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "realm",
         "paperless_gate",
         "rollback_window",
+        "upgrade_changes",
         "person_export",
         "erasure_journal",
         "edge_app_origin",

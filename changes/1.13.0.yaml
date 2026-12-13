@@ -1,0 +1,22 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.13.0
+entries:
+  - id: core.restore-points-without-sequence
+    kind: known_gap
+    title: Restore points of 1.12.x replay erasures by time
+    explanation: >
+      From 1.13.0 on, a restore re-applies the erasures of the core journals that came after
+      the restore point, by their sequence numbers. Restore points written by 1.12.x or
+      earlier carry no sequence numbers: after a restore to one of them the erasures are
+      re-applied by time, with a warning. Run the check after such a restore.
+    applies_to: {profiles: [lifecycle]}
+    check: {ctl: [person, verify-erasures], timeout: 300}
+  - id: core.guided-upgrades
+    kind: info
+    title: Upgrades walk through change manifests
+    explanation: >
+      From this release on, `papaia-ctl upgrade` lists what a release needs from the
+      operator beyond its migrations (README, `upgrade`, "Change manifests"), asks for the
+      answers before restore point R0 and records them in changes/answers.json. Upgrades
+      started from 1.13.0 or newer do this; `--answers=FILE` answers without a terminal.

@@ -118,6 +118,26 @@ _upgrade_addon_check() {
     return 1
 }
 
+# Record the answers stage 0 gave to the change manifests (ADR 0039) now that R0 holds
+# changes/answers.json as it was: a rollback to R0 returns to the answers of the old
+# version. A failure stops the upgrade under the write lock, before the stack is stopped
+# or the checkout moves. $1 pending file, $2 upgrade id, $3 installed, $4 target version.
+_upgrade_changes_record() {
+    local pending="$1" upgrade_id="$2" current="$3" target="$4"
+    [ -s "$pending" ] || return 0
+    local -a flags=(--pending-file="$pending")
+    [ -n "$upgrade_id" ] && flags+=(--upgrade-id="$upgrade_id")
+    [ -n "$IMAGES_CORRELATION_ID" ] && flags+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    if ! py_cli change-record ${flags[@]+"${flags[@]}"}; then
+        py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
+        error "The answers to the change manifests could not be recorded. The stack still runs"
+        error "and the checkout is unchanged; end the write lock with"
+        error "'papaia-ctl upgrade --release-lock -y' before you try again."
+        _upgrade_log "$current" "$target" failed "stage=record-changes"
+        exit 3
+    fi
+}
+
 # upgrade --accept-unlisted-images=NAME: each NAME an active add-on, given once, with a
 # fresh upgrade (not --release-lock, --finalize, --resume or the second phase) that checks
 # images (not --insecure-images). $1 insecure flag, $2 non-empty and not all zeros for
@@ -178,6 +198,7 @@ cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
     local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
+    local answers_file="" verify_changes=0 json=0
     local -a addon_paths=() accept_addons=()
     local resume_from="" resume_target="" resume_restore_point=""
     local resume_anchor="" resume_correlation="" resume_stages="" resume_started=""
@@ -203,6 +224,10 @@ cmd_upgrade() {
             --external-proxy-checked) external_proxy_checked=1 ;;
             --dry-run) dry_run=1 ;;
             --insecure-images) insecure_images=1 ;;
+            # The answers to the change manifests (papaia.upgrade-answers/1, ADR 0039).
+            --answers=*) answers_file="${1#*=}" ;;
+            --verify-changes) verify_changes=1 ;;
+            --json) json=1 ;;
             # Never stored: names one active add-on whose images the target does not list.
             --accept-unlisted-images=*) accept_addons+=("${1#*=}") ;;
             -y|--yes) assume_yes=1 ;;
@@ -219,7 +244,24 @@ cmd_upgrade() {
         shift
     done
     CONFIG_DIR="$config_dir"
+    if [ "$json" -eq 1 ]; then
+        if [ "$dry_run" -ne 1 ]; then
+            error "--json lists the change manifest entries of a dry run: add --dry-run."
+            exit 2
+        fi
+        # The listing alone on standard output; every other message on standard error.
+        exec 4>&1 1>&2
+    fi
     _require_setup_done
+    if [ "$verify_changes" -eq 1 ]; then
+        # The verify of every required action an upgrade recorded as open (ADR 0039).
+        py_cli change-verify
+        return $?
+    fi
+    if [ -n "$answers_file" ] && [ ! -f "$answers_file" ]; then
+        error "--answers=$answers_file: no such file. Nothing has been changed."
+        exit 2
+    fi
     if [ "${#accept_addons[@]}" -gt 0 ]; then
         _upgrade_accept_check "$insecure_images" "$release_lock$finalize$resume" \
             "$resume_from" ${accept_addons[@]+"${accept_addons[@]}"} || exit 2
@@ -269,6 +311,10 @@ cmd_upgrade() {
 
     if [ "$resume" -eq 1 ]; then
         _upgrade_correlation
+        # A finished run with required actions still open (after_lock): only their verify.
+        local settled=0
+        py_cli change-verify --if-finished || settled=$?
+        [ "$settled" -ne 10 ] && return "$settled"
         local resumed key value r_from="" r_to="" r_point="" r_key=0
         resumed="$(py_cli upgrade-stage resume-check | tr -d '\r')" || exit 2
         while IFS=$'\t' read -r key value; do
@@ -547,6 +593,28 @@ cmd_upgrade() {
             >/dev/null || exit 3
     fi
 
+    # Stage 0, last: the change manifests of the core and of the add-ons moved with
+    # --addon-path between the installed and the target version (ADR 0039). Every answer
+    # is given here, before R0 and the write lock; a dry run lists the entries. Run by the
+    # installed code against the target's tree, as the image check is.
+    local changes_file="$_UPGRADE_TMPDIR/changes.json"
+    local -a change_flags=(--from="$current" --to="$target" --topology="$mode"
+        --installed-root="$REPO_ROOT" --out="$changes_file")
+    [ -n "$answers_file" ] && change_flags+=(--answers="$answers_file")
+    [ "$dry_run" -eq 1 ] && change_flags+=(--dry-run)
+    [ "$assume_yes" -eq 1 ] && change_flags+=(--yes)
+    is_tty && change_flags+=(--interactive)
+    local walk_fd=1
+    if [ "$json" -eq 1 ]; then
+        change_flags+=(--json)
+        walk_fd=4
+    fi
+    if ! _py_cli_at "$worktree" change-walk ${change_flags[@]+"${change_flags[@]}"} \
+            ${addon_paths[@]+"${addon_paths[@]}"} >&"$walk_fd"; then
+        error "Nothing has been changed."
+        exit 2
+    fi
+
     info "Upgrade stages:"
     local line
     while IFS= read -r line; do
@@ -651,6 +719,7 @@ cmd_upgrade() {
         ${upgrade_id:+--upgrade-id="$upgrade_id"} || exit 3
     _UPGRADE_NEW_KEY=""
     info "Write lock on: every module accepts reads only until the upgrade ends."
+    _upgrade_changes_record "$changes_file" "$upgrade_id" "$current" "$target"
     local stage_started
     stage_started="$(date +%s)"
 
@@ -912,6 +981,16 @@ _upgrade_core_done() {
     py_cli upgrade-stage record --stage=core --result=ok --seconds="$seconds" || exit 3
 }
 
+# The run waits for the required actions change-verify just showed (ADR 0039): automatic
+# ones against the migrations ledger, manual ones by their verify. The write lock stays on;
+# `upgrade --resume` runs only the open verifies, then continues with stage $3.
+_upgrade_awaiting() {
+    warn "The upgrade is awaiting the required action(s) above before stage $3;"
+    warn "the write lock stays on. Do their steps, then continue with:"
+    warn "    papaia-ctl upgrade --resume"
+    _upgrade_log "$1" "$2" awaiting_action "stage=$3"
+}
+
 # Stages 3-8 of a run in progress: the module stages that are due (or the ones named in
 # $4, in that order), then the finish stage, which ends the write lock.
 # $1 from, $2 target, $3 restore point, $4 stage selection (may be empty), $5 force flag,
@@ -929,6 +1008,12 @@ _upgrade_module_stages() {
         if [ "$stage" = "finish" ]; then
             finish=1
             continue
+        fi
+        # The required actions of the stages that are over (ADR 0039): an open one keeps
+        # the run awaiting_action under the write lock, before this stage.
+        if ! py_cli change-verify --before-stage="$stage"; then
+            _upgrade_awaiting "$from" "$target" "$stage"
+            return 0
         fi
         _UPGRADE_STAGE="$stage"
         started=$SECONDS
@@ -968,8 +1053,14 @@ _upgrade_module_stages() {
         return 0
     fi
     _UPGRADE_STAGE="finish"
+    if ! py_cli change-verify --before-stage=finish; then
+        _upgrade_awaiting "$from" "$target" finish
+        return 0
+    fi
     py_cli upgrade-stage finish || exit 3
     success "upgrade complete: $from → $target; the write lock is off."
+    # Actions that write through a module (after_lock): shown now that the lock is off.
+    py_cli change-verify --after-finish || true
     info "Restore point taken before the upgrade: $restore_point"
 }
 

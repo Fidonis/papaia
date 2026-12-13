@@ -483,7 +483,7 @@ values unchanged.
 papaia-ctl setup     [OPTIONS]
 papaia-ctl start     [--addons] [--profiles=LIST] [--config-dir=PATH]
 papaia-ctl stop      [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--config-dir=PATH]
-papaia-ctl upgrade   [--version=X.Y.Z] [--dry-run] [--force] [-y] [--identity=FILE|-]
+papaia-ctl upgrade   [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--identity=FILE|-]
                      [--no-rollback-key] [--stage=NAME[,NAME]] [--addon-path=NAME=DIR]
                      [--config-dir=PATH]
 papaia-ctl upgrade   --resume [--identity=FILE|-] [--stage=NAME[,NAME]] | --release-lock [-y]
@@ -810,11 +810,12 @@ holds a copy; for the others the module's generated values stay as they are.
 ### `upgrade`
 
 ```bash
-tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
+tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
-  [--addon-path=NAME=DIR ...] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
+  [--addon-path=NAME=DIR ...] [--answers=FILE] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
 tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
+tools/papaia-ctl upgrade --verify-changes
 tools/papaia-ctl upgrade --release-lock [-y]
 tools/papaia-ctl upgrade --finalize [-y]
 tools/papaia-ctl rollback [--restore-point=R0] [--identity=FILE|-] [--accept-data-loss] [-y]
@@ -848,6 +849,9 @@ The run, in order:
    of materials lists none of its image repositories) can be accepted for this upgrade
    alone with `--accept-unlisted-images=ADDON`, once per add-on (see *Add-ons outside the
    target's delivery* below).
+   Then stage 0 walks through the change manifests of the core and of the add-ons the run
+   moves, and every answer is given before anything is changed (see *Change manifests*
+   below).
    Then stage 0 makes the rollback key of this upgrade (see *Rollback key* below); with
    `--no-rollback-key` the backup key of the operator is checked instead, and without a
    matching key nothing is started.
@@ -901,6 +905,65 @@ With `--force` the upgrade goes ahead, and that module is stopped, set inactive 
 `blocked` in `deployment.yaml` (with the reason); its data is not touched. Install a version
 the target accepts with `addon install` and start it to bring it back. A module that is not
 installed is not installed by the upgrade.
+
+**Change manifests (stage 0).** A release ships `changes/<x.y.z>.yaml` (format
+`papaia.change-manifest/1`, schema `tools/schemas/change-manifest.v1.json`, ADR 0039) with
+what it needs from the operator beyond its migrations; an add-on ships the same next to its
+`papaia-app.yaml`, by its own version. Stage 0 collects the entries of every file with
+`installed < version <= target`, for the core and for every add-on moved with
+`--addon-path`, in that order and by version, so a jump over several releases shows every
+entry in between. Left out are entries whose `applies_to` (profiles, add-ons, security
+profile, topology, `.env` values) does not match, whose `until` the target reaches, and
+those already answered in `$PAPAIA_CONFIG_DIR/changes/answers.json`.
+
+| Kind | The operator | Answer |
+|---|---|---|
+| `info` | reads it | `ack` |
+| `optional_feature` | opts in or not; the entry names the `.env` keys (and core profiles) a yes sets | `yes` / `no`, default `no` |
+| `required_action` | nothing if its migration does it (`automatic`); otherwise follows its steps after the upgrade | none in stage 0 |
+| `known_gap` | is warned; the entry names the check that finds the gap | `ack` |
+
+- On a terminal every entry is asked, an invalid answer again. Without one the answers come
+  from `--answers=FILE`. That file is a YAML mapping with `format: papaia.upgrade-answers/1`
+  and keys `<component>/<entry id>`, for example `core/core.guided-upgrades: ack`. It may be
+  at most 64 KiB. A key that names no entry of the manifests involved is refused. A missing
+  optional feature is its default `no`. A missing `ack` stops the run unless `-y` is given.
+  `-y` acknowledges `info` and `known_gap` entries but answers nothing else. The run then
+  names every key that is missing or invalid, and nothing has been changed.
+- `--dry-run` lists the entries with their defaults and checks, and asks nothing. Given an
+  answer file, it also names what the run would stop at.
+- `--dry-run --json` puts only the listing on standard output, in the format
+  `papaia.change-listing/1`: per entry its key, kind, texts, default, steps and verify or
+  check command, plus `would_stop`. Every other message of the dry run goes to standard
+  error.
+- The answers are recorded once R0 is taken: a yes is written to the component's `.env`
+  (the root `.env`, or the add-on's bundle `.env`) before the render of the second phase.
+  Each answer gets one `papaia.audit/1` row (event `upgrade_change`) and one record in
+  `changes/answers.json`. That file is part of every restore point, so a rollback to R0
+  returns to the answers of the old version, and a second run asks nothing already
+  answered.
+- A `required_action` is done by the upgrade or by the operator.
+  - An `automatic` one is done by its migration. It counts as done once the migration is in
+    `migrations/applied.json` and its verify, if any, passes.
+  - A manual one is recorded as open. It is shown with its steps once the stage that
+    brings the new code of its component is over: `core` for the core, the module stage of
+    an add-on.
+  - Before every later stage, and before `finish`, the open actions that are due run their
+    verify. A verify is a `papaia-ctl` subcommand of the checkout or an action of the
+    add-on, run without a shell and with a timeout; only the result is kept.
+  - While one has not passed, the run stops before that stage with the write lock on
+    (awaiting_action). `upgrade --resume` runs only the open verifies and then continues
+    with that stage.
+  - An action marked `after_lock` writes through a module, which the lock refuses. It does
+    not hold the lock: `finish` ends the lock and then shows its steps. The run stays
+    awaiting that action until `upgrade --resume` (or `upgrade --verify-changes`) finds its
+    verify passing.
+  - `upgrade --finalize` refuses while an action is open.
+  - `doctor upgrade_changes` fails while an action is open, and warns for every known gap
+    of the installed versions with its check.
+- Stage 0 runs the installed release's code, so the walk-through acts in upgrades started
+  from 1.13.0 or newer. The first manifests are `changes/1.12.0.yaml` and
+  `changes/1.13.0.yaml`.
 
 **Add-ons outside the target's delivery.** An add-on that the installed release lists and
 the target does not (a module that is not part of the target's suite) stops the upgrade at
@@ -2154,6 +2217,7 @@ raw values behind its summary in `details`.
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
+| `upgrade_changes` | The change manifests of the installed versions (see *Change manifests* under [`upgrade`](#upgrade)): required actions an upgrade recorded as open and known gaps that apply. | `fail` for an open required action (until `upgrade --resume` or `upgrade --verify-changes` finds it done) and a manifest or `changes/answers.json` that cannot be read; `warn` for each known gap that applies, naming its check; `skip` without manifests and recorded answers |
 | `rollback_window` | The rollback key of the last upgrade (see *Rollback key* under [`upgrade`](#upgrade)): how long `rollback` still works without the operator key, and the window (`PAPAIA_ROLLBACK_WINDOW_HOURS`). | `fail` for a key still there after its window or after its run ended, for a key file or folder others can read, a key without a recorded upgrade older than 168 h and a window outside 24–168 h; `warn` for a younger key without a recorded upgrade; `skip` without a rollback key |
 | `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` with external OIDC, before the sync account exists, inside a container and while Keycloak is not healthy |

@@ -676,7 +676,18 @@ def finalize(config_dir: Path) -> list[str]:
     """`upgrade --finalize`: the upgrade stays, so its rollback key goes now instead of at
     the end of the window. Keys of earlier runs go as well; the key of a run that is not
     over is refused, because it is the way back of that run."""
+    from . import change_manifest  # local: it imports this module's stage order lazily
+
     state = load_state(config_dir)
+    try:
+        open_keys = change_manifest.open_actions(config_dir)
+    except change_manifest.ManifestError as exc:
+        raise StageError(str(exc)) from None
+    if open_keys:
+        raise StageError(
+            f"Required action(s) of the upgrade are open: {', '.join(open_keys)}. The "
+            "rollback key stays until 'papaia-ctl upgrade --resume' finds them done."
+        )
     if _unfinished(state):
         raise StageError(
             f"The upgrade from {state['from']} to {state['to']} is not finished; its rollback "
