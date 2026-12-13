@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -499,6 +500,49 @@ def test_a_revocation_that_fails_keeps_the_add_on_and_a_second_run_retries(
 
     monkeypatch.setattr(audit, "revoke_source_certificate", real)
     assert verb(_remove(config_dir, repo_root, "paperless")) == 0
+    assert "mcp-paperless" not in audit.load_sources(config_dir) and not folder.exists()
+
+
+@pytest.mark.parametrize("command", ["remove", "uninstall"])
+@pytest.mark.parametrize("roots", ["service", "clients", "folder"])
+def test_after_a_start_as_root_another_account_is_told_to_revoke_as_root(
+    tmp_path, repo_root, config_dir, capsys, monkeypatch, command, roots
+):
+    """papaia/650: after a `start` as root, papaia-audit's `service/` folder, `clients/`
+    and the client folder stay root's; another account cannot revoke there. It is told so
+    before anything changes, instead of failing halfway."""
+    _installed_server(tmp_path, repo_root, config_dir)
+    base = audit.audit_dir(config_dir)
+    folder = _clients(config_dir) / "mcp-paperless"
+    owners = _Owners(monkeypatch, euid=4242)
+    paths = {"service": base / "service", "clients": folder.parent, "folder": folder}
+    for name, path in paths.items():
+        owners.own(path, 0 if name == roots else 4242)
+    capsys.readouterr()
+
+    verb = cli_addon.cmd_addon_remove if command == "remove" else cli_addon.cmd_addon_uninstall
+    assert verb(_remove(config_dir, repo_root, "paperless")) == 2
+
+    err = capsys.readouterr().err
+    assert "belongs to uid 0, not to uid 4242" in err and "run this command as root" in err
+    (entry,) = yaml.safe_load((config_dir / "deployment.yaml").read_text())["addons"]
+    assert entry["name"] == "paperless" and entry["active"] is True
+    assert "mcp-paperless" in audit.load_sources(config_dir) and folder.is_dir()
+    assert owners.calls == []
+
+
+def test_another_account_revokes_what_it_owns(tmp_path, repo_root, config_dir, monkeypatch):
+    _installed_server(tmp_path, repo_root, config_dir)
+    base = audit.audit_dir(config_dir)
+    folder = _clients(config_dir) / "mcp-paperless"
+    # The account running the test: the steps after the revocation check the owner of
+    # other keys against it as well.
+    euid = os.geteuid()
+    owners = _Owners(monkeypatch, euid=euid)
+    for path in (base / "service", folder.parent, folder):
+        owners.own(path, euid)
+
+    assert cli_addon.cmd_addon_remove(_remove(config_dir, repo_root, "paperless")) == 0
     assert "mcp-paperless" not in audit.load_sources(config_dir) and not folder.exists()
 
 

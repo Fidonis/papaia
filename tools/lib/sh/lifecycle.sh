@@ -1184,6 +1184,16 @@ _start_distributed() {
     [ -n "$profiles" ] && extra+=(--profiles="$profiles")
     [ "$addons" -eq 1 ] && extra+=(--addons)
     py_cli cluster-start ${extra[@]+"${extra[@]}"} || exit $?
+    # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
+    # controller, where papaia-audit runs, from the realm's public address: the controller
+    # does not reach Keycloak's admin port on another node. Only when this start took in
+    # the controller or Keycloak's node; without the keys the read API answers 503.
+    local -a key_flags=(--when-audit)
+    [ -n "$node" ] && key_flags+=(--node="$node")
+    if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
+        error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
     success "start complete."
 }
 
