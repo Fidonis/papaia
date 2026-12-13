@@ -1497,6 +1497,14 @@ cmd_stop() {
         else
             docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
         fi
+        # As in uninstall: the core is attached to networks of its add-ons, so their `down`
+        # above left those networks in place ("Resource is still in use"). With the core's
+        # containers gone, a second `down` of every active add-on removes them; one that a
+        # core service outside --profiles still uses stays, and Compose says so.
+        if [ "$addons" -eq 1 ]; then
+            info "Removing the addon networks the core was attached to..."
+            _addon_compose_all down
+        fi
     else
         if [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop

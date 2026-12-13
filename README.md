@@ -755,7 +755,9 @@ tools/papaia-ctl stop [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--c
 
 Without `--clean-up`: `docker compose stop` — containers are paused but not removed; volumes
 and networks are kept. With `--clean-up`: `docker compose down` — containers are removed,
-volumes are kept. `--addons` applies the same operation to all active add-ons.
+volumes are kept. `--addons` applies the same operation to all active add-ons; with
+`--clean-up` it takes them down once more after the core, which removes the add-on networks
+the core was attached to (a network a core service outside `--profiles` still uses stays).
 
 `--profiles` restricts the operation to the services of those profiles and is validated the
 same way as on [`start`](#start) — without that gate an unresolvable profile list would make
