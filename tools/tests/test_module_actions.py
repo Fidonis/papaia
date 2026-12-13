@@ -123,7 +123,7 @@ def test_a_failure_keeps_the_step_and_every_run_is_one_audit_row(stack):
         ("module_action_run", "error", 7), ("module_action_run", "allowed", 0),
     ]
     assert {r["correlation_id"] for r in rows} == {CID}
-    assert all(r["format"] == "papaia.audit/1" and r["operation"] == "restore" for r in rows)
+    assert all(r["format"] == "papaia.host-journal/1" and r["operation"] == "restore" for r in rows)
     assert rows[0]["effect"] == "delete"
     assert rows[0]["detail"] == {
         "addon": "flow", "action": "erasure-replay", "trigger": "restore",

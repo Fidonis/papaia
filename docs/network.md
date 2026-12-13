@@ -155,9 +155,9 @@ The chain's name is in the rules file and in `doctor network --json` (`details.c
 ## Address range of the networks
 
 Without a setting, every network of the installation takes a range from Docker's default
-address pools. When those overlap the company network, or two installations on one host
-have to keep to ranges planned for them, give the installation a pool of its own
-([ADR 0032](adr/0032-place-every-network-in-one-operator-given-address-pool.md)):
+address pools. When those overlap the company network, when two installations on one host
+have to keep to ranges planned for them, or when they run out, give the installation a pool
+of its own ([ADR 0032](adr/0032-place-every-network-in-one-operator-given-address-pool.md)):
 
 ```sh
 tools/papaia-ctl setup --subnet-pool=10.240.0.0/16
@@ -213,6 +213,23 @@ stay) and `papaia-ctl start`. `setup --no-subnet-pool` returns to Docker's defau
 with the same two steps. A distributed installation is refused the option; its nodes keep
 the pools of their own Docker daemons. As an alternative the operator can set
 `default-address-pools` in the Docker daemon, which restarts every container on the host.
+
+**When Docker's default pools run out.** Without a pool of its own, every network of an
+add-on that declares no range takes one from Docker's default address pools, next to the
+networks of every other Compose project on the host. Paperless 3.1.0 (papaia-addons 1.6.0)
+declares seven networks, three more than 3.0.0 (`paperless-model-net`,
+`paperless-bridge-net`, `paperless-bridge-out`). Once the default pools are used up,
+`start`, `addon start` or `addon upgrade` cannot create a network, and Docker answers:
+
+```text
+could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network
+```
+
+Then give the installation a pool of its own, which also works on a running installation:
+`setup --subnet-pool=CIDR`, `stop --clean-up --addons` and `start`, as under "Changing the
+pool" above. All networks of the installation, those of the add-ons included, then lie in
+the pool. On a host that already runs many networks, do this before `addon upgrade
+paperless` to 3.1.0, or widen `default-address-pools` of the Docker daemon.
 
 ## `topology firewall`
 

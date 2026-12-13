@@ -100,3 +100,17 @@ suites:
       papaia-connect: ">=0.1.0,<0.2.0"
       qdrant: ">=3.0.0,<4.0.0"
       qdrant-connect: ">=3.0.0,<4.0.0"
+  - suite: 1.13.0
+    status: candidate
+    core: ">=1.13.0,<1.14.0"
+    addon_api:
+      min: 1
+      current: 23
+    versions:
+      manager: ">=1.10.0,<1.11.0"
+      papaia-me: ">=0.2.1,<0.3.0"
+      papaia-work: ">=0.2.0,<0.3.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.1.0,<0.2.0"
+      qdrant: ">=3.0.0,<4.0.0"
+      qdrant-connect: ">=3.0.0,<4.0.0"

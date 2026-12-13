@@ -179,6 +179,14 @@ papaia-ctl doctor
 - `papaia-ctl pairing list` zeigt danach die Kopplungen, die das neue Modul mitbringt;
   `papaia-ctl pairing confirm --approve-pairings=<sha256>` gibt sie frei; den Prüfwert nennt
   `pairing list`.
+- Aufgabenquellen („Meine Aufgaben“) sind Kopplungen mit der Wirkung `r` (lesen), keine
+  Schreibkopplungen. Die Stücklisten der Suites 1.10.1 bis 1.11.1 führen `flow-console` ->
+  `papaia-data` mit `r`; Suite 1.12.0 führt keine Kopplung von Flow oder Data. Wer beide
+  betreibt, ergänzt sie so; ein Konto des Hosts bestätigt sie:
+
+  ```sh
+  papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
+  ```
 
 ## Der Chat
 
@@ -315,6 +323,44 @@ Die Volumes der Add-ons gehören zu eigenen Projekten und bleiben (dafür
 Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Projekts hängt
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
+
+## Datenklasse eines Katalogeintrags senken
+
+Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine
+Installation enthält. Paperless erklärt für alle Inhalts-Operationen `professional_secret`,
+weil ein Archiv Gesundheits- oder Mandantendaten enthalten kann. Damit dürfen Abläufe und
+Assistent Archivinhalte nur über Modell-Routen der Klasse `professional_secret` lesen, in der
+Praxis also nur über lokale Modelle. Enthält das Archiv nur gewöhnliche Geschäftsunterlagen,
+kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operation:
+
+```sh
+papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
+    --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
+# als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
+papaia-ctl catalog render        # oder papaia-ctl start
+papaia-ctl catalog ceiling list
+```
+
+- Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
+  Obergrenze zeigt der Katalog die erklärten Klassen.
+- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
+  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
+- Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
+  gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
+  einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
+  Begründung selbst steht nur in `security/class-ceilings.yaml`.
+
+Verantwortung und Risiko: Mit der Obergrenze erklärt der Betreiber, was die Installation
+tatsächlich enthält. Ist sie zu niedrig, erreichen Inhalte Modell-Routen und Abläufe, die für
+weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begründung sollte
+deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
+überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
+Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
+die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
+Sperre gegen dieses Konto.
 
 ## Datenklasse der Modell-Routen
 

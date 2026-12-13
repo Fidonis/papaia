@@ -12,14 +12,17 @@ delivered to papaia-audit. Many tests hand a writer a file of their own instead
 (`tmp_path / "audit.jsonl"`); in every other `.jsonl` file the rows of an outbox writer
 are checked too, known by their writer `<source>/<component>` (realm_sync.AuditLog and
 the writers next to it). The host's audit journal `audit/papaia-ctl.jsonl` (images.py
-AUDIT_LOG, writer `papaia-ctl` alone) stays on the host and is never delivered.
+AUDIT_LOG, writer `papaia-ctl` alone) stays on the host and is never delivered: its lines
+are `papaia.host-journal/1`, and `journal_lines_off_format` holds every line a test leaves
+in it to tools/schemas/host-journal.v1.schema.json.
 
 A row of a current writer must also never have the shape of a row an earlier core wrote
 (audit_outbox.LEGACY_ROWS): the delivery quarantines such a row without counting it toward
 the circuit breaker, so a current writer in that shape would bypass the breaker.
 
 A test that writes refused rows on purpose (the quarantine, a corrupt outbox) carries
-the marker `refused_audit_rows`.
+the marker `refused_audit_rows`; one that leaves a journal line of an earlier core on
+purpose carries `old_journal_lines`.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from typing import Any
 from lib import audit_outbox
 
 CORE = Path(__file__).resolve().parents[2] / "src" / "infra" / "audit" / "papaia_audit" / "core.py"
+JOURNAL_SCHEMA = Path(__file__).resolve().parents[1] / "schemas" / "host-journal.v1.schema.json"
 FORMAT = b'"papaia.audit/1"'
 # Folders whose rows are kept apart because they were refused, or are a store's own form.
 _SKIPPED_NAMES = ("quarantine",)
@@ -58,13 +62,19 @@ def _check() -> Any:
     return _core().SubmissionCheck()
 
 
-def refused_rows(root: Path) -> list[str]:
+def jsonl_files(root: Path) -> list[Path]:
+    """The `.jsonl` files below `root`, for `refused_rows` and `journal_lines_off_format`."""
+    return sorted(root.rglob("*.jsonl"))
+
+
+def refused_rows(root: Path, files: list[Path] | None = None) -> list[str]:
     """`<file>:<line>: <code>` for each papaia.audit/1 submission in an outbox under
     `root` that papaia-audit would refuse. Rows of the stored form (with `hash`) are an
-    export of the store, not a submission, and are left out, as are quarantine files."""
+    export of the store, not a submission, and are left out, as are quarantine files.
+    `files` is `jsonl_files(root)` when the caller listed them already."""
     core = _core()
     found: list[str] = []
-    for path in sorted(root.rglob("*.jsonl")):
+    for path in jsonl_files(root) if files is None else files:
         in_outbox = path.parent.name == "outbox"
         if any(part in path.name for part in _SKIPPED_NAMES):
             continue
@@ -107,3 +117,45 @@ def _why(row: dict) -> str:
     error = errors[0]
     where = "/".join(str(p) for p in error.absolute_path) or "row"
     return f"{where}: {error.message[:160]}"
+
+
+@cache
+def _journal_validator() -> Any:
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(JOURNAL_SCHEMA.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
+def journal_problems(row: object) -> list[str]:
+    """Why `row` is not a line of the host's audit journal (papaia.host-journal/1), one
+    entry per schema error; empty when it is one."""
+    errors = sorted(_journal_validator().iter_errors(row), key=lambda e: list(e.absolute_path))
+    return [f"{'/'.join(str(p) for p in e.absolute_path) or 'row'}: {e.message[:160]}"
+            for e in errors]  # fmt: skip
+
+
+def journal_lines_off_format(root: Path, files: list[Path] | None = None) -> list[str]:
+    """`<file>:<line>: <why>` for each line of a host audit journal under `root`
+    (`audit/papaia-ctl.jsonl`, images.AUDIT_LOG; not the outbox of the same name) that is
+    not a papaia.host-journal/1 line. `files` as with `refused_rows`."""
+    found: list[str] = []
+    for path in jsonl_files(root) if files is None else files:
+        if path.name != "papaia-ctl.jsonl" or path.parent.name != "audit":
+            continue
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
+                continue
+            data = path.read_bytes()
+        except OSError:
+            continue
+        for number, line in enumerate(data.splitlines(), 1):
+            where = f"{path.relative_to(root)}:{number}"
+            try:
+                row = json.loads(line)
+            except ValueError:
+                found.append(f"{where}: not one JSON document")
+                continue
+            found.extend(f"{where}: {why}" for why in journal_problems(row)[:1])
+    return found
