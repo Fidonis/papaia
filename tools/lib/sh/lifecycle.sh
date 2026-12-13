@@ -944,6 +944,56 @@ cmd_catalog_render() {
     py_cli catalog-render
 }
 
+# papaia-ctl catalog ceiling list|request|approve|revoke: the operator's ceilings for the
+# data class of a catalog entry (lib/class_ceiling.py). A ceiling only lowers a declared
+# class; another host account than the one that requested it confirms it, and the next
+# catalog render applies it.
+cmd_catalog_ceiling() {
+    local action="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" json=0
+    local -a args=()
+    shift || true
+    case "$action" in
+        list|request|approve|revoke) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'catalog ceiling' subcommand: '${action:-<none>}'. Valid: list, request, approve, revoke."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --json) json=1 ;;
+            --entry=*|--operation=*) args+=("$1") ;;
+            --class=*|--justification=*)
+                if [ "$action" != "request" ]; then
+                    error "${1%%=*} is an option of 'catalog ceiling request' only."; exit 2
+                fi
+                args+=("$1")
+                ;;
+            -y|--yes)
+                error "catalog ceiling $action takes no -y: a ceiling is decided explicitly."
+                exit 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for catalog ceiling $action: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    if [ "$json" -eq 1 ] && [ "$action" != "list" ]; then
+        error "--json is an option of 'catalog ceiling list' only."; exit 2
+    fi
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    if [ "$action" = "list" ]; then
+        if [ "$json" -eq 1 ]; then
+            py_cli catalog-ceiling-list --json
+        else
+            py_cli catalog-ceiling-list
+        fi
+        return
+    fi
+    py_cli "catalog-ceiling-$action" ${args[@]+"${args[@]}"}
+}
+
 # papaia-ctl privacy-pack: the data protection package. Without --installation it writes
 # (or with --check compares) docs/de/datenschutz/ of this checkout and needs no setup;
 # with --installation it writes the package of the installation in --config-dir.
