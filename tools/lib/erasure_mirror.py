@@ -37,7 +37,8 @@ strict one: a missing folder is never an empty journal, a malformed line stops t
 so a restore never brings an older one back while a VM snapshot does). `doctor
 state_epoch` warns while the start gate has raised the generation beyond it.
 
-Every write is one `papaia.audit/1` row with counts only, never journal content.
+Every write is one row of the host's audit journal with counts only, never journal
+content.
 """
 
 from __future__ import annotations
@@ -427,7 +428,7 @@ def _audit(config_dir: Path, operation: str, event: str, effect: str, detail: di
            *, error: str | None = None) -> None:
     now = time.time()
     images.append_audit(Path(config_dir), {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         + f".{int(now % 1 * 1000):03d}Z",
         "correlation_id": images.correlation_id(os.environ.get("PAPAIA_CORRELATION_ID") or None),

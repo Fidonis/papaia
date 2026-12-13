@@ -911,6 +911,45 @@ empty one Docker created for an earlier core) stops the step as for the profile 
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
 
+## Host audit journal
+
+Some decisions papaia-ctl takes on the host are recorded in the host's own journal,
+`$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` (mode 0600, one JSON line per
+row, appended), not in the outbox: a check of images skipped with `--insecure-images`,
+add-on images accepted outside the bill of materials and dropped again, each use of the
+test trust anchor and of the test password file of the emergency account, the windows of
+the Keycloak admin console, backups written and pruned, the backup encryption and its key
+checks, the stages of a staged upgrade and its rollback keys, the erasure mirror, the
+module actions and the erasure probe of a restore, `recover-snapshot`, the rotations of
+the connect credentials and of the Paperless gate secret, and the keys of the model
+gateway. The journal stays on the host: it is never delivered to `papaia-audit`, and it
+is kept with the configuration directory and its backups.
+
+Its rows have a format of their own, `papaia.host-journal/1`, described by
+[`tools/schemas/host-journal.v1.schema.json`](../tools/schemas/host-journal.v1.schema.json);
+the test suite holds every writer to it. A row keeps the field names of `papaia.audit/1`
+where they mean the same, but it describes the host, not a person or a service of the
+platform:
+
+| Field | Value |
+|---|---|
+| `format` | `papaia.host-journal/1` |
+| `time`, `correlation_id` | UTC with milliseconds; one id per command run, on every row of that run |
+| `writer`, `identity_kind` | `papaia-ctl`, `host` |
+| `role`, `sub` | `operator` and null: papaia-ctl, on its own or for the account that runs it; `papaia-admin` and the person: a step a named person asked for (the admin console window) |
+| `azp`, `catalog_id` | null |
+| `operation`, `event` | the command or step, and what happened (a name such as `image_verification_skipped`, or a short phrase of the upgrade stages such as `write lock on`) |
+| `effect` | `configure`, `write`, `delete` or `check` |
+| `result`, `error_code` | `allowed` with no code; `denied`, `error` or `failed`, with the writer's code where it has one |
+| `detail` | counts, names and references of the step; never a secret, a key or content |
+
+There is no `source_seq`: the journal is not a delivery. A core before 1.13.0 wrote the
+same rows with `"format": "papaia.audit/1"`, which they never were (`papaia-audit` would
+refuse them); those lines stay as they are, and the readers of the journal (the restore
+checks of the erasure replays) take both. Rows meant for `papaia-audit` go into the
+outbox `outbox/papaia-ctl.jsonl` ([Certificates of the sources](#certificates-of-the-sources))
+and are `papaia.audit/1`.
+
 ## Files
 
 Under `$PAPAIA_CONFIG_DIR/infra/audit/`:
@@ -933,6 +972,7 @@ Under `$PAPAIA_CONFIG_DIR/audit/`:
 
 | Path | Content | Mode |
 |---|---|---|
+| `papaia-ctl.jsonl` | the host's audit journal (`papaia.host-journal/1`), never delivered ([Host audit journal](#host-audit-journal)) | 0600 |
 | `outbox/litellm.jsonl`, `outbox/litellm.seq` | outbox and `source_seq` counter of the model gateway | 0600 |
 | `outbox/litellm.quarantine.jsonl` | rows `papaia-audit` refused, each with its marker | 0600 |
 | `outbox/papaia-ctl.jsonl`, `outbox/papaia-ctl.seq` | outbox and counter of `papaia-ctl` | 0600 |
