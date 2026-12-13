@@ -236,19 +236,23 @@ def start(
     # rights, so its failure fails `start`; the proxy hosts grant nothing and only warn.
     failed = 0
     for hook, service in (("npm-provision", "nginx"), ("keycloak-role-sync", "keycloak")):
-        owner = cluster.topology.node_of(service)
-        if service not in cluster.active or owner not in names:
+        if service not in cluster.active:
             continue
-        _say(f"node {owner}: {hook}")
-        if _run(cluster, owner, ["hook", hook]) != 0:
-            fatal = hook == "keycloak-role-sync"
-            failed += fatal
-            print(
-                f"{'ERROR' if fatal else 'WARNING'}: {hook} failed on node '{owner}'. Once"
-                f" the services are healthy, retry with 'papaia-ctl start --node={owner}'.",
-                file=sys.stderr,
-                flush=True,
-            )
+        # Every proxy provisions its own hosts; there may be more than one.
+        for owner in cluster.topology.nodes_of(service):
+            if owner not in names:
+                continue
+            _say(f"node {owner}: {hook}")
+            if _run(cluster, owner, ["hook", hook]) != 0:
+                fatal = hook == "keycloak-role-sync"
+                failed += fatal
+                print(
+                    f"{'ERROR' if fatal else 'WARNING'}: {hook} failed on node '{owner}'."
+                    " Once the services are healthy, retry with"
+                    f" 'papaia-ctl start --node={owner}'.",
+                    file=sys.stderr,
+                    flush=True,
+                )
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)

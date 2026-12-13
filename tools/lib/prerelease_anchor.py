@@ -4,9 +4,10 @@ A release candidate is tested end to end before the release: the core starts, up
 confirms pairings against a bill of materials of candidate images. Those images are signed
 with a local test key, because the release key signs deliveries only. The option
 `--test-trust-anchor=FILE` lets exactly one `papaia-ctl` command (`start`, `upgrade`,
-`pairing confirm`, `pairing list`, `suite verify`, `setup` in its pairing step and module
-offer, and `restore`, `restore-scoped`, `addon install` and `addon start` in their image
-checks) accept a bill of materials of scope `test` signed with the public key in FILE.
+`pairing confirm`, `pairing list`, `suite verify`, `setup` in its question round, pairing
+step and module offer, `restore`, `restore-scoped` and `addon start` in their image checks,
+and `addon install` in its image and offer checks) accept a bill of materials of scope
+`test` signed with the public key in FILE.
 Its limits:
 
 - **Pre-release cores only.** The core `VERSION` must carry a SemVer pre-release part
@@ -50,7 +51,8 @@ COMMANDS = ("start", "upgrade", "pairing-confirm", "pairing-list", "suite-verify
 # The checks such a command runs inside it: the image checks (lib/sh/lifecycle.sh
 # `_verify_images`), the restore step of `start`, `restore` and `restore-scoped` (both
 # audited as `restore`) and the module stages of `upgrade` among them, and the module offer
-# of `setup` (lib/module_offer.py).
+# of `setup` (its question round and the offer after the pairing step) and of `addon
+# install` (lib/module_offer.py).
 AUDIT_COMMANDS = (*COMMANDS, "addon-upgrade", "addon-rollback", "module-offer")
 
 # A SemVer 2.0.0 version with a pre-release part and no build metadata: numeric

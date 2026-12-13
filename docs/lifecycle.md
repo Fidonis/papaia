@@ -235,7 +235,11 @@ it writes `identity` and `epoch` and compares every journal. Each add-on gets it
 `<module>.jsonl` alone, created by `render` and mounted into its writer services under an
 empty folder of their own; no add-on sees `epoch`, the core journals or the journal of
 another add-on, and `doctor erasure_journal` fails for any other mount of the folder that
-can write (README, *Each module reaches its own journal alone*).
+can write (README, *Each module reaches its own journal alone*). papaia-manager mounts the
+backup target read-write for its restore points and gets the journal folder read-only over
+it (`overrides/docker-compose.manager-erasure-journal.override.yml`, written by `render`
+while the folder exists); a mount of a parent of the folder does not count where a deeper
+mount covers the folder's place in the container.
 
 `render` creates an add-on's journal only where none existed. When `epoch` counts entries
 of the add-on and its file is gone (a restore without it, a lost file), an empty journal

@@ -12,6 +12,7 @@ backup target, as a module's `erasure-replay` does.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,15 +25,16 @@ from tests.test_restore_journal_cli import _actions, _audit, _no_key_anywhere, _
 
 REPO = Path(__file__).resolve().parents[2]
 
-# The real gate of lib/sh/lifecycle.sh; the harness replaces it with a no-op.
-_SETUP_GATE = """
-_require_setup_done() {
-    if [ ! -f "$CONFIG_DIR/.env" ] || [ ! -f "$CONFIG_DIR/deployment.yaml" ]; then
-        error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first."
-        exit 2
-    fi
-}
-"""
+
+def _real_functions(*names: str) -> str:
+    text = (REPO / "tools" / "lib" / "sh" / "lifecycle.sh").read_text(encoding="utf-8")
+    found = [re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S) for name in names]
+    assert all(found), names
+    return "\n" + "".join(m.group(0) for m in found if m)
+
+
+# The real gate of lib/sh/lifecycle.sh, read from there; the harness replaces it with a no-op.
+_SETUP_GATE = _real_functions("_require_setup_done", "_setup_unreadable_path", "_host_account")
 
 
 def _start_stub(tmp_path: Path, stack: dict) -> str:
