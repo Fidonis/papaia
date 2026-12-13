@@ -381,6 +381,10 @@ git clone https://github.com/Fidonis/papaia.git
 cd papaia
 ```
 
+Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
+contains the checkout) and the default backup target from it only under that name, and the
+[papaia-manager](#host-requirements) finds the checkout through it.
+
 **2. Run setup**
 
 ```bash
@@ -2503,8 +2507,19 @@ bind-mount sources in the Core and add-on compose files. Those paths must theref
 the same thing inside the container as on the host — **path parity**:
 
 - `PAPAIA_WORKSPACE_DIR`, `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` are each mounted at
-  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps all three
-  automatically.
+  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps
+  `PAPAIA_CONFIG_DIR` always. It derives `PAPAIA_WORKSPACE_DIR`, the directory that contains
+  the checkout, and from it the default `PAPAIA_BACKUP_DIR` (`$PAPAIA_WORKSPACE_DIR/backup`)
+  only when the checkout's directory is named `papaia`, because the manager imports `lib.*`
+  from the fixed path `${PAPAIA_WORKSPACE_DIR}/papaia/tools`. Under any other name (`git
+  clone … papaia-1.12`, a directory called `install`) the placeholder `/srv/papaia/workspace`
+  of `src/.env.example` stays in the root `.env` without a word: the manager then finds
+  neither the checkout nor `tools/` (its log says "workspace bootstrap skipped" and "not a
+  git checkout"), its add-on and upgrade actions do not work, and without `--backup-dir` the
+  backup target becomes `/srv/papaia/workspace/backup`. Either clone into a directory named
+  `papaia`, or set `PAPAIA_WORKSPACE_DIR` in the root `.env` by hand to a directory whose
+  entry `papaia` is the checkout, and pass `--backup-dir`; a value set by hand is kept on
+  every later `setup`.
 - `/var/run/docker.sock` is mounted, and `DOCKER_GID` must match the GID owning it inside
   the container. `setup` stamps it: on Linux from the socket on the host, under Docker
   Desktop on macOS as `0`. Check it with:
