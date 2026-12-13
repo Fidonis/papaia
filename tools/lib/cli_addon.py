@@ -426,11 +426,14 @@ def _paperless_gate_missing(name: str, addon_path: Path) -> bool:
     return True
 
 
-def _bom_withholds(name: str, repo_root: Path) -> bool:
+def _bom_withholds(name: str, repo_root: Path,
+                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """A module the signed bill of materials of this checkout does not offer is not
     put in place by another route either: Paperless only when the bill of materials
-    lists its gate (lib/module_offer.py). Not forcible."""
-    reason = module_offer.install_refusal(name, repo_root)
+    lists its gate (lib/module_offer.py). Not forcible. `anchored` is (configuration
+    directory, test trust anchor, correlation id) of `addon install
+    --test-trust-anchor=FILE` on a pre-release core (ADR 0030, amendment 4)."""
+    reason = module_offer.install_refusal(name, repo_root, *(anchored or ()))
     if reason is None:
         return False
     print(f"ERROR: addon '{name}' is not offered: {reason}.", file=sys.stderr)
@@ -438,12 +441,15 @@ def _bom_withholds(name: str, repo_root: Path) -> bool:
     return True
 
 
-def _gate_refuses(name: str, addon_path: Path, repo_root: Path) -> bool:
+def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
+                  anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
     version they would put in place: Paperless only with its gate in the add-on's
     compose file and, with a signed bill of materials in the checkout, in that bill too.
     Not forcible."""
-    return _paperless_gate_missing(name, addon_path) or _bom_withholds(name, repo_root)
+    return _paperless_gate_missing(name, addon_path) or _bom_withholds(
+        name, repo_root, anchored
+    )
 
 
 def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
@@ -794,7 +800,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    if _gate_refuses(name, addon_path, repo_root):
+    anchor = getattr(args, "test_trust_anchor", None)
+    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
+    if _gate_refuses(name, addon_path, repo_root, anchored):
         return 2
 
     node = getattr(args, "node", None)
@@ -1082,17 +1090,47 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 
 
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
-    """The same warning for the core modules of a profile that is on (the workplace)."""
+    """The same warning for the core modules of a profile that is on (the workplace). A
+    module that names a class per request is judged by the class its settings make a
+    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    if not model_routes.gateway_on(config_dir):
+        return
     for module in model_gateway.active_core_modules(config_dir):
         try:
             manifest = model_gateway.core_manifest(
                 Path(repo_root), model_gateway.CORE_MODULES[module][1]
             )
+            aliases, classes, settings = model_gateway.core_module_judged(
+                config_dir, repo_root, module
+            )
         except model_gateway.ModelGatewayError as exc:
             print(f"WARNING: core module '{module}': its model needs are unknown: {exc}",
                   file=sys.stderr)
             continue
-        report_route_classes(config_dir, module, manifest, kind="core module")
+        if not settings:
+            report_route_classes(config_dir, module, manifest, kind="core module")
+            continue
+        try:
+            routes = model_routes.read_route_file(config_dir)
+        except model_routes.ModelRoutesError as exc:
+            print(f"WARNING: core module '{module}': the data classes of its model routes "
+                  f"are unknown: {exc}", file=sys.stderr)
+            continue
+        above, missing, _undeclared = model_routes.above_route(classes, aliases, routes)
+        named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
+        env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
+        for item in above:
+            print(
+                f"WARNING: core module '{module}': its requests of {item['alias']} name up "
+                f"to {item['need_class']} ({named} in {env_file}), above the class of the "
+                f"route ({item['route_class']}); the gateway refuses them until the route "
+                f"takes that class or the settings are lowered to {item['route_class']} "
+                "(docs/model-gateway.md)",
+                file=sys.stderr,
+            )
+        for alias in missing:
+            print(f"WARNING: core module '{module}': its model need {alias} has no route in "
+                  "the gateway", file=sys.stderr)
 
 
 def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: dict) -> int:

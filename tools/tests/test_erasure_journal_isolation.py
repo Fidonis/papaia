@@ -9,6 +9,7 @@ shared mount, a file another module could write and a line planted in another jo
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -746,6 +747,87 @@ def test_doctor_fails_when_another_core_service_writes_the_folder(tmp_path):
     stack = _doctor_stack(tmp_path)
     result = _check(stack, {"papaia-keycloak-1": [_bind(stack["folder"], "/j")]})
     assert result.status == doctor.FAIL
+
+
+def _manager_mounts(tmp_path: Path, folder: Path, *, overlay: bool) -> list[dict]:
+    """papaia-manager's view: workspace and backup target read-write at their host paths,
+    the journal folder read-only over them when the override is in place."""
+    mounts = [
+        _bind(tmp_path, str(tmp_path)),
+        _bind(folder.parent, str(folder.parent)),
+        _bind(tmp_path / "config" / "certs", "/certs", rw=False),
+    ]
+    if overlay:
+        mounts.append(_bind(folder, str(folder), rw=False))
+    return mounts
+
+
+def test_doctor_passes_with_the_manager_reading_the_folder_over_its_target_mount(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    folder = stack["folder"]
+    result = _check(stack, {
+        "papaia-keycloak-1": _manager_mounts(tmp_path, folder, overlay=True),
+        "papaia-lifecycle-1": [_bind(folder, CONTAINER_DIR)],
+    })
+    assert result.status == doctor.PASS, result.summary
+
+
+def test_doctor_fails_on_the_manager_target_mount_without_the_read_only_folder(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    result = _check(stack, {
+        "papaia-keycloak-1": _manager_mounts(tmp_path, stack["folder"], overlay=False),
+    })
+    assert result.status == doctor.FAIL
+    assert "shared read-write mount" in result.summary
+
+
+@pytest.mark.parametrize("role", ["core", "module"])
+def test_a_deeper_mount_covers_the_folder_only_at_its_place(tmp_path, role):
+    folder = tmp_path / "backup" / "erasure-journal"
+    folder.mkdir(parents=True)
+    target = _bind(folder.parent, "/srv/backup")
+    # Covering the folder's place in the container (a tmpfs or another folder) hides it.
+    for cover in ({"Type": "tmpfs", "Destination": "/srv/backup/erasure-journal"},
+                  {"Type": "volume", "Source": "/var/lib/docker/volumes/v/_data",
+                   "Destination": "/srv/backup", "RW": True},
+                  _bind(tmp_path / "other", "/srv/backup/erasure-journal/sub")):
+        findings = erasure_journal.inspect_mounts("c", [target, cover], folder, role=role)
+        masked = cover["Destination"] == "/srv/backup/erasure-journal"
+        assert (findings == []) is masked, (cover, findings)
+    # A read-only mount of the folder in place: the core reads it, a module is warned.
+    findings = erasure_journal.inspect_mounts(
+        "c", [target, _bind(folder, "/srv/backup/erasure-journal", rw=False)], folder,
+        role=role)
+    assert [f.status for f in findings] == ([] if role == "core" else ["warn"])
+
+
+def test_a_read_write_mount_of_the_folder_in_place_still_fails(tmp_path):
+    folder = tmp_path / "backup" / "erasure-journal"
+    folder.mkdir(parents=True)
+    findings = erasure_journal.inspect_mounts(
+        "c", [_bind(folder.parent, "/b"), _bind(folder, "/b/erasure-journal")], folder,
+        role="core")
+    assert [f.status for f in findings] == ["fail"]
+
+
+def test_a_journal_the_read_only_folder_cannot_take_stops_with_the_way_out(setup,
+                                                                           monkeypatch):
+    real_open = os.open
+
+    def read_only(path, flags, *args):
+        if str(path).endswith("gamma.jsonl") and flags & os.O_CREAT:
+            raise OSError(errno.EROFS, "Read-only file system", str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", read_only)
+    with pytest.raises(erasure_journal.ErasureJournalError) as exc:
+        erasure_journal.ensure_journal_file(setup["folder"], "gamma", os.getuid())
+    assert "papaia-ctl addon start gamma" in str(exc.value)
+    assert not (setup["folder"] / "gamma.jsonl").exists()
+    # A journal that is there already is handed over as before.
+    (setup["folder"] / "delta.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "delta.jsonl", 0o600)
+    erasure_journal.ensure_journal_file(setup["folder"], "delta", os.getuid())
 
 
 def test_doctor_warns_when_a_module_reads_every_journal(tmp_path):

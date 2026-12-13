@@ -33,6 +33,9 @@ data of that module at the next replay. So a module sees one file there, its own
 * `epoch` and the journals of the core (`identity`, `core-chat`, `model-gateway`) stay with
   the core: papaia-lifecycle alone mounts the folder read-write (it writes `identity` and
   `epoch` and compares every journal); a module checks its own journal at start.
+  papaia-manager mounts the backup target read-write for its restore points, and a
+  generated override (lib/render_core.py, `render_manager_journal_mount`) mounts the
+  journal folder read-only over it.
 * The add-on's own compose file may not mount the backup target or anything in it
   (`compose_problems`, an error of the compatibility gate that `--force` does not pass).
 * `doctor erasure_journal` (`inspect_folder`, `inspect_mounts`) reports a shared mount, a
@@ -46,6 +49,7 @@ mirror outside the house, the audit trail and the mail to the operations address
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -250,6 +254,18 @@ def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
                 "render again."
             ) from None
         return
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+        # papaia-manager mounts the journal folder read-only: a journal it cannot create
+        # here stays missing, and Compose would refuse the module with a bare "path does
+        # not exist".
+        raise ErasureJournalError(
+            f"the erasure journal {path} of the new add-on '{module}' cannot be created "
+            "here: the journal folder is mounted read-only (as in papaia-manager). Run "
+            f"'papaia-ctl addon start {module}' on the host once; it creates the empty "
+            "journal, and the add-on starts from here afterwards."
+        ) from None
     os.close(fd)
 
 
@@ -570,16 +586,50 @@ def _forms(path: Path | str) -> set[PurePosixPath]:
             PurePosixPath(os.path.realpath(str(path)))}
 
 
+def _destination(mount: object) -> PurePosixPath | None:
+    target = mount.get("Destination") if isinstance(mount, dict) else None
+    if not isinstance(target, str) or not target.startswith("/"):
+        return None
+    return PurePosixPath(os.path.normpath(target))
+
+
+def _masked(mount: dict, sources: set[PurePosixPath], folders: set[PurePosixPath],
+            mounts: list) -> bool:
+    """Whether the folder, reached through the parent mount `mount`, is covered in the
+    container by a deeper mount: papaia-manager mounts the backup target read-write and the
+    journal folder read-only over it (overrides/docker-compose.manager-erasure-journal
+    .override.yml), so through the parent it reaches the read-only mount, never the folder.
+    The deeper mount is judged on its own."""
+    destination = _destination(mount)
+    if destination is None:
+        return False
+    views = {destination / f.relative_to(s) for s in sources for f in folders
+             if f != s and f.is_relative_to(s)}
+    for other in mounts:
+        if other is mount:
+            continue
+        covering = _destination(other)
+        if covering is None or covering == destination:
+            continue
+        if covering.is_relative_to(destination) and any(
+                view.is_relative_to(covering) for view in views):
+            return True
+    return False
+
+
 def inspect_mounts(
     container: str, mounts: object, folder: Path, *, role: str, own: str | None = None
 ) -> list[Finding]:
     """The bind mounts of one container that reach the journal folder.
 
     `role` is `lifecycle` (papaia-lifecycle, may write the folder), `core` (may read it)
-    or `module` (may mount `own`, its journal file, and nothing else there)."""
+    or `module` (may mount `own`, its journal file, and nothing else there). A mount of a
+    parent of the folder does not reach it when a deeper mount of the same container
+    covers the folder's place in it (`_masked`)."""
     findings: list[Finding] = []
     folders = _forms(folder)
-    for mount in mounts if isinstance(mounts, list) else ():
+    every = mounts if isinstance(mounts, list) else []
+    for mount in every:
         if not isinstance(mount, dict) or mount.get("Type") != "bind":
             continue
         source = mount.get("Source")
@@ -590,6 +640,8 @@ def inspect_mounts(
         whole = any(s == f or f.is_relative_to(s) for s in sources for f in folders)
         inside = not whole and any(s.is_relative_to(f) for s in sources for f in folders)
         if not whole and not inside or role == "lifecycle":
+            continue
+        if whole and _masked(mount, sources, folders, every):
             continue
         if inside and own is not None and any(s.name == own and s.parent in folders
                                               for s in sources):

@@ -349,6 +349,10 @@ def _cluster_start(monkeypatch, tmp_path, failing: set[str], roles_fail: bool = 
         def node_of(service):
             return {"keycloak": "n1", "nginx": "n2"}[service]
 
+        @staticmethod
+        def nodes_of(service):
+            return ({"keycloak": "n1", "nginx": "n2"}[service],)
+
     fake.topology = _Topology()
     return fake, cluster.start(fake, addons=True)  # type: ignore[arg-type]
 
