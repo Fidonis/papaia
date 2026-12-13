@@ -322,6 +322,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
 
     ensure_lifecycle_key(config_dir)
     ensure_lifecycle_journal(config_dir, repo_root)
+    render_manager_journal_mount(config_dir)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -717,6 +718,48 @@ def _ensure_journal_folder(config_dir: Path, backup_dir: Path) -> None:
 
 def _write_journal_target(marker: Path, backup_dir: Path) -> None:
     common.atomic_write_private(marker, f"{backup_dir}\n")
+
+
+# papaia-manager mounts the backup target read-write at its host path, for the catalogue
+# of restore points and `papaia-ctl backup|restore --backup-dir` (src/manager). The journal
+# folder in it is papaia-lifecycle's alone (lib/erasure_journal.py): this override mounts
+# the folder read-only over the manager's view of the target, and of the workspace when
+# the target lies in it. Written only while the folder exists, since Compose must not
+# create it.
+MANAGER_JOURNAL_OVERRIDE = "overrides/docker-compose.manager-erasure-journal.override.yml"
+MANAGER_SERVICE = "papaia-manager"
+
+
+def render_manager_journal_mount(config_dir: Path) -> None:
+    """Write the manager's read-only mount of the journal folder while the `lifecycle` and
+    `manager` profiles are on and the folder exists; remove it otherwise."""
+    override_path = config_dir / MANAGER_JOURNAL_OVERRIDE
+    profiles = _active_profiles(config_dir)
+    backup_dir = common.parse_env_file(config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    folder = Path(backup_dir) / JOURNAL_FOLDER if backup_dir else None
+    if (
+        not {"lifecycle", "manager"} <= profiles
+        or folder is None
+        or not folder.is_absolute()
+        or not folder.is_dir()
+    ):
+        override_path.unlink(missing_ok=True)
+        return
+    override = {
+        "services": {
+            MANAGER_SERVICE: {
+                "volumes": [{
+                    "type": "bind",
+                    "source": str(folder),
+                    "target": str(folder),
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }]
+            }
+        }
+    }
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
 
 
 def _check_erasure_key(key: Path) -> None:
