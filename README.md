@@ -933,12 +933,15 @@ those already answered in `$PAPAIA_CONFIG_DIR/changes/answers.json`.
 - A `required_action` is done by the upgrade or by the operator.
   - An `automatic` one is done by its migration. It counts as done once the migration is in
     `migrations/applied.json` and its verify, if any, passes.
-  - A manual one is recorded as open and shown with its steps once the new code runs.
-  - Before the `finish` stage every open action runs its verify. A verify is a
-    `papaia-ctl` subcommand of the checkout or an action of the add-on, run without a shell
-    and with a timeout; only the result is kept.
-  - While one has not passed, the run stops before `finish` with the write lock on
-    (awaiting_action). `upgrade --resume` runs only the open verifies and then finishes.
+  - A manual one is recorded as open. It is shown with its steps once the stage that
+    brings the new code of its component is over: `core` for the core, the module stage of
+    an add-on.
+  - Before every later stage, and before `finish`, the open actions that are due run their
+    verify. A verify is a `papaia-ctl` subcommand of the checkout or an action of the
+    add-on, run without a shell and with a timeout; only the result is kept.
+  - While one has not passed, the run stops before that stage with the write lock on
+    (awaiting_action). `upgrade --resume` runs only the open verifies and then continues
+    with that stage.
   - An action marked `after_lock` writes through a module, which the lock refuses. It does
     not hold the lock: `finish` ends the lock and then shows its steps. The run stays
     awaiting that action until `upgrade --resume` (or `upgrade --verify-changes`) finds its

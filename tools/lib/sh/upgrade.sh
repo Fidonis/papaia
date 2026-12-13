@@ -888,6 +888,16 @@ _upgrade_core_done() {
     py_cli upgrade-stage record --stage=core --result=ok --seconds="$seconds" || exit 3
 }
 
+# The run waits for the required actions change-verify just showed (ADR 0039): automatic
+# ones against the migrations ledger, manual ones by their verify. The write lock stays on;
+# `upgrade --resume` runs only the open verifies, then continues with stage $3.
+_upgrade_awaiting() {
+    warn "The upgrade is awaiting the required action(s) above before stage $3;"
+    warn "the write lock stays on. Do their steps, then continue with:"
+    warn "    papaia-ctl upgrade --resume"
+    _upgrade_log "$1" "$2" awaiting_action "stage=$3"
+}
+
 # Stages 3-8 of a run in progress: the module stages that are due (or the ones named in
 # $4, in that order), then the finish stage, which ends the write lock.
 # $1 from, $2 target, $3 restore point, $4 stage selection (may be empty), $5 force flag,
@@ -905,6 +915,12 @@ _upgrade_module_stages() {
         if [ "$stage" = "finish" ]; then
             finish=1
             continue
+        fi
+        # The required actions of the stages that are over (ADR 0039): an open one keeps
+        # the run awaiting_action under the write lock, before this stage.
+        if ! py_cli change-verify --before-stage="$stage"; then
+            _upgrade_awaiting "$from" "$target" "$stage"
+            return 0
         fi
         _UPGRADE_STAGE="$stage"
         started=$SECONDS
@@ -944,14 +960,8 @@ _upgrade_module_stages() {
         return 0
     fi
     _UPGRADE_STAGE="finish"
-    # The required actions of the change manifests (ADR 0039): automatic ones against the
-    # migrations ledger, manual ones by their verify. An open one keeps the run
-    # awaiting_action under the write lock; `upgrade --resume` runs only the verifies.
-    if ! py_cli change-verify --before-finish; then
-        warn "The upgrade is awaiting the required action(s) above; the write lock stays on."
-        warn "Do their steps, then continue with:"
-        warn "    papaia-ctl upgrade --resume"
-        _upgrade_log "$from" "$target" awaiting_action "stage=finish"
+    if ! py_cli change-verify --before-stage=finish; then
+        _upgrade_awaiting "$from" "$target" finish
         return 0
     fi
     py_cli upgrade-stage finish || exit 3

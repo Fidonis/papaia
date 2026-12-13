@@ -140,16 +140,20 @@ def cmd_change_verify(args: argparse.Namespace) -> int:
 
     - default (`upgrade --verify-changes`): every automatic and open action; exit 0 when
       none is open afterwards, 1 otherwise.
-    - `--before-finish` (the run's last stage): automatic actions against the migrations
-      ledger and the open ones the write lock waits for; exit 1 shows their steps and
-      keeps the run awaiting_action under the lock.
+    - `--before-stage=STAGE` (before every module stage and `finish`): the actions of the
+      components whose stage is over, automatic ones against the migrations ledger and
+      the open ones the write lock waits for; exit 1 shows their steps and keeps the run
+      awaiting_action under the lock, so `upgrade --resume` continues with STAGE.
     - `--after-finish`: shows the steps of the open `after_lock` actions; exit 0.
     - `--if-finished` (`upgrade --resume`): exit 10 while a run is unfinished or nothing
       is open, so the resume goes on as before; otherwise as the default."""
-    from . import migrations, upgrade_stages
+    from . import migrations
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    before = args.before_stage
     try:
+        if before is not None and before not in upgrade_stages.STAGES[3:]:
+            raise ValueError(f"--before-stage: no module stage or finish: {before}")
         correlation = images.correlation_id(args.correlation_id)
         entries = cm.installed_entries(config_dir, repo_root)
         if args.if_finished:
@@ -169,8 +173,8 @@ def cmd_change_verify(args: argparse.Namespace) -> int:
         applied = migrations.applied_ids(migrations.load_state(config_dir))
         results = cm.settle(config_dir, entries, repo_root / "tools" / "papaia-ctl",
                             correlation=correlation, applied=applied,
-                            after_lock=not args.before_finish)
-        left = cm.blocking(config_dir, entries) if args.before_finish \
+                            after_lock=before is None, before_stage=before)
+        left = cm.blocking(config_dir, entries, before) if before is not None \
             else cm.open_actions(config_dir)
     except (cm.ManifestError, images.ImageError, upgrade_stages.StageError, ValueError,
             OSError) as exc:
@@ -186,7 +190,7 @@ def cmd_change_verify(args: argparse.Namespace) -> int:
         return 1
     if results:
         print("Every required action is done.")
-    elif not args.before_finish:
+    elif before is None:
         print("No required action of an upgrade is open.")
     return 0
 
@@ -215,7 +219,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     p_verify = sub.add_parser("change-verify")
     p_verify.add_argument("--correlation-id", default=None)
     mode = p_verify.add_mutually_exclusive_group()
-    mode.add_argument("--before-finish", action="store_true")
+    mode.add_argument("--before-stage", default=None, metavar="STAGE")
     mode.add_argument("--after-finish", action="store_true")
     mode.add_argument("--if-finished", action="store_true")
     p_verify.set_defaults(func=cmd_change_verify)

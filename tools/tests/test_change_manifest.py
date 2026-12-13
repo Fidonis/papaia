@@ -648,7 +648,7 @@ def test_before_finish_waits_for_a_manual_action_and_shows_its_steps(tmp_path, c
     root = tmp_path / "repo"
     _recorded(tmp_path, config, [_MANUAL], {"core.step": "open"})
     # No papaia-ctl in this tree: the verify errs, the action stays open.
-    assert _main(tmp_path, root, config, "change-verify", "--before-finish") == 1
+    assert _main(tmp_path, root, config, "change-verify", "--before-stage=finish") == 1
     captured = capsys.readouterr()
     assert "awaiting_action" in captured.err and "1. Do it." in captured.out
     assert cm.open_actions(config) == ["core/core.step"]
@@ -659,7 +659,7 @@ def test_before_finish_leaves_after_lock_actions_and_after_finish_shows_them(tmp
     config = _config(tmp_path)
     root = tmp_path / "repo"
     _recorded(tmp_path, config, [_AFTER], {"core.relay-setup": "open"})
-    assert _main(tmp_path, root, config, "change-verify", "--before-finish") == 0
+    assert _main(tmp_path, root, config, "change-verify", "--before-stage=finish") == 0
     assert cm.load_record(config)["components"]["core"]["core.relay-setup"]["verify"] is None
     capsys.readouterr()
     assert _main(tmp_path, root, config, "change-verify", "--after-finish") == 0
@@ -679,6 +679,25 @@ def test_resume_after_the_lock_runs_only_the_verify(tmp_path):
     assert cm.open_actions(config) == []
 
 
+def test_an_action_is_due_once_the_stage_with_its_new_code_is_over():
+    assert cm.due_before("core", "me")
+    assert not cm.due_before("papaia-data", "me")
+    assert not cm.due_before("papaia-data", "data")
+    assert cm.due_before("papaia-data", "studio")
+    assert not cm.due_before("wiki", "assist")
+    assert all(cm.due_before(c, "finish") for c in ("core", "papaia-assist", "wiki"))
+
+
+def test_a_core_action_holds_the_first_module_stage(tmp_path, capsys):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    entries = _recorded(tmp_path, config, [_MANUAL], {"core.step": "open"})
+    assert cm.blocking(config, entries, "me") == ["core/core.step"]
+    assert _main(tmp_path, root, config, "change-verify", "--before-stage=me") == 1
+    assert "1. Do it." in capsys.readouterr().out
+    assert _main(tmp_path, root, config, "change-verify", "--before-stage=core") == 2
+
+
 def test_finalize_refuses_while_an_action_is_open(tmp_path):
     from lib import upgrade_stages as us
 
@@ -692,9 +711,13 @@ _PHASE2 = """
 eval "$(declare -f py_cli | sed '1s/^py_cli/_harness_py_cli/')"
 py_cli() {
     case "$1 ${2:-}" in
-        "upgrade-stage steps") printf 'STAGE\\tfinish\\t-\\t-\\t-\\n'; return 0 ;;
-        "upgrade-stage finish") echo "py_cli $*"; return 0 ;;
-        "change-verify --before-finish") echo "py_cli $*"; return @BEFORE@ ;;
+        "upgrade-stage steps")
+            printf 'STAGE\\tdata\\tpapaia-data\\tkeep\\t-\\n'
+            printf 'STAGE\\tfinish\\t-\\t-\\t-\\n'
+            return 0 ;;
+        "upgrade-stage record"|"upgrade-stage finish") echo "py_cli $*"; return 0 ;;
+        "change-verify --before-stage=data") echo "py_cli $*"; return @DATA@ ;;
+        "change-verify --before-stage=finish") echo "py_cli $*"; return @FINISH@ ;;
         "change-verify --after-finish") echo "py_cli $*"; return 0 ;;
     esac
     _harness_py_cli "$@"
@@ -703,21 +726,29 @@ _upgrade_module_stages 1.9.0 1.10.0 R0 "" 0 0
 """
 
 
-@pytest.mark.parametrize("before", [0, 1])
-def test_the_finish_stage_waits_for_open_actions(tmp_path, before):
+@pytest.mark.parametrize(("data", "finish"), [(0, 0), (1, 0), (0, 1)])
+def test_the_stages_wait_for_open_actions(tmp_path, data, finish):
     from test_images_scope import _upgrade_addons
 
-    done = _upgrade_addons(tmp_path, _PHASE2.replace("@BEFORE@", str(before)))
+    body = _PHASE2.replace("@DATA@", str(data)).replace("@FINISH@", str(finish))
+    done = _upgrade_addons(tmp_path, body)
     assert done.returncode == 0, done.stderr
     calls = done.stdout.splitlines()
-    assert "py_cli change-verify --before-finish" in calls
-    if before:
-        assert "py_cli upgrade-stage finish" not in calls
+    assert "py_cli change-verify --before-stage=data" in calls
+    recorded = any(c.startswith("py_cli upgrade-stage record") for c in calls)
+    if data:
+        assert not recorded and "py_cli upgrade-stage finish" not in calls
+        assert "before stage data" in done.stderr
+    elif finish:
+        assert recorded and "py_cli upgrade-stage finish" not in calls
+        assert "before stage finish" in done.stderr
+    else:
+        assert calls.index("py_cli change-verify --before-stage=finish") \
+            < calls.index("py_cli upgrade-stage finish") \
+            < calls.index("py_cli change-verify --after-finish")
+    if data or finish:
         assert "awaiting the required action" in done.stderr
         assert "papaia-ctl upgrade --resume" in done.stderr
-    else:
-        assert calls.index("py_cli upgrade-stage finish") \
-            < calls.index("py_cli change-verify --after-finish")
 
 
 def test_resume_of_a_finished_run_only_verifies(tmp_path):

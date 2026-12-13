@@ -693,9 +693,30 @@ def run_command(entry: Entry, command: dict, ctl: Path) -> str:
     return {0: "passed", 1: "failed"}.get(done.returncode, "error")
 
 
+def stage_of(component: str) -> str:
+    """The upgrade stage that brings the new code of `component`: `core` for the core,
+    the module stage of an add-on, `finish` for an add-on without one."""
+    from . import upgrade_stages
+
+    if component == CORE:
+        return "core"
+    return upgrade_stages._stage_of(component) or upgrade_stages.FINAL_STAGE
+
+
+def due_before(component: str, stage: str) -> bool:
+    """Whether the actions of `component` are due before `stage` runs: once the stage
+    that brings its new code is over. Before `finish` every action is due."""
+    from . import upgrade_stages
+
+    order = upgrade_stages.STAGES
+    return stage == upgrade_stages.FINAL_STAGE \
+        or order.index(stage_of(component)) < order.index(stage)
+
+
 def settle(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
            correlation: str | None, applied: set[str] | None = None,
-           after_lock: bool = True) -> list[tuple[str, str]]:
+           after_lock: bool = True, before_stage: str | None = None
+           ) -> list[tuple[str, str]]:
     """Settle what the record holds as due, one audit row each:
 
     - an `automatic` action is `done` once its migration is in the ledger `applied` (the
@@ -704,12 +725,15 @@ def settle(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
     - an `open` action runs its verify and is `done` when it passes; with `after_lock`
       False, actions marked `after_lock` are left for after the write lock.
 
+    With `before_stage`, only the actions of components due before that stage.
     Returns (key, result) per action looked at, `unknown` when its manifest is not
     found."""
     doc = load_record(config_dir)
     results: list[tuple[str, str]] = []
     changed = False
     for component, items in sorted(doc["components"].items()):
+        if before_stage is not None and not due_before(component, before_stage):
+            continue
         for entry_id, item in sorted(items.items()):
             if item.get("answer") not in (OPEN, AUTOMATIC):
                 continue
@@ -747,11 +771,14 @@ def verify_open(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
     return settle(config_dir, entries, ctl, correlation=correlation)
 
 
-def blocking(config_dir: Path, entries: dict[str, Entry]) -> list[str]:
+def blocking(config_dir: Path, entries: dict[str, Entry],
+             before_stage: str | None = None) -> list[str]:
     """The open required actions the write lock waits for: all but `after_lock` ones (an
-    action whose manifest is not found counts as waited for)."""
+    action whose manifest is not found counts as waited for); with `before_stage`, only
+    those of components due before that stage."""
     return [key for key in open_actions(config_dir)
-            if key not in entries or not entries[key].after_lock]
+            if (key not in entries or not entries[key].after_lock)
+            and (before_stage is None or due_before(key.split("/", 1)[0], before_stage))]
 
 
 def open_actions(config_dir: Path) -> list[str]:
