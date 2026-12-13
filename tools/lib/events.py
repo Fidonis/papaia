@@ -37,7 +37,9 @@ that changed takes effect at the add-on's next start, which a note names.
 Delivery itself (CloudEvents 1.0, HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.
 <bound>` and the body, Standard Webhooks headers) is the two add-ons' business; the core
 only provisions. `papaia-ctl events list` shows what is provisioned, `--check` reports a
-missing secret or one no delivery uses.
+missing secret or one no delivery uses. `papaia-ctl events rotate` replaces one secret: the
+provider gets the new one, the consumer the new one and, until the overlap window ends,
+the old one (`<prefix><ENTRY>_PREVIOUS`, `<prefix><ENTRY>_PREVIOUS_NOT_AFTER`).
 """
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ import time
 import urllib.parse
 from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import addon_core_env, common, deployment
@@ -61,6 +64,13 @@ from . import addon_core_env, common, deployment
 KEY = "events"
 EVENTS_ROOT = "security/events"
 SECRET_FILE = "secret"
+PREVIOUS_FILE = "previous"
+PREVIOUS_NOT_AFTER_FILE = "previous-not-after"
+PREVIOUS_SUFFIX = "_PREVIOUS"
+NOT_AFTER_SUFFIX = "_PREVIOUS_NOT_AFTER"
+DEFAULT_OVERLAP_HOURS = 24
+MAX_OVERLAP_HOURS = 14 * 24
+_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 SECRET_BYTES = 32
 _MAX_SECRET_FILE = 512
 _MAX_SENDS = 32
@@ -320,10 +330,7 @@ def _private_dir(directory: Path) -> None:
     os.chmod(directory, 0o700)
 
 
-def read_secret(config_dir: Path, entry: str, consumer: str) -> str | None:
-    """The stored secret, or None. Raises EventsError for a file that is a symbolic link,
-    too large or not a secret: it is never passed on."""
-    path = secret_dir(config_dir, entry, consumer) / SECRET_FILE
+def _read_secret_file(path: Path) -> str | None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -338,6 +345,40 @@ def read_secret(config_dir: Path, entry: str, consumer: str) -> str | None:
     return value
 
 
+def read_secret(config_dir: Path, entry: str, consumer: str) -> str | None:
+    """The stored secret, or None. Raises EventsError for a file that is a symbolic link,
+    too large or not a secret: it is never passed on."""
+    return _read_secret_file(secret_dir(config_dir, entry, consumer) / SECRET_FILE)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime(_STAMP)
+
+
+def read_previous(config_dir: Path, entry: str, consumer: str) -> tuple[str, datetime] | None:
+    """The secret a rotation replaced and the end of its overlap window, or None.
+    Raises EventsError for a malformed pair."""
+    directory = secret_dir(config_dir, entry, consumer)
+    value = _read_secret_file(directory / PREVIOUS_FILE)
+    if value is None:
+        return None
+    path = directory / PREVIOUS_NOT_AFTER_FILE
+    try:
+        raw = path.read_text(encoding="ascii").strip() if not path.is_symlink() else ""
+        not_after = datetime.strptime(raw, _STAMP).replace(tzinfo=timezone.utc)
+    except (OSError, ValueError):
+        raise EventsError(f"{path} does not hold an end time; remove both files") from None
+    return value, not_after
+
+
+def _drop_previous(directory: Path) -> None:
+    for name in (PREVIOUS_FILE, PREVIOUS_NOT_AFTER_FILE):
+        try:
+            (directory / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
 def _new_secret() -> str:
     return base64.b64encode(_secrets.token_bytes(SECRET_BYTES)).decode("ascii")
 
@@ -347,7 +388,7 @@ def _audit(config_dir: Path, operation: str, event: str, detail: dict,
     from . import images  # images is heavy; only the writers need it
 
     row = images._row(operation, event, detail, correlation)
-    row["effect"] = "write" if event.endswith("created") else "delete"
+    row["effect"] = "delete" if event.endswith("removed") else "write"
     images.append_audit(config_dir, row)
 
 
@@ -446,11 +487,15 @@ def render(
     operation: str = "render",
     starting: Collection[str] = (),
     correlation: str | None = None,
+    now: datetime | None = None,
 ) -> list[str]:
     """Provision the secrets and render both sides of every delivery; remove what no
     delivery uses. Returns the names of the add-ons whose bundle changed. `starting`
-    names add-ons that start right after this (no note for them)."""
+    names add-ons that start right after this (no note for them). The secret a rotation
+    replaced reaches the consumer until its overlap window ends; the next render after
+    that removes it."""
     config_dir = Path(config_dir)
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     sends, receives, _, idle = _registered_declarations(config_dir, repo_root)
     try:
         deliveries, notes = plan(config_dir, repo_root)
@@ -478,9 +523,20 @@ def render(
         provider_values[delivery.provider].update(
             {delivery.send.url_env: delivery.url, delivery.send.secret_env: secret}
         )
-        consumer_values[delivery.consumer][
-            delivery.receive.secret_env_prefix + entry_key(delivery.entry)
-        ] = secret
+        key = delivery.receive.secret_env_prefix + entry_key(delivery.entry)
+        consumer_values[delivery.consumer][key] = secret
+        try:
+            previous = read_previous(config_dir, delivery.entry, delivery.consumer)
+        except EventsError as exc:
+            print(f"WARNING: event delivery: {exc}", file=sys.stderr)
+            previous = None
+        if previous is not None and previous[1] > moment:
+            consumer_values[delivery.consumer][key + PREVIOUS_SUFFIX] = previous[0]
+            consumer_values[delivery.consumer][key + NOT_AFTER_SUFFIX] = _stamp(previous[1])
+        elif previous is not None:
+            _drop_previous(secret_dir(config_dir, delivery.entry, delivery.consumer))
+            _audit(config_dir, operation, "event_secret_previous_removed",
+                   {"entry": delivery.entry, "consumer": delivery.consumer}, correlation)
     # A switched-off add-on keeps its bundle: it loses what the core rendered into it.
     idle_values: dict[str, dict[str, str]] = {}
     idle_prefixes: dict[str, str] = {}
@@ -513,6 +569,51 @@ def render(
     return changed
 
 
+# ── rotate ────────────────────────────────────────────────────────────────────
+
+
+def rotate(
+    config_dir: Path,
+    repo_root: Path,
+    entry: str,
+    consumer: str,
+    *,
+    overlap_hours: int = DEFAULT_OVERLAP_HOURS,
+    now: datetime | None = None,
+    correlation: str | None = None,
+) -> tuple[Delivery, datetime]:
+    """Replace the secret of one delivery. The provider gets only the new one; the
+    consumer keeps the old one next to it until the overlap window ends, so events
+    signed before the provider restarts still verify. Renders both bundles. Returns the
+    delivery and the end of the window. Raises EventsError when there is no such
+    delivery or no valid secret to replace."""
+    config_dir = Path(config_dir)
+    if not 1 <= overlap_hours <= MAX_OVERLAP_HOURS:
+        raise EventsError(f"the overlap must be 1 to {MAX_OVERLAP_HOURS} hours")
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    deliveries, _ = plan(config_dir, repo_root)
+    found = [d for d in deliveries if d.entry == entry and d.consumer == consumer]
+    if not found:
+        known = ", ".join(f"{d.entry} -> {d.consumer}" for d in deliveries) or "none"
+        raise EventsError(f"no event delivery {entry} -> {consumer} (deliveries: {known})")
+    current = read_secret(config_dir, entry, consumer)
+    if current is None:
+        raise EventsError(
+            f"{secret_ref(entry, consumer)} does not exist yet; 'papaia-ctl start' makes it"
+        )
+    directory = secret_dir(config_dir, entry, consumer)
+    not_after = moment.replace(microsecond=0) + timedelta(hours=overlap_hours)
+    common.atomic_write_private(directory / PREVIOUS_FILE, current)
+    common.atomic_write_private(directory / PREVIOUS_NOT_AFTER_FILE, _stamp(not_after) + "\n")
+    common.atomic_write_private(directory / SECRET_FILE, _new_secret())
+    _audit(config_dir, "events-rotate", "event_secret_rotated",
+           {"provider": found[0].provider, "entry": entry, "consumer": consumer,
+            "previous_not_after": _stamp(not_after)}, correlation)
+    render(config_dir, repo_root, operation="events-rotate", correlation=correlation,
+           now=moment, starting={found[0].provider, consumer})
+    return found[0], not_after
+
+
 # ── listing ───────────────────────────────────────────────────────────────────
 
 
@@ -537,6 +638,13 @@ def listing(config_dir: Path, repo_root: Path) -> dict:
         age = None
         if value is not None:
             age = max(0, int((now - path.stat().st_mtime) // 86400))
+        previous_not_after = None
+        try:
+            previous = read_previous(config_dir, delivery.entry, delivery.consumer)
+            if previous is not None:
+                previous_not_after = _stamp(previous[1])
+        except EventsError:
+            state = "invalid"
         if state != "ok":
             problems.append(
                 f"{delivery.entry} -> {delivery.consumer}: secret {state}"
@@ -551,6 +659,7 @@ def listing(config_dir: Path, repo_root: Path) -> dict:
             "url": delivery.url,
             "secret": secret_ref(delivery.entry, delivery.consumer),
             "secret_age_days": age,
+            "previous_not_after": previous_not_after,
             "state": state,
         })
     used = {(d.entry, d.consumer) for d in deliveries}
@@ -560,7 +669,7 @@ def listing(config_dir: Path, repo_root: Path) -> dict:
         rows.append({
             "provider": None, "entry": entry, "events": [], "consumer": consumer,
             "url": None, "secret": secret_ref(entry, consumer), "secret_age_days": None,
-            "state": "stale",
+            "previous_not_after": None, "state": "stale",
         })
         problems.append(
             f"{entry} -> {consumer}: secret stale (no delivery uses it); the next start"
@@ -585,5 +694,7 @@ def format_listing(doc: dict) -> str:
             lines.append(f"    events: {events}")
             lines.append(f"    target: {row['url'] or '-'}")
             lines.append(f"    secret: {row['secret']}")
+            if row.get("previous_not_after"):
+                lines.append(f"    previous secret accepted until {row['previous_not_after']}")
     lines += [f"NOTE: {note}" for note in doc["notes"]]
     return "\n".join(lines)

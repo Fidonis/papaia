@@ -113,5 +113,29 @@ timestamp, the bound target and the body (Standard Webhooks headers `webhook-id`
 `webhook-timestamp`, `webhook-signature`), at least once, deduplicated by the receiver on
 the event id.
 
-Not part of generation 23: rotating a secret (`events rotate` with an overlap window). To
-replace a secret today, remove its folder and start the provider and the consumer again.
+## `papaia-ctl events rotate`
+
+```text
+papaia-ctl events rotate --entry=ID --consumer=NAME [--overlap-hours=N] [--config-dir=PATH]
+```
+
+Replaces the secret of one delivery. The old one moves to `previous` in the same folder,
+with the end of the overlap window (`--overlap-hours`, default 24, at most 336) in
+`previous-not-after`; both 0600. The provider's bundle gets only the new secret. The
+consumer's bundle gets the new one and, until the window ends, the old one:
+
+| Key in the consumer's bundle | Value |
+|---|---|
+| `<secret_env_prefix><ENTRY>` | the new secret |
+| `<secret_env_prefix><ENTRY>_PREVIOUS` | the old secret |
+| `<secret_env_prefix><ENTRY>_PREVIOUS_NOT_AFTER` | the end of the window, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
+
+A receiver accepts a signature made with either secret while the window is open and only
+the new one afterwards. Start the receiver first, then the sender, as the command prints:
+events the sender signed with the old secret before it restarted still verify. The first
+render after the window ends removes the old secret from the folder and from the bundle.
+
+The rotation is one `event_secret_rotated` row in the audit journal (provider, entry,
+consumer, end of the window), the removal of the old secret one
+`event_secret_previous_removed` row; neither carries a value. `events list` shows the end
+of an open window.

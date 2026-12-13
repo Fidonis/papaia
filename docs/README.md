@@ -21,7 +21,7 @@ Welcome to the papAIa documentation.
   the network another add-on offers through an `exposes` entry instead of its app network
 - [Event deliveries between add-ons](./events.md) — `events.send` / `events.receive`: the
   signing secret and the receiver's address the core provisions for both sides, and
-  `papaia-ctl events list`
+  `papaia-ctl events list` and `events rotate`
 - [Sign-in addresses of add-on clients](./client-addresses.md) — `client_addresses`: the
   redirect URIs, logout addresses and web origin of an add-on's clients, set by the realm sync
 - [Network routes](./network.md) — the communication matrix, the direct route of the SQL

@@ -289,6 +289,7 @@ events:                            # optional (addon_api 23): event deliveries b
                                    # The core keeps the secret at security/events/
                                    # <entry>/<consumer>/secret (0600, sticky) and
                                    # renders both bundles; `papaia-ctl events list`
+                                   # and `events rotate` (docs/events.md)
 
 local_ca_env:                      # optional: env vars pointing at the local
   <service>: [SSL_CERT_FILE]       # Keycloak CA certificate — cleared via override

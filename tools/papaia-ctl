@@ -155,6 +155,8 @@
 #   papaia-ctl events list   [--json] [--check] [--config-dir=PATH] — event deliveries
 #                            between add-ons and their signing secrets (exit 1 with --check
 #                            when a secret is missing or stale)
+#   papaia-ctl events rotate --entry=ID --consumer=NAME [--overlap-hours=N] [--config-dir=PATH]
+#                            — new signing secret; the receiver accepts the old one N h (24)
 #   papaia-ctl pki status    [--json] [--config-dir=PATH] — exit 1 when one ends soon
 #   papaia-ctl pki renew     [--force] [--config-dir=PATH] — what is due; daily from a timer
 #   papaia-ctl pki rotate-ca [--cert=FILE --key=FILE [--chain=FILE]] [--config-dir=PATH]
@@ -259,7 +261,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,252p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,254p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -440,7 +442,8 @@ case "$cmd" in
         sub="${1:-}"; shift || true
         case "$sub" in
             list)      cmd_events_list "$@" ;;
-            *) error "Unknown 'events' subcommand: '${sub:-<none>}'. Valid: list."; exit 2 ;;
+            rotate)    cmd_events_rotate "$@" ;;
+            *) error "Unknown 'events' subcommand: '${sub:-<none>}'. Valid: list, rotate."; exit 2 ;;
         esac
         ;;
     suite)

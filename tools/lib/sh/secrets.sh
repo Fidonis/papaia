@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# papaia-ctl — stored secrets: secrets rotate <target>, events list.
+# papaia-ctl — stored secrets: secrets rotate <target>, events list, events rotate.
 # Sourced by tools/papaia-ctl; not executable on its own.
 # shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
@@ -56,4 +56,22 @@ cmd_events_list() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     py_cli events-list ${extra[@]+"${extra[@]}"}
+}
+
+cmd_events_rotate() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    local -a extra=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --entry=*|--consumer=*|--overlap-hours=*) extra+=("$1") ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for events rotate: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli events-rotate ${extra[@]+"${extra[@]}"}
 }

@@ -15,6 +15,7 @@ import copy
 import json
 import os
 import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def _entry(entry_id: str, service: str, port: int, *, with_events: bool) -> dict
         "kind": "rest",
         "title": {"de": entry_id, "en": entry_id},
         "address": {"service": service, "port": port, "scheme": "http", "path": "/api"},
-        "audience": entry_id.split(".")[0],
+        "audience": f"mcp-{entry_id.split('.')[0]}",
         "identity": ["service"],
         "operations": [copy.deepcopy(_OPERATION)],
         "storage": {"personal_data": False},
@@ -471,7 +472,7 @@ def test_the_listing_shows_the_delivery_and_never_the_value(config, tmp_path, ca
     assert doc["deliveries"] == [{
         "provider": "docs", "entry": "docs.files", "events": ["document.added@1"],
         "consumer": "flow", "url": URL, "secret": "security/events/docs.files/flow/secret",
-        "secret_age_days": 0, "state": "ok",
+        "secret_age_days": 0, "previous_not_after": None, "state": "ok",
     }]
     assert doc["problems"] == []
 
@@ -504,3 +505,110 @@ def test_the_listing_without_deliveries(config, tmp_path, capsys):
     assert _list(config, "--check") == 0
 
     assert "No event deliveries" in capsys.readouterr().out
+
+
+# ── papaia-ctl events rotate ──────────────────────────────────────────────────
+
+NOW = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def test_rotate_gives_the_provider_the_new_and_the_consumer_both(config, tmp_path):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+    events.render(config, REPO, now=NOW)
+    old = _secret(config)
+
+    delivery, not_after = events.rotate(config, REPO, "docs.files", "flow", overlap_hours=6,
+                                        now=NOW)
+
+    new = _secret(config)
+    assert new != old and delivery.provider == "docs"
+    assert not_after == NOW + timedelta(hours=6)
+    assert _bundle(config, "docs")["DOCS_EVENTS_SECRET"] == new
+    assert _bundle(config, "flow") == {
+        "KEEP": "1",
+        "FLOW_EVENT_SECRET_DOCS_FILES": new,
+        "FLOW_EVENT_SECRET_DOCS_FILES_PREVIOUS": old,
+        "FLOW_EVENT_SECRET_DOCS_FILES_PREVIOUS_NOT_AFTER": "2026-12-13T18:00:00Z",
+    }
+    folder = config / "security" / "events" / "docs.files" / "flow"
+    for name in ("secret", "previous", "previous-not-after"):
+        assert stat.S_IMODE(os.stat(folder / name).st_mode) == 0o600
+
+
+def test_the_old_secret_goes_after_the_window(config, tmp_path):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+    events.render(config, REPO, now=NOW)
+    events.rotate(config, REPO, "docs.files", "flow", overlap_hours=6, now=NOW)
+
+    events.render(config, REPO, now=NOW + timedelta(hours=5))
+    assert "FLOW_EVENT_SECRET_DOCS_FILES_PREVIOUS" in _bundle(config, "flow")
+
+    events.render(config, REPO, now=NOW + timedelta(hours=6))
+    assert set(_bundle(config, "flow")) == {"KEEP", "FLOW_EVENT_SECRET_DOCS_FILES"}
+    folder = config / "security" / "events" / "docs.files" / "flow"
+    assert sorted(path.name for path in folder.iterdir()) == ["secret"]
+
+
+def test_rotate_is_audited_without_a_value(config, tmp_path):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+    events.render(config, REPO, now=NOW)
+    old = _secret(config)
+    events.rotate(config, REPO, "docs.files", "flow", overlap_hours=6, now=NOW,
+                  correlation="c-1")
+    events.render(config, REPO, now=NOW + timedelta(hours=7))
+
+    assert _secret_events(config) == [
+        "event_secret_created", "event_secret_rotated", "event_secret_previous_removed",
+    ]
+    rotated = [r for r in _audit(config) if r["event"] == "event_secret_rotated"][0]
+    assert rotated["effect"] == "write"
+    assert rotated["detail"] == {"provider": "docs", "entry": "docs.files", "consumer": "flow",
+                                 "previous_not_after": "2026-12-13T18:00:00Z"}
+    text = (config / "audit" / "papaia-ctl.jsonl").read_text(encoding="utf-8")
+    assert old not in text and _secret(config) not in text
+
+
+@pytest.mark.parametrize(
+    ("entry", "consumer", "hours", "fragment"),
+    [
+        ("docs.files", "zeta", 24, "no event delivery docs.files -> zeta"),
+        ("docs.other", "flow", 24, "no event delivery docs.other -> flow"),
+        ("docs.files", "flow", 0, "the overlap must be 1 to 336 hours"),
+        ("docs.files", "flow", 337, "the overlap must be 1 to 336 hours"),
+    ],
+)
+def test_rotate_refuses(config, tmp_path, entry, consumer, hours, fragment):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+    events.render(config, REPO, now=NOW)
+    before = _secret(config)
+
+    with pytest.raises(events.EventsError, match=fragment):
+        events.rotate(config, REPO, entry, consumer, overlap_hours=hours, now=NOW)
+
+    assert _secret(config) == before
+
+
+def test_rotate_needs_a_secret_to_replace(config, tmp_path):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+
+    with pytest.raises(events.EventsError, match="does not exist yet"):
+        events.rotate(config, REPO, "docs.files", "flow", now=NOW)
+
+
+def test_the_cli_names_the_start_order_and_the_listing_the_window(config, tmp_path, capsys):
+    _register(config, tmp_path, (_provider(), True), (_consumer(), True))
+    events.render(config, REPO)
+    capsys.readouterr()
+
+    assert cli.main(["--repo-root", str(REPO), "--config-dir", str(config), "events-rotate",
+                     "--entry=docs.files", "--consumer=flow", "--overlap-hours=2"]) == 0
+    out = capsys.readouterr().out
+    assert "'papaia-ctl addon start flow', then 'papaia-ctl addon start docs'" in out
+
+    assert _list(config, "--json") == 0
+    row = json.loads(capsys.readouterr().out)["deliveries"][0]
+    assert row["previous_not_after"] is not None and row["state"] == "ok"
+
+    assert cli.main(["--repo-root", str(REPO), "--config-dir", str(config), "events-rotate",
+                     "--entry=docs.files", "--consumer=nobody"]) == 2
+    assert "no event delivery" in capsys.readouterr().err

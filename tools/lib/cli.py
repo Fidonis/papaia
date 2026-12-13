@@ -1985,6 +1985,28 @@ def cmd_events_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_events_rotate(args: argparse.Namespace) -> int:
+    """`papaia-ctl events rotate`: replace the signing secret of one delivery; the
+    consumer accepts the old one until the overlap window ends (lib/events.py)."""
+    try:
+        delivery, not_after = events.rotate(
+            Path(args.config_dir), Path(args.repo_root), args.entry, args.consumer,
+            overlap_hours=args.overlap_hours, correlation=args.correlation_id,
+        )
+    except events.EventsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"Rotated the secret of {delivery.entry} -> {delivery.consumer}; the old one is"
+        f" accepted until {not_after.strftime('%Y-%m-%dT%H:%M:%SZ')}."
+    )
+    print(
+        f"Start the receiver first, then the sender: 'papaia-ctl addon start"
+        f" {delivery.consumer}', then 'papaia-ctl addon start {delivery.provider}'."
+    )
+    return 0
+
+
 def cmd_secrets_rotate(args: argparse.Namespace) -> int:
     """Replace one stored secret: the proxy's gate secret (lib/paperless_gate.py) or the
     key sealing the connection registry's credentials (lib/connect_profile.py)."""
@@ -4594,6 +4616,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_events_list.add_argument("--json", action="store_true")
     p_events_list.add_argument("--check", action="store_true")
     p_events_list.set_defaults(func=cmd_events_list)
+
+    p_events_rotate = sub.add_parser("events-rotate")
+    p_events_rotate.add_argument("--entry", required=True)
+    p_events_rotate.add_argument("--consumer", required=True)
+    p_events_rotate.add_argument("--overlap-hours", type=int,
+                                 default=events.DEFAULT_OVERLAP_HOURS)
+    p_events_rotate.add_argument("--correlation-id", default=None)
+    p_events_rotate.set_defaults(func=cmd_events_rotate)
 
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)
