@@ -1190,7 +1190,7 @@ _start_distributed() {
     # the controller or Keycloak's node; without the keys the read API answers 503.
     local -a key_flags=(--when-audit)
     [ -n "$node" ] && key_flags+=(--node="$node")
-    if ! py_cli audit-token-keys "${key_flags[@]}"; then
+    if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
         error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
         exit 3
     fi
