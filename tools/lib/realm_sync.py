@@ -4363,6 +4363,10 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         )
 
         pairings = load_pairings(pairings_path(config_dir), register)
+        from . import paperless_gate_services  # it imports this module
+
+        # Read before the first write: a refused file of admissions changes nothing.
+        gate_services = paperless_gate_services.load(config_dir)
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
         plan = build_plan(
             register,
@@ -4449,6 +4453,10 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             )
             changes += sync_paperless_users(
                 master.call, plan, config_dir, apply=not check, audit=audit
+            )
+            # The approved service accounts beside it (Fidonis/papaia#619).
+            changes += paperless_gate_services.sync(
+                plan, gate_services, config_dir, apply=not check, audit=audit
             )
             # The group list next to the catalog (RE-14): read with the master admin,
             # who may list groups; no right is added for it.

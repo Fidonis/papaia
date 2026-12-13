@@ -1018,7 +1018,8 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - Who is listed: the user name of every active account of the `papaia` realm that holds
   a role declared by the module serving the audience `mcp-paperless`, directly, through a
   group or through a composite role (Keycloak's effective realm roles). Deactivated
-  accounts and service accounts are never listed. A user name that cannot be compared
+  accounts and service accounts are never listed (approved service accounts go to
+  `services.json`, see "Service accounts at the Paperless gate" below). A user name that cannot be compared
   with a header value safely (anything outside letters, digits and `._@+-`, a leading
   separator, more than 255 characters) is left out and named in a note by account id.
 - When it changes: an account that is deleted, deactivated or loses the role is gone
@@ -1050,6 +1051,65 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - Audit: each write or removal of the list is one `papaia.audit/1` row (operation
   `realm_sync.paperless_users.write` or `.delete`, `object_ref` type `file`, `azp`
   `admin-cli`), with the run's correlation id and without any user name.
+
+### Service accounts at the Paperless gate
+
+A module's service account with the audience `mcp-paperless` is declared like any other
+(`service_accounts[]`, below), but the declaration alone never admits it to the gate
+(Fidonis/papaia#619). The admission is an explicit decision of two host accounts, recorded
+in `$PAPAIA_CONFIG_DIR/security/paperless-gate-services.yaml`:
+
+```yaml
+format: papaia.paperless-gate-services/1
+admissions:
+  - account: svc-flow-events
+    effects: [read]
+    state: approved            # requested | approved
+    requested_by: host:anna
+    approved_by: host:ben      # another host account than requested_by
+```
+
+- Decisions: `papaia-ctl paperless-gate approve --account=...` by a first host account records
+  the admission as `requested`; by a second one it becomes `approved`. The same account is
+  refused (audit row `paperless_gate.approve`, result `denied`, error `same_person`).
+  `revoke` removes an admission. The only effect is `read`; `write` and `delete` are refused
+  until the approval of destructive operations exists (Fidonis/papaia-kit#77). The account
+  must be a service account of the naming register.
+- The file is trusted like `pairings.yaml` (owner, no write for group or others, no symbolic
+  link) and written only by these commands, under the lock of the pairing commands. As root
+  they write through descriptors and hand what they create to the owner of the configuration
+  directory, as the pairing commands do. The realm sync reads it before its first write; a
+  file it refuses stops the run with exit 2 and changes nothing.
+- The list: the realm sync (bundled Keycloak) writes
+  `security/paperless-gate/services.json` beside `users.json`, with the same rules for the
+  directory, the mode (0644) and the atomic replacement:
+
+  ```json
+  {
+    "format": "papaia.paperless-services/1",
+    "services": [
+      {"name": "service-account-svc-flow-events", "account": "svc-flow-events", "effects": ["read"]}
+    ]
+  }
+  ```
+
+  `name` is the user name Keycloak gives the account's service-account user, the name its
+  tokens carry. Listed is every approved admission whose account an active module declares
+  with `mcp-paperless` as an installed audience, with the approved effects the account also
+  declares; an account approved for an effect it does not declare is left out with a note.
+  Without such an admission, or when no module serves `mcp-paperless`, the file does not
+  exist. A revocation removes the account on the next run; `--check` reports a stale list.
+- `users.json` keeps the format `papaia.paperless-users/1`: a gate that does not read
+  `services.json` admits every person as before and no service account. Admitting a listed
+  account (only GET and HEAD for `read`) and a Paperless account for it are the add-on's part.
+- With an external identity provider the core creates no service accounts and writes no
+  `services.json`.
+- Audit: every decision is one `papaia.audit/1` row of the host account (writer
+  `papaia-ctl/paperless-gate`, event `approval_changed`, operation `paperless_gate.request`,
+  `.approve` or `.revoke`, `object_ref` type `service_account`); every write or removal of
+  `services.json` one row of the realm sync (`realm_sync.paperless_services.write` or
+  `.delete`, `object_ref` type `file`), without any user name.
+
 ### Declared service accounts
 
 A module declares each service account it needs in `service_accounts[]` of an `exposes`

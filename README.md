@@ -1659,6 +1659,35 @@ provider's admin credentials (`$PAPAIA_CONFIG_DIR/infra/keycloak/.env`) and can 
 `pairings.yaml` by hand, so it can grant an exchange right without a second person. Keep that account to the people
 who run the installation.
 
+### `paperless-gate`
+
+```bash
+tools/papaia-ctl paperless-gate list    [--json] [--config-dir=PATH]
+tools/papaia-ctl paperless-gate approve --account=svc-<module>-<purpose> [--effects=read] [--config-dir=PATH]
+tools/papaia-ctl paperless-gate revoke  --account=svc-<module>-<purpose> [--config-dir=PATH]
+```
+
+Admits a module's service account to the Paperless gate. A service account declared with
+the audience `mcp-paperless` is not admitted by its declaration: the archive holds
+professional secrets, and an identity without a signed-in person reaches it only after two
+people decided so. The normal case for runs without a person stays a person's delegation.
+`approve` run by a first host account records the admission as requested; the same command
+run by a second host account (as root, the login that called `sudo`) approves it. The host
+account that requested it is refused. The only effect is `read`; `write` and `delete` are
+refused until the approval of destructive operations exists. `revoke` removes an admission,
+whatever its state; `list` shows them. None of them takes `-y`. Each decision, and a refused
+approval by the requester, is a `papaia.audit/1` row (event `approval_changed`) with the host
+account and the time.
+
+The next realm sync (`start` runs it) lists the approved accounts that an active module
+declares with `mcp-paperless` in `security/paperless-gate/services.json`, beside the gate's
+name list of persons, and takes a revoked one off. `papaia-ctl realm sync --check` reports a
+stale list. The gate admits an account only once the Paperless add-on reads this file; until
+then nothing changes for persons or services. The second person approves through `sudo` as
+for [`pairing`](#pairing). With an external identity provider the core creates no service
+accounts and writes no such list. Details: "Service accounts at the Paperless gate" in
+[`docs/architecture.md`](docs/architecture.md).
+
 ### `librechat clear-history`
 
 ```bash

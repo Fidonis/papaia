@@ -78,6 +78,7 @@ from . import (
     npm_provision,
     pairing_approval,
     paperless_gate,
+    paperless_gate_services,
     person,
     person_request,
     post_restore,
@@ -4296,6 +4297,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cli_node.add_parsers(sub)
     pairing_approval.add_parsers(sub)
+    paperless_gate_services.add_parsers(sub)
     chat_optin.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
