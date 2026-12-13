@@ -2292,6 +2292,68 @@ def cmd_post_restore(args: argparse.Namespace) -> int:
     return post_restore.main(tree, config_dir, args.since)
 
 
+def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
+    """The add-on checks of `person verify-erasures`, one tab-separated line each."""
+    from . import erasure_verify as ev
+
+    try:
+        lines = ev.plan(
+            Path(args.config_dir), Path(args.repo_root), Path(args.work),
+            since_raw=args.since, trigger=args.trigger, point=args.restore_point,
+        )  # fmt: skip
+    except ev.NotApplicable:
+        return 3
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
+    """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
+    every part checked."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        result = ev.finish(config_dir, repo_root, Path(args.work), tree)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    return int(result["exit_code"])
+
+
+def cmd_erasure_verify_ack(args: argparse.Namespace) -> int:
+    from . import erasure_verify as ev
+
+    try:
+        return ev.acknowledge(Path(args.config_dir), args.reason)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_erasure_verify_keycloak(args: argparse.Namespace) -> int:
+    """The Keycloak step of `person verify-erasures` (an admin step: in the one-shot
+    container on the host). One JSON line: account ids with `enabled`, or the groups of
+    the accounts `--groups-for` names. It reads no key; papaia-ctl matches the ids."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        doc = ev.keycloak_step(tree, config_dir, args.groups_for)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(doc, sort_keys=True))
+    return 0
+
+
 def cmd_halt(args: argparse.Namespace) -> int:
     """The platform halt (lib/halt.py); reads no configuration but the folder itself, so it
     works while every service, Keycloak included, is down."""
@@ -4683,6 +4745,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_post_restore = sub.add_parser("post-restore")
     p_post_restore.add_argument("--since", default=None)
     p_post_restore.set_defaults(func=cmd_post_restore)
+
+    # `papaia-ctl person verify-erasures` (lib/erasure_verify.py): plan the add-on
+    # checks, run by bash, then compare and record.
+    p_ev_plan = sub.add_parser("erasure-verify-plan")
+    p_ev_plan.add_argument("--work", required=True)
+    p_ev_plan.add_argument("--since", default=None)
+    p_ev_plan.add_argument("--trigger", default=None)
+    p_ev_plan.add_argument("--restore-point", default=None)
+    p_ev_plan.set_defaults(func=cmd_erasure_verify_plan)
+    p_ev_finish = sub.add_parser("erasure-verify-finish")
+    p_ev_finish.add_argument("--work", required=True)
+    p_ev_finish.add_argument("--json", action="store_true")
+    p_ev_finish.set_defaults(func=cmd_erasure_verify_finish)
+    p_ev_ack = sub.add_parser("erasure-verify-ack")
+    p_ev_ack.add_argument("--reason", required=True)
+    p_ev_ack.set_defaults(func=cmd_erasure_verify_ack)
+    p_ev_kc = sub.add_parser("erasure-verify-keycloak")
+    p_ev_kc.add_argument("--groups-for", default=None)
+    p_ev_kc.set_defaults(func=cmd_erasure_verify_keycloak)
 
     p_halt = sub.add_parser("halt")
     p_halt.add_argument("--action", required=True, choices=("set", "clear", "status"))
