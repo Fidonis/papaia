@@ -23,10 +23,15 @@ The core's part:
 - The chat service is kept off the Paperless network; it reaches the MCP server over a
   front network (`front_network`, used by lib/gen_override.py).
 
-The header directive uses `more_set_input_headers` / `more_clear_input_headers` (the
-headers-more module of the proxy manager's OpenResty): a `proxy_set_header` in a proxy
-host's advanced configuration sits at server level and is ignored, because the proxy
-manager's own `location /` sets headers of its own.
+The strip uses `more_clear_input_headers` (the headers-more module of the proxy manager's
+OpenResty): a `proxy_set_header` in a proxy host's advanced configuration sits at server
+level and is ignored, because the proxy manager's own `location /` sets headers of its
+own. The Paperless route brings its own `location /`, so there the gate header is set and
+the identity header blanked with `proxy_set_header` for the proxied request only; the
+client request keeps no gate header. headers-more must not put one into it: the start
+gate's `auth_request` subrequest (lib/startgate.py) works on a copy of the request's
+header list, and the strip removing a header from that copy kills the nginx worker with
+an assertion of headers-more 0.39 (Fidonis/papaia#630).
 """
 
 from __future__ import annotations
@@ -90,7 +95,8 @@ def secret_dir(config_dir: Path) -> Path:
 
 
 def _include_text(secret: str) -> str:
-    return f'more_set_input_headers "{GATE_HEADER}: {secret}";\n'
+    # For the proxied request only, never into the client request (module docstring).
+    return f'proxy_set_header {GATE_HEADER} "{secret}";\n'
 
 
 def read_proxy_secret(config_dir: Path) -> str | None:
@@ -155,20 +161,41 @@ def _audit(config_dir: Path, operation: str, event: str, correlation: str | None
     images.append_audit(config_dir, row)
 
 
+def _include_in_step(config_dir: Path, secret: str) -> bool:
+    """Rewrite the include beside the stored `secret` when it differs (an older form of
+    the directive, a damaged file); the secret itself stays. Returns whether it did."""
+    include = secret_dir(config_dir) / NGINX_INCLUDE
+    try:
+        current = include.read_text(encoding="utf-8") if not include.is_symlink() else ""
+    except OSError:
+        current = ""
+    if current == _include_text(secret):
+        return False
+    _write(config_dir, secret)
+    return True
+
+
+def sync_include(config_dir: Path) -> bool:
+    """`npm-provision`: keep the include in step with the stored secret, so an
+    installation that ran `setup` with an older core gets the current directive before
+    the proxy reloads. Nothing is generated here; no secret or an unusable one: False
+    (the Paperless route reports it). Returns whether the include was rewritten."""
+    config_dir = Path(config_dir)
+    try:
+        secret = read_proxy_secret(config_dir)
+    except GateError:
+        return False
+    return secret is not None and _include_in_step(config_dir, secret)
+
+
 def ensure_proxy_secret(config_dir: Path, *, correlation: str | None = None) -> bool:
     """Generate the proxy's secret unless one is stored (sticky), and keep the include
     beside it in step. Returns whether a new secret was generated."""
     config_dir = Path(config_dir)
     correlation = images.correlation_id(correlation)  # checked before anything is written
     secret = read_proxy_secret(config_dir)
-    include = secret_dir(config_dir) / NGINX_INCLUDE
     if secret is not None:
-        try:
-            current = include.read_text(encoding="utf-8") if not include.is_symlink() else ""
-        except OSError:
-            current = ""
-        if current != _include_text(secret):
-            _write(config_dir, secret)
+        _include_in_step(config_dir, secret)
         return False
     _write(config_dir, _new_secret())
     _audit(config_dir, "setup", "paperless_gate_secret_created", correlation)
@@ -271,10 +298,13 @@ def install_strip_file(project: str, extra: str = "") -> bool | None:
 def route_advanced_config() -> str:
     """The advanced configuration of the Paperless proxy host. It brings its own
     `location /`, so the gate header is set where the request is proxied; the proxy
-    manager then leaves out its default location."""
+    manager then leaves out its default location. Both headers are set with
+    `proxy_set_header`, which replaces a header of the same name the client sent and
+    leaves out one set to "": the client request is not changed (module docstring), and
+    the server-wide strip of `server_proxy.conf` still clears both from it."""
     return (
         "location / {\n"
-        f'  more_clear_input_headers "{REMOTE_USER_HEADER}";\n'
+        f'  proxy_set_header {REMOTE_USER_HEADER} "";\n'
         f"  include {PROXY_MOUNT}/{NGINX_INCLUDE};\n"
         # Document uploads, and the status updates Paperless sends over a websocket.
         "  client_max_body_size 100m;\n"

@@ -46,7 +46,7 @@ def test_setup_generates_the_proxy_secret_as_private_files(config_dir):
     secret = (directory / paperless_gate.SECRET_FILE).read_text(encoding="utf-8")
     include = (directory / paperless_gate.NGINX_INCLUDE).read_text(encoding="utf-8")
     assert SAFE_SECRET.match(secret)
-    assert include == f'more_set_input_headers "X-Papaia-Gate: {secret}";\n'
+    assert include == f'proxy_set_header X-Papaia-Gate "{secret}";\n'
     assert _mode(directory) == 0o700
     assert _mode(directory / paperless_gate.SECRET_FILE) == 0o600
     assert _mode(directory / paperless_gate.NGINX_INCLUDE) == 0o600
@@ -58,6 +58,52 @@ def test_the_proxy_secret_is_sticky(config_dir):
 
     assert paperless_gate.ensure_proxy_secret(config_dir) is False
     assert paperless_gate.read_proxy_secret(config_dir) == first
+
+
+# The include of the cores before Fidonis/papaia#630: headers-more put the header into the
+# client request, where the start gate's subrequest crashed the proxy's workers.
+OLD_INCLUDE = 'more_set_input_headers "X-Papaia-Gate: {}";\n'
+
+
+def test_an_include_of_an_older_core_is_rewritten_by_setup(config_dir):
+    paperless_gate.ensure_proxy_secret(config_dir)
+    secret = paperless_gate.read_proxy_secret(config_dir)
+    include = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.NGINX_INCLUDE
+    include.write_text(OLD_INCLUDE.format(secret), encoding="utf-8")
+
+    assert paperless_gate.ensure_proxy_secret(config_dir) is False
+
+    assert include.read_text(encoding="utf-8") == f'proxy_set_header X-Papaia-Gate "{secret}";\n'
+    assert paperless_gate.read_proxy_secret(config_dir) == secret
+    assert _mode(include) == 0o600
+
+
+def test_npm_provision_keeps_the_include_in_step_without_generating_a_secret(config_dir):
+    # No secret yet: nothing is written (the Paperless route reports the missing secret).
+    assert paperless_gate.sync_include(config_dir) is False
+    assert not (config_dir / paperless_gate.PROXY_SECRET_DIR).exists()
+
+    paperless_gate.ensure_proxy_secret(config_dir)
+    secret = paperless_gate.read_proxy_secret(config_dir)
+    include = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.NGINX_INCLUDE
+    assert paperless_gate.sync_include(config_dir) is False
+    include.write_text(OLD_INCLUDE.format(secret), encoding="utf-8")
+
+    assert paperless_gate.sync_include(config_dir) is True
+    assert include.read_text(encoding="utf-8") == f'proxy_set_header X-Papaia-Gate "{secret}";\n'
+    assert paperless_gate.read_proxy_secret(config_dir) == secret
+    assert paperless_gate.sync_include(config_dir) is False
+
+
+def test_npm_provision_leaves_an_unusable_secret_alone(config_dir):
+    paperless_gate.ensure_proxy_secret(config_dir)
+    secret_file = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.SECRET_FILE
+    secret_file.write_text("short", encoding="utf-8")
+    include = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.NGINX_INCLUDE
+    before = include.read_bytes()
+
+    assert paperless_gate.sync_include(config_dir) is False
+    assert include.read_bytes() == before
 
 
 def test_a_missing_include_is_rewritten_from_the_stored_secret(config_dir):
@@ -280,13 +326,15 @@ def test_the_paperless_route_sets_the_secret_from_the_file_only():
     conf = paperless_gate.route_advanced_config()
 
     assert conf.startswith("location / {")
-    assert 'more_clear_input_headers "X-Papaia-Remote-User";' in conf
+    assert 'proxy_set_header X-Papaia-Remote-User "";' in conf
     assert f"include {paperless_gate.PROXY_MOUNT}/{paperless_gate.NGINX_INCLUDE};" in conf
     assert "include conf.d/include/proxy.conf;" in conf
-    # The header is never set with proxy_set_header: at server level the proxy
-    # manager's own location ignores it, and the value would sit in its database.
-    assert "proxy_set_header X-Papaia" not in conf
-    assert "X-Papaia-Gate:" not in conf
+    # The gate header comes from the include only: its value never sits in the proxy
+    # manager's database.
+    assert "X-Papaia-Gate" not in conf
+    # No headers-more directive in the route: a header it put into the client request
+    # crashed the workers in the start gate's subrequest (Fidonis/papaia#630).
+    assert "more_" not in conf
 
 
 def test_the_proxy_mounts_the_secret_directory_read_only():
@@ -484,6 +532,75 @@ def test_a_correct_paperless_host_is_left_alone(config_dir, monkeypatch):
     npm_provision.provision_npm_hosts(_nginx_tree(), config_dir)
 
     assert npm.created == [] and npm.updated == [] and npm.reloads == 0
+
+
+# The route of the cores before Fidonis/papaia#630.
+OLD_ROUTE = (
+    "location / {\n"
+    '  more_clear_input_headers "X-Papaia-Remote-User";\n'
+    "  include /run/papaia/paperless-gate/nginx.conf;\n"
+    "  client_max_body_size 100m;\n"
+    "  proxy_http_version 1.1;\n"
+    "  proxy_set_header Upgrade $http_upgrade;\n"
+    "  proxy_set_header Connection $http_connection;\n"
+    "  include conf.d/include/proxy.conf;\n"
+    "}\n"
+)
+
+
+def test_an_installation_of_an_older_core_gets_route_and_include_in_the_new_form(
+    config_dir, monkeypatch
+):
+    paperless_gate.ensure_proxy_secret(config_dir)
+    secret = paperless_gate.read_proxy_secret(config_dir)
+    include = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.NGINX_INCLUDE
+    include.write_text(OLD_INCLUDE.format(secret), encoding="utf-8")
+    _paperless(config_dir, "https://docs.papaia.example.com")
+    host = {
+        "id": 7,
+        "domain_names": ["docs.papaia.example.com"],
+        "forward_host": "paperless",
+        "forward_port": 8001,
+        "forward_scheme": "http",
+        "advanced_config": OLD_ROUTE,
+    }
+    npm = _FakeNpm([host])
+    npm.install(monkeypatch)
+
+    assert npm_provision.provision_npm_hosts(_nginx_tree(), config_dir) is True
+
+    assert include.read_text(encoding="utf-8") == f'proxy_set_header X-Papaia-Gate "{secret}";\n'
+    assert [(i, b["advanced_config"]) for i, b in npm.updated] == [
+        (7, paperless_gate.route_advanced_config())
+    ]
+    assert npm.reloads == 1
+
+
+def test_a_changed_include_alone_reloads_the_proxy(config_dir, monkeypatch):
+    paperless_gate.ensure_proxy_secret(config_dir)
+    secret = paperless_gate.read_proxy_secret(config_dir)
+    include = config_dir / paperless_gate.PROXY_SECRET_DIR / paperless_gate.NGINX_INCLUDE
+    include.write_text(OLD_INCLUDE.format(secret), encoding="utf-8")
+    _paperless(config_dir, "https://docs.papaia.example.com")
+    npm = _FakeNpm(
+        [
+            {
+                "id": 7,
+                "domain_names": ["docs.papaia.example.com"],
+                "forward_host": "paperless",
+                "forward_port": 8001,
+                "forward_scheme": "http",
+                "advanced_config": paperless_gate.route_advanced_config(),
+            }
+        ]
+    )
+    npm.install(monkeypatch)
+
+    npm_provision.provision_npm_hosts(_nginx_tree(), config_dir)
+
+    assert npm.updated == [] and npm.reloads == 1
+    assert npm_provision.provision_npm_hosts(_nginx_tree(), config_dir) is True
+    assert npm.reloads == 1
 
 
 @pytest.mark.parametrize(
