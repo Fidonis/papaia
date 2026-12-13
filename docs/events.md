@@ -84,6 +84,20 @@ registration:
 | The secret | `secret_env` in the provider's bundle `.env` |
 | The secret, one key per provider entry: `<secret_env_prefix><ENTRY>`, `ENTRY` the entry id in upper case with `_` for `.` and `-` | the consumer's bundle `.env` |
 
+A Compose service gets only the variables its `environment:` names, and the keys above
+depend on the providers installed. A receiver that passes its secrets to a service
+declares `secrets_env` as well (optional; not a key the core owns and not starting with
+`secret_env_prefix`): the core writes every secret of the consumer into that one key,
+sorted by entry, the entries separated by `;`:
+
+```text
+FLOW_EVENT_SECRETS=paperless-documents:<secret>;other-entry:<secret>:<previous>:<not after>
+```
+
+Each entry is the entry slug (the id with `-` for `.`, the `{entry_slug}` of the path),
+the secret and, while a rotation window is open, the old secret and the end of the
+window in Unix seconds. Without a delivery the key is empty.
+
 The provider appends `/<event>` to the address. Under the `kritis` security profile the
 address is `https` under a name the receiver's certificate covers, as in the catalog.
 

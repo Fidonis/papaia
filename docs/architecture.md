@@ -287,6 +287,7 @@ events:                            # optional (addon_api 23): event deliveries b
                                    # address: {service, port, scheme}
     path: /links/{entry_slug}/events   # {provider} {entry} {entry_slug}
     secret_env_prefix: FLOW_EVENT_SECRET_  # one key per provider entry
+    secrets_env: FLOW_EVENT_SECRETS    # optional: every secret in one key
                                    # The core keeps the secret at security/events/
                                    # <entry>/<consumer>/secret (0600, sticky) and
                                    # renders both bundles; `papaia-ctl events list`

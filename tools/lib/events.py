@@ -83,7 +83,7 @@ _PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/{}-]{0,200}\Z")
 _SECRET_RE = re.compile(r"\A[A-Za-z0-9+/]{43}=\Z")
 _FORMATTER = string.Formatter()
 _SEND_FIELDS = frozenset({"entry", "url_env", "secret_env"})
-_RECEIVE_FIELDS = frozenset({"entry", "address", "path", "secret_env_prefix"})
+_RECEIVE_FIELDS = frozenset({"entry", "address", "path", "secret_env_prefix", "secrets_env"})
 _ADDRESS_FIELDS = frozenset({"service", "port", "scheme"})
 _SERVICE_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\Z")
 
@@ -107,6 +107,7 @@ class Receive:
     path: str
     secret_env_prefix: str
     address: tuple[str, int, str] | None = None  # (service, port, scheme) of an own service
+    secrets_env: str | None = None  # one key with every secret (a compose service passes it)
 
     @property
     def target(self) -> str:
@@ -216,7 +217,16 @@ def declarations(manifest: dict, name: str) -> tuple[list[Send], Receive | None]
             )
         if any(key.startswith(prefix) for key in addon_core_env.KEYS):
             raise EventsError(f"{where}.secret_env_prefix {prefix} covers a key the core owns")
-        receive = Receive(name, entry, path, prefix, address)
+        secrets_env = raw_receive.get("secrets_env")
+        if secrets_env is not None:
+            if not isinstance(secrets_env, str) or not _ENV_RE.match(secrets_env):
+                raise EventsError(f"{where}.secrets_env must be an environment variable name")
+            if addon_core_env.owned(secrets_env) or secrets_env.startswith(prefix):
+                raise EventsError(
+                    f"{where}.secrets_env {secrets_env} is a key the core owns or starts"
+                    " with secret_env_prefix"
+                )
+        receive = Receive(name, entry, path, prefix, address, secrets_env)
     if not sends and receive is None:
         raise EventsError("events must declare `send` or `receive`")
     return sends, receive
@@ -554,6 +564,7 @@ def render(
     for send in sends:
         provider_values.setdefault(send.addon, {}).update({send.url_env: "", send.secret_env: ""})
     consumer_values: dict[str, dict[str, str]] = {r.addon: {} for r in receives}
+    collected: dict[str, list[str]] = {r.addon: [] for r in receives if r.secrets_env}
     for delivery in deliveries:
         try:
             secret = _ensure_secret(config_dir, delivery, operation, correlation)
@@ -571,13 +582,22 @@ def render(
         except EventsError as exc:
             print(f"WARNING: event delivery: {exc}", file=sys.stderr)
             previous = None
+        item = f"{delivery.entry.replace('.', '-')}:{secret}"
         if previous is not None and previous[1] > moment:
             consumer_values[delivery.consumer][key + PREVIOUS_SUFFIX] = previous[0]
             consumer_values[delivery.consumer][key + NOT_AFTER_SUFFIX] = _stamp(previous[1])
-        elif previous is not None:
+            item += f":{previous[0]}:{int(previous[1].timestamp())}"
+        if delivery.consumer in collected:
+            collected[delivery.consumer].append(item)
+        if previous is not None and previous[1] <= moment:
             _drop_previous(secret_dir(config_dir, delivery.entry, delivery.consumer))
             _audit(config_dir, operation, "event_secret_previous_removed",
                    {"entry": delivery.entry, "consumer": delivery.consumer}, correlation)
+    for receive in receives:
+        if receive.secrets_env:
+            consumer_values[receive.addon][receive.secrets_env] = ";".join(
+                sorted(collected[receive.addon])
+            )
     # A switched-off add-on keeps its bundle: it loses what the core rendered into it.
     idle_values: dict[str, dict[str, str]] = {}
     idle_prefixes: dict[str, str] = {}
@@ -586,6 +606,8 @@ def render(
             idle_values.setdefault(send.addon, {}).update({send.url_env: "", send.secret_env: ""})
         if receive is not None:
             idle_values.setdefault(receive.addon, {})
+            if receive.secrets_env:
+                idle_values[receive.addon][receive.secrets_env] = ""
             idle_prefixes[receive.addon] = receive.secret_env_prefix
     for name, values in sorted(idle_values.items()):
         path = _bundle_env(config_dir, name)

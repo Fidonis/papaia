@@ -220,6 +220,8 @@ def _without_address(manifest: dict) -> dict:
          "scheme must be http or https"),
         (_consumer(entry=None, address={"service": "link-in", "port": 1, "host": "x"}),
          "has unknown field(s): host"),
+        (_consumer(secrets_env="flow_secrets"), "secrets_env must be an environment variable"),
+        (_consumer(secrets_env="FLOW_EVENT_SECRET_ALL"), "starts with secret_env_prefix"),
     ],
 )
 def test_a_malformed_declaration_is_refused(manifest, fragment):
@@ -656,3 +658,36 @@ def test_the_cli_names_the_start_order_and_the_listing_the_window(config, tmp_pa
     assert cli.main(["--repo-root", str(REPO), "--config-dir", str(config), "events-rotate",
                      "--entry=docs.files", "--consumer=nobody"]) == 2
     assert "no event delivery" in capsys.readouterr().err
+
+
+# ── one key with every secret (events.receive.secrets_env) ───────────────────
+
+
+def test_one_key_carries_every_secret_and_the_window(config, tmp_path):
+    consumer = _consumer(secrets_env="FLOW_EVENT_SECRETS")
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+    events.render(config, REPO, now=NOW)
+    old = _secret(config)
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == f"docs-files:{old}"
+
+    events.rotate(config, REPO, "docs.files", "flow", overlap_hours=6, now=NOW)
+    new = _secret(config)
+    until = int((NOW + timedelta(hours=6)).timestamp())
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == f"docs-files:{new}:{old}:{until}"
+
+    events.render(config, REPO, now=NOW + timedelta(hours=6))
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == f"docs-files:{new}"
+
+
+def test_the_key_is_emptied_without_a_delivery(config, tmp_path):
+    consumer = _consumer(secrets_env="FLOW_EVENT_SECRETS")
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+    events.render(config, REPO)
+
+    _register(config, tmp_path, (_provider(), False), (consumer, True))
+    events.render(config, REPO)
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == ""
+
+    _register(config, tmp_path, (_provider(), True), (consumer, False))
+    events.render(config, REPO)
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == ""
