@@ -1033,6 +1033,8 @@ _prompt_topology() {
     printf '  2) Nginx Proxy Manager and LiteLLM; Keycloak stays here (dmz-edge)\n' >&2
     printf '  3) Choose per service\n' >&2
     printf '  4) As 1, plus a second Nginx Proxy Manager here for the internal URLs and add-ons\n' >&2
+    printf '     (the URLs of the services here move to it, such as the chat, Mein Bereich, the\n' >&2
+    printf '     workplace and the main address; topology.ingress gives one back to the edge)\n' >&2
     choice="$(prompt_with_default "  Choose" "1")"
     # Options appended to a node's --node spec: the admin URL of a second proxy there.
     local controller_extra="" edge_extra="" proxies=""

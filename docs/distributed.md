@@ -137,7 +137,10 @@ on the command line); the realm gets a login callback for each.
 **Setup.** On the command line, `--place=nginx=edge,internal` lists the proxies. Interactively,
 choice 4 ("as 1, plus a second Nginx Proxy Manager here") is `dmz-split` with a second proxy on
 the controller, and "Choose per service" accepts `edge,internal` for `nginx`. Each further
-proxy is asked for its admin URL.
+proxy is asked for its admin URL. With choice 4 the URLs of the services on the controller
+move to its proxy: the chat, Mein Bereich, the workplace, the manager and the main address are
+then served there, while sign-in and LiteLLM stay at the edge. A name that users reach from the
+internet has to be listed under `ingress` with the edge's node.
 
 **What follows.** `start` runs `npm-provision` on every proxy node; each proxy creates,
 corrects and keeps only its own hosts and removes a core host another proxy now serves. Each
