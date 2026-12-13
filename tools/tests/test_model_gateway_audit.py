@@ -678,6 +678,136 @@ def test_a_quarantine_line_cut_short_is_passed_over(hooks, gw):
     assert set(delivery.quarantined()) == {1}
 
 
+# ── reading the quarantine: only what was appended since the last round ─────
+
+
+def _entry_line(seq: int, stamp: str, *, legacy: bool = False) -> bytes:
+    entry = {"format": "papaia.audit-quarantine/1", "time": stamp, "source_seq": seq,
+             "reason": core.INVALID, "sha256": f"{seq:064x}", "line": "x",
+             "marker": {"source_seq": seq, "time": stamp}}  # fmt: skip
+    if legacy:
+        entry["legacy"] = True
+    return json.dumps(entry, sort_keys=True).encode("utf-8") + b"\n"
+
+
+def _reads(delivery, monkeypatch) -> list[int]:
+    """The bytes each round hands to the parser (_take_lines)."""
+    seen: list[int] = []
+    take = delivery._take_lines
+
+    def counted(data):
+        seen.append(len(data))
+        return take(data)
+
+    monkeypatch.setattr(delivery, "_take_lines", counted)
+    return seen
+
+
+NOON = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
+
+
+def test_a_round_reads_only_the_lines_appended_since_the_last(hooks, gw, monkeypatch):
+    """papaia/650: the quarantine is not parsed whole at every delivery round."""
+    old = b"".join(_entry_line(seq, "2026-12-10T08:00:00.000Z") for seq in range(1, 201))
+    _quarantine(gw).write_bytes(old)
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: NOON)
+    reads = _reads(delivery, monkeypatch)
+
+    assert set(delivery.quarantined()) == set(range(1, 201))
+    assert delivery.quarantined().keys() == set(range(1, 201))
+    new = _entry_line(201, "2026-12-10T11:59:00.000Z")
+    with _quarantine(gw).open("ab") as fh:
+        fh.write(new)
+    markers = delivery.quarantined()
+
+    assert reads == [len(old), 0, len(new)]
+    assert set(markers) == set(range(1, 202))
+    assert json.loads(markers[201]) == {"source_seq": 201, "time": "2026-12-10T11:59:00.000Z"}
+    assert delivery._recent == 1
+    assert delivery._quarantine_size == len(old) + len(new)
+
+
+def test_a_line_still_being_written_is_read_once_it_is_complete(hooks, gw, monkeypatch):
+    first = _entry_line(1, "2026-12-10T11:59:00.000Z")
+    second = _entry_line(2, "2026-12-10T11:59:30.000Z")
+    _quarantine(gw).write_bytes(first + second[:40])
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: NOON)
+
+    assert set(delivery.quarantined()) == {1}
+    assert delivery._quarantine_size == len(first) + 40
+    with _quarantine(gw).open("ab") as fh:
+        fh.write(second[40:])
+
+    assert set(delivery.quarantined()) == {1, 2}
+    assert delivery._recent == 2
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+def test_a_quarantine_rewritten_in_place_is_read_again_whole(hooks, gw, monkeypatch, same_size):
+    """`papaia-ctl audit quarantine --archive` and an entry taken back rewrite the file
+    in place: what an earlier round read no longer counts."""
+    lines = [_entry_line(seq, "2026-12-10T11:50:00.000Z") for seq in (1, 2, 3)]
+    _quarantine(gw).write_bytes(b"".join(lines))
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: NOON)
+    assert set(delivery.quarantined()) == {1, 2, 3}
+    assert delivery.hold() == "quarantine_limit"
+    inode = _quarantine(gw).stat().st_ino
+
+    if same_size:
+        # Other entries of exactly the same length: only the bytes tell them apart.
+        rewritten = b"".join(_entry_line(seq, "2026-12-10T08:00:00.000Z") for seq in (4, 5, 6))
+        assert len(rewritten) == len(b"".join(lines))
+    else:
+        rewritten = lines[2]
+    with _quarantine(gw).open("r+b") as fh:
+        fh.truncate(0)
+        fh.write(rewritten)
+    assert _quarantine(gw).stat().st_ino == inode
+
+    expected = {4, 5, 6} if same_size else {3}
+    assert set(delivery.quarantined()) == expected
+    assert delivery._recent == (0 if same_size else 1)
+    assert delivery.hold() is None
+
+
+def test_a_quarantine_replaced_or_removed_is_read_again(hooks, gw):
+    _quarantine(gw).write_bytes(_entry_line(1, "2026-12-10T11:50:00.000Z"))
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: NOON)
+    assert set(delivery.quarantined()) == {1}
+
+    _quarantine(gw).unlink()
+    assert delivery.quarantined() == {} and delivery._recent == 0
+    replacement = gw.dir / "replacement"
+    replacement.write_bytes(_entry_line(7, "2026-12-10T11:50:00.000Z"))
+    replacement.replace(_quarantine(gw))
+    assert set(delivery.quarantined()) == {7}
+
+
+def test_the_breaker_window_moves_with_the_clock_without_a_new_read(hooks, gw, monkeypatch):
+    now = [NOON]
+    lines = [_entry_line(seq, "2026-12-10T11:30:00.000Z") for seq in (1, 2, 3)]
+    lines.append(_entry_line(4, "2026-12-10T11:31:00.000Z", legacy=True))
+    _quarantine(gw).write_bytes(b"".join(lines))
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: now[0])
+    reads = _reads(delivery, monkeypatch)
+
+    delivery.quarantined()
+    assert (delivery._recent, delivery.hold()) == (3, "quarantine_limit")
+    now[0] = NOON + 1800 + 1  # 11:30 has left the hour
+    delivery.quarantined()
+    assert (delivery._recent, delivery.hold()) == (0, None)
+    # A resume line written meanwhile: only the entries after it count from then on.
+    now[0] = NOON
+    resume = json.dumps({"format": "papaia.audit-quarantine-resume/1",
+                         "time": "2026-12-10T11:45:00.000Z"}).encode("utf-8") + b"\n"  # fmt: skip
+    fifth = _entry_line(5, "2026-12-10T11:50:00.000Z")
+    with _quarantine(gw).open("ab") as fh:
+        fh.write(resume + fifth)
+    delivery.quarantined()
+    assert delivery._recent == 1
+    assert reads[1:] == [0, len(resume) + len(fifth)]
+
+
 def test_a_last_line_without_its_newline_waits(hooks, gw):
     _refuse(gw)
     with gw.outbox.open("ab") as fh:

@@ -383,11 +383,14 @@ root. papaia-ctl writes the file itself, 0644. Without the file no token is acce
 (`503`): the manager cannot confirm a person request and the page "Aktivität" of
 papaia-me shows nothing.
 
-Known limit, distributed installation: `start` does not write the file there. papaia-audit
-runs on the controller, and the controller does not reach Keycloak's admin port on
-another node. Fetch the keys from the realm's public address (`OIDC_ISSUER`; discovery and
-key set need no account) on the controller, after the first `start` and after every
-rotation of the realm keys:
+In a distributed installation papaia-audit runs on the controller, and the controller does
+not reach Keycloak's admin port on another node. There `start` writes the file on the
+controller after the nodes are up, with the keys from the realm's public address
+(`OIDC_ISSUER`; discovery and key set need no account), whenever it started the controller
+or Keycloak's node (`start --node=<another node>` leaves the file alone). When the realm's
+public address does not answer, `start` ends with exit 3 and names this step; the services
+keep running. After a rotation of the realm keys between two starts, and to retry, run on
+the controller:
 
 ```sh
 papaia-ctl audit token-keys --from-issuer
@@ -790,6 +793,15 @@ papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warn
 wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
 delivering (the test suite does).
 
+Known limit, distributed installation: only the controller delivers, since only there
+`papaia-audit` runs and `start` issues the certificate of `papaia-ctl`. The steps `start`
+runs on another node write their rows into that node's own outbox
+(`<node root>/config/audit/outbox/papaia-ctl.jsonl`): the realm sync on Keycloak's node,
+the proxy hosts on the node of Nginx Proxy Manager. Those rows are never delivered, and
+`doctor audit_outbox` on the controller does not see them. Issuing the certificate on that
+node would not change this, as the node reaches no `papaia-audit`. Keep the node's outbox
+with its backups; it holds `papaia.audit/1` rows in `source_seq` order of that node.
+
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
 the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,
@@ -868,7 +880,11 @@ re-reads at once, so further rows of that certificate are refused, and the folde
 removed (one row, operation `audit_cert.revoke`, effect `delete`, object
 `<source>/<fingerprint>`). They do so before anything else changes: when the revocation
 fails, the command stops with exit 2 while the add-on is still registered and active, and
-running it again retries. `start` also revokes, in the step that issues the certificates,
+running it again retries. After a `start` as root, papaia-audit's `service/` folder,
+`clients/` and the client folder stay root's (a module's init reads the folder as root,
+and nothing of papaia-audit's own material is handed to an account): run `addon remove`
+and `addon uninstall` as root then as well. Run as another account, they name the folder
+that is not theirs and stop with exit 2 before anything changes. `start` also revokes, in the step that issues the certificates,
 every MCP source that holds a certificate while nothing serves its audience, so nothing an
 earlier `remove` left behind stays valid. It does so only when that is certain: every
 active add-on's manifest was read and none of them, nor an enabled core profile, declares
