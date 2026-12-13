@@ -12,7 +12,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
-## [1.12.0] - 2026-12-12
+## [1.12.0] - 2026-12-13
 
 Release of suite 1.12.0: the workplace papaia-work 0.2.0 joins the suite as a module,
 papaia-manager 1.10.0 and papaia-me 0.2.1 move to papaia-kit 0.3.1 with it, and the
