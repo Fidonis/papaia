@@ -194,7 +194,9 @@ def join_offer_result(
 
     Checked against every registered target, active or not; a target that is not
     registered is the `requires.addons` check's business (an optional one is skipped with
-    a warning there and at render). None when nothing is to check; an ERROR on the
+    a warning there and at render). An `optional` entry (addon_api 22) is never refused
+    here: a target that does not offer the network is left out at render with a note,
+    and the services join nothing. None when nothing is to check; an ERROR on the
     `networks.join_addons` axis naming the entry otherwise, so neither --force nor warn
     mode lets a widened join through."""
     try:
@@ -211,7 +213,7 @@ def join_offer_result(
     }
     for join in joins:
         entry = registered.get(join.addon)
-        if entry is None:
+        if entry is None or join.optional:
             continue
         target_path = deployment.resolve_addon_path(entry, repo_root)
         target_manifest, error = deployment.load_addon_manifest(target_path)
@@ -918,6 +920,34 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_placeholders(config_dir: Path, name: str, manifest: dict) -> bool:
+    """Name the keys of add-on `name` that still hold CHANGE_ME or REPLACE_WITH_ once the
+    start has filled what it fills itself, and say where to set them. True when there is
+    one: the add-on is not started."""
+    keys = addons.unset_placeholders(config_dir, name, manifest)
+    if not keys:
+        return False
+    env_path = config_dir / "addons" / name / ".env"
+    print(
+        f"ERROR: addon '{name}' is not started: {len(keys)} key(s) of its .env still hold "
+        "a placeholder:",
+        file=sys.stderr,
+    )
+    bundle = common.parse_env_file(env_path)
+    for key in keys:
+        what = (
+            "the secret of its Keycloak client, copied from Keycloak after the client import"
+            if bundle.get(key, "").startswith("REPLACE_WITH_")
+            else "a value to supply"
+        )
+        print(f"  {key}: {what}", file=sys.stderr)
+    print(
+        f"  Set them in {env_path} and run 'papaia-ctl addon start {name}'.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def cmd_addon_start(args: argparse.Namespace) -> int:
     """Materialize .env into checkout and re-render. Docker compose up is done by bash."""
     config_dir = Path(args.config_dir)
@@ -976,10 +1006,17 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     # is generated before the .env is materialized, so the containers start with the value
     # the client gets. `start` creates the clients in its own keycloak-role-sync step after
     # `up` and passes --no-keycloak: on a cold start Keycloak is not up yet at this point.
-    if keycloak_role_sync.managed_clients(manifest):
+    managed = keycloak_role_sync.managed_clients(manifest)
+    if managed:
         keycloak_role_sync.fill_client_secrets(
             manifest, config_dir / "addons" / name / ".env", name
         )
+    # A value only the operator can supply keeps the add-on down: started with CHANGE_ME
+    # it restarts in a loop or runs with a placeholder for a key. `start` leaves it out
+    # and starts the rest.
+    if _refuse_placeholders(config_dir, name, manifest):
+        return 2
+    if managed:
         if not args.no_keycloak:
             tree = envtree.load_config_dir_tree(config_dir, repo_root)
             if not _sync_addon_clients(tree, config_dir, repo_root, {name}):
@@ -1363,13 +1400,19 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     )
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
-    plan["blocked"] = bool(exit_code)
+    # The image check of the new version, which bash ran before this step (a dry run
+    # only; the real run stops at a refusal before the plan is applied).
+    images_status = getattr(args, "images", None)
+    if images_status:
+        plan["images"] = {"status": images_status}
+    images_refused = images_status == addon_upgrade.IMAGES_REFUSED
+    plan["blocked"] = bool(exit_code) or images_refused
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
-    if exit_code:
+    if exit_code or images_refused:
         return 2
 
     if args.answers_out:
@@ -1460,6 +1503,18 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     if _catalog_refuses(config_dir, repo_root, deployed, name):
         return 2
     deployment.save(config_dir, deployed)
+    # The switch itself, before anything that may still fail after it: the configuration
+    # now belongs to the new version, whatever happens to the containers.
+    detail = {
+        "addon": name,
+        "from": plan["current"]["version"],
+        "to": plan["candidate"]["version"],
+        "outcome": "switched",
+        "in_place": plan["in_place"],
+    }
+    if args.restore_point:
+        detail["restore_point"] = args.restore_point
+    _audit_addon_upgrade(config_dir, detail, getattr(args, "correlation_id", None))
     _render_integration(config_dir, repo_root)
 
     # Managed clients: their secrets were filled in by apply_upgrade before the .env was
@@ -1482,6 +1537,43 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         f"Addon upgraded: {name} {plan['current']['version'] or 'unknown'}"
         f" -> {plan['candidate']['version'] or 'unknown'}"
     )
+    return 0
+
+
+def _audit_addon_upgrade(config_dir: Path, detail: dict, correlation: str | None) -> None:
+    """One `addon_upgrade` row in the host's audit journal. A journal that cannot be
+    written is reported and does not undo what was done."""
+    result, error_code = addon_upgrade.OUTCOMES[detail["outcome"]]
+    try:
+        row = images._row("addon-upgrade", "addon_upgrade", detail, correlation)
+        row["result"], row["error_code"] = result, error_code
+        images.append_audit(config_dir, row)
+    except (images.ImageError, OSError) as exc:
+        print(f"WARNING: the audit row of the add-on upgrade was not written: {exc}",
+              file=sys.stderr)
+
+
+def cmd_addon_upgrade_record(args: argparse.Namespace) -> int:
+    """Record the outcome of `addon upgrade` in the audit journal (event `addon_upgrade`):
+    `images-refused` (stopped before anything changed), `completed` (which also ends the
+    entry's pending state), `rolled-back` (the image check refused after the switch and the
+    entry went back) or `recreate-failed`. Exit 2 when the add-on is not registered."""
+    config_dir = Path(args.config_dir)
+    deployed = deployment.load(config_dir)
+    entry = next((a for a in (deployed or {}).get("addons") or []
+                  if a.get("name") == args.name), None)
+    if entry is None:
+        print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+        return 2
+    new_manifest, _ = deployment.load_addon_manifest(Path(args.path))
+    registered, _ = deployment.load_addon_manifest(
+        deployment.resolve_addon_path(entry, Path(args.repo_root)))
+    detail = addon_upgrade.audit_detail(
+        entry, new_manifest, args.outcome,
+        registered_version=addon_upgrade.manifest_version(registered or {}))
+    _audit_addon_upgrade(config_dir, detail, args.correlation_id)
+    if args.outcome == "completed" and entry.pop(addon_upgrade.PENDING_KEY, None) is not None:
+        deployment.save(config_dir, deployed)
     return 0
 
 

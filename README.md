@@ -381,6 +381,10 @@ git clone https://github.com/Fidonis/papaia.git
 cd papaia
 ```
 
+Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
+contains the checkout) and the default backup target from it only under that name, and the
+[papaia-manager](#host-requirements) finds the checkout through it.
+
 **2. Run setup**
 
 ```bash
@@ -1768,7 +1772,7 @@ tools/papaia-ctl addon chat list   [--json] [--config-dir=PATH]
 | Command | Effect |
 |---|---|
 | `install` | Registers the add-on in `deployment.yaml` as `active`, seeds `addons/<name>/.env` in the config directory, generates the network override, re-renders, and prints an identity-provider checklist. `--path` is required the first time. Before anything is registered, the add-on's images are checked against the signed bill of materials; an add-on outside it needs `--accept-unlisted-images` (see [Image pinning and signatures](#image-pinning-and-signatures)). Aborts if the add-on is incompatible with the current core; `--force` demotes INCOMPATIBLE to a warning and proceeds. Refused, whatever `--force` says, when the add-on would put a second server under an address the installation already has (see [Module selection](#module-selection)), and `paperless` only with its gate. A `--path` that re-points an installed add-on is refused, like `upgrade`, when the version there no longer meets a range another active add-on requires of it. |
-| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. |
+| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. |
 | `install --node=NAME` | Distributed installations only: the node the add-on runs on. Without it, the add-on goes to the node of the core services it attaches to. An add-on whose `networks.attach` names services on two nodes is **not placeable** and is refused whatever `--force` says: its network exists on one node only. On a remote node the add-on travels in the node's bundle, and `start`, `stop` and `start --addons` run it there. |
 | `upgrade` | Moves an installed add-on to another version of itself, kept in a directory of its own (`--path`). Nothing in the registered directory is touched: the registration is repointed and the old one is kept as `previous` ([ADR 0008](docs/adr/0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md)). Refused when the new version no longer meets a range another active add-on requires of it (`requires.addons`); `--force` proceeds with a warning. A `paperless` version without its gate is refused, not forcible (see [Module selection](#module-selection)). The images of the new version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. See [Upgrading an add-on](#upgrading-an-add-on). |
 | `rollback` | One step back: repoints the add-on at the version it had before the last upgrade and forgets `previous`. The add-on's data is left alone unless `--restore-data` restores the restore point the upgrade took. Refused, like `upgrade`, when the older version does not meet a range another active add-on requires of it, and for a `paperless` version without its gate. The images of the older version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. |
@@ -1884,27 +1888,45 @@ The steps, in this order:
 1. **Preconditions.** The add-on is registered and active, the manifest at `--path` has the same
    `name`, and the directory has the same name as the registered one. Otherwise exit 2.
 2. **Compatibility gate** against the current core (`--force` demotes INCOMPATIBLE to a warning).
-   Nothing is changed up to and including step 4: `deployment.yaml`, the configuration bundle
+   Nothing is changed up to and including step 5: `deployment.yaml`, the configuration bundle
    and the containers stay as they were.
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
    secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
-   new Keycloak clients). `--dry-run` prints it and stops; `--dry-run --json` prints it for
-   machines ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json)),
-   also when the gate refuses (`"blocked": true`).
+   new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
+   and stops; `--dry-run --json` prints it for machines
+   ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
+   image check under `images`), also when the gate or the image check refuses
+   (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
+   when the real run would recreate nothing, it leaves the images unchecked
+   (`"status": "not-checked"`).
 4. **Values.** A new `CHANGE_ME` key whose `env_prompts` entry has no `default` (or a
    `default_from_core` the core can fill) needs a value, from a prompt or without a terminal from
    `--answers-file` (`KEY=VALUE` lines, only keys the plan asks about, mode 0600 recommended,
    never printed). A missing value exits 2.
-5. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
+5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
+   when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
+   the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
+   completed with the keys of the new `.env.example`. A refusal exits 2 before the
+   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
+   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
+   next `addon start`.
+6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
-6. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
+7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
    registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory.
-7. **Recreate.** If the add-on was running (and not `--no-restart`), `docker compose up -d
-   --remove-orphans` recreates it from the new directory. A failure does not roll back; the output
-   names the rollback command.
+   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
+   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
+   with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
+   directory. When that second check refuses, no container of the new version has started: the
+   registration goes back to the old version, whose containers still run, and the command exits 3
+   (`"outcome": "rolled-back"`). When `up` fails, containers of the new version may have started,
+   so nothing is rolled back: the output names the rollback command (`"outcome":
+   "recreate-failed"`), and a retry with the same `--path` keeps `previous` and its restore point.
+   A completed upgrade ends with `"outcome": "completed"`. All rows of one run share a correlation
+   id.
 
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
@@ -1932,7 +1954,9 @@ addons:
 ```
 
 An upgrade in the directory the add-on is already registered at (a checkout pulled in place) is
-accepted, but it keeps no `previous`, since the old files are gone.
+accepted, but it keeps no `previous`, since the old files are gone. The exception is a retry of an
+upgrade whose containers were never recreated from the new version (`upgrade_pending: true` in
+the entry until the upgrade completes): it keeps `previous`.
 
 ### `status`
 
@@ -2526,8 +2550,19 @@ bind-mount sources in the Core and add-on compose files. Those paths must theref
 the same thing inside the container as on the host — **path parity**:
 
 - `PAPAIA_WORKSPACE_DIR`, `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` are each mounted at
-  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps all three
-  automatically.
+  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps
+  `PAPAIA_CONFIG_DIR` always. It derives `PAPAIA_WORKSPACE_DIR`, the directory that contains
+  the checkout, and from it the default `PAPAIA_BACKUP_DIR` (`$PAPAIA_WORKSPACE_DIR/backup`)
+  only when the checkout's directory is named `papaia`, because the manager imports `lib.*`
+  from the fixed path `${PAPAIA_WORKSPACE_DIR}/papaia/tools`. Under any other name (`git
+  clone … papaia-1.12`, a directory called `install`) the placeholder `/srv/papaia/workspace`
+  of `src/.env.example` stays in the root `.env`, and `setup` warns about it (`WARNING:
+  PAPAIA_WORKSPACE_DIR stays …`): the manager then finds neither the checkout nor `tools/`
+  (its log says "workspace bootstrap skipped" and "not a git checkout"), its add-on and upgrade actions do not work, and without `--backup-dir` the
+  backup target becomes `/srv/papaia/workspace/backup`. Either clone into a directory named
+  `papaia`, or set `PAPAIA_WORKSPACE_DIR` in the root `.env` by hand to a directory whose
+  entry `papaia` is the checkout, and pass `--backup-dir`; a value set by hand is kept on
+  every later `setup`.
 - `/var/run/docker.sock` is mounted, and `DOCKER_GID` must match the GID owning it inside
   the container. `setup` stamps it: on Linux from the socket on the host, under Docker
   Desktop on macOS as `0`. Check it with:
@@ -4019,8 +4054,8 @@ list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, 
 install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
 `cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
 reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images only after
-the switch to the other version. To upgrade a candidate add-on, stop it, run `addon
+`addon upgrade` and `addon rollback` refuse it, since they check the images when they
+recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
 upgrade --no-restart` and start it with the option.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
