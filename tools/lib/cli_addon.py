@@ -194,7 +194,9 @@ def join_offer_result(
 
     Checked against every registered target, active or not; a target that is not
     registered is the `requires.addons` check's business (an optional one is skipped with
-    a warning there and at render). None when nothing is to check; an ERROR on the
+    a warning there and at render). An `optional` entry (addon_api 22) is never refused
+    here: a target that does not offer the network is left out at render with a note,
+    and the services join nothing. None when nothing is to check; an ERROR on the
     `networks.join_addons` axis naming the entry otherwise, so neither --force nor warn
     mode lets a widened join through."""
     try:
@@ -211,7 +213,7 @@ def join_offer_result(
     }
     for join in joins:
         entry = registered.get(join.addon)
-        if entry is None:
+        if entry is None or join.optional:
             continue
         target_path = deployment.resolve_addon_path(entry, repo_root)
         target_manifest, error = deployment.load_addon_manifest(target_path)

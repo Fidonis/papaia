@@ -120,6 +120,11 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile"
         " `work`, the workplace) attachable"
     ),
+    22: (
+        "optional docking: `networks.join_addons[].optional` joins the network an add-on"
+        " offers only while that add-on is installed, active and offering it; the target"
+        " needs no `requires.addons` entry, and its absence is no warning"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -155,6 +160,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 19 would uninstall the add-on without running its clean-up action, so
     # what the add-on wrote outside its own volumes (its chat content) would stay.
     "actions.on_uninstall": 19,
+    # A core below 22 refuses the field as unknown; named here so the gate of this core
+    # tells an older target core's window apart and names the generation.
+    "networks.join_addons.optional": 22,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -447,15 +455,20 @@ def check_isolated_internal(
 class AddonJoin:
     """One `networks.join_addons` entry: the services of this add-on that join a network of
     the required add-on `addon`. `network` (addon_api 17) is the network the target offers
-    through an `exposes` entry; None joins the target's `app_network` (addon_api 4)."""
+    through an `exposes` entry; None joins the target's `app_network` (addon_api 4).
+    `optional` (addon_api 22) docks onto the offered network of a module that may be
+    absent: the target needs no `requires.addons` entry, and the join is left out without
+    a warning while the target is not installed, not active, stopped or not offering the
+    network."""
 
     addon: str
     services: list[str]
     network: str | None
     index: int
+    optional: bool = False
 
 
-_JOIN_FIELDS = frozenset({"addon", "services", "network"})
+_JOIN_FIELDS = frozenset({"addon", "services", "network", "optional"})
 _JOIN_GENERATION = 17
 _MAX_JOINS = 64
 
@@ -474,12 +487,14 @@ def join_entries(
 ) -> list[AddonJoin]:
     """The `networks.join_addons` entries, in manifest order; [] when the key is absent.
 
-    Each entry is `{addon, services, network?}` and nothing else: `addon` names an add-on
-    from `requires.addons`, `services` at least one service of this add-on. `network`
-    (addon_api 17) follows the template rule of `app_network` for the target
+    Each entry is `{addon, services, network?, optional?}` and nothing else: `addon` names
+    an add-on from `requires.addons`, `services` at least one service of this add-on.
+    `network` (addon_api 17) follows the template rule of `app_network` for the target
     (`${PAPAIA_PROJECT:-papaia}-<target>-...`), is not a core network, and needs a manifest
     whose `requires.addon_api` names only generations from 17 on, so that an older core
-    refuses the add-on instead of joining the target's `app_network`. Whether the target
+    refuses the add-on instead of joining the target's `app_network`. `optional: true`
+    (addon_api 22) needs `network` -- only a network the target offers can be docked onto
+    -- and lifts the `requires.addons` rule: the target may be absent. Whether the target
     offers the network is checked by `check_join_offer`, which needs the target. Raises
     ValueError naming the entry."""
     networks = manifest.get("networks") or {}
@@ -512,9 +527,18 @@ def join_entries(
             raise ValueError(
                 f"networks.join_addons '{target}': services must be a non-empty list"
             )
-        if target not in required:
+        optional = entry.get("optional", False)
+        if not isinstance(optional, bool):
+            raise ValueError(f"{where}.optional must be true or false")
+        if optional and "network" not in entry:
+            raise ValueError(
+                f"{where}.optional needs `network`: an add-on docks only onto a network"
+                f" '{target}' offers, never onto its app_network"
+            )
+        if target not in required and not optional:
             raise ValueError(
                 f"networks.join_addons '{target}' is not listed in requires.addons"
+                " (or mark the entry optional: true)"
             )
         network = entry.get("network")
         if "network" in entry:
@@ -528,7 +552,7 @@ def join_entries(
             if _with_defaults(network) in core:
                 raise ValueError(f"{where}.network {network!r} is a core network")
             _require_join_generation(manifest, where)
-        result.append(AddonJoin(target, list(services), network, index))
+        result.append(AddonJoin(target, list(services), network, index, optional))
     offered = {join.addon for join in result if join.network is not None}
     for join in result:
         if join.network is None and join.addon in offered:
@@ -800,6 +824,11 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
             used.append((
                 f"networks.join_addons[{index}].network",
                 GENERATION_FEATURES["networks.join_addons.network"],
+            ))
+        if isinstance(entry, dict) and entry.get("optional") is True:
+            used.append((
+                f"networks.join_addons[{index}].optional",
+                GENERATION_FEATURES["networks.join_addons.optional"],
             ))
     if manifest.get(client_addresses.KEY) is not None:
         used.append((client_addresses.KEY, GENERATION_FEATURES[client_addresses.KEY]))
@@ -1245,17 +1274,24 @@ def evaluate_required_addons(
 
 def dependency_order(names: list[str], manifests: dict[str, dict]) -> list[str]:
     """`names` with every add-on after the add-ons it requires, optional ones included
-    (Data before Studio), otherwise in the given order. A malformed `requires.addons`
-    counts as requiring nothing, and a cycle keeps the given order for the add-ons in
-    it: the order is a preference of `start` and `upgrade`, the gate refuses the rest."""
+    (Data before Studio), and after the modules it docks onto (addon_api 22), so that the
+    offered network exists when it starts; otherwise in the given order. A malformed
+    `requires.addons` or `networks.join_addons` counts as requiring nothing, and a cycle
+    keeps the given order for the add-ons in it: the order is a preference of `start` and
+    `upgrade`, the gate refuses the rest."""
     present = set(names)
     needs: dict[str, set[str]] = {}
     for name in names:
+        manifest = manifests.get(name) or {}
         try:
-            requirements = addon_requirements(manifests.get(name) or {})
+            wanted = {r.name for r in addon_requirements(manifest)}
         except ValueError:
-            requirements = []
-        needs[name] = {r.name for r in requirements if r.name in present and r.name != name}
+            wanted = set()
+        try:
+            wanted |= {join.addon for join in join_entries(manifest) if join.optional}
+        except ValueError:
+            pass
+        needs[name] = {other for other in wanted if other in present and other != name}
     ordered: list[str] = []
     placed: set[str] = set()
     remaining = list(names)

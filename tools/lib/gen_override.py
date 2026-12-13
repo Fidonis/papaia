@@ -382,6 +382,15 @@ def external_networks(override_path: Path) -> list[str]:
     ]
 
 
+def is_optional_docking(override_path: Path) -> bool:
+    """Whether an offer override carries only optional entries (addon_api 22)."""
+    try:
+        doc = yaml.safe_load(override_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(doc, dict) and doc.get(DOCKING_KEY) == DOCKING_OPTIONAL
+
+
 def _service_networks(addon_path: Path, service: str) -> list[str]:
     """The networks `service` already joins in the addon's own compose file, or
     ["default"] when it names none. A compose `networks:` override replaces the
@@ -543,6 +552,10 @@ def generate_addon_logging_overrides(config_dir: Path, repo_root: Path) -> None:
 
 
 _OFFER_TAG = "-offer-"
+# Marks an offer override whose every entry is optional (addon_api 22); a compose `x-`
+# extension field, which docker compose ignores.
+DOCKING_KEY = "x-papaia-docking"
+DOCKING_OPTIONAL = "optional"
 
 
 def offer_override_path(config_dir: Path, name: str, target: str) -> Path:
@@ -575,14 +588,32 @@ def _write_offer_overrides(
     17); every other offer override of `name` is removed. An entry is skipped, with a
     warning, while its target is not active, and refused, with a warning, when the
     target no longer offers the network or the name resolves to a core network or the
-    target's app_network: the services then join nothing, never more."""
+    target's app_network: the services then join nothing, never more.
+
+    An `optional` entry (addon_api 22) docks onto a module that may be absent: while the
+    target is not installed or not active it is skipped without a word, and a refusal is
+    a note, not a warning. A note also says when the docking comes or goes, so the
+    operator knows that the next `addon start <name>` attaches or detaches the network.
+    Its override carries `x-papaia-docking: optional`, which tells
+    `usable_addon_override_files` to leave it out quietly while the network is missing."""
     env = common.parse_env_file(config_dir / ".env")
     core = egress.core_networks(env)
     bodies: dict[str, dict] = {}
+    required: set[str] = set()
     for join in joins:
         if join.network is None:
             continue
         if join.addon not in active or join.addon not in manifests:
+            if join.optional:
+                if offer_override_path(config_dir, name, join.addon).is_file():
+                    print(
+                        f"NOTE: addon '{name}': '{join.addon}' is no longer installed and"
+                        f" active; '{name}' leaves the network"
+                        f" {resolve_app_network(join.network, config_dir)!r} at its next"
+                        f" start ('papaia-ctl addon start {name}')",
+                        file=sys.stderr,
+                    )
+                continue
             print(
                 f"WARNING: addon '{name}': '{join.addon}' is not installed and active; the"
                 f" network {resolve_app_network(join.network, config_dir)!r} it offers is not"
@@ -605,9 +636,12 @@ def _write_offer_overrides(
                     f" app_network of '{join.addon}'"
                 )
         except ValueError as exc:
-            print(f"WARNING: addon '{name}': {exc}; not joined", file=sys.stderr)
+            level = "NOTE" if join.optional else "WARNING"
+            print(f"{level}: addon '{name}': {exc}; not joined", file=sys.stderr)
             continue
         body = bodies.setdefault(join.addon, {"services": {}, "networks": {}})
+        if not join.optional:
+            required.add(join.addon)
         for service in join.services:
             current = body["services"].setdefault(
                 service, {"networks": _service_networks(path, service)}
@@ -620,9 +654,20 @@ def _write_offer_overrides(
         if target is not None and target not in bodies:
             existing.unlink(missing_ok=True)
     for target, body in bodies.items():
+        out = offer_override_path(config_dir, name, target)
+        # Optional only while every entry onto this target is: a required join keeps its
+        # warnings.
+        if target not in required:
+            if not out.is_file():
+                print(
+                    f"NOTE: addon '{name}' docks onto"
+                    f" {', '.join(repr(n) for n in body['networks'])} of '{target}'; it joins"
+                    f" at its next start ('papaia-ctl addon start {name}')",
+                    file=sys.stderr,
+                )
+            body = {DOCKING_KEY: DOCKING_OPTIONAL, **body}
         common.atomic_write(
-            offer_override_path(config_dir, name, target),
-            yaml.safe_dump(body, sort_keys=False, default_flow_style=False),
+            out, yaml.safe_dump(body, sort_keys=False, default_flow_style=False)
         )
 
 
@@ -644,6 +689,15 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
         target = offer_target(path, name)
         if target is not None:
             missing = [net for net in external_networks(path) if not network_exists(net)]
+            if missing and is_optional_docking(path):
+                # addon_api 22: the module may be stopped; the add-on runs without it.
+                print(
+                    f"NOTE: addon '{name}': '{target}' is not running (network"
+                    f" {', '.join(missing)} missing); '{name}' starts without docking onto"
+                    f" it. After '{target}' starts, 'papaia-ctl addon start {name}' docks.",
+                    file=sys.stderr,
+                )
+                continue
             if missing:
                 print(
                     f"WARNING: addon '{name}': the network {', '.join(missing)} that '{target}'"
