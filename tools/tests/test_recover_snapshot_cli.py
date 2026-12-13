@@ -146,6 +146,9 @@ def test_a_rolled_back_vm_keeps_the_module_not_ready_until_recover_snapshot(tmp_
     assert stop < _index(calls, "post-restore core") < replay
     assert replay < _index(calls, "flow-migrate post-restore") < _index(calls, "compose up flow")
     assert _index(calls, "compose up flow") < _index(calls, "doctor ")
+    # The erasure check runs once the module is up, before doctor.
+    assert _index(calls, "compose up flow") < _index(calls, "erasure-verify recover-snapshot")
+    assert _index(calls, "erasure-verify recover-snapshot") < _index(calls, "doctor ")
     ran = _actions(tmp_path)
     assert [a["action"] for a in ran] == ["erasure-replay", "post-restore"]
     assert {a["trigger"] for a in ran} == {"recover-snapshot"}

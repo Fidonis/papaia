@@ -518,7 +518,7 @@ def test_a_module_gets_its_own_key_for_its_aliases_only(config_dir, tmp_path):
     mode = stat.S_IMODE(os.stat(config_dir / "addons" / "flow" / ".env").st_mode)
     assert mode == 0o600
     (audit,) = _audit(config_dir)
-    assert audit["format"] == "papaia.audit/1"
+    assert audit["format"] == "papaia.host-journal/1"
     assert audit["event"] == "model_key_created"
     assert audit["correlation_id"] == CORRELATION
     assert audit["detail"] == {"module": "flow", "key_alias": "module-flow",

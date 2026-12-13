@@ -4,7 +4,8 @@ The script is taken from the compose file as compose hands it to `sh -c` (`$$` i
 literal `$`), with its fixed paths moved into a temporary directory and a fake `curl` on
 the PATH, so the copy, the download and the removal of model YAMLs that are no longer
 rendered can be checked over several runs. The same script fills the `localai-models`
-volume and, for the native runtime, the bind-mounted models directory of the host.
+volume and, for the native runtime, the bind-mounted models directory of the host. It
+also removes the prompt cache an earlier release left in the `localai-data` volume.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ def _script(root: Path) -> str:
     script = service["command"][1].replace("$$", "$")
     script = script.replace("/models-config/", "\0CONFIG\0")
     script = script.replace("/models/", f"{root}/models/")
+    script = script.replace("/data/", f"{root}/data/")
     return script.replace("\0CONFIG\0", f"{root}/models-config/")
 
 
@@ -186,3 +188,29 @@ def test_a_removal_that_fails_is_reported_and_tried_again(tmp_path):
     assert not (volume / "my model.yaml").exists()
     assert not (volume / "z.yaml").exists()
     assert (volume / RECORD).read_text() == "a.yaml\n"
+
+
+def test_the_prompt_cache_an_earlier_release_wrote_is_removed(tmp_path):
+    _volume(tmp_path)
+    _rendered(tmp_path, {"a.yaml": "name: a\n"})
+    data = tmp_path / "data"
+    entry = data / "prompt-cache" / "llama-cpp" / "pin-model" / "a.cache"
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"kv")
+    (data / "localai.db").write_bytes(b"users")
+
+    log = _run(tmp_path)
+
+    assert "removed the prompt cache on disk" in log
+    assert not (data / "prompt-cache").exists()
+    assert (data / "localai.db").read_bytes() == b"users"
+    assert "prompt cache" not in _run(tmp_path)
+
+
+def test_localai_keeps_its_prompt_cache_in_memory():
+    """The localai service never writes prompts to its data volume, and the init job
+    mounts that same volume to clear what an earlier release left there."""
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert services["localai"]["environment"]["LOCALAI_PROMPT_CACHE_DISK"] == "false"
+    assert "localai-data:/data" in services["localai"]["volumes"]
+    assert "localai-data:/data" in services["localai-model-init"]["volumes"]

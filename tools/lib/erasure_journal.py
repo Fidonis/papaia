@@ -35,7 +35,8 @@ data of that module at the next replay. So a module sees one file there, its own
   `epoch` and compares every journal); a module checks its own journal at start.
   papaia-manager mounts the backup target read-write for its restore points, and a
   generated override (lib/render_core.py, `render_manager_journal_mount`) mounts the
-  journal folder read-only over it.
+  journal folder read-only over it; the journal of an add-on installed there is made by
+  papaia-lifecycle (`lifecycle_creator`).
 * The add-on's own compose file may not mount the backup target or anything in it
   (`compose_problems`, an error of the compatibility gate that `--force` does not pass).
 * `doctor erasure_journal` (`inspect_folder`, `inspect_mounts`) reports a shared mount, a
@@ -54,6 +55,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -231,12 +234,45 @@ def missing_journal(folder: Path, module: str) -> str | None:
     )
 
 
-def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
+Creator = Callable[[str], "str | None"]
+
+
+def lifecycle_creator(config_dir: Path, *, run=None) -> Creator:
+    """Where the journal folder is read-only (papaia-manager), papaia-lifecycle, the one
+    core service that mounts it read-write, creates an add-on's empty journal: `docker
+    exec` of the fixed `lifecycle.py journal-create` into the running service of this
+    installation, the name as JSON on stdin (`startgate.lifecycle_runner`). The callable
+    returns None once papaia-lifecycle made the file or found one, otherwise why not."""
+    from . import startgate
+
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    call = run or startgate.lifecycle_runner(root.get("COMPOSE_PROJECT_NAME") or "papaia")
+
+    def create(module: str) -> str | None:
+        name = check_module_name(module)
+        try:
+            done = call(["journal-create", f"--module={name}"])
+        except (OSError, subprocess.SubprocessError, startgate.StartgateError) as exc:
+            return f"papaia-lifecycle could not be asked ({exc.__class__.__name__})"
+        if done.returncode == 0:
+            return None
+        if (done.stderr or "").strip() == "papaia-lifecycle does not run":
+            return "papaia-lifecycle does not run"
+        if "invalid choice" in (done.stderr or ""):
+            return "papaia-lifecycle is older than this papaia-ctl and cannot create it"
+        return "papaia-lifecycle refused to create it"
+
+    return create
+
+
+def ensure_journal_file(folder: Path, module: str, owner: int, *,
+                        create: Creator | None = None) -> None:
     """Create `<folder>/<module>.jsonl` empty with mode 0600, or check the one there. A
     missing folder (an unmounted target) is left alone: the mount then refuses to start
     the module, which is the safe outcome. A missing journal that existed is never
     created again (`missing_journal`): the module's mount then has no file, and Compose
-    refuses to start it, while the render goes on for everything else."""
+    refuses to start it, while the render goes on for everything else. Where the folder
+    is read-only, `create` (lifecycle_creator) has papaia-lifecycle make the file."""
     if not folder.is_dir():
         return
     path = folder / f"{check_module_name(module)}.jsonl"
@@ -257,14 +293,26 @@ def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
     except OSError as exc:
         if exc.errno != errno.EROFS:
             raise
-        # papaia-manager mounts the journal folder read-only: a journal it cannot create
-        # here stays missing, and Compose would refuse the module with a bare "path does
-        # not exist".
+        # papaia-manager mounts the journal folder read-only: papaia-lifecycle makes the
+        # file. Without it the journal stays missing, and Compose would refuse the module
+        # with a bare "path does not exist".
+        reason = "the journal folder is mounted read-only (as in papaia-manager)"
+        if create is not None:
+            reason = create(module) or ""
+            if not reason:
+                problem = file_problem(path, owner)
+                if problem is None:
+                    return
+                raise ErasureJournalError(
+                    f"the erasure journal {path} {problem} after papaia-lifecycle created "
+                    "it; it is not handed to the module. Check who changed it, and render "
+                    "again."
+                ) from None
         raise ErasureJournalError(
             f"the erasure journal {path} of the new add-on '{module}' cannot be created "
-            "here: the journal folder is mounted read-only (as in papaia-manager). Run "
-            f"'papaia-ctl addon start {module}' on the host once; it creates the empty "
-            "journal, and the add-on starts from here afterwards."
+            f"here: {reason}. Start the stack, or run 'papaia-ctl addon start {module}' on "
+            "the host once; that creates the empty journal, and the add-on starts from here "
+            "afterwards."
         ) from None
     os.close(fd)
 
@@ -437,6 +485,7 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     folder = journal_folder(config_dir)
     deployed = deployment.load(config_dir) or {}
     owner = os.stat(config_dir).st_uid
+    create = lifecycle_creator(config_dir)
     written: list[Path] = []
     for addon in deployed.get("addons") or []:
         name = addon.get("name") if isinstance(addon, dict) else None
@@ -450,7 +499,7 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             out.unlink(missing_ok=True)
             continue
         check_module_name(name)
-        ensure_journal_file(folder, name, owner)
+        ensure_journal_file(folder, name, owner, create=create)
         out.parent.mkdir(parents=True, exist_ok=True)
         common.atomic_write(
             out,

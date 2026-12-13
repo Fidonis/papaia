@@ -1188,6 +1188,62 @@ def test_a_start_that_cannot_fetch_the_keys_fails_its_step(tmp_path, monkeypatch
     assert "signing keys of the realm for papaia-audit" in capsys.readouterr().err
 
 
+_TOPOLOGY = {
+    "mode": "distributed",
+    "controller": "internal",
+    "nodes": {"internal": {"address": "10.0.2.10", "executor": "local"},
+              "edge": {"address": "10.0.1.10"}, "worker": {"address": "10.0.3.10"}},
+    "placement": {"keycloak": "edge", "nginx": "edge", "litellm": "worker"},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("node", "due"), [
+    (None, True), ("internal", True), ("edge", True), ("worker", False),
+])  # fmt: skip
+def test_a_distributed_start_writes_the_keys_from_the_realms_public_address(
+    tmp_path, signer, monkeypatch, node, due
+):
+    """papaia/650: papaia-audit runs on the controller, which does not reach Keycloak's
+    admin port on another node; `start` fetches the keys as --from-issuer does, when it
+    took in the controller or Keycloak's node."""
+    from lib import cli
+
+    fetched: list[str] = []
+
+    def from_issuer(config_dir, root):
+        fetched.append("issuer")
+        return {"issuer": ISSUER}, {"keys": signer.jwks["keys"]}
+
+    _fetch_here(monkeypatch, lambda *a: pytest.fail("fetched from the admin port"))
+    monkeypatch.setattr(cli, "_fetch_token_keys_from_issuer", from_issuer)
+    base = _token_keys_install(tmp_path)
+    (tmp_path / "deployment.yaml").write_text(yaml.safe_dump({"topology": _TOPOLOGY}),
+                                              encoding="utf-8")  # fmt: skip
+    flags = ["--when-audit", *([f"--node={node}"] if node else [])]
+
+    assert cli.main([*base, "audit-token-keys", *flags]) == 0
+
+    path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
+    assert fetched == (["issuer"] if due else [])
+    assert path.exists() is due
+
+
+def test_a_distributed_start_that_cannot_fetch_the_keys_fails_its_step(
+    tmp_path, monkeypatch, capsys
+):
+    from lib import cli
+
+    def from_issuer(config_dir, root):
+        raise audit.AuditError("no answer from the realm's public address")
+
+    monkeypatch.setattr(cli, "_fetch_token_keys_from_issuer", from_issuer)
+    base = _token_keys_install(tmp_path)
+    (tmp_path / "deployment.yaml").write_text(yaml.safe_dump({"topology": _TOPOLOGY}),
+                                              encoding="utf-8")  # fmt: skip
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 1
+    assert "public address" in capsys.readouterr().err
+
+
 def test_on_the_host_the_one_shot_only_fetches_and_papaia_ctl_writes_the_file(
     tmp_path, signer, monkeypatch
 ):

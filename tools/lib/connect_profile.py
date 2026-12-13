@@ -4,8 +4,9 @@
 stored credentials: in the running registry it runs `rotate-keys` of papaia-connect,
 which makes a new master key active, seals every stored credential again with a new data
 key and removes the key files nothing needs any more. The registry journals the change;
-papaia-ctl writes one `papaia.audit/1` row with the outcome. No credential, key or key id
-reaches papaia-ctl's output or its row, only the registry's summary line (counts).
+papaia-ctl writes one row with the outcome into the host's audit journal. No credential,
+key or key id reaches papaia-ctl's output or its row, only the registry's summary line
+(counts).
 
 The command needs the registry running on this host: it is the only process that holds
 the keys, and the key volume is mounted into no other container.
@@ -59,7 +60,7 @@ def _container(project: str, run: Runner) -> str:
 
 
 def _audit(config_dir: Path, correlation: str, *, failed: bool) -> None:
-    """One `papaia.audit/1` row per rotation; no key, id or value is part of it."""
+    """One journal row per rotation; no key, id or value is part of it."""
     event = "connect_credentials_rotated"
     row = images._row("secrets-rotate", event, {"target": ROTATE_TARGET}, correlation)
     row["effect"] = "write"
