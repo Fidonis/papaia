@@ -507,6 +507,7 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
     if source not in ADDON_SOURCES:
         raise AuditError(f"'{source}' is not an add-on that is an audit source.")
     sources = load_sources(config_dir)
+    _refuse_foreign_revocation(config_dir, source, source in sources)
     prints = sources.pop(source, None)
     if prints is not None:
         _write_sources(config_dir, sources)
@@ -514,6 +515,31 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
     if _folder_exists(folder, source):
         shutil.rmtree(folder)
     return prints[0] if prints else None
+
+
+def _refuse_foreign_revocation(config_dir: Path, source: str, listed: bool) -> None:
+    """Run as another account than root: refuse the revocation before anything changes
+    when what it has to change belongs to another account, as after a `start` as root.
+    papaia-audit's `service/` folder (its key, the token keys) stays root's then, and so
+    do `clients/` and the client folder, which a module's init reads as root; neither is
+    handed to the account. Only the folders the revocation touches count: `service/` when
+    the source is listed in sources.json, `clients/` and the client folder when it exists."""
+    if not hasattr(os, "geteuid") or _is_root():
+        return
+    euid = os.geteuid()
+    base = audit_dir(config_dir)
+    touched = [base / "service"] if listed else []
+    folder = base / "clients" / source
+    if _folder_exists(folder, source):
+        touched += [folder.parent, folder]
+    for path in touched:
+        owner = _uid_of(path)
+        if owner != euid:
+            raise AuditError(
+                f"{path} belongs to uid {owner}, not to uid {euid} that runs papaia-ctl "
+                "(a 'start' as root made it). Nothing was changed: run this command as "
+                "root as well (sudo tools/papaia-ctl ...)."
+            )
 
 
 # ─────────────────────────────────────────────────────────────────────────
