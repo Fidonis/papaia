@@ -59,6 +59,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import yaml
+
 from . import addon_core_env, common, deployment
 
 KEY = "events"
@@ -248,9 +250,64 @@ def _receive_address(raw: object, where: str) -> tuple[str, int, str]:
     return service, port, scheme
 
 
-def check_manifest(manifest: dict, name: str) -> None:
-    """For the compatibility gate: raises EventsError for a malformed declaration."""
-    declarations(manifest, name)
+def check_manifest(manifest: dict, name: str, addon_path: Path | None = None) -> None:
+    """For the compatibility gate: raises EventsError for a malformed declaration. With
+    `addon_path`, an `events.receive.address` must name a service of the add-on's own
+    docker-compose.yml (no other host, address or URL)."""
+    _, receive = declarations(manifest, name)
+    if receive is None or receive.address is None or addon_path is None:
+        return
+    services = _compose_services(Path(addon_path))
+    if receive.address[0] not in services:
+        raise EventsError(
+            f"{name}: events.receive.address.service '{receive.address[0]}' is no service"
+            " of the add-on's docker-compose.yml"
+        )
+
+
+def _compose_doc(addon_path: Path) -> dict:
+    compose = addon_path / "docker-compose.yml"
+    try:
+        doc = yaml.safe_load(compose.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _compose_services(addon_path: Path) -> dict:
+    services = _compose_doc(addon_path).get("services")
+    return services if isinstance(services, dict) else {}
+
+
+def _unreachable(provider: str, provider_manifest: dict, receive: Receive,
+                 consumer_path: Path) -> str | None:
+    """Why the provider cannot reach the receiver's own service, or None: the service
+    must be on a named network of the consumer that the provider joins
+    (`networks.join_addons[].network` with `addon` the consumer)."""
+    from . import compat  # compat imports this module
+
+    doc = _compose_doc(consumer_path)
+    service = receive.address[0] if receive.address else ""
+    body = (doc.get("services") or {}).get(service) or {}
+    joined = body.get("networks") if isinstance(body, dict) else None
+    declared = doc.get("networks") if isinstance(doc.get("networks"), dict) else {}
+    names = set()
+    for key in joined or ():
+        config = declared.get(key) if isinstance(key, str) else None
+        if isinstance(config, dict) and isinstance(config.get("name"), str):
+            names.add(compat._with_defaults(config["name"]))
+    joins = set()
+    networks = provider_manifest.get("networks")
+    for raw in (networks or {}).get("join_addons") or () if isinstance(networks, dict) else ():
+        if isinstance(raw, dict) and raw.get("addon") == receive.addon \
+                and isinstance(raw.get("network"), str):
+            joins.add(compat._with_defaults(raw["network"]))
+    if names & joins:
+        return None
+    return (
+        f"'{provider}' joins no network of '{receive.addon}' its service '{service}' is on"
+        " (networks.join_addons[].network); the events cannot reach the receiver"
+    )
 
 
 def entry_key(entry: str) -> str:
@@ -307,11 +364,21 @@ def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
 
     Raises EventsError when deliveries are declared but the catalog cannot be built: the
     receiver's address comes from it."""
+    deliveries, notes, warnings = _plan(config_dir, repo_root)
+    return deliveries, notes + warnings
+
+
+def _plan(
+    config_dir: Path, repo_root: Path
+) -> tuple[list[Delivery], list[str], list[str]]:
+    """As plan, with the warnings apart: a receiver's own service without an address (no
+    certificate under module TLS, for example) or out of the provider's reach."""
     sends, receives, problems, _ = _registered_declarations(config_dir, repo_root)
     notes = [f"addon '{name}': {reason}; its event declaration is left out"
              for name, reason in sorted(problems.items())]
+    warnings: list[str] = []
     if not sends or not receives:
-        return [], notes
+        return [], notes, warnings
     from . import catalog  # catalog imports compat, which imports this module
 
     try:
@@ -341,8 +408,15 @@ def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
                     f"{receive.addon}: events.receive.address",
                 )
             except catalog.CatalogError as exc:
-                notes.append(f"entry '{send.entry}' of '{send.addon}': {exc}; no delivery")
+                warnings.append(f"entry '{send.entry}' of '{send.addon}': {exc}; no delivery")
                 continue
+            sources = _active_sources(config_dir, repo_root)
+            if send.addon in sources and receive.addon in sources:
+                reason = _unreachable(
+                    send.addon, sources[send.addon][0], receive, sources[receive.addon][1]
+                )
+                if reason is not None:
+                    warnings.append(f"entry '{send.entry}' of '{send.addon}': {reason}")
         else:
             address = entries.get(receive.entry or "", {}).get("address")
         if not isinstance(address, str) or source.get("provider") != send.addon:
@@ -359,7 +433,21 @@ def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
             send.addon, send.entry, events, receive.addon,
             _receiver_url(address, receive, send.addon, send.entry), send, receive,
         ))
-    return deliveries, notes
+    return deliveries, notes, warnings
+
+
+def _active_sources(config_dir: Path, repo_root: Path) -> dict[str, tuple[dict, Path]]:
+    """Manifest and directory of every active add-on."""
+    found: dict[str, tuple[dict, Path]] = {}
+    for addon in (deployment.load(config_dir) or {}).get("addons") or []:
+        name = addon.get("name")
+        if not isinstance(name, str) or not addon.get("path") or not addon.get("active"):
+            continue
+        path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(path)
+        if isinstance(manifest, dict):
+            found[name] = (manifest, Path(path))
+    return found
 
 
 # ── secrets ───────────────────────────────────────────────────────────────────
@@ -685,12 +773,13 @@ def listing(config_dir: Path, repo_root: Path) -> dict:
     delivery uses, with the secret's age and state. Never a secret value."""
     config_dir = Path(config_dir)
     try:
-        deliveries, notes = plan(config_dir, repo_root)
+        deliveries, notes, warnings = _plan(config_dir, repo_root)
     except EventsError as exc:
         return {"deliveries": [], "notes": [str(exc)], "problems": [str(exc)]}
     now = time.time()
     rows: list[dict] = []
-    problems: list[str] = []
+    problems: list[str] = list(warnings)
+    notes = notes + warnings
     for delivery in deliveries:
         path = secret_dir(config_dir, delivery.entry, delivery.consumer) / SECRET_FILE
         try:

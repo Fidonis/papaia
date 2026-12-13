@@ -113,9 +113,23 @@ def _without_entry(name: str, receive: dict) -> dict:
 def _compose(manifest: dict) -> dict:
     services = {e["address"]["service"]: {"image": "busybox"}
                 for e in manifest.get("exposes", []) if "address" in e}
-    # A receiver's own service outside its exposes entries (events.receive.address).
-    services["link-in"] = {"image": "busybox", "container_name": "papaia-link-in"}
-    return {"services": services}
+    # A receiver's own service outside its exposes entries (events.receive.address), on
+    # the network the add-on offers its senders.
+    services["link-in"] = {"image": "busybox", "container_name": "papaia-link-in",
+                           "networks": ["offer"]}
+    return {"services": services, "networks": {
+        "offer": {"name": f"${{PAPAIA_PROJECT:-papaia}}-{manifest['name']}-modules",
+                  "internal": True},
+    }}
+
+
+def _docking(provider: dict, consumer: str = "flow") -> dict:
+    """The provider docks optionally onto the network the consumer offers."""
+    provider["networks"] = {"join_addons": [{
+        "addon": consumer, "services": ["docs-api"], "optional": True,
+        "network": f"${{PAPAIA_PROJECT:-papaia}}-{consumer}-modules",
+    }]}
+    return provider
 
 
 def _register(config_dir: Path, tmp_path: Path, *addons: tuple[dict, bool]) -> None:
@@ -386,9 +400,9 @@ def test_a_switched_off_provider_loses_its_keys_and_the_consumer_its_key(config,
     assert events.stored(config) == []
 
 
-def test_a_receiver_may_name_its_own_service_instead_of_an_entry(config, tmp_path):
+def test_a_receiver_may_name_its_own_service_instead_of_an_entry(config, tmp_path, capsys):
     consumer = _consumer(entry=None, address={"service": "link-in", "port": 8446})
-    _register(config, tmp_path, (_provider(), True), (consumer, True))
+    _register(config, tmp_path, (_docking(_provider()), True), (consumer, True))
 
     events.render(config, REPO)
 
@@ -396,6 +410,40 @@ def test_a_receiver_may_name_its_own_service_instead_of_an_entry(config, tmp_pat
         "http://papaia-link-in:8446/links/docs-files/events"
     )
     assert "FLOW_EVENT_SECRET_DOCS_FILES" in _bundle(config, "flow")
+    assert "cannot reach" not in capsys.readouterr().err
+    doc = events.listing(config, REPO)
+    assert doc["problems"] == []
+    assert doc["deliveries"][0]["url"] == "http://papaia-link-in:8446/links/docs-files/events"
+
+
+def test_a_receiver_service_out_of_the_providers_reach_is_a_warning(config, tmp_path, capsys):
+    consumer = _consumer(entry=None, address={"service": "link-in", "port": 8446})
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+
+    events.render(config, REPO)
+    assert "FLOW_EVENT_SECRET_DOCS_FILES" in _bundle(config, "flow")
+
+    doc = events.listing(config, REPO)
+    (problem,) = doc["problems"]
+    assert "'docs' joins no network of 'flow' its service 'link-in' is on" in problem
+    assert _list(config, "--check") == 1
+    assert "WARNING: entry 'docs.files' of 'docs':" in capsys.readouterr().err
+
+
+def test_the_gate_refuses_an_address_that_is_no_own_service(tmp_path):
+    consumer = _consumer(entry=None, address={"service": "elsewhere", "port": 8446})
+    path = tmp_path / "flow"
+    path.mkdir()
+    (path / "docker-compose.yml").write_text(yaml.safe_dump(_compose(consumer)),
+                                             encoding="utf-8")
+    result = compat.evaluate_addon("flow", consumer, _core((1, 23)), addon_path=path)
+    assert result.status == compat.STATUS_ERROR
+    assert result.axis == compat.EVENTS_AXIS
+    assert "'elsewhere' is no service of the add-on's docker-compose.yml" in result.reason
+    own = _consumer(entry=None, address={"service": "link-in", "port": 8446})
+    assert compat.evaluate_addon("flow", own, _core((1, 23)), addon_path=path).status != (
+        compat.STATUS_ERROR
+    )
 
 
 def test_a_receiver_service_that_does_not_exist_is_no_delivery(config, tmp_path, capsys):
@@ -406,6 +454,10 @@ def test_a_receiver_service_that_does_not_exist_is_no_delivery(config, tmp_path,
 
     assert events.stored(config) == []
     assert "no service 'nowhere'" in capsys.readouterr().err
+    # Not silent: events list --check names it (as under kritis, where the receiver's
+    # service has no certificate name and so no address).
+    (problem,) = events.listing(config, REPO)["problems"]
+    assert "no service 'nowhere'" in problem and problem.endswith("no delivery")
 
 
 def test_a_second_receiver_gets_nothing_and_is_named(config, tmp_path, capsys):
@@ -661,6 +713,23 @@ def test_the_cli_names_the_start_order_and_the_listing_the_window(config, tmp_pa
 
 
 # ── one key with every secret (events.receive.secrets_env) ───────────────────
+
+
+def test_a_secret_with_a_separator_of_the_one_key_is_never_passed_on(config, tmp_path, capsys):
+    consumer = _consumer(secrets_env="FLOW_EVENT_SECRETS")
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+    events.render(config, REPO)
+    path = config / events.secret_ref("docs.files", "flow")
+    path.write_text("a" * 20 + ";x:" + "b" * 20 + "=", encoding="ascii")
+
+    events.render(config, REPO)
+
+    assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == ""
+    assert _bundle(config, "docs")["DOCS_EVENTS_SECRET"] == ""
+    err = capsys.readouterr().err
+    assert "WARNING: event delivery:" in err and ";x:" not in err
+    out = events.format_listing(events.listing(config, REPO))
+    assert "[invalid]" in out and ";x:" not in out
 
 
 def test_one_key_carries_every_secret_and_the_window(config, tmp_path):

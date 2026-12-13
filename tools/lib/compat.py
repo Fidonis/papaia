@@ -987,7 +987,7 @@ def evaluate_addon(
     from . import events  # events reaches deployment, which imports this module
 
     try:
-        events.check_manifest(manifest, name)
+        events.check_manifest(manifest, name, addon_path)
     except events.EventsError as exc:
         return CompatResult(name, STATUS_ERROR, axis=EVENTS_AXIS, reason=str(exc))
 

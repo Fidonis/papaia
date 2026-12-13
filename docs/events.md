@@ -48,7 +48,11 @@ events:
 `{entry_slug}` the id with `-` for `.` (`paperless-documents`).
 
 A receiver whose listener is no `exposes` entry names its service instead of `entry`
-(exactly one of the two):
+(exactly one of the two). That is needed when the listener is no API of the catalog: papaia
+Flow takes the events of add-ons at the relay `flow-link-in`, which only forwards bytes to
+its receiver and is no `exposes` entry, so there is no catalog address to name. `service`
+must be a service of the add-on's own `docker-compose.yml` (no other host, address or URL),
+`port` 1 to 65535, `scheme` `http` or `https`:
 
 ```yaml
 events:
@@ -60,11 +64,14 @@ events:
 
 The core writes that address as the catalog writes one for an `exposes` entry: the
 service's container name, and under module TLS (`kritis`) `https` with a name the
-service's certificate covers. The consumer must have an `exposes` section, so that it is
-in the catalog.
+service's certificate covers. A service without such a name gets no address under
+`kritis`: no delivery, and `events list --check` names it. This is the case of papaia Flow's
+`flow-link-in` in 1.13.0, which has no certificate: under `kritis` no event reaches Flow.
+The consumer must have an `exposes` section, so that it is in the catalog.
 
 A declaration is a malformed manifest, refused by `addon check`, `install`, `start` and
-`upgrade` even with `--force`, when it has an unknown field, names no own `exposes` entry,
+`upgrade` even with `--force`, when it has an unknown field, names no own `exposes` entry
+or (`address`) no service of its own compose file,
 names an entry without events (`send`) or without an address (`receive`), names both
 or neither of `entry` and `address` (`receive`), lists an entry
 twice, uses an environment key twice or a key the core owns (`PAPAIA_PROJECT`, ...), or the
@@ -96,7 +103,11 @@ FLOW_EVENT_SECRETS=paperless-documents:<secret>;other-entry:<secret>:<previous>:
 
 Each entry is the entry slug (the id with `-` for `.`, the `{entry_slug}` of the path),
 the secret and, while a rotation window is open, the old secret and the end of the
-window in Unix seconds. Without a delivery the key is empty.
+window in Unix seconds. Without a delivery the key is empty. There is no escaping: none
+of the parts can contain `;` or `:` (slugs are `[a-z0-9-]`, secrets standard base64 of 32
+bytes, the end decimal digits). A stored secret file that is not exactly such a value is
+never passed on, in this key or any other: the delivery is left out with a warning and
+`events list` shows it as `invalid`.
 
 The provider appends `/<event>` to the address. Under the `kritis` security profile the
 address is `https` under a name the receiver's certificate covers, as in the catalog.
@@ -110,7 +121,10 @@ at once; for the other side a note names the command (`papaia-ctl addon start <n
 
 The network path is the add-ons' business: the provider joins the network on which the
 receiver's service is reachable, typically with an optional docking onto the network the
-consumer offers ([offered-networks.md](offered-networks.md), "Optional docking").
+consumer offers ([offered-networks.md](offered-networks.md), "Optional docking"). For an
+`address` the core checks it: the service must be on a named network of the consumer
+that the provider joins (`networks.join_addons[].network`), or `events list --check`
+warns that the events cannot reach the receiver.
 
 ## When a side goes away
 
@@ -134,15 +148,23 @@ papaia-ctl events list [--json] [--check] [--config-dir=PATH]
 Read only. One row per delivery: provider entry, its events, the consumer, the target
 address, the secret file and its age in days. A stored secret that no delivery uses is
 listed as `stale` (the next start removes it); a delivery without a valid secret as
-`missing` or `invalid`. With `--check` the command exits 1 when there is one of these.
+`missing` or `invalid`. A receiver's own service (`address`) without an address, for
+example without a certificate name under `kritis`, or out of the provider's reach is a
+warning. With `--check` the command exits 1 when there is one of these and prints each as
+`WARNING:`. Neither `events list` nor `doctor` ever shows a secret, not even in part.
 
 ## Delivery
 
 What travels is the add-ons' business, along the delivery contract of the platform kit:
 CloudEvents 1.0 structured JSON, signed with HMAC-SHA256 over the message id, the
-timestamp, the bound target and the body (Standard Webhooks headers `webhook-id`,
-`webhook-timestamp`, `webhook-signature`), at least once, deduplicated by the receiver on
-the event id.
+timestamp and the body (Standard Webhooks headers `webhook-id`, `webhook-timestamp`,
+`webhook-signature`), at least once, deduplicated by the receiver on the event id. A
+delivery is bound to its pair by the secret: the core makes one secret per provider entry
+and receiver, so a signature made for one pair never verifies at another.
+
+papaia Flow's receiver binds more: it also signs the target of the delivery,
+`<id>.<timestamp>.<link>/<event>`, a line feed, then the body (Flow ADR 0115), and the
+Paperless relay signs that way for it. A sender to Flow signs in that form.
 
 ## `papaia-ctl events rotate`
 
