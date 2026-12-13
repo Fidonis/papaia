@@ -682,7 +682,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
     elif held:
         result["hold"] = "kept"
     _save_state(config_dir, result)
-    _audit(config_dir, cid, "erasure_verify", "read", {
+    _audit(config_dir, cid, "erasure_verify", "check", {
         "trigger": trigger,
         "result": result["result"],
         "findings": count,
