@@ -2980,6 +2980,44 @@ def read_epoch(target_dir: Path) -> dict | None:
     return {"generation": doc["generation"], "seq": dict(doc["seq"])}
 
 
+# The journal folder as papaia-lifecycle mounts it (docker-compose.yml).
+JOURNAL_DIR = Path("/var/lib/papaia-backup/erasure-journal")
+
+
+def create_module_journal(target_dir: Path, request: object) -> bool:
+    """`papaia-ctl render` where the journal folder is read-only (papaia-manager): the
+    empty journal of an add-on that has none yet, {module} on stdin. True when it was
+    made, False when one is there. Refused for a name of the core and, like the render on
+    the host (`journal_missing`), for a module whose entries `epoch` counts or when `epoch`
+    cannot be read: an empty journal in place of a lost one would let the replay finish
+    with nothing to do."""
+    if not isinstance(request, dict) or set(request) != {"module"}:
+        raise LifecycleError("journal create: the request must be {module}")
+    module = request["module"]
+    if (
+        not isinstance(module, str)
+        or not _MODULE_JOURNAL_RE.match(f"{module}.jsonl")
+        or module in CORE_SOURCES
+    ):
+        raise LifecycleError("journal create: not the name of a module")
+    target_dir = Path(target_dir)
+    path = target_dir / f"{module}.jsonl"
+    epoch = read_epoch(target_dir)  # EpochError: unreachable or corrupt
+    if os.path.lexists(path):
+        return False
+    if epoch is not None and epoch["seq"].get(module, 0) > 0:
+        raise LifecycleError(
+            f"journal create: the epoch records entries of {module}; its journal is "
+            "missing and is not made again (journal_missing)"
+        )
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
 def write_epoch(target_dir: Path, generation: int, seq: dict) -> None:
     """Replace `epoch` atomically; the core alone writes it, the modules read it."""
     if not _plain_count(generation) or len(seq) > MAX_EPOCH_SOURCES:
@@ -4409,6 +4447,10 @@ def _parser() -> argparse.ArgumentParser:
     # `papaia-ctl startgate acknowledge` the same way: {reason, by} on stdin.
     cmd = sub.add_parser("startgate-acknowledge")
     cmd.add_argument("--key-dir", type=Path, required=True)
+    # `papaia-ctl render` in papaia-manager through `docker exec`: {module} on stdin.
+    cmd = sub.add_parser("journal-create")
+    cmd.add_argument("--key-dir", type=Path, required=True)
+    cmd.add_argument("--journal-dir", type=Path, default=JOURNAL_DIR)
     # `papaia-ctl person verify-erasures` the same way: {hold, findings, correlation_id}.
     cmd = sub.add_parser("startgate-hold")
     cmd.add_argument("--key-dir", type=Path, required=True)
@@ -4567,6 +4609,20 @@ def _person(args) -> int:
     return 0
 
 
+def _journal_create(args) -> int:
+    try:
+        try:
+            request = _strict_json(sys.stdin.buffer.read(1025)[:1024])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise LifecycleError("the journal request on stdin is not JSON") from None
+        created = create_module_journal(args.journal_dir, request)
+    except LifecycleError as exc:
+        _log(f"refused: {exc}")
+        return 2
+    print(json.dumps({"created": created}, sort_keys=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "health":
@@ -4578,6 +4634,8 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if args.command == "person":
         return _person(args)
+    if args.command == "journal-create":
+        return _journal_create(args)
     if args.command == "find":
         persons = find(Store(args.key_dir), args.name_ref, args.mail_ref)
         print(json.dumps({"persons": persons}, sort_keys=True))

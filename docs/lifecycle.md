@@ -239,7 +239,13 @@ can write (README, *Each module reaches its own journal alone*). papaia-manager 
 backup target read-write for its restore points and gets the journal folder read-only over
 it (`overrides/docker-compose.manager-erasure-journal.override.yml`, written by `render`
 while the folder exists); a mount of a parent of the folder does not count where a deeper
-mount covers the folder's place in the container.
+mount covers the folder's place in the container. A journal the read-only folder cannot
+take there (an add-on installed from the manager) is made by papaia-lifecycle, the one core
+service that mounts the folder read-write: `lifecycle.py journal-create` through `docker
+exec`, `{"module": "<name>"}` on stdin, creates `<name>.jsonl` empty with mode 0600 and
+refuses a name of the core and a module whose entries `epoch` counts, as the render on the
+host does. While papaia-lifecycle does not run, the render names the host step instead
+(`papaia-ctl addon start <name>`).
 
 `render` creates an add-on's journal only where none existed. When `epoch` counts entries
 of the add-on and its file is gone (a restore without it, a lost file), an empty journal
