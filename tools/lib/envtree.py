@@ -255,6 +255,24 @@ def stamp_workspace_dir(tree: EnvTree, repo_root: Path) -> EnvTree:
     return tree
 
 
+def workspace_dir_warning(tree: EnvTree, repo_root: Path) -> str | None:
+    """The warning of `setup` when PAPAIA_WORKSPACE_DIR is still the shipped placeholder, or
+    empty, after stamp_workspace_dir: the checkout's directory is not named `papaia`, so no
+    parent could be derived, and the manager and the default backup target would follow the
+    placeholder without a word. None once a real value is in place."""
+    current = tree.get("", {}).get("PAPAIA_WORKSPACE_DIR", "")
+    if current and current != _WORKSPACE_DIR_PLACEHOLDER:
+        return None
+    return (
+        f"PAPAIA_WORKSPACE_DIR stays {current or 'empty'}: setup derives it only for a checkout"
+        f" in a directory named 'papaia', and this one is named '{repo_root.resolve().name}'."
+        " papaia-manager will not find the checkout, and the default backup target (without"
+        " --backup-dir) follows this value. Clone into a directory named 'papaia', or set"
+        " PAPAIA_WORKSPACE_DIR in the root .env to a directory whose entry 'papaia' is this"
+        " checkout (README, papaia-manager, \"Host requirements\")."
+    )
+
+
 # The placeholder shipped in src/.env.example -- treated as "not customised"
 # so it is overwritten by the derived path rather than kept sticky.
 _BACKUP_DIR_PLACEHOLDER = "/srv/papaia/backup"

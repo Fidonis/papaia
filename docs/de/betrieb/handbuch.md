@@ -30,7 +30,11 @@ Handbuch steht kurz `papaia-ctl …`.
 Die Installation eines Servers braucht sieben Befehle für den Kern und je Modul einen
 weiteren (Einzelheiten: README, Abschnitt „Fresh installation“):
 
-1. Kern-Repo in der freigegebenen Version holen (`git clone --branch v<Version> …`).
+1. Kern-Repo in der freigegebenen Version holen (`git clone --branch v<Version> …`), in ein
+   Verzeichnis namens `papaia`: Nur unter diesem Namen leitet `setup` `PAPAIA_WORKSPACE_DIR`
+   und daraus das Standard-Sicherungsziel ab. Unter einem anderen Namen bleibt der Platzhalter
+   `/srv/papaia/workspace` stehen, `setup` warnt, und papaia-manager findet den Checkout nicht
+   (README, Abschnitt „Host requirements“).
 2. `papaia-ctl hostnames` nennt die DNS-Namen, die vor der Installation angelegt werden.
 3. `papaia-ctl doctor` prüft den Host gegen das kleinste Größenprofil (Prüfpunkt
    `profile_size`, siehe [Größe und Profile](groesse.md)). Liegt der Host darunter, bricht
@@ -197,7 +201,8 @@ mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signier
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
 - Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
   bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
-  weil sie die Images erst nach dem Wechsel auf die andere Version prüfen. Für ein Upgrade
+  weil sie die Images beim Neuerstellen der Container prüfen, `addon upgrade` schon vor dem
+  Wechsel auf die neue Version. Für ein Upgrade
   eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
   der Option starten.
 
