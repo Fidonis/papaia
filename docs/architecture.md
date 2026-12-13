@@ -712,7 +712,16 @@ last part of every `keycloak-role-sync` step, so of every `start`) reconciles th
 - the `exposes:` sections of the active add-ons (generation 7): the module is the
   add-on's name in `deployment.yaml`, and the manifest's `name` must be the same (an
   add-on installed as `foo` whose manifest says `papaia-flow` is refused); its `roles`, the
-  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`;
+  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`.
+  A module declares a role, a service account, `client_keys` or `client_addresses` of a
+  client, and gets the clients of the register managed, only for entries it may declare:
+  the owner is the accountable repository, and an entry may name the modules allowed to
+  declare it (`modules`, Fidonis/papaia-kit#75), for example
+  `modules: [paperless, paperless-connect]` for names owned by the component
+  `paperless-mcp-rbac`. An entry without `modules` is declared only by the module named
+  like its owner. Any other module is refused (exit 2) with the owner and the allowed
+  modules in the message. When two allowed modules are installed at once, the clients of
+  the entry are claimed twice and the sync is refused as well;
 - `$PAPAIA_CONFIG_DIR/security/pairings.yaml`, which client may exchange tokens for
   which audience. The file grants exchange rights: it and its directory must belong to
   the user running `papaia-ctl` (or root) and must not be writable by group or others; a

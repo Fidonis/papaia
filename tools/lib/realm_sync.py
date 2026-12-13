@@ -455,13 +455,45 @@ class Name:
     owner: str
     token_exchange: bool = False
     test_profile_only: bool = False
+    # The modules that may declare the entry (Fidonis/papaia-kit#75). The owner is the
+    # accountable repository; for a component repository (`paperless-mcp-rbac`) that is
+    # not the name of the add-on module that declares the entry (`paperless`,
+    # `paperless-connect`). Empty: only the module named like the owner, as before.
+    modules: tuple[str, ...] = ()
+
+    @property
+    def declarers(self) -> tuple[str, ...]:
+        """The module names that may declare the entry."""
+        return self.modules or (self.owner,)
+
+    def declared_by(self, module: str) -> bool:
+        return module in self.declarers
+
+    def refusal(self) -> str:
+        """Why another module may not declare the entry, naming the allowed ones."""
+        text = f"belongs to {self.owner}"
+        if self.declarers != (self.owner,):
+            text += f" and may be declared only by {', '.join(self.declarers)}"
+        return text
+
+
+def _register_entry(row: dict) -> Name:
+    """One entry of the register snapshot; `modules` is a list of module names."""
+    modules = row.get("modules", ())
+    if not isinstance(modules, (list, tuple)) or not all(
+        isinstance(m, str) and _NAME_RE.match(m) for m in modules
+    ):
+        raise RealmSyncError(
+            f"naming register: entry {row.get('name')!r}: modules must be a list of module names"
+        )
+    return Name(**{**row, "modules": tuple(modules)})
 
 
 class Register:
     def __init__(self, data: dict) -> None:
         if data.get("format") != REGISTER_FORMAT:
             raise RealmSyncError(f"naming register: format is not {REGISTER_FORMAT}")
-        entries = [Name(**e) for e in data["entries"]]
+        entries = [_register_entry(e) for e in data["entries"]]
         self._by_kind: dict[str, dict[str, Name]] = {}
         for entry in entries:
             self._by_kind.setdefault(entry.kind, {})[entry.name] = entry
@@ -470,6 +502,8 @@ class Register:
         self.service_accounts = self._by_kind.get("service-account", {})
         self.audiences = set(self._by_kind.get("audience", {}))
         self.owners = {e.owner for e in entries}
+        # Every module that may declare some entry (an owner, or one the entry names).
+        self.declarers = {m for e in entries for m in e.declarers}
         self._removed = {r["name"]: r for r in data["removed"]}
 
     def successor(self, name: str, kind: str | None = None) -> str | None:
@@ -1023,8 +1057,8 @@ def _parse_accounts(
             raise RealmSyncError(f"{label}: service account: unknown field {', '.join(unknown)}")
         sa_label = f"{label}: service account {account.get('id')}"
         name = register.check(account.get("id"), "service-account", sa_label)
-        if register.service_accounts[name].owner != module.name:
-            raise RealmSyncError(f"{sa_label}: belongs to {register.service_accounts[name].owner}")
+        if not register.service_accounts[name].declared_by(module.name):
+            raise RealmSyncError(f"{sa_label}: {register.service_accounts[name].refusal()}")
         if not _ACCOUNT_ID_RE.match(name):
             raise RealmSyncError(f"{sa_label}: a declared account is named svc-<module>-<purpose>")
         owner = _resolve_person(account.get("owner_sub"), module, f"{sa_label}: owner_sub")
@@ -1485,9 +1519,9 @@ def build_plan(
                 if unknown:
                     raise RealmSyncError(f"{entry_label}: role: unknown field {', '.join(unknown)}")
                 name = register.check(role.get("name"), "role", entry_label)
-                if register.roles[name].owner != module.name:
+                if not register.roles[name].declared_by(module.name):
                     raise RealmSyncError(
-                        f"{entry_label}: role {name} belongs to {register.roles[name].owner}"
+                        f"{entry_label}: role {name} {register.roles[name].refusal()}"
                     )
                 roles.add(name)
             for surface in _list(entry, "ui", entry_label):
@@ -1501,9 +1535,9 @@ def build_plan(
                 accounts += _parse_accounts(
                     entry["service_accounts"], module, register, entry_label
                 )
-        if module.name in register.owners:
+        if module.name in register.declarers:
             for client_id, entry in product_clients.items():
-                if entry.owner == module.name:
+                if entry.declared_by(module.name):
                     manage(client_id, module.name)
 
     for audience in sorted(core_audiences):
@@ -1800,10 +1834,8 @@ def _plan_client_keys(
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client!r} is not a registered client"
                 )
-            if entry.owner != module.name:
-                raise RealmSyncError(
-                    f"{label}: client_keys: {decl.client} belongs to {entry.owner}"
-                )
+            if not entry.declared_by(module.name):
+                raise RealmSyncError(f"{label}: client_keys: {decl.client} {entry.refusal()}")
             spec = clients.get(decl.client)
             if spec is None:
                 raise RealmSyncError(
