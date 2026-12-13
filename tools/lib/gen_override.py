@@ -301,6 +301,11 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     reach = edge_reach.generate_override(config_dir)
     if reach is not None:
         written.append(reach)
+    # The same for the services of each add-on that name the local CA (`local_ca_env`), in
+    # overrides/addons/, which `addon start` and `start --addons` apply to the add-on.
+    edge_reach.generate_addon_overrides(
+        config_dir, repo_root if repo_root is not None else Path.cwd()
+    )
     # me-web as a person client of the connection registry while both profiles are on.
     registry = me_connect.generate_override(config_dir)
     if registry is not None:

@@ -310,6 +310,40 @@ def test_render_creates_the_account_key_only_with_the_profile(tmp_path):
     assert key.read_bytes() == before
 
 
+def test_the_manager_reads_the_journal_folder_only_while_it_exists(tmp_path):
+    config, backup_dir = tmp_path / "config", tmp_path / "backup"
+    config.mkdir()
+    backup_dir.mkdir()
+    override = config / render_core.MANAGER_JOURNAL_OVERRIDE
+    env = f"PAPAIA_BACKUP_DIR={backup_dir}\nCOMPOSE_PROFILES=keycloak,egress,manager"
+    (config / ".env").write_text(env + ",lifecycle\n")
+    # No folder yet: Compose must not create it, so no mount of it.
+    render_core.render_manager_journal_mount(config)
+    assert not override.exists()
+    render_core.ensure_lifecycle_journal(config)
+    render_core.render_manager_journal_mount(config)
+    folder = str(backup_dir / "erasure-journal")
+    assert yaml.safe_load(override.read_text("utf-8")) == {"services": {"papaia-manager": {
+        "volumes": [{"type": "bind", "source": folder, "target": folder, "read_only": True,
+                     "bind": {"create_host_path": False}}]}}}
+    # Without the manager or without the lifecycle profile the override goes.
+    for profiles in ("keycloak,egress,lifecycle", "keycloak,egress,manager"):
+        (config / ".env").write_text(
+            f"PAPAIA_BACKUP_DIR={backup_dir}\nCOMPOSE_PROFILES={profiles}\n")
+        render_core.render_manager_journal_mount(config)
+        assert not override.exists()
+        (config / ".env").write_text(env + ",lifecycle\n")
+        render_core.render_manager_journal_mount(config)
+        assert override.exists()
+
+
+def test_the_manager_keeps_the_backup_target_and_gets_the_folder_read_only():
+    manager = yaml.safe_load((REPO / "src" / "manager" / "docker-compose.yml").read_text())
+    volumes = manager["services"]["papaia-manager"]["volumes"]
+    assert "${PAPAIA_BACKUP_DIR}:${PAPAIA_BACKUP_DIR}" in volumes
+    assert "erasure-journal" not in json.dumps(volumes)
+
+
 def test_render_creates_the_erasure_key_and_the_journal_folder_only_with_the_profile(tmp_path):
     config, backup_dir = tmp_path / "config", tmp_path / "backup"
     config.mkdir()
