@@ -1052,11 +1052,14 @@ def _write_accepted(config_dir: Path, doc: dict) -> Path:
     return path
 
 
-def accept_images(config_dir: Path, addon: str, refs: list[str], bom: dict) -> Path:
+def accept_images(config_dir: Path, addon: str, refs: list[str], bom: dict, *,
+                  keep: bool = False) -> Path:
     """Record that the operator accepted these exact digests for `addon` (file 0600,
-    directory 0700). They replace what was accepted for that add-on before. Each must
-    be pinned and from a repository the verified bill of materials `bom` does not
-    list; anything else raises and nothing is written."""
+    directory 0700). They replace what was accepted for that add-on before, or with
+    `keep` (an upgrade, which accepts what the target does not list in addition to what
+    the add-on was accepted with before) are added to it. Each must be pinned and from a
+    repository the verified bill of materials `bom` does not list; anything else raises
+    and nothing is written."""
     if not ADDON_NAME_RE.match(addon):
         raise ImageError("invalid add-on name")
     if not refs or len(refs) > MAX_IMAGES:
@@ -1068,7 +1071,8 @@ def accept_images(config_dir: Path, addon: str, refs: list[str], bom: dict) -> P
             raise ImageError(f"{ref}: the bill of materials lists this repository; an "
                              "image of it cannot be accepted")
     doc = _accepted_doc(config_dir)
-    doc["images"][addon] = sorted(set(refs))
+    kept = doc["images"].get(addon, []) if keep else []
+    doc["images"][addon] = sorted(set(kept) | set(refs))
     return _write_accepted(config_dir, doc)
 
 
@@ -1183,14 +1187,20 @@ def confirming_user() -> str:
     return name if _LOGIN_RE.match(name) else "unknown"
 
 
-def acceptance_row(addon: str, refs: list[str], correlation: str | None = None) -> dict:
+def acceptance_row(addon: str, refs: list[str], correlation: str | None = None, *,
+                   command: str = "addon-install", target: str | None = None) -> dict:
     """The `papaia.audit/1` row of add-on images accepted outside the bill of
     materials: the exact references and who confirmed them, so the decision can be
-    traced."""
-    return _row("addon-install", "addon_images_accepted",
-                {"addon": addon, "images": sorted(set(refs)),
-                 "flag": "--accept-unlisted-images", "role": "papaia-admin",
-                 "confirmed_by": confirming_user()}, correlation)
+    traced. `command` is the one that accepted them (`addon-install`, or `upgrade` with
+    the `target` version whose bill of materials does not list them)."""
+    detail = {"addon": addon, "images": sorted(set(refs)),
+              "flag": "--accept-unlisted-images", "role": "papaia-admin",
+              "confirmed_by": confirming_user()}
+    if command != "addon-install":
+        detail["command"] = command
+    if target is not None:
+        detail["target_version"] = target
+    return _row(command, "addon_images_accepted", detail, correlation)
 
 
 def forget_row(addon: str, refs: list[str], correlation: str | None = None) -> dict:

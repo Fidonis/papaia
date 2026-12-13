@@ -57,7 +57,11 @@ materials of suite 1.12.0 lists none of their images: `upgrade` stops at its fir
 before any change, while one of them is active, and installing one under 1.12.0 takes
 `papaia-ctl addon install <name> --accept-unlisted-images`, which accepts exactly those
 digests for that add-on. A host that runs one of them stays on 1.11.x until these modules
-release on kit 0.3.x.
+release on kit 0.3.x. From 1.13.0 on, `papaia-ctl upgrade --accept-unlisted-images=<name>`
+accepts the images of such a module for one upgrade, recorded and audited, instead of
+holding the host back: exactly the digests the module runs, only when the target's bill of
+materials lists none of their repositories, and only once stage 0 has passed (README,
+`upgrade`, "Add-ons outside the target's delivery").
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
