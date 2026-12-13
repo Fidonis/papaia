@@ -864,6 +864,12 @@ def test_doctor_fails_on_a_workplace_setting_off_the_scale(repo_root, config_dir
     assert result.summary.startswith("papaia-work: WORK_MAIL_DATA_CLASS='secret'")
 
 
+def test_the_default_of_the_workplace_settings_is_the_one_of_its_compose_file():
+    compose = (REAL_REPO / "src/infra/work/docker-compose.yml").read_text(encoding="utf-8")
+    for var in model_gateway.CORE_REQUEST_CLASSES["papaia-work"]:
+        assert f"{var}: ${{{var}:-{model_routes.scale()[-1]}}}" in compose, var
+
+
 def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, config_dir):
     _with_workplace(repo_root, config_dir)
     declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"

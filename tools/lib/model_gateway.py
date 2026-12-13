@@ -957,23 +957,26 @@ def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str
 
 
 # The settings of a core module that make each of its model requests name a class in
-# `x-papaia-data-class` (papaia-work 0.2.0, Fidonis/papaia-work#5): module -> (the variables
-# of its .env, their default in its compose file). A request names the highest of the
-# settings that apply to it, the classes of its tool results and the class its conversation
-# already holds, so the settings are the least a request names.
-CORE_REQUEST_CLASSES: dict[str, tuple[tuple[str, ...], str]] = {
-    "papaia-work": (("WORK_INPUT_DATA_CLASS", "WORK_MAIL_DATA_CLASS"), "professional_secret"),
+# `x-papaia-data-class` (papaia-work 0.2.0, Fidonis/papaia-work#5): module -> the variables
+# of its .env. Its compose file gives each the highest class of the scale as the default. A
+# request names the highest of the settings that apply to it, the classes of its tool
+# results and the class its conversation already holds, so the settings are the least a
+# request names.
+CORE_REQUEST_CLASSES: dict[str, tuple[str, ...]] = {
+    "papaia-work": ("WORK_INPUT_DATA_CLASS", "WORK_MAIL_DATA_CLASS"),
 }
 
 
 def core_request_classes(config_dir: Path, module: str) -> dict[str, str]:
     """The settings of a core module that name the class of its requests
     (CORE_REQUEST_CLASSES), variable -> class, as its compose file passes them: a missing or
-    empty value is the default. Empty for a module without such settings. Raises
-    ModelGatewayError for a value off the scale, which stops the module's start."""
-    names, default = CORE_REQUEST_CLASSES.get(module, ((), ""))
+    empty value is the default, the highest class of the scale. Empty for a module without
+    such settings. Raises ModelGatewayError for a value off the scale, which stops the
+    module's start."""
+    names = CORE_REQUEST_CLASSES.get(module, ())
     if not names:
         return {}
+    default = model_routes.scale()[-1]
     path = _env_path(config_dir, module)
     env = common.parse_env_file(path)
     found: dict[str, str] = {}
