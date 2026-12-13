@@ -203,6 +203,16 @@ approved_by = "core maintainers; countersigned by the security officer (ISB, Fid
 
 [[exception]]
 rule = "code-exec"
+path = "tools/lib/change_manifest.py"
+within = "run_command"
+subject = "subprocess.run"
+input = "operator-config"
+reason = "Runs the papaia-ctl of the target checkout from an argument list without a shell, for the verify or check of a change manifest entry: a papaia-ctl subcommand (ctl) or `addon run <component> <action>` for an action the add-on declares (action). The manifest comes from the release's own changes/ folder or from the bundle of an add-on the operator installed and is validated when it is read: 1 to 16 arguments that match ^[A-Za-z0-9][A-Za-z0-9._:=/,@+-]{0,127}$ (so none starts with a dash or holds a space or a shell character), an action name that matches ^[a-z][a-z0-9-]{0,62}$ (the core declares none) and a timeout of 1 to 3600 seconds. Standard input is closed and the output is discarded. No value from a person, an event or a model reaches the argument list."
+expires = 2027-06-13
+approved_by = "core maintainers (security officer countersignature pending)"
+
+[[exception]]
+rule = "code-exec"
 path = "tools/lib/gpu_detect.py"
 within = "_run"
 subject = "subprocess.run"
