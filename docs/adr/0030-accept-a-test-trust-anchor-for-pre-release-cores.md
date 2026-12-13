@@ -201,3 +201,24 @@ candidate core; it must pass the same image checks as a delivery instead of skip
   check runs after the switch to the other version, so a refusal leaves the add-on pointing
   at that version without its containers recreated. The stop, upgrade and start sequence
   above reaches the same check before anything starts.
+
+## Amendment 4 (2026-12-13): the question round of `setup` and the offer check of `addon install`
+
+The text above and amendments 1 to 3 stand unchanged; this amendment names two more steps
+that read the bill of materials.
+
+**Context.** The question round of `setup` (`--answers=FILE` or the questions on the
+terminal) takes the modules of its row 6 from the same offer as the module offer after the
+pairing step, and `addon install` checks with that offer that Paperless is offered (its gate
+is in the bill of materials). Both read the offer without the anchor, so on a candidate core
+`setup --answers=FILE --test-trust-anchor=FILE` stopped in the round with "signature:
+verification failed", and `addon install paperless --test-trust-anchor=FILE` was refused by
+the offer check after its image check had passed with the same anchor.
+
+**Decision.** With the option, both read the bill of materials of scope `test` against the
+key of FILE, under every rule of the decision above, audited as `module-offer`. The round
+writes nothing else; without the option nothing changes.
+
+**Why.** A candidate is set up and its modules installed through the same steps as a
+delivery; a step that reads the bill of materials without the anchor stops the candidate run
+at a point the delivery passes.

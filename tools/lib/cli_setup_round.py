@@ -19,6 +19,7 @@ from . import (
     federation,
     ingress,
     module_offer,
+    prerelease_anchor,
     settings,
     setup_answers,
 )
@@ -41,15 +42,19 @@ def _ask(question: Question) -> str | None:
     return line.rstrip("\r\n")
 
 
-def _offered(repo_root: Path) -> tuple[str, ...]:
-    return module_offer.offer(module_offer.load(repo_root)).offered
+def _offered(args: argparse.Namespace) -> tuple[str, ...]:
+    """The modules of row 6. With `setup --test-trust-anchor=FILE` on a pre-release core the
+    bill of materials of scope `test` is read against that key, as the module offer after
+    the pairing step reads it (ADR 0030, amendment 4)."""
+    doc = module_offer.load_for(Path(args.repo_root), Path(args.config_dir),
+                                args.test_trust_anchor, args.correlation_id)
+    return module_offer.offer(doc).offered
 
 
 def cmd_setup_round(args: argparse.Namespace) -> int:
     """Ask (or read) the answers, check them, write the record to --record-out."""
-    repo_root = Path(args.repo_root)
     try:
-        offered = _offered(repo_root)
+        offered = _offered(args)
     except module_offer.OfferError as exc:
         print(f"ERROR: {exc}. Nothing was changed.", file=sys.stderr)
         return 2
@@ -264,6 +269,8 @@ def add_parsers(sub) -> None:
     p.add_argument("--record-out", required=True)
     p.add_argument("--interactive", action="store_true")
     p.add_argument("--flags", default="")
+    p.add_argument(prerelease_anchor.FLAG, dest="test_trust_anchor", default=None)
+    p.add_argument("--correlation-id", default=None)
     p.set_defaults(func=cmd_setup_round)
 
     p = sub.add_parser("setup-round-values")

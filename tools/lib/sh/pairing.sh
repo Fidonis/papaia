@@ -84,7 +84,7 @@ cmd_pairing() {
     fi
     # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
     CONFIG_DIR="$config_dir"
-    _require_setup_done
+    _require_setup_done "The configuration belongs to the host account that ran setup; a second host account runs 'sudo tools/papaia-ctl pairing $action ...' (README, 'pairing': The second person)."
     # --test-trust-anchor of this one command (lib/sh/trust.sh): list and confirm only.
     local -a anchored=()
     if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
