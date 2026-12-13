@@ -222,7 +222,7 @@ cmd_upgrade() {
     _require_setup_done
     if [ "${#accept_addons[@]}" -gt 0 ]; then
         _upgrade_accept_check "$insecure_images" "$release_lock$finalize$resume" \
-            "$resume_from" "${accept_addons[@]}" || exit 2
+            "$resume_from" ${accept_addons[@]+"${accept_addons[@]}"} || exit 2
     fi
     local distributed=0 mode
     mode="$(_topology_mode)" || exit 3
