@@ -1111,7 +1111,9 @@ admissions:
   ```
 
   `name` is the user name Keycloak gives the account's service-account user, the name its
-  tokens carry. Listed is every approved admission whose account an active module declares
+  tokens carry as `preferred_username`: an account with `mcp-paperless` as an installed
+  audience also gets the default scope `profile`, since the Paperless MCP server names
+  the caller by that claim and refuses a token without it. Listed is every approved admission whose account an active module declares
   with `mcp-paperless` as an installed audience, with the approved effects the account also
   declares; an account approved for an effect it does not declare is left out with a note.
   Without such an admission, or when no module serves `mcp-paperless`, the file does not
@@ -1159,7 +1161,7 @@ The realm sync creates one client per account and keeps it to the declaration:
 |---|---|
 | Flows | service account (`client_credentials`) only: no code flow, no implicit flow, no password grant, no token exchange, `fullScopeAllowed: false` |
 | Client authentication | `private_key_jwt` (`client-jwt`, ES256). Keycloak holds the public key as a JWK set in the client (`jwks.string`); the private key is in `$PAPAIA_CONFIG_DIR/security/service-accounts/<id>/private-key.pem` (mode 0600, folder 0700) and nowhere else. A missing key file gets a new key pair; any other registered key is removed. |
-| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`. |
+| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`; an account with the installed audience `mcp-paperless` also `profile`, for `preferred_username` (see "Service accounts at the Paperless gate"). |
 | Roles | The declared realm roles that exist, in the client's token scope and in the service-account user's role mappings, and nothing else: no client role (so no `realm-management` role), no group, no role whose composite reaches further. |
 | Record | Attributes `papaia.owner_sub`, `papaia.deputy_sub`, `papaia.purpose`, `papaia.effects`, `papaia.rotation_days` (90) and `papaia.key_rotated_at`. |
 | Last use | Keycloak stores `CLIENT_LOGIN` events while any account is declared (added to the event types an operator chose; kept 180 days when the realm stored no events before). |

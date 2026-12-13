@@ -257,6 +257,26 @@ def test_an_approved_account_is_listed_with_the_name_its_tokens_carry(tmp_path):
     assert pgs.sync(_plan(), APPROVED, config, apply=True) == []
 
 
+def test_an_account_with_the_paperless_audience_carries_its_name_in_the_token():
+    # Keycloak's preferred_username of a service account is service-account-<client id>,
+    # the name in services.json; the MCP server refuses a token without it.
+    spec = _plan().clients[ACCOUNT]
+    assert spec.default_scopes == rs.ACCOUNT_DEFAULT_SCOPES | {"profile"}
+    assert not {s for s in spec.default_scopes if rs.is_exchange_scope(s)}
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        lambda: _plan(_flow(_account(audiences=[])), _paperless()),
+        # the audience is declared but no installed module serves it yet
+        lambda: _plan(_flow(_account())),
+    ],
+)
+def test_an_account_without_paperless_access_gets_no_profile_scope(plan):
+    assert plan().clients[ACCOUNT].default_scopes == set(rs.ACCOUNT_DEFAULT_SCOPES)
+
+
 def test_users_json_keeps_its_format(tmp_path):
     config = _config(tmp_path)
     assert rs.ensure_paperless_users(config)

@@ -162,7 +162,8 @@ def test_a_declared_account_is_planned_with_only_its_declared_rights():
     assert spec.owner == "papaia-flow"
     assert spec.token_exchange is False
     assert spec.optional_scopes == {"aud-mcp-paperless"}
-    assert spec.default_scopes == {"basic", "roles", "service_account"}
+    # profile carries preferred_username, the name the Paperless MCP server reads
+    assert spec.default_scopes == {"basic", "roles", "service_account", "profile"}
     assert spec.role_scope == {"prefs-read"}
     # aud-flow is the sign-in scope of Flow's console, not a right of the account
     assert plan.exchange_scopes == {"aud-mcp-paperless": "mcp-paperless", "aud-flow": "flow"}

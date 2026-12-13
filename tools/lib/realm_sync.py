@@ -415,6 +415,11 @@ ROTATED_AT = "papaia.key_rotated_at"
 # A service account gets `sub` (basic) and its realm roles (roles); Keycloak adds its own
 # `service_account` scope to every service-account client and puts it back when removed.
 ACCOUNT_DEFAULT_SCOPES = frozenset({"basic", "roles", "service_account"})
+# The Paperless MCP server names the caller by preferred_username, which only the
+# `profile` scope carries; for a service account Keycloak sets it to
+# service-account-<client id>, the name the Paperless gate admits (#619). Only an
+# account with an installed mcp-paperless audience gets it.
+ACCOUNT_NAME_SCOPE = "profile"
 # Last use of an account is Keycloak's CLIENT_LOGIN event (a client_credentials grant).
 # Kept 180 days, two rotation intervals, when the realm stores no events yet.
 # The audit event of a client key change. The kit's papaia.audit/1 schema (1.1.0) has no
@@ -1162,13 +1167,16 @@ def _parse_accounts(
 
 
 def _account_spec(account: Account, audiences: list[str]) -> ClientSpec:
+    default_scopes = set(ACCOUNT_DEFAULT_SCOPES)
+    if PAPERLESS_AUDIENCE in audiences:
+        default_scopes.add(ACCOUNT_NAME_SCOPE)
     return ClientSpec(
         account.id,
         account.module,
         SERVICE_ACCOUNT,
         False,
         optional_scopes={exchange_scope(a) for a in audiences},
-        default_scopes=set(ACCOUNT_DEFAULT_SCOPES),
+        default_scopes=default_scopes,
         role_scope=set(account.roles),
         record={
             "papaia.owner_sub": account.owner_sub,
