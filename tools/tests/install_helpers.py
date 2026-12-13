@@ -7,7 +7,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from lib import cli, common, envtree, paperless_gate
+from lib import addon_core_env, cli, common, envtree, paperless_gate
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -33,6 +33,20 @@ def checkout(tmp_path: Path) -> Path:
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest / rel)
     return dest
+
+
+def supply_placeholders(config: Path, name: str) -> None:
+    """What the operator does after a non-interactive `addon install`: set every key of the
+    add-on's bundle `.env` that still holds CHANGE_ME or REPLACE_WITH_, since `addon start`
+    refuses the add-on until then. Keys the core owns are the core's to fill."""
+    env = config / "addons" / name / ".env"
+    values = {
+        key: f"set-{key.lower()}"
+        for key, value in common.parse_env_file(env).items()
+        if value.startswith(("CHANGE_ME", "REPLACE_WITH_")) and not addon_core_env.owned(key)
+    }
+    if values:
+        common.write_env_file(env, values)
 
 
 def run_cli(repo: Path, config: Path, *args: str) -> None:
