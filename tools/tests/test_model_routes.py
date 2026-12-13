@@ -757,27 +757,133 @@ def test_the_start_check_warns_about_the_workplace_above_its_routes(
     out, err = capsys.readouterr()
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
     for alias in ("papaia-chat", "papaia-structured"):
-        assert (f"WARNING: core module 'papaia-work': its model need {alias} declares "
-                "max_class professional_secret, above the class of the route (internal)") in err
+        assert (f"WARNING: core module 'papaia-work': its requests of {alias} name up to "
+                "professional_secret (WORK_INPUT_DATA_CLASS=professional_secret, "
+                "WORK_MAIL_DATA_CLASS=professional_secret in infra/work/.env), above the "
+                "class of the route (internal)") in err
     (row,) = gateway.keys.values()  # the key is made all the same
     assert row["metadata"]["papaia_need_classes"] == {
         "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
 
 
-def test_the_start_check_is_silent_when_the_routes_take_the_workplace_class(
-    repo_root, config_dir, monkeypatch, capsys
-):
-    _with_workplace(repo_root, config_dir, PAPAIA_MODEL_MAX_CLASS="professional_secret")
+def _sync_workplace(repo_root, config_dir, monkeypatch, work_env: str = "", **root: str):
+    _with_workplace(repo_root, config_dir, **root)
     (config_dir / "infra" / "work").mkdir(parents=True)
-    (config_dir / "infra" / "work" / ".env").write_text("WORK_LITELLM_API_KEY=\n", encoding="utf-8")
+    (config_dir / "infra" / "work" / ".env").write_text(
+        "WORK_LITELLM_API_KEY=\n" + work_env, encoding="utf-8"
+    )
     gateway = FakeLiteLLM()
     monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
     monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
     args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), timeout=1)
-
     assert cli.cmd_model_keys_sync(args) == 0
+    return gateway
+
+
+def test_the_start_check_is_silent_when_the_routes_take_the_workplace_class(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _sync_workplace(repo_root, config_dir, monkeypatch,
+                    PAPAIA_MODEL_MAX_CLASS="professional_secret")
 
     assert "WARNING" not in capsys.readouterr().err
+
+
+def test_the_start_check_is_silent_when_the_workplace_settings_meet_the_routes(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    # Fidonis/papaia#562: the other way the operator may take. The requests of the workplace
+    # name `internal`, the class of the default routes; its key keeps the declared ceiling.
+    gateway = _sync_workplace(
+        repo_root, config_dir, monkeypatch,
+        "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=internal\n",
+    )
+
+    assert "WARNING" not in capsys.readouterr().err
+    (row,) = gateway.keys.values()
+    assert row["metadata"]["papaia_need_classes"] == {
+        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+
+
+def test_the_start_check_names_the_setting_that_stays_above_the_routes(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _sync_workplace(repo_root, config_dir, monkeypatch,
+                    "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=confidential\n")
+
+    err = capsys.readouterr().err
+    assert ("WARNING: core module 'papaia-work': its requests of papaia-chat name up to "
+            "confidential (WORK_INPUT_DATA_CLASS=internal, WORK_MAIL_DATA_CLASS=confidential "
+            "in infra/work/.env), above the class of the route (internal); the gateway "
+            "refuses them until the route takes that class or the settings are lowered to "
+            "internal") in err
+
+
+def test_the_start_check_names_a_workplace_setting_off_the_scale(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _sync_workplace(repo_root, config_dir, monkeypatch, "WORK_INPUT_DATA_CLASS=Internal\n")
+
+    err = capsys.readouterr().err
+    assert "WARNING: core module 'papaia-work': its model needs are unknown: " in err
+    assert "WORK_INPUT_DATA_CLASS='Internal'" in err
+
+
+def _work_env(config_dir: Path, text: str) -> None:
+    (config_dir / "infra" / "work").mkdir(parents=True, exist_ok=True)
+    (config_dir / "infra" / "work" / ".env").write_text(text, encoding="utf-8")
+
+
+def test_doctor_judges_the_workplace_by_the_class_its_requests_name(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir)
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=internal\n")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=personal\nWORK_MAIL_DATA_CLASS=\n")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.WARN
+    # An empty value is the compose default, the highest class.
+    assert {i["need_class"] for i in result.details["above_route"]} == {"professional_secret"}
+
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=personal\n")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.WARN
+    assert result.details["above_route"] == [
+        {"module": "papaia-work", "alias": alias, "need_class": "personal",
+         "route_class": "internal"}
+        for alias in ("papaia-chat", "papaia-structured")
+    ]
+
+
+def test_doctor_fails_on_a_workplace_setting_off_the_scale(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir)
+    _work_env(config_dir, "WORK_MAIL_DATA_CLASS=secret\n")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.FAIL
+    assert result.summary.startswith("papaia-work: WORK_MAIL_DATA_CLASS='secret'")
+
+
+def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir)
+    declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
+    declaration.write_text(
+        declaration.read_text("utf-8").replace(
+            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "          min_context: 16384\n          max_class: professional_secret",
+            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "          min_context: 16384\n          max_class: personal",
+        ),
+        encoding="utf-8",
+    )
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=confidential\n")
+    aliases, judged, settings = model_gateway.core_module_judged(
+        config_dir, repo_root, "papaia-work"
+    )
+    assert aliases == ["papaia-chat", "papaia-structured"]
+    assert judged == {"papaia-chat": "professional_secret", "papaia-structured": "personal"}
+    assert settings == {"WORK_INPUT_DATA_CLASS": "confidential",
+                        "WORK_MAIL_DATA_CLASS": "professional_secret"}
 
 
 def test_doctor_skips_without_the_gateway(repo_root, config_dir):

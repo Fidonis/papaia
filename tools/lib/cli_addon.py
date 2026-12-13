@@ -1047,17 +1047,47 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 
 
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
-    """The same warning for the core modules of a profile that is on (the workplace)."""
+    """The same warning for the core modules of a profile that is on (the workplace). A
+    module that names a class per request is judged by the class its settings make a
+    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    if not model_routes.gateway_on(config_dir):
+        return
     for module in model_gateway.active_core_modules(config_dir):
         try:
             manifest = model_gateway.core_manifest(
                 Path(repo_root), model_gateway.CORE_MODULES[module][1]
             )
+            aliases, classes, settings = model_gateway.core_module_judged(
+                config_dir, repo_root, module
+            )
         except model_gateway.ModelGatewayError as exc:
             print(f"WARNING: core module '{module}': its model needs are unknown: {exc}",
                   file=sys.stderr)
             continue
-        report_route_classes(config_dir, module, manifest, kind="core module")
+        if not settings:
+            report_route_classes(config_dir, module, manifest, kind="core module")
+            continue
+        try:
+            routes = model_routes.read_route_file(config_dir)
+        except model_routes.ModelRoutesError as exc:
+            print(f"WARNING: core module '{module}': the data classes of its model routes "
+                  f"are unknown: {exc}", file=sys.stderr)
+            continue
+        above, missing, _undeclared = model_routes.above_route(classes, aliases, routes)
+        named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
+        env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
+        for item in above:
+            print(
+                f"WARNING: core module '{module}': its requests of {item['alias']} name up "
+                f"to {item['need_class']} ({named} in {env_file}), above the class of the "
+                f"route ({item['route_class']}); the gateway refuses them until the route "
+                f"takes that class or the settings are lowered to {item['route_class']} "
+                "(docs/model-gateway.md)",
+                file=sys.stderr,
+            )
+        for alias in missing:
+            print(f"WARNING: core module '{module}': its model need {alias} has no route in "
+                  "the gateway", file=sys.stderr)
 
 
 def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: dict) -> int:
