@@ -2995,12 +2995,26 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                 f"confirmed {confirmed if confirmed is not None else 'none'}): a returned "
                 "snapshot is not finished; run 'papaia-ctl recover-snapshot' (Handbuch §S-10)"
             )
+    # The last `person verify-erasures`, which restore, rollback and recover-snapshot run.
+    from . import erasure_verify
+
+    verified = erasure_verify.doctor_line(ctx.config_dir)
+    passed = ""
+    if verified is not None:
+        level, text = verified
+        details["erasure_verify"] = level
+        if level == "fail":
+            fails.append(text)
+        elif level == "warn":
+            warns.append(text)
+        else:
+            passed = f"; {text}"
     if fails:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:
         return CheckResult(name, WARN, "; ".join(warns), details)
     return CheckResult(name, PASS, "no add-on and no core service is behind the erasure "
-                                   "journal", details)
+                                   f"journal{passed}", details)
 
 
 def check_identity(ctx: Context) -> CheckResult:

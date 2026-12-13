@@ -1088,6 +1088,9 @@ cmd_restore() {
     # the point is gone (RE-88).
     if [ "$post_restore" = "ok" ] && [ "$no_restart" -eq 0 ]; then
         _restore_probe "$backup_dir" "$restore_id" "$only" "$sel_addons" || exit 3
+        # Independent of the journals' own replay: are erased accounts or add-on data
+        # back (lib/erasure_verify.py)? Findings hold the start gate closed.
+        _erasure_verify_after "${RESTORE_TRIGGER:-restore}" "$restore_id"
     elif [ "$result" != "failed" ]; then
         warn "The erasure probe did not run: the modules were not started again."
     fi
@@ -1364,6 +1367,8 @@ cmd_recover_snapshot() {
         || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
     _backup_log "$backup_dir" recover "$_RECOVER_ID" ok \
         "duration=$((SECONDS - _RECOVER_STARTED))s rollback_keys=$_RECOVER_KEYS mirror=$MIRROR_ADDED"
+    # The time of a snapshot is not known: deletions are compared over the whole journal.
+    _erasure_verify_after recover-snapshot ""
 
     info "Running doctor..."
     local doctor_rc=0

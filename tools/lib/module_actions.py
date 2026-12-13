@@ -45,6 +45,10 @@ RESERVED = ("erasure-replay", "post-restore")
 # Reserved as well (contract generation 15), run only by `papaia-ctl person export|erase`
 # (lib/person.py), never by a restore and never by `addon run`.
 PERSON_ACTIONS = ("person-export", "person-erase", "transfer-ownership")
+# Reserved as well, run only by `papaia-ctl person verify-erasures` (lib/erasure_verify.py):
+# whether data of erased persons is back. It reads only; a core that does not know it
+# runs it as a plain action, so it needs no contract generation.
+CHECK_ACTION = "erasure-verify"
 # `recover-snapshot` after a state that came back without `restore` (a VM or volume
 # snapshot; sicherheit §4.9 (3), BE-16a Nr. 4).
 TRIGGERS = ("restore", "rollback", "recover-snapshot")
@@ -66,7 +70,7 @@ class ModuleActionError(Exception):
 
 
 def is_reserved(name: str) -> bool:
-    return name in RESERVED or name in PERSON_ACTIONS
+    return name in RESERVED or name in PERSON_ACTIONS or name == CHECK_ACTION
 
 
 def reserved_actions(manifest: dict) -> list[str]:

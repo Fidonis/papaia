@@ -975,8 +975,9 @@ cmd_person() {
     shift || true
     case "$sub" in
         find|export|erase|status|run|handover|sweep) ;;
+        verify-erasures) _person_verify_cli "$@"; return ;;
         *)
-            error "Unknown 'person' subcommand: '${sub:-<none>}'. Valid: find, export, erase, status, run, handover, sweep."
+            error "Unknown 'person' subcommand: '${sub:-<none>}'. Valid: find, export, erase, status, run, handover, sweep, verify-erasures."
             exit 2 ;;
     esac
     local -a flags=() ids=()
@@ -1064,6 +1065,104 @@ _person_run() {
     done
     py_cli person-finish --work="$work" || rc=$?
     exit "$rc"
+}
+
+# papaia-ctl person verify-erasures [--json] [--since=TIME] | --ack --reason=TEXT
+# Whether data of erased persons is back (lib/erasure_verify.py): reads the journals at
+# the backup target, Keycloak and the add-ons' `erasure-verify` checks. Exit 0 nothing
+# back, 1 findings, 2 not every part could be checked.
+_person_verify_cli() {
+    local config_dir="$DEFAULT_CONFIG_DIR" ack=0 reason="" reason_set=0
+    local -a flags=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            --json) flags+=(--json) ;;
+            --since=*) flags+=("$1") ;;
+            --ack) ack=1 ;;
+            --reason=*) reason="${1#*=}"; reason_set=1 ;;
+            *) error "Unknown option for person verify-erasures: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    if [ "$ack" -eq 1 ]; then
+        if [ "$reason_set" -eq 0 ] || [ "${#flags[@]}" -ne 0 ]; then
+            error "person verify-erasures --ack takes --reason=TEXT and nothing else."
+            exit 2
+        fi
+        py_cli erasure-verify-ack --reason="$reason"
+        return
+    fi
+    if [ "$reason_set" -eq 1 ]; then
+        error "--reason belongs to --ack."
+        exit 2
+    fi
+    local rc=0
+    ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
+    exit "$rc"
+}
+
+# One run in a subshell of its own (its EXIT trap removes the run folder and leaves the
+# caller's trap alone): py_cli plans the add-on checks, this loop runs each as `docker
+# compose run --rm -T` of the declared service with standard input closed, and py_cli
+# compares and records. Flags: --json, --since=TIME, --trigger=T, --restore-point=ID.
+_person_verify() {
+    local work
+    work="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/papaia-verify.XXXXXX")"
+    # shellcheck disable=SC2064  # the folder is fixed now, on purpose
+    trap "rm -rf '$work'" EXIT
+    local -a plan_flags=() finish_flags=() parts=()
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --json) finish_flags+=(--json) ;;
+            *) plan_flags+=("$arg") ;;
+        esac
+    done
+    local steps line name path status
+    local plan_rc=0
+    steps="$(py_cli erasure-verify-plan --work="$work" ${plan_flags[@]+"${plan_flags[@]}"})" \
+        || plan_rc=$?
+    # 3: a run after a restore on an installation without the erasure journal.
+    [ "$plan_rc" -eq 0 ] || exit "$plan_rc"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        IFS=$'\t' read -r -a parts <<< "$line"
+        name="${parts[0]}"
+        status=0
+        if path="$(_addon_path "$name")"; then
+            [ "${#finish_flags[@]}" -eq 0 ] && info "  add-on $name: erasure-verify"
+            (umask 077 && _addon_compose run "$name" "$path" --rm -T "${parts[@]:1}" \
+                < /dev/null > "$work/$name.out") || status=$?
+        else
+            status=125
+        fi
+        printf '%s\n' "$status" > "$work/$name.rc"
+    done <<< "$steps"
+    py_cli erasure-verify-finish --work="$work" ${finish_flags[@]+"${finish_flags[@]}"}
+}
+
+# After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
+# $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
+# (lib/erasure_verify.py); the command that ran it still succeeds and names the next
+# step. Only with the lifecycle profile, which keeps the erasure journal.
+_erasure_verify_after() {
+    local trigger="$1" point="${2:-}"
+    local -a flags=(--trigger="$trigger")
+    [ -n "$point" ] && flags+=(--restore-point="$point")
+    local rc=0
+    ( _person_verify "${flags[@]}" ) || rc=$?
+    case "$rc" in
+        0|3) ;;
+        1) warn "Data of erased persons is back (see above); the start gate stays closed until"
+           warn "it is erased again or acknowledged: papaia-ctl person verify-erasures --ack --reason=<text>" ;;
+        *) warn "The erasure check could not check every part (see above); run"
+           warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+    esac
+    return 0
 }
 
 # papaia-ctl service-account list [--json] | rotate <id> [--grace=SECONDS]
