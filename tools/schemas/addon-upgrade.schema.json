@@ -153,7 +153,15 @@
     },
     "blocked": {
       "type": "boolean",
-      "description": "The compatibility gate would refuse the upgrade (exit status 2)."
+      "description": "The compatibility gate or the image check would refuse the upgrade (exit status 2)."
+    },
+    "images": {
+      "type": "object",
+      "description": "The image check of the new version against the bill of materials, which the upgrade runs before it changes anything. not-checked: --insecure-images, or the directory is missing. Absent in plans of earlier versions.",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["verified", "refused", "not-checked"] }
+      }
     }
   },
   "$defs": {
