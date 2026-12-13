@@ -83,7 +83,9 @@ _PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/{}-]{0,200}\Z")
 _SECRET_RE = re.compile(r"\A[A-Za-z0-9+/]{43}=\Z")
 _FORMATTER = string.Formatter()
 _SEND_FIELDS = frozenset({"entry", "url_env", "secret_env"})
-_RECEIVE_FIELDS = frozenset({"entry", "path", "secret_env_prefix"})
+_RECEIVE_FIELDS = frozenset({"entry", "address", "path", "secret_env_prefix"})
+_ADDRESS_FIELDS = frozenset({"service", "port", "scheme"})
+_SERVICE_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\Z")
 
 
 class EventsError(ValueError):
@@ -101,9 +103,14 @@ class Send:
 @dataclass(frozen=True)
 class Receive:
     addon: str
-    entry: str
+    entry: str | None  # an own exposes entry with an address, or
     path: str
     secret_env_prefix: str
+    address: tuple[str, int, str] | None = None  # (service, port, scheme) of an own service
+
+    @property
+    def target(self) -> str:
+        return self.entry or f"service {self.address[0] if self.address else '?'}"
 
 
 @dataclass(frozen=True)
@@ -180,10 +187,17 @@ def declarations(manifest: dict, name: str) -> tuple[list[Send], Receive | None]
         if unknown:
             raise EventsError(f"{where} has unknown field(s): {', '.join(unknown)}")
         entry = raw_receive.get("entry")
-        if not isinstance(entry, str) or entry not in own:
-            raise EventsError(f"{where}.entry must name an exposes entry of '{name}'")
-        if not isinstance(own[entry].get("address"), dict):
-            raise EventsError(f"{where}.entry '{entry}' has no address")
+        raw_address = raw_receive.get("address")
+        if (entry is None) == (raw_address is None):
+            raise EventsError(f"{where} needs exactly one of `entry` and `address`")
+        address = None
+        if entry is not None:
+            if not isinstance(entry, str) or entry not in own:
+                raise EventsError(f"{where}.entry must name an exposes entry of '{name}'")
+            if not isinstance(own[entry].get("address"), dict):
+                raise EventsError(f"{where}.entry '{entry}' has no address")
+        else:
+            address = _receive_address(raw_address, f"{where}.address")
         path = raw_receive.get("path")
         if not isinstance(path, str) or not _PATH_RE.match(path) or "//" in path:
             raise EventsError(f"{where}.path must be an absolute path")
@@ -202,10 +216,26 @@ def declarations(manifest: dict, name: str) -> tuple[list[Send], Receive | None]
             )
         if any(key.startswith(prefix) for key in addon_core_env.KEYS):
             raise EventsError(f"{where}.secret_env_prefix {prefix} covers a key the core owns")
-        receive = Receive(name, entry, path, prefix)
+        receive = Receive(name, entry, path, prefix, address)
     if not sends and receive is None:
         raise EventsError("events must declare `send` or `receive`")
     return sends, receive
+
+
+def _receive_address(raw: object, where: str) -> tuple[str, int, str]:
+    if not isinstance(raw, dict):
+        raise EventsError(f"{where} must be a mapping with service, port and scheme")
+    unknown = sorted(str(key) for key in set(raw) - _ADDRESS_FIELDS)
+    if unknown:
+        raise EventsError(f"{where} has unknown field(s): {', '.join(unknown)}")
+    service, port, scheme = raw.get("service"), raw.get("port"), raw.get("scheme", "http")
+    if not isinstance(service, str) or not _SERVICE_RE.match(service):
+        raise EventsError(f"{where}.service must name a service of the add-on")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise EventsError(f"{where}.port must be 1 to 65535")
+    if scheme not in ("http", "https"):
+        raise EventsError(f"{where}.scheme must be http or https")
+    return service, port, scheme
 
 
 def check_manifest(manifest: dict, name: str) -> None:
@@ -292,12 +322,23 @@ def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
             )
         receive = candidates[0]
         source = entries.get(send.entry, {})
-        target = entries.get(receive.entry, {})
-        address = target.get("address")
+        if receive.address is not None:
+            service, port, scheme = receive.address
+            try:
+                address = catalog.module_service_address(
+                    config_dir, repo_root, receive.addon,
+                    {"service": service, "port": port, "scheme": scheme},
+                    f"{receive.addon}: events.receive.address",
+                )
+            except catalog.CatalogError as exc:
+                notes.append(f"entry '{send.entry}' of '{send.addon}': {exc}; no delivery")
+                continue
+        else:
+            address = entries.get(receive.entry or "", {}).get("address")
         if not isinstance(address, str) or source.get("provider") != send.addon:
             notes.append(
                 f"entry '{send.entry}' of '{send.addon}': the catalog has no address for"
-                f" '{receive.entry}' of '{receive.addon}'; no delivery"
+                f" '{receive.target}' of '{receive.addon}'; no delivery"
             )
             continue
         events = tuple(

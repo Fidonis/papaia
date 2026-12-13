@@ -283,7 +283,8 @@ events:                            # optional (addon_api 23): event deliveries b
       url_env: PAPERLESS_EVENTS_TARGET_URL   # gets the receiver's address
       secret_env: PAPERLESS_EVENTS_SECRET    # gets the signing secret
   receive:                         # Consumer side:
-    entry: flow.links              # an own exposes entry with an address
+    entry: flow.links              # an own exposes entry with an address, or
+                                   # address: {service, port, scheme}
     path: /links/{entry_slug}/events   # {provider} {entry} {entry_slug}
     secret_env_prefix: FLOW_EVENT_SECRET_  # one key per provider entry
                                    # The core keeps the secret at security/events/

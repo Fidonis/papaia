@@ -87,7 +87,7 @@ def _provider(name: str = "docs", **send: str) -> dict:
     }
 
 
-def _consumer(name: str = "flow", **receive: str) -> dict:
+def _consumer(name: str = "flow", **receive: object) -> dict:
     return {
         "name": name,
         "version": "1.0.0",
@@ -98,15 +98,24 @@ def _consumer(name: str = "flow", **receive: str) -> dict:
             "entry": f"{name}.links",
             "path": "/links/{entry_slug}/events",
             "secret_env_prefix": "FLOW_EVENT_SECRET_",
-            **receive,
+            **{k: v for k, v in receive.items() if v is not None},
         }},
-    }
+    } if receive.get("entry", "") is not None else _without_entry(name, receive)
+
+
+def _without_entry(name: str, receive: dict) -> dict:
+    manifest = _consumer(name)
+    del manifest["events"]["receive"]["entry"]
+    manifest["events"]["receive"].update({k: v for k, v in receive.items() if v is not None})
+    return manifest
 
 
 def _compose(manifest: dict) -> dict:
-    return {"services": {
-        e["address"]["service"]: {"image": "busybox"} for e in manifest["exposes"]
-    }}
+    services = {e["address"]["service"]: {"image": "busybox"} for e in manifest["exposes"]
+                if "address" in e}
+    # A receiver's own service outside its exposes entries (events.receive.address).
+    services["link-in"] = {"image": "busybox", "container_name": "papaia-link-in"}
+    return {"services": services}
 
 
 def _register(config_dir: Path, tmp_path: Path, *addons: tuple[dict, bool]) -> None:
@@ -201,6 +210,15 @@ def _without_address(manifest: dict) -> dict:
         (_consumer(path="/links/{entry"), "unbalanced placeholder"),
         (_consumer(secret_env_prefix="flow_"), "upper-case prefix ending in `_`"),
         (_consumer(secret_env_prefix="PAPAIA_"), "covers a key the core owns"),
+        (_consumer(address={"service": "link-in", "port": 8446}),
+         "needs exactly one of `entry` and `address`"),
+        (_consumer(entry=None), "needs exactly one of `entry` and `address`"),
+        (_consumer(entry=None, address={"service": "link-in", "port": 0}),
+         "events.receive.address.port must be 1 to 65535"),
+        (_consumer(entry=None, address={"service": "link-in", "port": 1, "scheme": "ftp"}),
+         "scheme must be http or https"),
+        (_consumer(entry=None, address={"service": "link-in", "port": 1, "host": "x"}),
+         "has unknown field(s): host"),
     ],
 )
 def test_a_malformed_declaration_is_refused(manifest, fragment):
@@ -360,6 +378,28 @@ def test_a_switched_off_provider_loses_its_keys_and_the_consumer_its_key(config,
     }
     assert _bundle(config, "flow") == {"KEEP": "1"}
     assert events.stored(config) == []
+
+
+def test_a_receiver_may_name_its_own_service_instead_of_an_entry(config, tmp_path):
+    consumer = _consumer(entry=None, address={"service": "link-in", "port": 8446})
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+
+    events.render(config, REPO)
+
+    assert _bundle(config, "docs")["DOCS_EVENTS_TARGET_URL"] == (
+        "http://papaia-link-in:8446/links/docs-files/events"
+    )
+    assert "FLOW_EVENT_SECRET_DOCS_FILES" in _bundle(config, "flow")
+
+
+def test_a_receiver_service_that_does_not_exist_is_no_delivery(config, tmp_path, capsys):
+    consumer = _consumer(entry=None, address={"service": "nowhere", "port": 8446})
+    _register(config, tmp_path, (_provider(), True), (consumer, True))
+
+    events.render(config, REPO)
+
+    assert events.stored(config) == []
+    assert "no service 'nowhere'" in capsys.readouterr().err
 
 
 def test_a_second_receiver_gets_nothing_and_is_named(config, tmp_path, capsys):

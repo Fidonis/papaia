@@ -490,6 +490,23 @@ def _address(declared: dict, services: dict, where: str, tls: dict | None = None
     return f"{scheme}://{host}:{declared['port']}{path}"
 
 
+def module_service_address(
+    config_dir: Path, repo_root: Path, provider: str, declared: dict, where: str
+) -> str:
+    """The internal address of a service of a module in the catalog, written as for an
+    `exposes` entry (`declared`: service, port, scheme, path): its container name, and
+    under module TLS https with a name its certificate covers. CatalogError when the
+    module is not in the catalog or has no such service."""
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    module_tls_on = security_profile.PROFILES[profile_name(env)].module_tls
+    for source in installation_sources(config_dir, repo_root):
+        if source.provider == provider:
+            services = _compose_services(source.compose, provider)
+            tls = _tls_names(source) if module_tls_on else None
+            return _address(declared, services, where, tls)
+    raise CatalogError(f"{where}: '{provider}' declares no exposes entry in the catalog")
+
+
 def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
     variable = host_key.upper().replace("-", "_") + "_HOST"
     base = host_env.get(variable, "")

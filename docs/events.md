@@ -47,9 +47,26 @@ events:
 `{provider}` is the provider's add-on name, `{entry}` the entry id (`paperless.documents`),
 `{entry_slug}` the id with `-` for `.` (`paperless-documents`).
 
+A receiver whose listener is no `exposes` entry names its service instead of `entry`
+(exactly one of the two):
+
+```yaml
+events:
+  receive:
+    address: {service: flow-link-in, port: 8446, scheme: http}   # scheme defaults to http
+    path: /links/{entry_slug}/events
+    secret_env_prefix: FLOW_EVENT_SECRET_
+```
+
+The core writes that address as the catalog writes one for an `exposes` entry: the
+service's container name, and under module TLS (`kritis`) `https` with a name the
+service's certificate covers. The consumer must have an `exposes` section, so that it is
+in the catalog.
+
 A declaration is a malformed manifest, refused by `addon check`, `install`, `start` and
 `upgrade` even with `--force`, when it has an unknown field, names no own `exposes` entry,
-names an entry without events (`send`) or without an address (`receive`), lists an entry
+names an entry without events (`send`) or without an address (`receive`), names both
+or neither of `entry` and `address` (`receive`), lists an entry
 twice, uses an environment key twice or a key the core owns (`PAPAIA_PROJECT`, ...), or the
 path has another placeholder. A core below generation 23 refuses the add-on as
 `INCOMPATIBLE`.
