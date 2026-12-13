@@ -114,11 +114,13 @@ MODULE_ROUTES = (
     "/v1/models",
     "/models",
 )
-# The gateway's own audit outbox and its counter (papaia_hooks, docs/model-gateway.md),
-# mounted read-write into the gateway alone; `render` makes them, Compose must not.
+# The gateway's own audit outbox, its counter and the quarantine of the rows papaia-audit
+# refused (papaia_hooks, docs/model-gateway.md), mounted read-write into the gateway
+# alone; `render` makes them, Compose must not.
 OUTBOX_FILES = (
     Path("audit") / "outbox" / "litellm.jsonl",
     Path("audit") / "outbox" / "litellm.seq",
+    Path("audit") / "outbox" / "litellm.quarantine.jsonl",
 )
 _CALLBACK_KEYS = (
     "callbacks",

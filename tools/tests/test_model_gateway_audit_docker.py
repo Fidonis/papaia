@@ -181,7 +181,10 @@ def _write_gateway_files(st: Stack) -> None:
     known = audit.declared_profiles(audit.core_compose_files(REPO))
     result = audit.ensure_source_certificates(st.config, ["audit", "litellm"],
                                               known_profiles=known)  # fmt: skip
-    assert [(entry.source, entry.reason) for entry in result.issued] == [("litellm", "missing")]
+    # The profile audit also issues papaia-ctl's own certificate (audit.HOST_SOURCES).
+    assert [(entry.source, entry.reason) for entry in result.issued] == [
+        ("litellm", "missing"), ("papaia-ctl", "missing")
+    ]
 
 
 def _override(st: Stack, own_services: list[str]) -> dict:

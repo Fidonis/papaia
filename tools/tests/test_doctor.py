@@ -227,6 +227,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # startgate: the lifecycle profile is off
         SKIP,  # state_epoch: no backup target in the fixture
         SKIP,  # siem: the audit profile is off
+        SKIP,  # audit_outbox: no outbox on this host
         PASS,  # approvals: four eyes off by default
         SKIP,  # halt: no halt folder before the first start
         PASS,  # contact_point
@@ -239,6 +240,7 @@ def test_healthy_installation_passes_and_validates(stack):
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
         SKIP,  # edge_app_origin: the bundled proxy is not enabled
+        SKIP,  # idp_console: no windows (the bundled proxy is not enabled)
         SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
     ]
     assert report.ok
@@ -277,6 +279,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "startgate",
         "state_epoch",
         "siem",
+        "audit_outbox",
         "approvals",
         "halt",
         "contact_point",
@@ -289,6 +292,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "person_export",
         "erasure_journal",
         "edge_app_origin",
+        "idp_console",
         "ctl_runtime",
     )
 

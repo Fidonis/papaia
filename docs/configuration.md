@@ -62,6 +62,7 @@ next to it, even when it has an inline `:-` default.
 | `PAPAIA_BACKUP_DIR` | Directory `papaia-ctl backup` writes to; derived by setup as `$PAPAIA_WORKSPACE_DIR/backup` unless `--backup-dir` was passed. A backup only runs once the directory was confirmed with `papaia-ctl backup target init`. It must exist before `start`: the audit store keeps its signed chain heads in `audit-heads/` there |
 | `PAPAIA_AUDIT_RETENTION_MONTHS` | Months the audit store keeps events, 6 to 36, default 12 ([audit.md](audit.md#retention)) |
 | `PAPAIA_AUDIT_SIEM_TARGET`, `_PEN`, `_IDENTITY`, `_BASIS` | SIEM export of the audit store; empty target: none ([audit.md](audit.md#siem)) |
+| `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` | Optional. Minutes a row may wait in an audit outbox of the host (model gateway, `papaia-ctl`) before `doctor audit_outbox` warns, 1 to 10080, default 60 ([audit.md](audit.md#rows-papaia-audit-refuses)) |
 | `PAPAIA_RECERTIFICATION_DAYS` | Optional. Days after which a confirmed row of the permission report is due again, 30 to 730, default 180 ([permission-report.md](permission-report.md#recertification)) |
 | `PAPAIA_BACKUP_RECIPIENTS` | Public age keys every backup archive is encrypted to (`NAME:age1...`, comma-separated); empty means `backup` refuses to run. Set with `papaia-ctl backup keys generate` or `backup recipients add` |
 | `PAPAIA_ERASURE_MIRROR_DIR` | Optional. Folder in a second place (a mounted share outside the house) that every backup copies the erasure journal to; `restore` and `recover-snapshot` read the union. An absolute path outside the backup target; empty: no mirror. Set with `papaia-ctl backup mirror --erasure-mirror=PATH\|none` ([wiederherstellung.md](de/wiederherstellung.md#kopien-außer-haus)) |
@@ -98,7 +99,7 @@ next to it, even when it has an inline `:-` default.
 | `NPM_ADMIN_HOST` | Public URL of the Nginx Proxy Manager admin UI |
 | `MANAGER_EXT_PORT` | Host port of the manager (profile `manager`) with direct port access only |
 | `MANAGER_PUBLIC_URL` | Browser-facing papaia-manager URL, derived by setup — interpolated as `MANAGER_HOST` in `src/manager/docker-compose.yml` |
-| `ME_PUBLIC_URL` | Browser-facing URL of Mein Bereich (`me-web`, profile `me`), derived by setup as `me.<domain>` on the edge and behind an external proxy; never a port address, since `me-web` publishes no port ([ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)); its overview is the entry page: the main address `https://<domain>/` redirects there (bundled proxy; `papaia-ctl proxy list` names the redirect for an external proxy; [Anmeldung und Einstieg](de/betrieb/anmeldung-und-einstieg.md)); the profile's own settings are under [Mein Bereich variables](#mein-bereich-variables) |
+| `ME_PUBLIC_URL` | Browser-facing URL of Mein Bereich (`me-web`, profile `me`), derived by setup as `me.<domain>` on the edge and behind an external proxy; never a port address, since `me-web` publishes no port ([ADR 0020](adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)); its overview is the entry page: the main address `https://<domain>/` redirects there (bundled proxy; `papaia-ctl proxy list` names the redirect for an external proxy; [Anmeldung und Einstieg](de/betrieb/anmeldung-und-einstieg.md)). The platform catalog lists Mein Bereich at this address, for the account menu, the brand link and the switcher of every framed module; without an https address it leaves Mein Bereich out. The profile's own settings are under [Mein Bereich variables](#mein-bereich-variables) |
 | `QDRANT_EXT_PORT` | Host port of the Qdrant REST API and dashboard (profile `rag`) with direct port access only, on `127.0.0.1` |
 | `QDRANT_PUBLIC_URL` | Browser-facing Qdrant URL — the dashboard lives under `/dashboard` |
 | `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`) with direct port access only, on `127.0.0.1`; the ingester has no web interface, papaia-manager manages it |
@@ -276,6 +277,7 @@ reads every key through `${VAR}` interpolation (path 1). The browser address is
 | `WORK_TIME_ZONE` | Time zone the workplace shows dates in until a person picks one in Mein Bereich (default `Europe/Berlin`) |
 | `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use |
 | `WORK_PARTNER_NAME` | Name of the default conversation partner (default `papaia`) |
+| `WORK_INPUT_DATA_CLASS`, `WORK_MAIL_DATA_CLASS` | Data class of what people put in (messages, uploaded tables, personal notes) and of mail, sent with every model request in `x-papaia-data-class` (default `professional_secret`; see [the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
 | `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
@@ -287,6 +289,9 @@ Set in the compose file, not in `.env`:
 
 - `work-web` forwards documents, `/api` and `/auth` to `papaia-work-bff` at
   `http://papaia-work-bff:8000`, the service add-ons attach to offer their MCP servers.
+  Under the security profile `kritis` both listen with their certificates of the platform
+  PKI, and `work-web` forwards to `https://papaia-work-bff:8000`, checked against the
+  platform CA ([pki.md](pki.md#tls-to-the-module-services)).
 - `papaia-work-bff` signs in as `papaia-work` with the roles `work-user` and `work-admin`.
   It reads the installation's MCP servers from the platform catalog
   (`platform/services.json`) and trusts the platform PKI's bundle for them.
@@ -395,6 +400,7 @@ is no variable but a setting, see [Delegation lifetime](#delegation-lifetime).
 | Variable | Purpose |
 |---|---|
 | `PAPAIA_SECURITY_PROFILE` | `standard` (default) or `kritis`. Any other value stops the render and the realm sync |
+| `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` | Root `.env`. The longest window in which the bundled proxy serves Keycloak's admin console under `/admin` (`papaia-ctl keycloak-console open`, papaia-manager's *Users* page; [README](../README.md#keycloak-admin-console-window)): 1 to 120 minutes. `0` (the default) refuses every window and ends a running one at the next `start`; refused under `kritis` whatever the value |
 | `KC_REALM_ADMIN_PASSWORD` | Password of the realm account `admin` (role `papaia-admin`), generated by setup. The rendered realm gives it to `admin` as a temporary password, to be changed at the first sign-in; unset, `admin` gets no password. A value shorter than 16 characters or a template password stops the render and the realm sync |
 
 ### What each security profile means
@@ -409,16 +415,18 @@ switch of their own. The table is the same as in that module (a test compares th
 | Realm `sslRequired` | `external` | `all` |
 | Configured public hosts | http or https | https only |
 | Offline sessions, idle / max age (days) | default 90 / 180, up to 365 / 365 | default and upper bound 7 / 30 |
-| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
+| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me, the workplace and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
 | Platform certificates | issued for every `pki:` request | issued for every `pki:` request |
 | Add-on without a `pki:` request | allowed | refused |
+| Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces
-of Flow, the assistant and Me (`me-web`) with https, checks the certificate against the
-platform CA under the service's name and presents its own client certificate; the catalog
-gives Flow, the assistant and the connection registry https addresses, so Me calls the
-assistant over TLS. A module service without a server certificate for the name it is
+of Flow, the assistant, Me (`me-web`) and the workplace (`work-web`) with https, checks the
+certificate against the platform CA under the service's name and presents its own client
+certificate; the catalog gives Flow, the assistant, the workplace's module API
+(`papaia-work-bff`) and the connection registry https addresses, so Me calls the assistant
+and the workplace over TLS. A module service without a server certificate for the name it is
 reached under stops the render ([pki.md](pki.md#tls-to-the-module-services)). Whether
 another add-on uses its certificates on its own links is up to the add-on; the other core
 services do not use their platform certificates yet.

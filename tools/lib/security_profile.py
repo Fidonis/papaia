@@ -14,8 +14,9 @@ PKI, the service catalog) asks it, and modules read the same variable from the r
 |                                          | to 365 / 365         | bound 7 / 30          |
 | TLS between containers                   | ends at the reverse  | as `standard`, and    |
 |                                          | proxy; the audit     | Flow, the assistant,  |
-|                                          | ingest uses mutual   | Me and the connection |
-|                                          | TLS with its own CA  | registry are reached  |
+|                                          | ingest uses mutual   | Me, the workplace and |
+|                                          | TLS with its own CA  | the connection        |
+|                                          |                      | registry are reached  |
 |                                          |                      | over TLS of the       |
 |                                          |                      | platform CA; a plain  |
 |                                          |                      | upstream of them is   |
@@ -23,6 +24,9 @@ PKI, the service catalog) asks it, and modules read the same variable from the r
 | Platform certificates                    | issued for every     | issued for every      |
 |                                          | `pki:` request       | `pki:` request        |
 | Add-on without a `pki:` request          | allowed              | refused               |
+| Admin console window at the edge         | up to the operator's | refused               |
+|                                          | maximum (default 0:  |                       |
+|                                          | off)                 |                       |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI. The proxy and the catalog reach the module services
@@ -57,6 +61,8 @@ class Profile:
     addon_pki_required: bool
     # The proxy and the catalog reach the module services over TLS (lib/module_tls.py).
     module_tls: bool
+    # The edge may serve Keycloak's admin console for a short window (lib/idp_console.py).
+    idp_console_window: bool
 
 
 PROFILES = {
@@ -70,6 +76,7 @@ PROFILES = {
         offline_max_limit=365,
         addon_pki_required=False,
         module_tls=False,
+        idp_console_window=True,
     ),
     "kritis": Profile(
         name="kritis",
@@ -81,6 +88,7 @@ PROFILES = {
         offline_max_limit=30,
         addon_pki_required=True,
         module_tls=True,
+        idp_console_window=False,
     ),
 }
 
@@ -96,11 +104,17 @@ TABLE = (
     (
         "TLS between containers",
         "ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA",
-        "as `standard`, and Flow, the assistant, Me and the connection registry are"
-        " reached over TLS of the platform CA; a plain upstream of them is refused at render",
+        "as `standard`, and Flow, the assistant, Me, the workplace and the connection"
+        " registry are reached over TLS of the platform CA; a plain upstream of them is"
+        " refused at render",
     ),
     ("Platform certificates", "issued for every `pki:` request", "issued for every `pki:` request"),
     ("Add-on without a `pki:` request", "allowed", "refused"),
+    (
+        "Admin console window at the edge (`papaia-ctl keycloak-console`)",
+        "up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off)",
+        "refused",
+    ),
 )
 
 

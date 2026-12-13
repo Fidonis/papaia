@@ -302,6 +302,8 @@ def render(config_dir: Path, repo_root: Path) -> None:
 
     render_litellm_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
+    for warning in render_docker_gate_projects(config_dir, repo_root):
+        logger.warning("%s", warning)
     bake_realm_secrets(repo_root, config_dir)
 
     # The exit is always on (profile `egress`); its configuration follows every change
@@ -766,6 +768,60 @@ def render_litellm_config_label(config_dir: Path) -> None:
         }
     }
     common.atomic_write(override_path, _dump_override(override))
+
+
+# The Docker socket broker (docs/docker-gate.md) answers for the containers of the compose
+# projects in DOCKER_GATE_PROJECTS only; its compose file names the core's project. Every
+# add-on runs as a compose project of its own (deployment.addon_project), so the manager
+# saw none of them. The override adds the project of every active add-on, taken from
+# deployment.yaml at each render (setup, start, addon install, remove and uninstall);
+# nothing else, never a pattern. Without an active add-on there is no override and the
+# compose file's value stands. The gate refuses more than MAX_GATE_PROJECTS names, so a
+# longer list is not written: the gate keeps the core's project and the render warns.
+DOCKER_GATE_OVERRIDE = "overrides/docker-compose.docker-gate-projects.override.yml"
+DOCKER_GATE_SERVICE = "papaia-docker-gate"
+# MAX_PROJECTS of src/infra/docker-gate/docker_gate.py.
+MAX_GATE_PROJECTS = 32
+
+
+def docker_gate_projects(config_dir: Path, repo_root: Path) -> list[str]:
+    """The core's compose project, then the projects of the active add-ons in the order
+    of deployment.yaml, each once. A name Compose would not take is left out."""
+    core = (
+        common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
+    ).strip()
+    projects = [core]
+    for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+        if not entry.get("name") or not isinstance(entry.get("path"), str):
+            continue
+        project = deployment.addon_project(entry, repo_root)
+        if deployment.is_project_name(project) and project not in projects:
+            projects.append(project)
+    return projects
+
+
+def render_docker_gate_projects(config_dir: Path, repo_root: Path) -> list[str]:
+    """Write the override that names the add-on projects to the gate, or remove it while
+    no add-on is active. Returns the warnings of the render."""
+    override_path = config_dir / DOCKER_GATE_OVERRIDE
+    projects = docker_gate_projects(config_dir, repo_root)
+    if len(projects) > MAX_GATE_PROJECTS:
+        override_path.unlink(missing_ok=True)
+        return [
+            f"the Docker gate takes at most {MAX_GATE_PROJECTS} compose projects and this "
+            f"installation has {len(projects)} with its add-ons; the manager sees the "
+            "containers of the core only"
+        ]
+    if len(projects) == 1:
+        override_path.unlink(missing_ok=True)
+        return []
+    override = {
+        "services": {
+            DOCKER_GATE_SERVICE: {"environment": {"DOCKER_GATE_PROJECTS": ",".join(projects)}}
+        }
+    }
+    common.atomic_write(override_path, _dump_override(override))
+    return []
 
 
 # Agents and prompts an add-on contributes to LibreChat (addon_api 4): files under

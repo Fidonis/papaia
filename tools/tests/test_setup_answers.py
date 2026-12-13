@@ -690,6 +690,58 @@ def test_a_switch_that_contradicts_the_record_is_refused(switch, tmp_path, targe
         cli_setup_round.setup_overrides(found.record(), type("Args", (), args)())
 
 
+def _round(target: Path, size_profile: str, **overrides) -> dict:
+    """typical() with `size_profile`; a profile without a local model needs a source."""
+    if not setup_answers.host_size.profile(size_profile).local_model:
+        overrides.setdefault("model_source", "https://models.example.org/v1")
+    return typical(target, size_profile=size_profile, **overrides)
+
+
+def _setup_namespace(*switches: str):
+    """The namespace the real parser of `lib.cli setup` makes of the switches the shell
+    passes after a question round (lib/sh/setup.sh): on/off switches stay the strings
+    "true" and "false" there, never bools."""
+    from lib import cli
+
+    return cli.build_parser().parse_args(
+        ["--repo-root", "/repo", "--config-dir", "/config", "setup", *switches]
+    )
+
+
+@pytest.mark.parametrize(
+    ("size_profile", "local_ai"),
+    [("small-no-model", "false"), ("small", "true"), ("large", "false")],
+)
+def test_the_switches_the_shell_fills_from_the_round_agree_with_it(
+    size_profile, local_ai, tmp_path, target
+):
+    path = _mail(tmp_path, "SMTP_URL=smtps://relay@mail.example.org\nSMTP_PASSWORD=pw-test-1\n")
+    found, _ = run(_round(target, size_profile, mail=str(path)))
+    args = _setup_namespace(
+        "--app-host=https://example.org", f"--enable-local-ai={local_ai}", "--enable-smtp=true"
+    )
+    assert args.enable_local_ai == local_ai  # argparse keeps the string
+
+    values = cli_setup_round.setup_overrides(found.record(), args)
+
+    assert "enable_local_ai" not in values and "enable_smtp" not in values
+    assert values["smtp_password"] == "pw-test-1"
+
+
+@pytest.mark.parametrize(
+    ("size_profile", "switch"),
+    [("small-no-model", "--enable-local-ai=true"), ("small", "--enable-local-ai=false"),
+     ("large", "--enable-local-ai=true"), ("small", "--enable-smtp=true")],
+)
+def test_a_parsed_switch_that_contradicts_the_round_is_still_refused(
+    size_profile, switch, tmp_path, target
+):
+    found, _ = run(_round(target, size_profile))
+
+    with pytest.raises(AnswerError, match="question round"):
+        cli_setup_round.setup_overrides(found.record(), _setup_namespace(switch))
+
+
 def test_doctor_warns_while_the_contact_point_is_the_derived_one(tmp_path, target, monkeypatch):
     from datetime import datetime, timezone
 

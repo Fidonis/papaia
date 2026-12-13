@@ -1100,6 +1100,42 @@ cmd_restore() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
+# erasure-journal accept-loss
+# ─────────────────────────────────────────────────────────────────────────
+# papaia-ctl erasure-journal accept-loss --module=NAME --confirm: an add-on's erasure
+# journal is gone (journal_missing) and neither the mirror nor the module's local copy has
+# it. Records the decision and lets the add-on start with an empty journal (docs/lifecycle.md).
+# Without --confirm it only says what the loss means and lists the person erasures to re-run.
+cmd_erasure_journal() {
+    local sub="${1:-}"
+    shift || true
+    local config_dir="$DEFAULT_CONFIG_DIR" module="" confirm=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --module=*) module="${1#*=}" ;;
+            --confirm) confirm=1 ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for erasure-journal $sub: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    case "$sub" in
+        accept-loss) ;;
+        *) error "Unknown 'erasure-journal' subcommand: '${sub:-<none>}'. Valid: accept-loss."; exit 2 ;;
+    esac
+    if [ -z "$module" ]; then
+        error "Usage: papaia-ctl erasure-journal accept-loss --module=NAME --confirm"
+        exit 2
+    fi
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    local -a flags=(--module="$module")
+    [ "$confirm" -eq 1 ] && flags+=(--confirm)
+    py_cli erasure-journal-accept-loss ${flags[@]+"${flags[@]}"}
+}
+
+# ─────────────────────────────────────────────────────────────────────────
 # post-restore
 # ─────────────────────────────────────────────────────────────────────────
 # papaia-ctl post-restore [--since=EPOCH]: the realm's "not before" past every token of

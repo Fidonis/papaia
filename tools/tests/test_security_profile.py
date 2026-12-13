@@ -61,11 +61,16 @@ def test_the_table_promises_tls_only_where_the_core_provides_it():
     assert "TLS" not in standard.replace("mutual TLS", "")
     # Under kritis exactly the module services of lib/module_tls.py, and their
     # certificates are mounted where the core runs them.
-    assert "Flow, the assistant, Me and the connection registry" in kritis
+    assert "Flow, the assistant, Me, the workplace and the connection registry" in kritis
     assert module_tls.ADDONS == {"papaia-flow", "papaia-assist"}
-    assert module_tls.CORE_PROFILES == {"me", "connect"}
-    mounted = yaml.safe_dump(module_tls.override({"nginx", "me"}))
-    for service in (module_tls.EDGE_SERVICE, module_tls.ME_SERVICE):
+    assert module_tls.CORE_PROFILES == {"me", "work", "connect"}
+    mounted = yaml.safe_dump(module_tls.override({"nginx", "me", "work"}))
+    for service in (
+        module_tls.EDGE_SERVICE,
+        module_tls.ME_SERVICE,
+        module_tls.WORK_BFF_SERVICE,
+        module_tls.WORK_WEB_SERVICE,
+    ):
         assert f"${{PAPAIA_PKI_DIR}}/core/{service}:" in mounted
     registry = (REPO / "src" / "infra" / "connect" / "docker-compose.yml").read_text()
     assert "/pki/core/connect:/run/papaia/tls:ro" in registry

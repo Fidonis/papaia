@@ -267,7 +267,40 @@ _addon_install_image_list() {
 # The env of the listing comes from `addon-image-env --for=$1`, once with each of two
 # stand-ins for the values set later; equal lists show that no image depends on such a
 # value, so they are exactly the images `up` starts, now and once the values exist.
+#
+# A service of the add-on may name the checkout's .env as its `env_file` (the short form,
+# required): `start` copies the bundle .env there before `up` (materialize_addon_env), but
+# a fresh checkout has none, and `config` refuses a missing required env file. The long
+# form with `required: false` needs a newer Docker Compose than the core's minimum (2.20.0).
+# So while the images are listed, a missing .env is stood in for by an empty one, which
+# sets no value (only the container environment reads it, never the interpolation), and
+# removed afterwards: on success, on an error and on INT, TERM or HUP. Only a file this
+# listing created is removed, and only while it is still empty; an existing .env, or a link
+# of that name, is never touched.
 _addon_listed_images() {
+    local addon_path="$3" made="" rc=0
+    if [ -f "$addon_path/docker-compose.yml" ] && [ ! -e "$addon_path/.env" ] &&
+            [ ! -L "$addon_path/.env" ]; then
+        # noclobber: created only if nothing of that name appeared in the meantime.
+        if ( set -C; : > "$addon_path/.env" ) 2> /dev/null; then
+            made="$addon_path/.env"
+        fi
+    fi
+    if [ -z "$made" ]; then
+        ( _addon_list_images "$@" ) || rc=$?
+    else
+        (
+            trap '[ -f "$made" ] && [ ! -L "$made" ] && [ ! -s "$made" ] && rm -f "$made"' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            _addon_list_images "$@"
+        ) || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || exit "$rc"
+}
+
+_addon_list_images() {
     local purpose="$1" addon_name="$2" addon_path="$3" out="$4" rc=0 i nothing
     nothing="Nothing was started."
     [ "$purpose" = install ] && nothing="Nothing was installed."
@@ -449,6 +482,56 @@ _egress_attach() {
     fi
 }
 
+# After `addon start`, `addon remove` and `addon uninstall`, the Docker gate of the
+# manager learns the changed list of compose projects (the override the render just
+# wrote or removed, docs/docker-gate.md): a running gate is recreated with every usable
+# core override, so the manager shows the add-on's containers, or stops showing them,
+# without waiting for the next `papaia-ctl start`. Its image is checked first as `start`
+# checks it (digest and signature against the bill of materials); an image that fails
+# the check is not started. A gate that does not run (the manager is off) is left alone;
+# a failure is reported, not fatal: the gate keeps its former list until the next start.
+# $1 = addon name, $2 = start|remove|uninstall, $3 = 1 for --insecure-images
+_docker_gate_refresh() {
+    local addon_name="$1" verb="${2:-start}" insecure="${3:-0}"
+    # After a start without add-on projects to name, nothing changed for the gate.
+    if [ "$verb" = start ]; then
+        [ -f "$CONFIG_DIR/overrides/docker-compose.docker-gate-projects.override.yml" ] \
+            || return 0
+    fi
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _core_overrides quiet
+    local -a gate_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    local running
+    running="$(docker compose ${gate_args[@]+"${gate_args[@]}"} ps --status running --quiet \
+        papaia-docker-gate 2>/dev/null)" || return 0
+    [ -n "$running" ] || return 0
+    if [ "$verb" = start ]; then
+        info "Naming the compose project of $addon_name to the Docker gate of the manager"
+    else
+        info "Taking the compose project of $addon_name off the Docker gate of the manager"
+    fi
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose ${gate_args[@]+"${gate_args[@]}"} config --images papaia-docker-gate > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The image of the Docker gate did not pass the check; the gate keeps its former"
+        warn "list of projects until the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose ${gate_args[@]+"${gate_args[@]}"} up -d --no-deps papaia-docker-gate; then
+        warn "The Docker gate did not take the change for $addon_name; the manager shows"
+        warn "it after the next 'papaia-ctl start'."
+    fi
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -483,6 +566,7 @@ cmd_addon_start() {
     info "Starting addon $addon_name from $addon_path"
     _addon_compose_up "$addon_name" "$addon_path"
     _egress_attach "$addon_name"
+    _docker_gate_refresh "$addon_name" start "$insecure_images"
     success "addon start complete: $addon_name"
 }
 
@@ -608,6 +692,7 @@ cmd_addon_remove() {
     if [ "$chat_content" -eq 1 ]; then
         _librechat_sync_addon_content "$addon_name"
     fi
+    _docker_gate_refresh "$addon_name" remove
     success "addon remove complete: $addon_name"
 }
 
@@ -1079,6 +1164,7 @@ cmd_addon_uninstall() {
         _librechat_sync_addon_content "$addon_name"
     fi
     _addon_uninstall_sync "$addon_name"
+    _docker_gate_refresh "$addon_name" uninstall
     if [ "$purge_data" -eq 0 ]; then
         info "The settings ($CONFIG_DIR/addons/$addon_name/) and the volumes of $addon_name are kept;"
         info "a later 'addon install' uses them again."

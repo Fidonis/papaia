@@ -290,7 +290,7 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     # LiteLLM behind papaia-egress while the test stack's hosted model is on.
     hosted = hosted_model.generate_override(config_dir, repo_root)
     written: list[Path] = [hosted] if hosted is not None else []
-    # The proxy and me-web with their platform certificates under kritis.
+    # The proxy, me-web and the workplace with their platform certificates under kritis.
     tls = generate_module_tls_override(config_dir)
     if tls is not None:
         written.append(tls)
@@ -1053,11 +1053,12 @@ def installation_images(repo_root: Path, env: dict[str, str]) -> list[str]:
 
 
 def generate_module_tls_override(config_dir: Path) -> Path | None:
-    """Write or remove the override that gives the proxy and me-web their directory of
-    the platform PKI under the `kritis` security profile (lib/module_tls.py): the proxy
-    checks the module services against the platform CA, me-web listens with its server
-    certificate. Only for the services whose profile runs on this host; removed under
-    `standard`. ValueError for a security profile that is not one."""
+    """Write or remove the override that gives the proxy, me-web and the workplace their
+    directory of the platform PKI under the `kritis` security profile (lib/module_tls.py):
+    the proxy checks the module services against the platform CA, me-web,
+    papaia-work-bff and work-web listen with their server certificates. Only for the
+    services whose profile runs on this host; removed under `standard`. ValueError for a
+    security profile that is not one."""
     out_path = config_dir / "overrides" / module_tls.OVERRIDE
     root = common.parse_env_file(config_dir / ".env")
     profiles = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}

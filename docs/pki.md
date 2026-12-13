@@ -49,31 +49,40 @@ so a certificate of the platform PKI is not an audit source.
 ## TLS to the module services
 
 Under `kritis` the core points at Flow (`papaia-flow`), the assistant (`papaia-assist`),
-Me (`me-web`) and the connection registry (`connect`) only over TLS of the platform
-CA (`tools/lib/module_tls.py`):
+Me (`me-web`), the workplace (`work-web`, `papaia-work-bff`) and the connection registry
+(`connect`) only over TLS of the platform CA (`tools/lib/module_tls.py`):
 
-- **Proxy.** The proxy host of each of their interfaces (`integration.nginx`, and
-  `ME_PUBLIC_URL` for `me-web`) forwards with https. The proxy checks the certificate
+- **Proxy.** The proxy host of each of their interfaces (`integration.nginx`,
+  `ME_PUBLIC_URL` for `me-web` and `WORK_PUBLIC_URL` for `work-web`) forwards with https. The proxy checks the certificate
   against the platform CA under the service's name (`proxy_ssl_verify on`,
   `proxy_ssl_name`), speaks TLS 1.3 and presents its own client certificate
   (`src/infra/nginx/pki.yaml`). `papaia-ctl npm-provision` corrects a host that still
   forwards in plain HTTP. `papaia-ctl proxy list` marks these forwards `tls-platform-ca`.
   The host of the main address, which redirects every request to Mein Bereich, names
   `me-web` with the same https upstream.
-- **Sign-out.** Keycloak does not trust the platform CA, so it no longer calls Me's
-  back-channel logout on the stack network (`http://me-web:8000`). The realm sync sets it
-  to `ME_PUBLIC_URL` + `/auth/backchannel-logout`, through the proxy, as for the add-ons
-  (`tools/lib/sign_in.py`; with a local `.localhost` name the call fails and Me learns of
-  the sign-out at the next token refresh).
+- **Sign-out.** Keycloak does not trust the platform CA, so it no longer calls the
+  back-channel logout of Me and the workplace on the stack network (`http://me-web:8000`,
+  `http://papaia-work-bff:8000`). The realm sync sets it to `ME_PUBLIC_URL` and
+  `WORK_PUBLIC_URL` + `/auth/backchannel-logout`, through the proxy, as for the add-ons
+  (`tools/lib/sign_in.py`; with a local `.localhost` name the call fails and the module
+  learns of the sign-out at the next token refresh).
 - **Catalog.** Their addresses in `platform/services.json` are https, under a name their
   server certificate covers (the service, its container name or a network alias of the
-  service, in that order). Me calls the assistant at that address and checks it against
-  the platform CA.
+  service, in that order). Me calls the assistant and the workplace's module API
+  (`work.me`, `https://papaia-work-bff:8000/api/me/settings`) at that address and checks
+  it against the platform CA.
 - **me-web.** The override `overrides/docker-compose.module-tls.override.yml` mounts
   `<config>/pki/core/me-web/` into `me-web`, which then listens with its server
   certificate (`src/infra/me/pki.yaml`) and checks the modules it calls against the
   platform CA. The same override mounts `<config>/pki/core/nginx-proxy-manager/` into the
   proxy. Under `standard` the override is removed.
+- **The workplace.** The same override mounts `<config>/pki/core/papaia-work-bff/` and
+  `<config>/pki/core/work-web/` (`src/infra/work/pki.yaml`) and sets `WORK_TLS_CERT_FILE`
+  and `WORK_TLS_KEY_FILE` in both: they then serve https only, on their ports 8000 and
+  8080. `work-web` forwards to `https://papaia-work-bff:8000` and checks the certificate
+  against the platform CA (`WORK_BFF_CA_FILE`) and the name. This needs the images of
+  papaia-work 0.2.0 or later. Under `standard` `npm-provision` keeps the workplace's proxy
+  host as it is and only takes back an https upstream that `kritis` left.
 
 A module service without a server certificate for the name it is reached under stops the
 render: `papaia-ctl proxy list`, `npm-provision`, `catalog render` and every `setup`,

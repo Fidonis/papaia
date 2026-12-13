@@ -50,7 +50,7 @@ services:
 
   papaia-audit-db:
     logging: *papaia-logging
-    image: postgres:17.12-alpine3.24@sha256:077a1443ef005d4b796aff69027438245e61d5eebc7901c1dd8cbad43b88438f
+    image: postgres:17.12-alpine3.24@sha256:df4939fd88f9ee26401fafed5288c170bd5898da6bf640aa904192aed8f18c1c
     restart: unless-stopped
     environment:
       POSTGRES_DB: audit
@@ -79,7 +79,7 @@ services:
   # password besides the database.
   papaia-audit-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-audit:1.11.1@sha256:74954c9b0e49675789a38ddb6f320f151353ec38dff5fa4fef3cd1e6ed4f9836
+    image: ghcr.io/fidonis/papaia-audit:1.12.0@sha256:fe467bf312b291137683ba733b8da7bc42edc3384659f5a759fb0a2cdf3db0a0
     restart: "no"
     user: "${UID:-1000}:${GID:-1000}"
     command: ["schema"]
@@ -106,7 +106,7 @@ services:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
     # Built, signed and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-audit:1.11.1@sha256:74954c9b0e49675789a38ddb6f320f151353ec38dff5fa4fef3cd1e6ed4f9836
+    image: ghcr.io/fidonis/papaia-audit:1.12.0@sha256:fe467bf312b291137683ba733b8da7bc42edc3384659f5a759fb0a2cdf3db0a0
     restart: unless-stopped
     user: "${UID:-1000}:${GID:-1000}"
     command: ["serve"]

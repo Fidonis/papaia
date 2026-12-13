@@ -6,8 +6,8 @@
 # (tests/test_ci_checks.py keeps this file, uv.lock and kit.lock in step). setup and
 # upgrade install it with pip --require-hashes --no-deps --only-binary=:all: into
 # tools/.runtime/<sha256 of this file>/ (lib/ctl_runtime.py).
-./vendor/papaia-kit/0.2.0/papaia_kit-0.2.0-py3-none-any.whl \
-    --hash=sha256:0c84ad9eadac4ca28047cac21774c18a47c9642eee5e9ad47fa5f1dc2547bb7d
+./vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl \
+    --hash=sha256:cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309 \
     --hash=sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32

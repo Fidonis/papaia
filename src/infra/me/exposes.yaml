@@ -4,13 +4,15 @@
 # the sign-in client `papaia-me` (confidential, token exchange) and the bearer client of
 # the audience `papaia-prefs`. Every name is taken from the register of papaia-kit.
 #
-# The profile is not in the platform catalog: modules reach `prefs` after attaching it
-# (contract generation 8), and Mein Bereich is a page for persons, not an offer to
-# modules. Exchange rights are not declared here: `papaia-me` -> `papaia-prefs` comes from
-# the bill of materials and is confirmed with `papaia-ctl pairing confirm` and, as a write
-# pairing, approved by a second person (`papaia-ctl pairing approve`); `papaia-me` ->
-# `papaia-audit` (effect x, `GET /v1/me/reads`) is set by the realm sync itself while the
-# `audit` profile is on, like the manager's pairing. The manager reads a person's language and
+# This file is not in the platform catalog: modules reach `prefs` after attaching it
+# (contract generation 8), not through the catalog. The catalog lists Mein Bereich as a
+# page for persons alone, from `catalog.yaml` beside this file (the `ui` item `me` that the
+# page frame of papaia-kit links in its account menu). Exchange rights are not declared
+# here: `papaia-me` -> `papaia-prefs` comes from the bill of materials and is confirmed with
+# `papaia-ctl pairing confirm` and, as a write pairing, approved by a second person
+# (`papaia-ctl pairing approve`); `papaia-me` -> `papaia-audit` (effect x,
+# `GET /v1/me/reads`) is set by the realm sync itself while the `audit` profile is on, like
+# the manager's pairing. The manager reads a person's language and
 # appearance through a platform pairing `papaia-manager` -> `papaia-prefs` (effect r); its write
 # is a pairing like that of `papaia-me`. A service account that declares the audience
 # `papaia-prefs` is released with the effect read, never more.

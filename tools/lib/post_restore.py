@@ -164,7 +164,7 @@ def run(
                 kcs._REALM,
                 f"not before set to {stamp}",
                 "not_before",
-                event="sessions_revoked",
+                event="post_restore_applied",
             ),
             "PUT",
             "",

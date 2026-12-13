@@ -16,6 +16,7 @@ test_model_gateway_audit_docker.py.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import http.server
 import json
@@ -23,6 +24,7 @@ import shutil
 import socket
 import ssl
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ import yaml
 from test_audit import CHECK, FakeStore, core
 from test_model_gateway_class_guard import MARKER, ROUTES, TOKEN, Gateway, Key, load_hooks
 
-from lib import audit
+from lib import audit, audit_outbox
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCE = "litellm"
@@ -68,7 +70,8 @@ class Ingest:
             acknowledged = acknowledged[: self.limit]
         if result.refused is not None and not acknowledged:
             raise self.hooks.DeliveryError(
-                "rejected", f"status {result.refused.status} {result.refused.code}"
+                "rejected", f"status {result.refused.status} {result.refused.code}",
+                status=result.refused.status, code=result.refused.code,
             )
         return json.dumps({"acknowledged": acknowledged}).encode("utf-8")
 
@@ -82,6 +85,8 @@ def gw(hooks, tmp_path):
 
 
 def _delivery(hooks, gw: Gateway, send, **kwargs):
+    # The write lock of an upgrade as the gateway sees it, here in the test's folder.
+    kwargs.setdefault("write_lock", str(gw.dir / "write-lock.json"))
     delivery = hooks._Delivery(str(gw.outbox), send, **kwargs)
     assert delivery.claim()
     return delivery
@@ -282,6 +287,395 @@ def test_a_line_that_is_no_row_holds_the_delivery_there(hooks, gw, line):
     assert delivery.deliver_once() == (0, 0, "corrupt_row")
     assert ingest.batches == [[1]]
     assert gw.outbox.read_bytes().endswith(line + b"\n")
+
+
+# ── rows papaia-audit refuses: quarantine and marker ─────────────────────────
+
+
+def _quarantine(gw: Gateway) -> Path:
+    return gw.outbox.with_name("litellm.quarantine.jsonl")
+
+
+def _entries(gw: Gateway) -> list[dict]:
+    text = _quarantine(gw).read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines() if line]
+
+
+def _invalid_row(hooks, gw: Gateway) -> bytes:
+    """A refusal row papaia-audit refuses (audit.invalid_submission): `sub` null alone.
+    It is no row of an earlier gateway (_legacy_row), so it counts for the circuit
+    breaker as a refused row of this version would."""
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded",
+                        "corr-1")  # fmt: skip
+    row.update(sub=None)
+    hooks._Outbox(str(gw.outbox)).append(row)
+    return gw.outbox.read_bytes().splitlines()[-1]
+
+
+def _legacy_row(hooks, gw: Gateway) -> bytes:
+    """A refusal row as the class guard of 1.10.0 to 1.11.1 wrote it for a key without a
+    usable alias: the row of today with sub, azp and service_account null."""
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded",
+                        "corr-1")  # fmt: skip
+    row.update(sub=None, azp=None, service_account=None)
+    hooks._Outbox(str(gw.outbox)).append(row)
+    return gw.outbox.read_bytes().splitlines()[-1]
+
+
+def test_a_refused_row_is_quarantined_and_its_marker_keeps_the_chain_gapless(hooks, gw, capsys):
+    line = _invalid_row(hooks, gw)
+    _refuse(gw, 2)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (2, 2, None)
+
+    stored = ingest.stored()
+    assert [row["source_seq"] for row in stored] == [1, 2, 3]
+    marker = stored[0]
+    assert marker["writer"] == "litellm/audit-delivery"
+    assert marker["event"] == "operation" and marker["result"] == "error"
+    assert marker["operation"] == "audit_outbox.quarantine"
+    assert marker["error_code"] == core.INVALID
+    assert marker["correlation_id"] == "corr-1"
+    assert marker["object_ref"] == {"type": "audit_row", "id": "1"}
+    assert marker["detail"] == {
+        "statement_hash": "sha256:" + hashlib.sha256(line).hexdigest(), "bytes": len(line),
+    }
+    (entry,) = _entries(gw)
+    assert entry["source_seq"] == 1 and entry["reason"] == core.INVALID
+    assert entry["line"].encode("utf-8") == line
+    assert entry["sha256"] == hashlib.sha256(line).hexdigest()
+    # The outbox is emptied as usual, never rewritten line by line.
+    assert gw.outbox.read_bytes() == b""
+    err = capsys.readouterr().err
+    assert "quarantined source_seq 1 (audit.invalid_submission)" in err
+    assert "corr-1" not in err
+
+
+def test_after_a_restart_the_marker_is_sent_in_place_of_the_refused_row(hooks, gw):
+    _invalid_row(hooks, gw)
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    ingest.fail = None
+    first = _delivery(hooks, gw, ingest)
+    assert first.deliver_once() == (1, 1, None)
+    first.close()  # restarted before row 2 went: the outbox still holds row 1
+
+    again = _delivery(hooks, gw, ingest)
+    assert again.deliver_once() == (2, 2, None)
+
+    assert ingest.batches[-1] == [1, 2]
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2]
+    assert len(_entries(gw)) == 1
+    assert gw.outbox.read_bytes() == b""
+
+
+def test_a_row_refused_inside_a_batch_is_quarantined_when_its_turn_comes(hooks, gw):
+    _refuse(gw)
+    _invalid_row(hooks, gw)
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    # papaia-audit takes the rows before the refused one and answers 200.
+    assert delivery.deliver_once() == (3, 1, None)
+    assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (1, 1, None)
+
+    stored = ingest.stored()
+    assert [row["source_seq"] for row in stored] == [1, 2, 3]
+    assert stored[1]["operation"] == "audit_outbox.quarantine"
+    assert [entry["source_seq"] for entry in _entries(gw)] == [2]
+
+
+def test_rows_of_another_source_are_never_quarantined(hooks, gw):
+    # Every row is refused, the marker too: the fault is the certificate, not the row.
+    _refuse(gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks, source="papaia-flow"))
+
+    assert delivery.deliver_once() == (1, 0, f"rejected (status 422 {core.INVALID})")
+    assert _quarantine(gw).read_bytes() == b""
+    assert len(gw.rows()) == 1
+
+
+@pytest.mark.parametrize("status", [409, 503])
+def test_other_refusals_hold_the_rows_without_quarantine(hooks, gw, status):
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    ingest.fail = hooks.DeliveryError("rejected", f"status {status} {core.GAP}",
+                                      status=status, code=core.GAP)  # fmt: skip
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (1, 0, f"rejected (status {status} {core.GAP})")
+    assert _quarantine(gw).read_bytes() == b""
+
+
+def test_a_gap_is_never_quarantined(hooks, gw):
+    # Row 1 is missing: papaia-audit refuses row 2 as a gap, and so the delivery holds.
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded", "c")
+    gw.outbox.write_text(json.dumps({**row, "source_seq": 2}) + "\n", encoding="utf-8")
+    delivery = _delivery(hooks, gw, Ingest(hooks))
+
+    sent, acknowledged, error = delivery.deliver_once()
+
+    assert (sent, acknowledged) == (1, 0) and core.GAP in error
+    assert _quarantine(gw).read_bytes() == b""
+
+
+def test_a_format_papaia_audit_does_not_know_holds_the_rows_and_quarantines_nothing(
+    hooks, gw
+):
+    # A papaia-audit older than the row (version skew during an upgrade): its fault.
+    _refuse(gw, 2)
+    ingest = Ingest(hooks)
+    ingest.fail = hooks.DeliveryError("rejected", f"status 422 {core.UNSUPPORTED}",
+                                      status=422, code=core.UNSUPPORTED)  # fmt: skip
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (2, 0, f"rejected (status 422 {core.UNSUPPORTED})")
+    assert _quarantine(gw).read_bytes() == b""
+    assert len(gw.rows()) == 2
+    assert core.UNSUPPORTED not in hooks.QUARANTINE_CODES
+
+
+@pytest.mark.parametrize("lock", [
+    b'{"schema": "papaia.write-lock/1", "active": true}', b"not json", b"",
+])
+def test_while_an_upgrade_runs_a_refused_row_is_held_not_quarantined(hooks, gw, lock):
+    _refuse(gw)
+    _invalid_row(hooks, gw)
+    _refuse(gw)
+    (gw.dir / "write-lock.json").write_bytes(lock)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    # The row before the refused one is delivered, the rest waits there.
+    assert delivery.deliver_once() == (3, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"upgrade_underway ({core.INVALID})")
+    assert _quarantine(gw).read_bytes() == b""
+
+    # The upgrade has finished (or the lock says it is off): the row goes as before.
+    (gw.dir / "write-lock.json").write_bytes(b'{"active": false}')
+    assert delivery.deliver_once() == (1, 1, None)
+    (gw.dir / "write-lock.json").unlink()
+    assert delivery.deliver_once() == (1, 1, None)
+    assert [row["source_seq"] for row in ingest.stored()] == [1, 2, 3]
+
+
+def _old_entries(gw: Gateway, count: int, stamp: str) -> None:
+    entry = {"format": "papaia.audit-quarantine/1", "time": stamp, "source_seq": 999,
+             "reason": core.INVALID, "sha256": "0" * 64, "line": "x",
+             "marker": {"source_seq": 999}}  # fmt: skip
+    _quarantine(gw).write_text("".join(json.dumps(entry) + "\n" for _ in range(count)),
+                               encoding="utf-8")  # fmt: skip
+
+
+def test_the_circuit_breaker_holds_from_the_third_quarantine_within_the_hour(hooks, gw, capsys):
+    now = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
+    _old_entries(gw, hooks.QUARANTINE_LIMIT, "2026-12-10T11:30:00.000Z")
+    _invalid_row(hooks, gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest, clock=lambda: now)
+
+    assert delivery.deliver_once() == (1, 0, f"quarantine_limit ({core.INVALID})")
+    assert len(_entries(gw)) == hooks.QUARANTINE_LIMIT and ingest.stored() == []
+
+    # An hour later the entries no longer count, and also not after a restart.
+    delivery.close()
+    later = _delivery(hooks, gw, ingest, clock=lambda: now + 1800 + 1)
+    assert later.deliver_once() == (1, 1, None)
+    assert len(_entries(gw)) == hooks.QUARANTINE_LIMIT + 1
+
+
+def test_rows_of_the_class_guard_up_to_1_11_1_are_quarantined_and_never_count(hooks, gw):
+    """An upgraded gateway's outbox holds more rows with a null actor than the breaker's
+    limit: they are quarantined unchanged, marked legacy, and the rows behind them are
+    delivered at once."""
+    lines = [_legacy_row(hooks, gw) for _ in range(hooks.QUARANTINE_LIMIT + 4)]
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    for _ in range(len(lines) + 1):
+        assert delivery.deliver_once() == (1, 1, None)
+
+    entries = _entries(gw)
+    assert [entry["line"].encode("utf-8") for entry in entries] == lines
+    assert all(entry["legacy"] is True for entry in entries)
+    stored = ingest.stored()
+    assert [row["source_seq"] for row in stored] == list(range(1, len(lines) + 2))
+    assert {row["operation"] for row in stored[:-1]} == {"audit_outbox.quarantine"}
+    assert stored[-1]["operation"] == "model.request"
+    assert gw.outbox.read_bytes() == b""
+    # papaia-ctl reads the quarantine alike: the breaker is not held (doctor audit_outbox).
+    assert not audit_outbox.breaker_open(_quarantine(gw).read_bytes(), time.time())
+
+
+@pytest.mark.refused_audit_rows
+def test_a_refused_row_of_this_version_still_counts_after_rows_up_to_1_11_1(hooks, gw):
+    for _ in range(2):
+        _legacy_row(hooks, gw)
+    for _ in range(hooks.QUARANTINE_LIMIT + 1):
+        _invalid_row(hooks, gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks))
+
+    for _ in range(2 + hooks.QUARANTINE_LIMIT):
+        assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"quarantine_limit ({core.INVALID})")
+    assert [entry.get("legacy") for entry in _entries(gw)] == [True, True, None, None, None]
+
+
+@pytest.mark.parametrize(("change", "legacy"), [
+    ({"sub": None, "azp": None, "service_account": None}, True),
+    # The row of this version: its actor is never null.
+    ({}, False),
+    ({"sub": None}, False),
+    ({"sub": None, "azp": None}, False),
+    ({"sub": None, "azp": None, "service_account": None, "result": "allowed"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "writer": "litellm/other"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "operation": "model.list"}, False),
+    ({"sub": None, "azp": None, "service_account": None, "identity_kind": None}, False),
+])  # fmt: skip
+def test_the_gateway_and_papaia_ctl_know_the_same_rows_up_to_1_11_1(hooks, gw, change, legacy):
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded", "c")
+    line = json.dumps({**row, **change, "source_seq": 1}).encode("utf-8")
+    assert hooks.legacy_row(line) is legacy
+    assert audit_outbox.legacy_row(SOURCE, line) is legacy
+
+
+def test_a_line_that_is_no_row_of_the_class_guard_is_not_legacy(hooks):
+    for line in (b"not json", b"[1]", b'{"writer": "litellm/class-guard"}', b"x" * 70000):
+        assert hooks.legacy_row(line) is False
+        assert audit_outbox.legacy_row(SOURCE, line) is False
+
+
+@pytest.mark.parametrize(("stamp", "held"), [
+    ("2026-12-10T12:04:00.000Z", True),   # within the skew: counts
+    ("2026-12-10T12:06:00.000Z", False),  # further ahead: a clock set back, never counts
+    ("2027-12-10T12:00:00.000Z", False),
+])
+@pytest.mark.refused_audit_rows
+def test_entries_dated_ahead_count_only_within_the_skew(hooks, gw, stamp, held):
+    now = calendar.timegm((2026, 12, 10, 12, 0, 0, 0, 0, 0))
+    _old_entries(gw, hooks.QUARANTINE_LIMIT, stamp)
+    _invalid_row(hooks, gw)
+    delivery = _delivery(hooks, gw, Ingest(hooks), clock=lambda: now)
+
+    expected = (1, 0, f"quarantine_limit ({core.INVALID})") if held else (1, 1, None)
+    assert delivery.deliver_once() == expected
+
+
+@pytest.mark.refused_audit_rows
+def test_a_resume_line_resets_the_breaker_and_it_counts_again_from_there(hooks, gw):
+    # Real time: the new entries carry the time they are made.
+    now = time.time()
+
+    def stamp(at: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+
+    _old_entries(gw, hooks.QUARANTINE_LIMIT, stamp(now - 1800))
+    with _quarantine(gw).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"format": "papaia.audit-quarantine-resume/1",
+                             "time": stamp(now - 900)}) + "\n")  # fmt: skip
+    for _ in range(hooks.QUARANTINE_LIMIT + 1):
+        _invalid_row(hooks, gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    # The three before the resume no longer count: three more go, then it holds again.
+    for _ in range(hooks.QUARANTINE_LIMIT):
+        assert delivery.deliver_once() == (1, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"quarantine_limit ({core.INVALID})")
+    entries = [e for e in _entries(gw) if e["format"] == hooks.QUARANTINE_FORMAT]
+    assert len(entries) == 2 * hooks.QUARANTINE_LIMIT
+
+
+@pytest.mark.refused_audit_rows
+def test_a_full_quarantine_holds_at_the_refused_row_and_delivers_the_rows_before(
+    hooks, gw, monkeypatch
+):
+    monkeypatch.setattr(hooks, "_QUARANTINE_MAX_BYTES", hooks._ENTRY_RESERVE + 10)
+    _quarantine(gw).write_bytes(b"x" * 20 + b"\n")
+    _refuse(gw)
+    _invalid_row(hooks, gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (2, 1, None)
+    assert delivery.deliver_once() == (1, 0, f"quarantine_full ({core.INVALID})")
+    assert _quarantine(gw).read_bytes() == b"x" * 20 + b"\n"
+    assert [row["source_seq"] for row in ingest.stored()] == [1]
+
+
+@pytest.mark.refused_audit_rows
+def test_an_entry_taken_back_is_found_by_its_content_after_an_archive(hooks, gw, tmp_path):
+    # The quarantine as papaia-ctl sees it: config/audit/outbox, archive next to it.
+    config = tmp_path / "host"
+    outbox = config / "audit" / "outbox" / "litellm.jsonl"
+    outbox.parent.mkdir(parents=True)
+    outbox.touch()
+    outbox.with_name("litellm.seq").touch()
+    quarantine = outbox.with_name("litellm.quarantine.jsonl")
+    # An earlier entry whose marker papaia-audit took: archive() moves it.
+    _old_entries(gw, 1, "2026-12-01T00:00:00.000Z")
+    earlier = _quarantine(gw).read_bytes()
+    quarantine.write_bytes(earlier)
+    row = gw.guard._row(Key(metadata={}), "papaia-chat", "internal", "class_exceeded", "c")
+    hooks._Outbox(str(outbox)).append({**row, "sub": None})
+    ingest = Ingest(hooks, source="papaia-flow")  # refuses the marker as well
+
+    def archive_meanwhile():
+        if len(ingest.batches) == 2:  # the marker is underway
+            assert audit_outbox.archive(config, "litellm")[1:] == (1, 1)
+
+    ingest.during = archive_meanwhile
+    delivery = hooks._Delivery(str(outbox), ingest, write_lock=str(tmp_path / "none"))
+    assert delivery.claim()
+    ingest.fail = None
+    sent, acknowledged, error = delivery.deliver_once()
+
+    assert (sent, acknowledged) == (1, 0) and core.INVALID in error
+    # The new entry is gone, the archived one stays filed, nothing is cut.
+    assert quarantine.read_bytes() == b""
+    (filed,) = (config / "audit" / "quarantine").iterdir()
+    assert filed.read_bytes() == earlier
+
+
+@pytest.mark.refused_audit_rows
+def test_a_marker_papaia_audit_refuses_holds_the_delivery(hooks, gw, capsys):
+    _invalid_row(hooks, gw)
+    _refuse(gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+    assert delivery.deliver_once() == (1, 1, None)
+    # A marker papaia-audit no longer takes (here: tampered with in the quarantine).
+    entry = _entries(gw)[0]
+    entry["marker"]["writer"] = "papaia-flow/x"
+    _quarantine(gw).write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    delivery.close()
+    ingest.store = FakeStore()  # a store that has not seen row 1 yet
+    again = _delivery(hooks, gw, ingest)
+
+    sent, acknowledged, error = again.deliver_once()
+
+    assert (acknowledged, error) == (0, f"marker_refused ({core.INVALID})")
+    assert len(_entries(gw)) == 1  # nothing is quarantined twice
+
+
+def test_a_quarantine_line_cut_short_is_passed_over(hooks, gw):
+    _quarantine(gw).write_bytes(b'{"format": "papaia.audit-quarantine/1", "source_')
+    _invalid_row(hooks, gw)
+    ingest = Ingest(hooks)
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (1, 1, None)
+
+    # The new entry starts on a line of its own and is the one that counts.
+    lines = _quarantine(gw).read_bytes().splitlines()
+    assert len(lines) == 2 and json.loads(lines[1])["source_seq"] == 1
+    assert set(delivery.quarantined()) == {1}
 
 
 def test_a_last_line_without_its_newline_waits(hooks, gw):

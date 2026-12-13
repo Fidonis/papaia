@@ -54,6 +54,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    audit_outbox,
     backup,
     catalog,
     cli_addon,
@@ -400,13 +401,21 @@ def _kernel_clock_synchronized() -> bool | None:
 
 
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
-    """`realm sync --check` in this process: (exit code, what it printed). It reads the
-    realm with the sync account and the master admin and writes nothing."""
+    """`realm sync --check`: (exit code, what it printed). It reads the realm with the
+    sync account and the master admin and writes nothing; in this process, or on the host
+    without a published Keycloak port in the one-shot container of the admin steps."""
     import contextlib
     import io
 
-    from . import realm_sync
+    from . import keycloak_admin_path, realm_sync
 
+    root = common.parse_env_file(config_dir / ".env")
+    if keycloak_admin_path.needs_oneshot(root):
+        # On the host Keycloak publishes no port: the comparison runs where the admin
+        # steps run, in the one-shot container on the stack network.
+        return keycloak_admin_path.run_captured(
+            root, config_dir, repo_root, ["realm-sync", "--check"]
+        )
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -3508,6 +3517,51 @@ def _platform_cookies(
     return covering, unread
 
 
+def check_idp_console(ctx: Context) -> CheckResult:
+    """The window in which the edge serves Keycloak's admin console (ADR 0038, README
+    "Keycloak admin console window"): `warn` while one is open and for a recorded window
+    the installation no longer allows or that cannot be read; `pass` without an open one;
+    `skip` where the installation has no windows."""
+    from . import idp_console
+
+    name = "idp_console"
+    if not ctx.configured:
+        return _not_set_up(name)
+    root = {**ctx.tree.get("", {}), **common.parse_env_file(ctx.config_dir / ".env")}
+    doc = idp_console.status(root, ctx.config_dir, now=ctx.now.timestamp())
+    window = doc["window"]
+    details: dict[str, Any] = {"max_minutes": doc["max_minutes"], "window": window}
+    if window is None and doc.get("note"):
+        return CheckResult(name, WARN, doc["note"], details)
+    if doc["open"]:
+        return CheckResult(
+            name, WARN,
+            f"the admin console is open at the edge until {window['until']} "
+            f"(by {window['by']}: {window['reason']}); "
+            "'papaia-ctl keycloak-console close' ends it",
+            details,
+        )  # fmt: skip
+    if window is not None and not doc["available"]:
+        return CheckResult(
+            name, WARN,
+            f"a window is recorded that is no longer allowed ({doc['refusal']}); "
+            "the next start removes it",
+            details,
+        )  # fmt: skip
+    if not doc["available"]:
+        return CheckResult(name, SKIP, f"no windows: {doc['refusal']}", details)
+    if window is not None:
+        return CheckResult(
+            name, PASS,
+            f"closed; the last window ended at {window['until']} (the next start removes "
+            "its record)",
+            details,
+        )  # fmt: skip
+    return CheckResult(
+        name, PASS, f"closed; windows of up to {doc['max_minutes']} minutes are allowed", details
+    )
+
+
 def check_edge_app_origin(ctx: Context) -> CheckResult:
     """The edge's controls for Studio app hosts (security §4.1, E-20; docs in README,
     "Studio app hosts at the edge"): the bundled proxy refuses writes whose `Origin` is
@@ -3710,6 +3764,16 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
         ))
     else:
         findings.extend(_journal_mounts(ctx, report, folder))
+    # A journal that existed and is gone keeps its add-on down (journal_missing).
+    try:
+        writers = erasure_journal.writer_addons(ctx.config_dir, ctx.repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        writers = []
+        findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
+    for module in writers:
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (
@@ -4123,6 +4187,35 @@ def check_halt(ctx: Context) -> CheckResult:
     )
 
 
+# ─── audit_outbox ────────────────────────────────────────────────────────
+
+
+def check_audit_outbox(ctx: Context) -> CheckResult:
+    """The audit outboxes of the host's sources (`doctor audit_outbox`, docs/audit.md,
+    lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, while a quarantine holds
+    rows papaia-audit refused and while the circuit breaker holds the rows; `fail` when a
+    quarantine is full. Reads the files only."""
+    name = "audit_outbox"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        problems, details = audit_outbox.findings(ctx.config_dir)
+    except audit_outbox.OutboxError as exc:
+        return CheckResult(name, WARN, str(exc))
+    if not details:
+        return CheckResult(name, SKIP, "no audit outbox on this host")
+    if any(d.get("quarantine_full") for d in details.values()):
+        # A full quarantine takes no entry: the next refused row holds the source for good.
+        return CheckResult(name, FAIL, "; ".join(problems), details)
+    if problems:
+        return CheckResult(name, WARN, "; ".join(problems), details)
+    waiting = sum(d["rows"] for d in details.values())
+    return CheckResult(
+        name, PASS, f"{waiting} rows waiting, none for long, nothing in quarantine", details
+    )
+
+
 # ─── ctl_runtime ─────────────────────────────────────────────────────────
 
 
@@ -4257,6 +4350,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("startgate", check_startgate),
     ("state_epoch", check_state_epoch),
     ("siem", check_siem),
+    ("audit_outbox", check_audit_outbox),
     ("approvals", check_approvals),
     ("halt", check_halt),
     ("contact_point", check_contact_point),
@@ -4269,6 +4363,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),
+    ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
 ]
 

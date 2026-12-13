@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -31,6 +32,7 @@ from . import (
     deployment,
     egress,
     envtree,
+    erasure_journal,
     gen_override,
     images,
     keycloak_admin_path,
@@ -509,35 +511,111 @@ def _render_integration(config_dir: Path, repo_root: Path) -> None:
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
 
 
-def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
-    """The active add-ons that deliver audit rows as the source of their own name
-    (audit.ADDON_SOURCES) and whose manifest carries that name. One whose manifest cannot
-    be read adds nothing here; `addon start` refuses it itself."""
-    found = []
+def _module_source(name: object, manifest: object) -> str | None:
+    """The module source of an add-on: its own name, when that is a module source
+    (audit.MODULE_SOURCES) and its manifest carries it."""
+    if name in audit.MODULE_SOURCES and isinstance(manifest, dict) \
+            and manifest.get("name") == name:
+        return str(name)
+    return None
+
+
+def _served_audiences(doc: object) -> set[str]:
+    exposes = doc.get("exposes") if isinstance(doc, dict) else None
+    return {
+        e["audience"] for e in exposes or []
+        if isinstance(e, dict) and isinstance(e.get("audience"), str)
+    }
+
+
+def _source_manifests(
+    config_dir: Path, repo_root: Path, *, without: str | None = None
+) -> list[tuple[str, dict | None]]:
+    """(name, manifest) of every active add-on but `without`; the manifest None where it
+    cannot be read (a checkout that is missing, a file that is no mapping) or the entry
+    names no add-on path."""
+    found: list[tuple[str, dict | None]] = []
     for entry in deployment.active_addons(deployment.load(config_dir) or {}):
         name = entry.get("name")
-        if name not in audit.ADDON_SOURCES or not entry.get("path"):
+        if name == without:
+            continue
+        if not isinstance(name, str) or not entry.get("path"):
+            found.append((str(name), None))
             continue
         manifest, _ = deployment.load_addon_manifest(
             deployment.resolve_addon_path(entry, repo_root)
         )
-        if isinstance(manifest, dict) and manifest.get("name") == name:
-            found.append(name)
+        found.append((name, manifest if isinstance(manifest, dict) else None))
     return found
 
 
-def _ensure_audit_certificate(config_dir: Path, name: str, manifest: dict) -> int:
-    """Before the add-on's containers start: the audit client certificate of an add-on
-    that is an audit source (audit.ADDON_SOURCES), in infra/audit/clients/<name>, when that
-    folder holds no usable one. The folder exists before `up`, so Docker never creates it
-    for root. Exit 2 with the cause when it cannot be issued; nothing for other add-ons."""
-    if name not in audit.ADDON_SOURCES or manifest.get("name") != name:
+def _audience_servers(
+    config_dir: Path, repo_root: Path, manifests: list[tuple[str, dict | None]]
+) -> dict[str, set[str]]:
+    """MCP source -> who serves its audience: the add-ons of `manifests` whose `exposes`
+    declares it, and `core profile <name>` for an enabled core profile that does."""
+    servers: dict[str, set[str]] = {}
+    for name, manifest in manifests:
+        for audience in _served_audiences(manifest) & set(audit.AUDIENCE_SOURCES):
+            servers.setdefault(audience, set()).add(name)
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for profile, directory in catalog.CORE_PROFILES.items():
+        if profile not in profiles:
+            continue
+        try:
+            doc = yaml.safe_load((repo_root / directory / "exposes.yaml").read_text("utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        for audience in _served_audiences(doc) & set(audit.AUDIENCE_SOURCES):
+            servers.setdefault(audience, set()).add(f"core profile {profile}")
+    return servers
+
+
+def addon_source_owners(
+    config_dir: Path, repo_root: Path, *, without: str | None = None
+) -> dict[str, str]:
+    """Audit source -> the active add-on that delivers as it: a module add-on as the
+    source of its own name, and the add-on whose `exposes` serves the audience of an MCP
+    source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
+    enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
+    refuses the first, and the certificate never goes to a second server. A manifest that
+    cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
+    add-on to leave out, as if it were taken out already."""
+    manifests = _source_manifests(config_dir, repo_root, without=without)
+    owners: dict[str, str] = {}
+    for name, manifest in manifests:
+        module = _module_source(name, manifest)
+        if module:
+            owners[module] = name
+    servers = _audience_servers(config_dir, repo_root, manifests)
+    for audience in audit.AUDIENCE_SOURCES:
+        served = servers.get(audience, set())
+        if len(served) == 1 and not next(iter(served)).startswith("core profile "):
+            owners[audience] = next(iter(served))
+    return {source: owners[source] for source in audit.ADDON_SOURCES if source in owners}
+
+
+def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
+    """The add-on sources of the active add-ons (addon_source_owners), in the order of
+    audit.ADDON_SOURCES."""
+    return list(addon_source_owners(config_dir, repo_root))
+
+
+def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> int:
+    """Before the add-on's containers start: the audit client certificate of every source
+    the add-on delivers as (addon_source_owners), in infra/audit/clients/<source>, when
+    that folder holds no usable one. The folder exists before `up`, so Docker never
+    creates it for root. Exit 2 with the cause when it cannot be issued; nothing for an
+    add-on that is no source."""
+    owned = [s for s, owner in addon_source_owners(config_dir, repo_root).items()
+             if owner == name]  # fmt: skip
+    if not owned:
         return 0
     try:
         if not (audit.audit_dir(config_dir) / "pki" / "ca.crt").is_file():
             audit.prepare(config_dir)  # an install before the first `start`
         result = audit.ensure_source_certificates(
-            config_dir, [], known_profiles=(), addons=[name]
+            config_dir, [], known_profiles=(), addons=owned
         )
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: addon '{name}': audit certificate: {exc}", file=sys.stderr)
@@ -546,6 +624,120 @@ def _ensure_audit_certificate(config_dir: Path, name: str, manifest: dict) -> in
         print(f"  issued the audit certificate of {entry.source} ({entry.reason})", flush=True)
     for warning in result.warnings:
         print(f"WARNING: {warning}", file=sys.stderr, flush=True)
+    return 0
+
+
+def _revoke_sources(config_dir: Path, due: list[str], who: str) -> int:
+    """Revoke the add-on sources `due` (audit.revoke_source_certificate), one audit row
+    each. Exit 2 with the cause at the first that cannot be revoked; the rest stay for
+    the next run."""
+    if not due:
+        return 0
+    try:
+        log = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(),
+            writer=audit.CERT_WRITER,
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: {who}: the audit outbox cannot be written: {exc}", file=sys.stderr)
+        return 2
+    with log:
+        for source in due:
+            change = realm_sync.Change("audit_source_certificate", source, "revoked",
+                                       "revoke", effect="delete")  # fmt: skip
+            try:
+                print_ = audit.revoke_source_certificate(config_dir, source)
+            except (audit.AuditError, OSError) as exc:
+                log.write(change, "error", "file", host=True)
+                print(f"ERROR: {who}: the audit certificate of {source} cannot be "
+                      f"revoked: {exc}", file=sys.stderr)
+                return 2
+            if print_:
+                change = realm_sync.Change("audit_source_certificate", f"{source}/{print_}",
+                                           "revoked", "revoke", effect="delete")  # fmt: skip
+            log.write(change, "allowed", host=True)
+            print(f"  revoked the audit certificate of {source}", flush=True)
+    return 0
+
+
+def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> int:
+    """Before `addon remove` or `addon uninstall` takes the add-on out of deployment.yaml:
+    revoke the MCP sources (audit.AUDIENCE_SOURCES) it serves and no other active add-on
+    would serve without it, with one audit row each. First, so a revocation that fails
+    stops the command while the add-on is still registered, and running it again retries;
+    `start` also revokes what no add-on serves (prune_audience_sources). Module sources
+    keep their certificate, as before: the module's rows stay verifiable and a new
+    install takes it over."""
+    before = addon_source_owners(config_dir, repo_root)
+    after = addon_source_owners(config_dir, repo_root, without=name)
+    due = [s for s, owner in before.items()
+           if owner == name and s in audit.AUDIENCE_SOURCES and s not in after]  # fmt: skip
+    return _revoke_sources(config_dir, due, f"addon '{name}'")
+
+
+def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
+    """The MCP sources that hold a certificate (listed in sources.json or with a client
+    folder) while nothing serves their audience: revoked, one audit row each. The step of
+    `start` that catches a revocation an earlier `addon remove` or `uninstall` could not
+    make (or one from before this step existed).
+
+    Only when that is certain: every active add-on's manifest was read and none of them,
+    nor an enabled core profile, declares the audience. A manifest that cannot be read (a
+    checkout that is missing) revokes nothing at all this time, and an audience that two
+    servers declare is ambiguous, not unserved: its certificate stays."""
+    manifests = _source_manifests(config_dir, repo_root)
+    unread = [name for name, manifest in manifests if manifest is None]
+    if unread:
+        print(f"WARNING: audit source certificates: the manifest of the add-on "
+              f"'{unread[0]}' cannot be read; no MCP source certificate is revoked until "
+              "it can.", file=sys.stderr)  # fmt: skip
+        return 0
+    servers = _audience_servers(config_dir, repo_root, manifests)
+    listed = set(audit.load_sources(config_dir))
+    clients = audit.audit_dir(config_dir) / "clients"
+    due = [s for s in audit.AUDIENCE_SOURCES
+           if not servers.get(s) and (s in listed or (clients / s).is_dir())]  # fmt: skip
+    return _revoke_sources(config_dir, due, "audit source certificates")
+
+
+def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the containers of an add-on that serves mcp-paperless start: the directory
+    of the Paperless gate's name list, which the gate mounts, with an empty list while the
+    realm sync has written none (realm_sync.ensure_paperless_users). On the first `start`
+    the add-ons come up before Keycloak is ready for the sync, and Docker refuses a bind
+    mount whose source does not exist. The gate admits no name until the sync runs. One
+    audit row when the list is written; exit 2 with the cause when it cannot be."""
+    exposes = manifest.get("exposes") if isinstance(manifest, dict) else None
+    serves = any(
+        isinstance(e, dict) and e.get("audience") == realm_sync.PAPERLESS_AUDIENCE
+        for e in exposes or []
+    )
+    if not serves or os.path.lexists(realm_sync.paperless_users_path(config_dir)):
+        return 0  # an existing list (or what stands there) is the sync's to judge
+    try:
+        log = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
+    change = realm_sync.Change(
+        "file", realm_sync.PAPERLESS_USERS_REF,
+        "Paperless name list written (0 name(s)) until the realm sync",
+        "paperless_users.write",
+    )
+    with log:
+        try:
+            written = realm_sync.ensure_paperless_users(config_dir)
+        except (realm_sync.RealmSyncError, OSError) as exc:
+            log.write(change, "error", "file", host=True)
+            print(f"ERROR: addon '{name}': the name list of the Paperless gate: {exc}",
+                  file=sys.stderr)
+            return 2
+        if written:
+            log.write(change, "allowed", host=True)
+            print(f"  {change.kind} {change.name}: {change.action}", flush=True)
     return 0
 
 
@@ -703,7 +895,7 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
     # The add-on is registered; `addon start` tries again after a failure here.
-    if _ensure_audit_certificate(config_dir, name, manifest):
+    if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
 
     reporting.print_keycloak_checklist(
@@ -756,6 +948,14 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path
     ):
         return 2
+    # A lost erasure journal keeps this add-on down, and only this one (journal_missing).
+    try:
+        journal_problem = erasure_journal.addon_journal_problem(config_dir, repo_root, name)
+    except erasure_journal.ErasureJournalError as exc:
+        journal_problem = f"addon '{name}': {exc}"
+    if journal_problem:
+        print(f"ERROR: {journal_problem}", file=sys.stderr)
+        return 2
     # `addon start` sets the state the catalog shows; `addon stop` sets it back. Checked
     # before anything is written: the installation may have changed since install (a
     # public host unset, another add-on declaring the same id).
@@ -783,7 +983,9 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     if _ensure_model_key(config_dir, repo_root, name, manifest):
         return 2
     # Before `up` (bash, after this command): the add-on's audit client certificate.
-    if _ensure_audit_certificate(config_dir, name, manifest):
+    if _ensure_audit_certificate(config_dir, repo_root, name):
+        return 2
+    if _ensure_paperless_users(config_dir, name, manifest):
         return 2
     addons.materialize_addon_env(config_dir, addon_path, name)
     if state_before != catalog.RUNNING:
@@ -1618,6 +1820,8 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}' is not registered.", file=sys.stderr)
         return 2
 
+    if _revoke_audit_certificates(config_dir, repo_root, name):
+        return 2
     entry["active"] = False
     deployment.save(config_dir, deployed)
 
@@ -1657,6 +1861,9 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     # take the entry stops the uninstall while everything else is still in place. The
     # revocation also takes the key out of the bundle's .env, which may be kept below.
     if _revoke_model_key(config_dir, repo_root, name, entry):
+        return 2
+    # The MCP sources it serves, likewise before anything else goes (see the function).
+    if _revoke_audit_certificates(config_dir, repo_root, name):
         return 2
     # What lives in the identity provider and the proxy goes at their next sync
     # (lib/uninstall_journal.py): recorded from the bundle with its public URL, before
