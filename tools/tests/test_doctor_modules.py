@@ -396,12 +396,22 @@ def test_a_core_module_off_the_core_network_reports_its_container(
         "origin": "https://connect:8080", "network": "papaia-net", "status": expected,
         "text": "https://connect:8080 not probed: papaia-connect-1 is not on network "
                 f"papaia-net; its container papaia-connect-1 {state}",
+        "judged_by": "container",
     }]
     assert "network path is missing" not in check.summary
+    assert check.summary.endswith(
+        "; judged by container health, not by the probe: core:connect"
+    )
     revocations = result(report, "revocations_age")
     assert revocations.status == SKIP
     assert revocations.details["modules"][0]["text"] == (
         "https://connect:8080: not probed (papaia-connect-1 is not on network papaia-net)"
+    )
+    # Visible in the line, not only in the details.
+    assert revocations.summary == (
+        "no running module reported revocations_age_seconds; core:connect: "
+        "https://connect:8080: not probed (papaia-connect-1 is not on network papaia-net), "
+        "judged by container health under 'modules'"
     )
 
 
@@ -415,7 +425,9 @@ def test_a_core_module_on_the_core_network_is_probed(stack, stubs):
 
     assert [c[c.index("--network") + 1] for c in docker.probe_runs] == ["papaia-net"]
     assert result(report, "modules").status == PASS
+    assert "judged by container health" not in result(report, "modules").summary
     assert result(report, "revocations_age").status == PASS
+    assert "judged by container health" not in result(report, "revocations_age").summary
     assert len(module.requests) == 2
 
 
@@ -437,10 +449,18 @@ def test_a_core_tool_server_without_kit_endpoints_reports_its_container(stack, s
         f"http://localhost:{module.port} serves no kit health endpoint; "
         "its container papaia-localhost-1 is healthy"
     )
+    assert row["health"][0]["judged_by"] == "container"
+    assert check.summary.endswith(
+        "; judged by container health, not by the probe: core:librechat-websearch"
+    )
     revocations = result(report, "revocations_age")
     assert revocations.status == SKIP
     assert revocations.details["modules"][0]["text"] == (
         f"http://localhost:{module.port}: serves no kit /metrics"
+    )
+    assert revocations.summary.endswith(
+        f"; core:librechat-websearch: http://localhost:{module.port}: serves no kit /metrics,"
+        " judged by container health under 'modules'"
     )
 
 
