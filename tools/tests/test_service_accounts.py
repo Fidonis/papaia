@@ -296,11 +296,15 @@ def test_the_first_run_creates_each_account_with_only_its_declared_rights(tmp_pa
     assert events["clientAuthenticatorType"] == "client-jwt"
     assert events["attributes"]["standard.token.exchange.enabled"] == "false"
     assert realm.scope_names("svc-flow-events", "optional") == {"aud-mcp-paperless"}
-    assert realm.scope_names("svc-flow-events", "default") == {"basic", "roles", "service_account"}
+    # profile: preferred_username for the Paperless MCP server (audience mcp-paperless)
+    assert realm.scope_names("svc-flow-events", "default") == {
+        "basic", "roles", "service_account", "profile"
+    }
     assert events["_role_scope"] == set()
     assert _user_roles(realm, "svc-flow-events") == ({"default-roles-papaia"}, {})
     notify = realm.by_client_id("svc-flow-notify")
     assert realm.scope_names("svc-flow-notify", "optional") == {"aud-papaia-prefs"}
+    assert realm.scope_names("svc-flow-notify", "default") == {"basic", "roles", "service_account"}
     assert notify["_role_scope"] == {"prefs-read"}
     assert _user_roles(realm, "svc-flow-notify") == ({"default-roles-papaia", "prefs-read"}, {})
     # the qdrant audience is installed, but no account declares it

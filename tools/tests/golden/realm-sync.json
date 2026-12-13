@@ -522,6 +522,7 @@
    "svc-flow-events": {
     "default": [
      "basic",
+     "profile",
      "roles",
      "service_account"
     ],
@@ -833,6 +834,7 @@
      },
      "default": [
       "basic",
+      "profile",
       "roles",
       "service_account"
      ],
