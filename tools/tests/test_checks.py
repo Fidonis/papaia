@@ -14,6 +14,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,6 +279,49 @@ def test_the_mail_carries_what_a_check_printed_in_the_body_only():
     assert "      Bcc: evil@example.org" in body
     assert "OK    core/disk" in body
     assert "on host-1" in body
+
+
+def test_the_mail_goes_to_the_sendmail_of_the_running_relay(config):
+    docker, handed = Docker(), []
+    docker.running = {"smtp-relay"}
+
+    def execute(argv, timeout, stdin=None):
+        handed.append((list(argv), timeout, stdin))
+        return CommandResult(0)
+
+    reason = checks.send_through_relay(config, "papaia@example.org",
+                                       ["ops@example.org", "it@example.org"], b"mail",
+                                       probe=docker, execute=execute)
+    assert reason is None
+    assert handed == [([
+        "docker", "exec", "-i", "id-smtp-relay", "sendmail", "-i", "-f", "papaia@example.org",
+        "--", "ops@example.org", "it@example.org",
+    ], 60, b"mail")]
+    assert "label=com.docker.compose.project=papaia-itest" in docker.calls[0]
+
+
+def test_a_relay_that_refuses_or_does_not_run_is_named(config):
+    docker = Docker()
+    docker.running = set()
+    assert "the mail relay does not run" in checks.send_through_relay(
+        config, "a@example.org", ["b@example.org"], b"m", probe=docker,
+        execute=lambda *a: CommandResult(0))
+    docker.running = {"smtp-relay"}
+    assert checks.send_through_relay(
+        config, "a@example.org", ["b@example.org"], b"m", probe=docker,
+        execute=lambda *a: CommandResult(75, "", "\x1b[1mdeferred\n")) == "[1mdeferred"
+    assert checks.send_through_relay(
+        config, "a@example.org", ["b@example.org"], b"m", probe=docker,
+        execute=lambda *a: CommandResult(1)) == "sendmail ended with exit code 1"
+
+
+def test_exec_hands_standard_input_on_and_never_raises():
+    upper = [sys.executable, "-I", "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"]
+    done = checks._exec(upper, 30, b"ok\n")
+    assert (done.returncode, done.stdout) == (0, "OK\n")
+    assert checks._exec(["papaia-no-such-program"], 5).returncode == 127
+    slow = [sys.executable, "-I", "-c", "import time; time.sleep(5)"]
+    assert checks._exec(slow, 0.5).returncode == 124
 
 
 # ── a run ─────────────────────────────────────────────────────────────────────

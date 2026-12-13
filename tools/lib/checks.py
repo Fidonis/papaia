@@ -339,6 +339,30 @@ def planned(config_dir: Path, repo_root: Path) -> tuple[list[Planned], list[str]
 Runner = Callable[..., status.CommandResult]
 
 
+def _exec(
+    argv: Sequence[str], timeout: float, stdin: bytes | None = None
+) -> status.CommandResult:
+    """`docker exec` without a shell, the one place the checks run a command: the argument
+    list a check declares, in the running container of its add-on's service, and the relay's
+    `sendmail` with the mail on standard input. Never raises: a missing binary and a timeout
+    come back as 127 and 124, as from status.run_command."""
+    try:
+        done = subprocess.run(  # noqa: S603 - argument list, no shell
+            list(argv), input=stdin, capture_output=True, timeout=timeout, check=False
+        )
+    except FileNotFoundError:
+        return status.CommandResult(127, "", f"{argv[0]}: command not found")
+    except subprocess.TimeoutExpired:
+        return status.CommandResult(124, "", f"{argv[0]} timed out after {timeout:g}s")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return status.CommandResult(126, "", f"{argv[0]}: {exc}")
+    return status.CommandResult(
+        done.returncode,
+        done.stdout.decode("utf-8", "replace"),
+        done.stderr.decode("utf-8", "replace"),
+    )
+
+
 def _clean_line(line: str) -> str:
     return "".join(
         " " if ch == "\t" else ch
@@ -374,12 +398,12 @@ def _container(run: Runner, project: str, service: str) -> str | None:
     return ids[0] if ids else None
 
 
-def _run_addon_check(item: Planned, run: Runner) -> tuple[str, str]:
+def _run_addon_check(item: Planned, probe: Runner, execute: Runner) -> tuple[str, str]:
     check = item.check
-    container = _container(run, item.project or "", check.service)
+    container = _container(probe, item.project or "", check.service)
     if container is None:
         return SKIP, f"the service '{check.service}' does not run"
-    done = run(["docker", "exec", container, *check.command], check.timeout)
+    done = execute(["docker", "exec", container, *check.command], check.timeout)
     if done.returncode == 0:
         return OK, ""
     problem = FAIL if check.severity == "high" else WARN
@@ -479,25 +503,21 @@ Sender = Callable[[Path, str, Sequence[str], bytes], str | None]
 
 def send_through_relay(
     config_dir: Path, sender: str, recipients: Sequence[str], message: bytes,
-    run: Runner = status.run_command,
+    probe: Runner = status.run_command, execute: Runner = _exec,
 ) -> str | None:
     """Hand the message to the `sendmail` of the relay inside its container: no network
     path from the host is needed. Returns None when it was accepted, else the reason."""
     from . import smtp
 
-    container = _container(run, status.compose_project(config_dir), smtp.SERVICE)
+    container = _container(probe, status.compose_project(config_dir), smtp.SERVICE)
     if container is None:
         return "the mail relay does not run (profile smtp, 'papaia-ctl setup --smtp')"
-    try:
-        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["docker", "exec", "-i", container, "sendmail", "-i", "-f", sender, "--",
-             *recipients],
-            input=message, capture_output=True, timeout=60, check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return f"sendmail could not run: {exc}"
+    done = execute(
+        ["docker", "exec", "-i", container, "sendmail", "-i", "-f", sender, "--", *recipients],
+        60, message,
+    )
     if done.returncode != 0:
-        return reason_of(done.stderr.decode("utf-8", "replace")) or f"exit {done.returncode}"
+        return reason_of(done.stderr) or f"sendmail ended with exit code {done.returncode}"
     return None
 
 
@@ -562,8 +582,8 @@ def _audit(config_dir: Path, recipients: int, problems: int, recovered: int) -> 
 
 def _deliver(
     config_dir: Path, settings: Settings, failing: dict[str, dict],
-    recovered: dict[str, dict], moment: datetime, *, sender: Sender | None, runner: Runner,
-    host: str | None,
+    recovered: dict[str, dict], moment: datetime, *, sender: Sender | None, probe: Runner,
+    execute: Runner, host: str | None,
 ) -> str | None:
     if not settings.mail_to:
         return f"{ENV_MAIL_TO} is not set in the root .env"
@@ -578,7 +598,7 @@ def _deliver(
     )
 
     def through_relay(c: Path, f: str, r: Sequence[str], m: bytes) -> str | None:
-        return send_through_relay(c, f, r, m, runner)
+        return send_through_relay(c, f, r, m, probe, execute)
 
     reason = (sender or through_relay)(config_dir, relay.from_address, settings.mail_to,
                                        message)
@@ -596,7 +616,7 @@ def run(
     *,
     every_check: bool = False,
     mail: bool = True,
-    runner: Runner = status.run_command,
+    runner: Runner | None = None,
     sender: Sender | None = None,
     now: datetime | None = None,
     host: str | None = None,
@@ -605,8 +625,11 @@ def run(
 ) -> dict:
     """Run the checks that are due (all with `every_check`), record the results and send
     one digest mail when something is new, persists past the repeat interval or recovered.
-    Returns the results document (RESULTS_FILE). The caller holds `run_lock`."""
+    Returns the results document (RESULTS_FILE). The caller holds `run_lock`. `runner`
+    replaces both Docker probes (status.run_command) and `docker exec` (_exec) in tests."""
     config_dir = Path(config_dir)
+    probe: Runner = runner or status.run_command
+    execute: Runner = runner or _exec
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     started = clock()
     settings = Settings.load(config_dir)
@@ -641,10 +664,10 @@ def run(
             )
             continue
         if item.doctor:
-            result, reason = _run_core_check(item, config_dir, repo_root, runner, moment,
+            result, reason = _run_core_check(item, config_dir, repo_root, probe, moment,
                                              settings)
         else:
-            result, reason = _run_addon_check(item, runner)
+            result, reason = _run_addon_check(item, probe, execute)
         entry: dict[str, Any] = {**base, "status": result, "reason": reason,
                                  "last_run": now_stamp}
         was_problem = before is not None and before.get("status") in PROBLEMS
@@ -683,7 +706,7 @@ def run(
     if (alert or recovered) and mail and settings.mail_to:
         failing = {k: e for k, e in current.items() if e.get("status") in PROBLEMS}
         reason = _deliver(config_dir, settings, failing, recovered, moment, sender=sender,
-                          runner=runner, host=host)
+                          probe=probe, execute=execute, host=host)
         if reason is None:
             sent = True
             for key in failing:
