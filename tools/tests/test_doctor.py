@@ -236,6 +236,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # source_protection: no SQL Server source
         SKIP,  # identity: no federation
         SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # rollback_window: no rollback key on this host
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
