@@ -319,6 +319,9 @@ env_prompts:                       # optional: metadata per .env.example key
                                    # integration.nginx entries is the address the core
                                    # gives it unless the Core .env sets the key. A
                                    # CHANGE_ME key named so needs no default_from_core.
+    optional: true                 # a CHANGE_ME / REPLACE_WITH_ value left in this key
+                                   # does not stop `addon start` (the add-on copes
+                                   # without it); any other key with such a value does
   OTHER_API_KEY:
     secret: true
     default_from_addon: "other-addon:OTHER_API_KEY"

@@ -108,10 +108,15 @@ def tristate(value: str | None) -> bool | None:
 def parse_env_file(path: Path) -> dict[str, str]:
     """Parse a .env-style file into a flat dict. Blank lines, comments, and
     malformed lines are silently skipped."""
-    result: dict[str, str] = {}
     if not path.is_file():
-        return result
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        return {}
+    return parse_env_text(path.read_text(encoding="utf-8"))
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    """parse_env_file for the text of such a file."""
+    result: dict[str, str] = {}
+    for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue

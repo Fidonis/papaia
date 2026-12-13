@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 from lib import audit, cli, cli_addon, envtree
+from tests.install_helpers import supply_placeholders
 from tests.test_audit import core
 from tests.test_audit_source_certs import (
     KNOWN,
@@ -202,6 +203,9 @@ def _install(config: Path, repo_root: Path, name: str, path: Path) -> argparse.N
 
 
 def _start(config: Path, repo_root: Path, name: str) -> argparse.Namespace:
+    """The arguments of `addon start`, once the operator has set the values the install
+    left as placeholders."""
+    supply_placeholders(config, name)
     return argparse.Namespace(config_dir=str(config), repo_root=str(repo_root), name=name,
                               force=False, no_keycloak=True)  # fmt: skip
 
