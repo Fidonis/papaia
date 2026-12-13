@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,28 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
 
 def test_the_shipped_tree_passes_every_rule():
     assert own_images.check(REPO) == []
+
+
+def test_the_image_tools_run_on_a_base_interpreter_without_papaia_kit():
+    # tools/build-images, tools/scan-images and tools/check-image-pins run on the base
+    # interpreter find_python picks, which carries PyYAML but not the vendored papaia-kit
+    # of the runtime environment (#660).
+    script = (
+        "import sys\n"
+        "sys.modules['papaia_kit'] = None\n"
+        "import lib.image_pins, lib.image_scan, lib.own_images\n"
+        "sys.exit(lib.own_images.main(['--repo-root', sys.argv[1], 'check']))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(REPO)],
+        cwd=REPO / "tools", capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "papaia_kit" not in done.stderr
+    for wrapper in ("build-images", "scan-images", "check-image-pins"):
+        assert "Python 3.12+ with PyYAML" in (REPO / "tools" / wrapper).read_text(
+            encoding="utf-8"
+        )
 
 
 def test_every_own_image_is_pinned_in_compose_with_the_core_version_and_a_digest():
