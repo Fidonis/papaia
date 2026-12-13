@@ -3181,10 +3181,15 @@ class _ModuleScan:
     probes: dict[str, module_health.Probe]  # origin -> answer
     failures: dict[str, tuple[str, str]]  # network -> (status, text) of a probe that failed
     refused: dict[str, str]  # origin -> why it is not probed (a host outside the stack)
+    # origin -> (status, text, why) of a core entry whose container is not on the network
+    # the probe runs on: Docker's health of the container stands in for the probe.
+    off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
     """(status, text) when a running *origin* has no probe answer, else None."""
+    if origin in scan.off_network:
+        return scan.off_network[origin][:2]
     if origin in scan.refused:
         return WARN, scan.refused[origin]
     if network is None:
@@ -3201,6 +3206,72 @@ def _provider_network(ctx: Context, provider: str, addons: dict[str, module_heal
         return module_health.core_network(ctx.config_dir)
     addon = addons.get(provider)
     return addon.network if addon is not None else None
+
+
+def _core_service_container(ctx: Context, origin: str) -> status.Container | None:
+    """The container of the core service an *origin* of a core entry names (the catalog
+    addresses a core module by its compose service); None when Docker does not answer or
+    this host's stack has no container of it (another node of a distributed installation,
+    a service that was never created)."""
+    report = ctx.status_report()
+    if not report.docker.reachable:
+        return None
+    service = urlsplit(origin).hostname
+    for module in report.modules:
+        if module.kind != "core":
+            continue
+        for container in module.containers:
+            if container.service == service and container.name:
+                return container
+    return None
+
+
+def _container_verdict(container: status.Container) -> tuple[str, str]:
+    """(status, text) of a core module's container as Docker reports it, judged as
+    `container_health` judges it."""
+    verdict = _HEALTH_VERDICT.get(container.health, WARN)
+    return verdict, f"its container {container.name} is {container.health.value}"
+
+
+def _off_the_probe_network(
+    ctx: Context, origin: str, network: str
+) -> tuple[str, str, str] | None:
+    """(status, text, why) for a core entry whose container is not on *network*, the core
+    network the probe of core entries runs on; None when the probe can ask it or Docker
+    does not say. The connection registry (profile `connect`) sits on networks of its own
+    and serves TLS of the platform PKI with client certificates, which the probe container
+    has neither of, so Docker's health of the container is reported instead of an answer
+    the probe cannot get."""
+    container = _core_service_container(ctx, origin)
+    if container is None:
+        return None
+    members = _network_members(ctx, network)
+    if members is None or container.name in members:
+        return None
+    why = f"{container.name} is not on network {network}"
+    verdict, state = _container_verdict(container)
+    return verdict, f"{origin} not probed: {why}; {state}", why
+
+
+def _without_kit_endpoints(
+    ctx: Context, provider: str, probe: module_health.Probe
+) -> tuple[str, str] | None:
+    """(status, text) for a core entry that answers neither `/healthz` nor `/metrics`
+    (HTTP 404 on both): a tool server of a core profile, such as the web search
+    (`mcp-firecrawl`) or the knowledge base (`qdrant-mcp`), not a kit module. Its
+    container's health stands in for `/healthz`. None for every other answer, for an
+    add-on and when Docker does not know the container."""
+    if (
+        not provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+        or probe.healthz_code != 404
+        or probe.metrics_code != 404
+    ):
+        return None
+    container = _core_service_container(ctx, probe.origin)
+    if container is None:
+        return None
+    verdict, state = _container_verdict(container)
+    return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
 
 def _module_scan(ctx: Context) -> _ModuleScan:
@@ -3222,6 +3293,11 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             continue
         if network is None:
             continue
+        if entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX):
+            off = _off_the_probe_network(ctx, entry.origin, network)
+            if off is not None:
+                scan.off_network[entry.origin] = off
+                continue
         origins = by_network.setdefault(network, [])
         if entry.origin not in origins:
             origins.append(entry.origin)
@@ -3358,11 +3434,16 @@ def check_modules(ctx: Context) -> CheckResult:
             missing = _unprobed(scan, origin, network)
             if missing is not None:
                 item.update(status=missing[0], text=missing[1])
+                if origin in scan.off_network:
+                    item["judged_by"] = "container"
             else:
                 probe = scan.probes[origin]
-                verdict, text = module_health.health_verdict(probe, network)
+                by_container = _without_kit_endpoints(ctx, provider, probe)
+                verdict, text = by_container or module_health.health_verdict(probe, network)
                 item.update(status=verdict, text=text, health=probe.health,
                             http_status=probe.healthz_code)
+                if by_container is not None:
+                    item["judged_by"] = "container"
             row["health"].append(item)
         row["status"] = _worst(
             [i["status"] for i in row["health"] + row["neighbours"]] or [PASS]
@@ -3383,6 +3464,13 @@ def check_modules(ctx: Context) -> CheckResult:
             f"{r['module']} {r['version'] or '?'} ({r['state'] or 'not in the catalog'})"
             for r in rows
         )
+    # Core entries the probe cannot ask are judged by their container (#667, #609): say so
+    # in the line itself, not only in the details.
+    by_container = [
+        r["module"] for r in rows if any(i.get("judged_by") == "container" for i in r["health"])
+    ]
+    if by_container:
+        summary += "; judged by container health, not by the probe: " + ", ".join(by_container)
     return CheckResult(name, overall, summary, {"modules": rows})
 
 
@@ -3408,24 +3496,50 @@ def check_revocations_age(ctx: Context) -> CheckResult:
         seen.add(entry.origin)
         # A running module without a probe answer has an unknown revocation age: warn
         # with the reason (probe did not start, answer unreadable, host outside the stack).
+        # A core module the probe cannot reach from the core network, and a tool server of
+        # a core profile that serves no kit endpoint, have no age to read: skip.
         missing = _unprobed(scan, entry.origin, scan.networks.get(entry.provider))
-        if missing is not None:
+        probe = scan.probes.get(entry.origin)
+        by_container = False
+        if entry.origin in scan.off_network:
+            why = scan.off_network[entry.origin][2]
+            verdict, text, age = SKIP, f"{entry.origin}: not probed ({why})", None
+            by_container = True
+        elif missing is not None:
             verdict, text, age = missing[0], missing[1], None
+        elif (
+            probe is not None
+            and entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+            and probe.healthz_code == 404
+            and probe.metrics_code == 404
+        ):
+            verdict, text, age = SKIP, f"{entry.origin}: serves no kit /metrics", None
+            by_container = True
         else:
             verdict, text, age = module_health.revocations_verdict(scan.probes[entry.origin])
-        items.append({"module": entry.provider, "origin": entry.origin,
-                      "revocations_age_seconds": age, "status": verdict, "text": text})
+        item = {"module": entry.provider, "origin": entry.origin,
+                "revocations_age_seconds": age, "status": verdict, "text": text}
+        if by_container:
+            item["judged_by"] = "container"
+        items.append(item)
+    # The core entries `modules` judges by their container have no age to read: named in
+    # the line, so the skip is visible.
+    unread = "".join(
+        f"; {i['module']}: {i['text']}, judged by container health under 'modules'"
+        for i in items if i.get("judged_by") == "container"
+    )
     counted = [i for i in items if i["status"] != SKIP]
     if not counted:
-        return CheckResult(name, SKIP, "no running module reported revocations_age_seconds",
+        return CheckResult(name, SKIP,
+                           "no running module reported revocations_age_seconds" + unread,
                            {"modules": items})
     overall = _worst(i["status"] for i in counted)
     problems = [f"{i['module']}: {i['text']}" for i in counted if i["status"] != PASS]
     if problems:
-        return CheckResult(name, overall, "; ".join(problems), {"modules": items})
+        return CheckResult(name, overall, "; ".join(problems) + unread, {"modules": items})
     oldest = max(i["revocations_age_seconds"] for i in counted)
     return CheckResult(
-        name, PASS, f"{len(counted)} module(s), oldest revocation list {oldest:.0f} s",
+        name, PASS, f"{len(counted)} module(s), oldest revocation list {oldest:.0f} s" + unread,
         {"modules": items},
     )
 
