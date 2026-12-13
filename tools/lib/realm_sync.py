@@ -107,8 +107,11 @@ What it manages:
 - the `azp` allow-list of `prefs` (profile `me`, lib/me_area.py),
   `$PAPAIA_CONFIG_DIR/security/azp/azp-allowlist.json`: the clients of the confirmed
   pairings with `papaia-prefs` that are assigned, written after the realm and removed when
-  the profile is off. With an external identity provider no realm is synced, and the list
-  follows the confirmed pairings whose sides are both installed (Fidonis/papaia#448).
+  the profile is off. The manager is on it by a platform pairing (`papaia-manager` ->
+  `papaia-prefs`, effect r; a write is a pairing a second person approves), and so is every
+  service account that declares the audience, with the effect read only. With an external
+  identity provider no realm is synced, and the list follows the confirmed pairings whose
+  sides are both installed (Fidonis/papaia#448).
   `papaia-me` -> `papaia-audit` (effect x) is a platform pairing like
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
@@ -334,6 +337,11 @@ PAIRING_EFFECTS = {("papaia-me", "papaia-connect"): ("r", "d")}
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
 # asked for and confirmed by `platform`.
 PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
+# Exchange rights the realm sync sets itself on top of that, for an audience `pairings.yaml`
+# may still name: the manager reads the signed-in account's own preferences at `prefs`
+# (lib/me_area.py). Only the pair is a platform pairing; a further effect of the same pair
+# (a write) stays an ordinary pairing that waits for a second person.
+PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs")})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -1519,22 +1527,36 @@ def build_plan(
     )
 
     exchange_scopes: dict[str, str] = {}
+    template_scopes: dict[str, set[str]] = {}
+    platform_pairs = {(p.client, p.audience) for p in platform_pairings}
     for pairing in pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
+        pair = (pairing.client, pairing.audience)
         if not pairing.confirmed:
             notes.append(f"pairing waiting for approval, not assigned: {text}")
-        elif pairing.client not in clients or pairing.audience not in audiences:
+        elif pairing.audience not in audiences or (
+            pairing.client not in clients and pair not in platform_pairs
+        ):
             notes.append(f"pairing inactive until both sides are installed: {text}")
         else:
             scope = exchange_scope(pairing.audience)
             exchange_scopes[scope] = pairing.audience
-            clients[pairing.client].optional_scopes.add(scope)
+            if pairing.client in clients:
+                clients[pairing.client].optional_scopes.add(scope)
+            else:
+                # A client of the realm template whose pair the platform sets as well:
+                # the scope is the one of that platform pairing.
+                template_scopes.setdefault(pairing.client, set()).add(scope)
 
-    template_scopes: dict[str, set[str]] = {}
     for pairing in platform_pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
         entry = register.clients.get(pairing.client)
-        if pairing.audience not in PLATFORM_AUDIENCES or entry is None or not entry.token_exchange:
+        if (
+            (pairing.audience not in PLATFORM_AUDIENCES
+             and (pairing.client, pairing.audience) not in PLATFORM_PAIRS)
+            or entry is None
+            or not entry.token_exchange
+        ):
             raise RealmSyncError(f"platform pairing {text}: not one the realm sync sets")
         if pairing.audience not in audiences:
             notes.append(f"platform pairing inactive, {pairing.audience} is not served: {text}")
@@ -1842,6 +1864,10 @@ def _now_iso(now: float | None = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
 
+# The audit source of papaia-ctl's own outbox (lib/audit.py HOST_SOURCES).
+HOST_SOURCE = "papaia-ctl"
+
+
 def _host_account() -> str:
     """The host account that runs papaia-ctl, as the subject of the audit rows."""
     uid = os.geteuid()
@@ -1855,6 +1881,11 @@ def _host_account() -> str:
 def seq_path(outbox: Path) -> Path:
     """The counter of `source_seq` next to the outbox; it outlives a drained outbox."""
     return outbox.with_name(f"{outbox.stem}.seq")
+
+
+# Rows this process appended to an outbox (any AuditLog): lib.cli.main delivers
+# papaia-ctl's outbox at the end of a command that wrote one (lib/audit_delivery.py).
+ROWS_APPENDED = 0
 
 
 class AuditLog:
@@ -1906,6 +1937,11 @@ class AuditLog:
         except BaseException:
             self.close()
             raise
+
+    @property
+    def last_seq(self) -> int:
+        """The `source_seq` of the last row written (or found) by this log."""
+        return self._seq
 
     def _open(self, path: Path, flags: int) -> int:
         if self._folder is None:
@@ -1984,19 +2020,27 @@ class AuditLog:
         realigning the sync account), not with the sync account. `host`: the host account
         acted alone, without any identity of the realm and with no token (the platform halt,
         or a file write in the configuration directory). `detail`: counters, hashes or values
-        the event's schema allows (papaia.audit/1 `detail`), never content."""
+        the event's schema allows (papaia.audit/1 `detail`), never content.
+
+        An `operation` of the host account names papaia-ctl as the service that acted and
+        a catalog entry of its own (`papaia-ctl.<component>`): papaia.audit/1 requires
+        identity_kind, azp and catalog_id of every operation."""
+        host_operation = host and change.event == "operation"
         self.append({
             "role": "caller",
             "sub": self.host_account,
-            "identity_kind": None if master or host else "service",
-            "service_account": None if master or host else SYNC_CLIENT,
-            "azp": None if host else "admin-cli" if master else SYNC_CLIENT,
+            "identity_kind": "service" if host_operation else
+                             None if master or host else "service",
+            "service_account": HOST_SOURCE if host_operation else
+                               None if master or host else SYNC_CLIENT,
+            "azp": HOST_SOURCE if host_operation else
+                   None if host else "admin-cli" if master else SYNC_CLIENT,
             "aud": None,
             "origin_azp": None,
             "origin_source": None,
             "origin_asserted_by": None,
             "context": None,
-            "catalog_id": None,
+            "catalog_id": f"{HOST_SOURCE}.{self.operation_prefix}" if host_operation else None,
             "operation": f"{self.operation_prefix}.{change.operation}",
             "effect": change.effect,
             "object_ref": {"type": change.kind.replace("-", "_"), "id": change.name},
@@ -2035,6 +2079,8 @@ class AuditLog:
         os.ftruncate(self._fd, 0)
         os.pwrite(self._fd, f"{self._seq}\n".encode("ascii"), 0)
         os.fsync(self._fd)
+        global ROWS_APPENDED
+        ROWS_APPENDED += 1
 
 
 def audit_path(config_dir: Path) -> Path:
@@ -4011,6 +4057,27 @@ def _replace_list(dfd: int, name: str, content: bytes) -> None:
     os.fsync(dfd)
 
 
+def ensure_paperless_users(config_dir: Path) -> bool:
+    """Before an add-on serving mcp-paperless starts: the list's directory and, when it
+    holds no list yet, an empty one in the format the sync writes. The gate mounts the
+    directory, so Docker would refuse to start it without one (it never creates a bind
+    source), and an empty list admits no name until the next sync writes the real one.
+    An existing list, or anything else at its place, is never touched here. Returns
+    whether the empty list was written."""
+    name = paperless_users_path(config_dir).name
+    dfd = _gate_directory(config_dir, create=True)
+    assert dfd is not None  # created above
+    try:
+        if _read_list(dfd, name) is not None:
+            return False
+        doc = {"format": PAPERLESS_USERS_FORMAT, "users": []}
+        _replace_list(dfd, name, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+        os.fsync(dfd)
+        return True
+    finally:
+        os.close(dfd)
+
+
 def sync_paperless_users(
     call, plan: Plan, config_dir: Path, *, apply: bool, audit: AuditLog | None = None
 ) -> list[Change]:
@@ -4314,7 +4381,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             # only once its scope is assigned (and withdrawn on the same run it is revoked).
             changes += me_area.sync_allowlist(
                 plan,
-                pairings,
+                pairings + me_area.platform_pairings(tree),
                 config_dir,
                 enabled=me_area.enabled(root),
                 apply=not check,
@@ -4443,7 +4510,7 @@ def sync_external_allowlist(
     with audit or contextlib.nullcontext():
         changes = me_area.sync_allowlist(
             plan,
-            pairings,
+            pairings + me_area.platform_pairings(tree),
             config_dir,
             enabled=me_area.enabled(root),
             apply=not check,

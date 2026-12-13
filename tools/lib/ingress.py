@@ -373,6 +373,12 @@ def core_upstream(root: dict[str, str], label: str, service: str, scheme: str,
     return scheme, verify, False
 
 
+def core_profile_tls(root: dict[str, str], profile: str) -> bool:
+    """Whether the services of the core profile `profile` listen with TLS of the platform
+    PKI only (module_tls.CORE_PROFILES under `kritis`)."""
+    return profile in module_tls.CORE_PROFILES and _module_tls(root)
+
+
 def public_url_of(tree: dict, node: str, key: str) -> str:
     root = tree.get("", {})
     if not node:

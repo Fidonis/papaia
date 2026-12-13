@@ -1082,3 +1082,34 @@ def test_a_siem_target_inside_the_stack_or_of_another_kind_is_refused(tmp_path, 
 
 def test_retention_runs_in_the_container_on_request():
     assert audit.service_command("retention") == (["retention"], "")
+
+
+def _k11(config: Path) -> list[dict]:
+    from lib import comm_matrix
+
+    return [r for r in comm_matrix.routes(config, REPO) if r["id"] == "K-11"]
+
+
+def test_topology_firewall_names_the_siem_while_a_target_is_set(tmp_path):
+    (tmp_path / "none").mkdir()
+    (tmp_path / "set").mkdir()
+    assert _k11(_config(tmp_path / "none")) == []
+    config = _config(tmp_path / "set", PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org",
+                     PAPAIA_PROJECT="papaia")
+
+    [route] = _k11(config)
+
+    assert route["to_address"] == "siem.example.org"
+    assert route["ports"] == [6514]
+    assert route["from"] == "papaia-audit"
+    assert route["from_network"] == "papaia-papaia-audit-egress"
+    assert route["via"] == "egress"
+    assert route["pending"] == ""
+
+
+def test_topology_firewall_names_the_https_port_of_the_siem(tmp_path):
+    config = _config(tmp_path, PAPAIA_AUDIT_SIEM_TARGET="https://siem.example.org:8443/ingest")
+
+    [route] = _k11(config)
+
+    assert (route["to_address"], route["ports"]) == ("siem.example.org", [8443])

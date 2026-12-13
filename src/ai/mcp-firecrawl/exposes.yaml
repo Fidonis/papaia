@@ -1,0 +1,137 @@
+# Catalog declaration of the web search tool server `mcp-firecrawl` (contract generation 7,
+# schema exposes.v1, ADR 0036). It runs with the Compose profile `librechat-websearch`, so
+# the catalog lists it exactly while that profile is active.
+#
+# `papaia-ctl catalog render` reads this file and renders the entry into
+# $PAPAIA_CONFIG_DIR/platform/services.json. `address.service` names the service of this
+# directory's docker-compose.yml.
+#
+# The server checks no token: network isolation (the internal network, no published port)
+# is its only boundary, and the chat passes the person's address and id in headers for
+# attribution. The kit format has no entry without an audience, so `audience` is the name
+# V-12 gives such a server, but no realm client, scope or allow list backs it. `identity`
+# is `service`: no person token reaches the server, and no audience mapper or chat entry
+# is generated for it (the chat keeps its own `FirecrawlMCP` entry).
+#
+# The operations are the tools of the Firecrawl instance of the stack: scrape, map, search,
+# crawl and extract. A tool the server reports that is not listed here counts as the
+# highest data class and as not writable (contract/exposes.md). `data_class_max` is
+# `internal`: the pages are public, but the URLs and search texts a person sends out are
+# not.
+exposes:
+  - id: firecrawl
+    kind: mcp
+    title: {de: "Web-Crawler", en: "Web crawler"}
+    description:
+      de: "Webseiten abrufen, durchsuchen, kartieren und strukturiert auslesen, über die Firecrawl-Instanz dieser Installation. Nur im internen Netz erreichbar, ohne Anmeldung am Server."
+      en: "Fetch, search, map and extract structured data from web pages through the Firecrawl instance of this installation. Reachable on the internal network only, without a sign-in at the server."
+    address: {service: mcp-firecrawl, port: 3000, scheme: http, path: /mcp}
+    audience: mcp-firecrawl
+    identity: [service]
+    operations:
+      - name: firecrawl_scrape
+        version: 1
+        title: {de: "Seite abrufen", en: "Scrape a page"}
+        description:
+          de: "Ruft den Inhalt einer Webseite ab (Markdown, HTML oder strukturierte Daten)."
+          en: "Fetches the content of a web page (Markdown, HTML or structured data)."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          required: [url]
+          properties:
+            url: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: firecrawl_map
+        version: 1
+        title: {de: "Website kartieren", en: "Map a website"}
+        description:
+          de: "Listet die erreichbaren Adressen einer Website auf."
+          en: "Lists the reachable addresses of a website."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          required: [url]
+          properties:
+            url: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: firecrawl_search
+        version: 1
+        title: {de: "Im Web suchen", en: "Search the web"}
+        description:
+          de: "Sucht im Web und liefert auf Wunsch den Inhalt der Treffer."
+          en: "Searches the web and, on request, returns the content of the results."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          required: [query]
+          properties:
+            query: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: firecrawl_crawl
+        version: 1
+        title: {de: "Website durchsuchen", en: "Crawl a website"}
+        description:
+          de: "Startet einen Crawl über mehrere Seiten einer Website; das Ergebnis liefert firecrawl_check_crawl_status."
+          en: "Starts a crawl over several pages of a website; firecrawl_check_crawl_status returns the result."
+        via: tools
+        effect: write
+        retry: at_most_once
+        resource: {type: crawl_job}
+        input_schema:
+          type: object
+          required: [url]
+          properties:
+            url: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: firecrawl_check_crawl_status
+        version: 1
+        title: {de: "Crawl-Stand abfragen", en: "Check a crawl"}
+        description:
+          de: "Fragt Stand und Ergebnis eines gestarteten Crawls ab."
+          en: "Returns the status and the result of a crawl that was started."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          required: [id]
+          properties:
+            id: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: firecrawl_extract
+        version: 1
+        title: {de: "Daten extrahieren", en: "Extract data"}
+        description:
+          de: "Liest strukturierte Daten nach einem Schema oder einer Anweisung aus einer oder mehreren Webseiten."
+          en: "Extracts structured data from one or more web pages by a schema or a prompt."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          required: [urls]
+          properties:
+            urls:
+              type: array
+              minItems: 1
+              items: {type: string, minLength: 1}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server

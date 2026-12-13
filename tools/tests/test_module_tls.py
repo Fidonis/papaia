@@ -1,15 +1,17 @@
 """TLS to the module services under the `kritis` security profile (PLT-23, FLO-44, ME-24).
 
 Under `kritis` every upstream the core renders for a module service (Flow, the
-assistant, Me, the connection registry) is https with a certificate of the platform PKI,
-checked against the platform CA: the proxy hosts of their interfaces and the catalog
-addresses other modules call (Me calls the assistant at the catalog address). A module
-service without a server certificate for the name it is reached under is refused when
-the configuration is rendered. Under `standard` the render is unchanged.
+assistant, Me, the workplace, the connection registry) is https with a certificate of the
+platform PKI, checked against the platform CA: the proxy hosts of their interfaces and the
+catalog addresses other modules call (Me calls the assistant at the catalog address). A
+module service without a server certificate for the name it is reached under is refused
+when the configuration is rendered. Under `standard` the render is unchanged.
 
 The golden files under tests/golden/module-tls/ hold the rendered upstreams of one
-installation with Flow, the assistant, Me and the registry in both profiles; refresh
-them with PAPAIA_UPDATE_GOLDEN=1 after a deliberate change.
+installation with Flow, the assistant, Me and the registry in both profiles
+(`standard.json`, `kritis.json`), and of the same installation with the workplace on as
+well (`standard-work.json`, `kritis-work.json`); refresh them with PAPAIA_UPDATE_GOLDEN=1
+after a deliberate change.
 """
 
 from __future__ import annotations
@@ -41,7 +43,16 @@ FIXTURES = Path(__file__).parent / "fixtures" / "module-tls"
 GOLDEN = Path(__file__).parent / "golden" / "module-tls"
 UPDATE = os.environ.get("PAPAIA_UPDATE_GOLDEN") == "1"
 PROFILES = "keycloak,nginx,me,connect"
+# The same with the workplace (core profile `work`) on as well.
+WORK_PROFILES = f"{PROFILES},work"
 EDGE = 57143
+# Golden file -> (security profile, active profiles).
+GOLDEN_CASES = {
+    "standard": ("standard", PROFILES),
+    "kritis": ("kritis", PROFILES),
+    "standard-work": ("standard", WORK_PROFILES),
+    "kritis-work": ("kritis", WORK_PROFILES),
+}
 
 
 def _root(profile: str, **extra: str) -> dict[str, str]:
@@ -55,6 +66,7 @@ def _root(profile: str, **extra: str) -> dict[str, str]:
         "COMPOSE_PROFILES": PROFILES,
         "AUTH_HOST": f"https://auth.itest.papaia.localhost:{EDGE}",
         "ME_PUBLIC_URL": f"https://me.itest.papaia.localhost:{EDGE}",
+        "WORK_PUBLIC_URL": f"https://work.itest.papaia.localhost:{EDGE}",
         "OIDC_ISSUER": f"https://auth.itest.papaia.localhost:{EDGE}/realms/papaia",
         "OIDC_TOKEN_URL": "https://keycloak:8443/realms/papaia/protocol/openid-connect/token",
         "OIDC_JWKS_URL": "https://keycloak:8443/realms/papaia/protocol/openid-connect/certs",
@@ -64,8 +76,11 @@ def _root(profile: str, **extra: str) -> dict[str, str]:
     return root
 
 
-def _install(tmp_path: Path, profile: str, *names: str) -> tuple[Path, dict]:
-    """A config dir with the fixture add-ons `names` active; returns it and the tree."""
+def _install(
+    tmp_path: Path, profile: str, *names: str, profiles: str = PROFILES
+) -> tuple[Path, dict]:
+    """A config dir with the fixture add-ons `names` active and the core `profiles` on;
+    returns it and the tree."""
     config = tmp_path / "config"
     config.mkdir()
     entries = []
@@ -77,7 +92,7 @@ def _install(tmp_path: Path, profile: str, *names: str) -> tuple[Path, dict]:
             {"name": manifest["name"], "path": str(target), "active": True, "state": "running"}
         )
     deployment.save(config, {"addons": entries})
-    root = _root(profile)
+    root = _root(profile, COMPOSE_PROFILES=profiles)
     common.atomic_write(config / ".env", "".join(f"{k}={v}\n" for k, v in root.items()))
     return config, {"": root}
 
@@ -101,20 +116,24 @@ def _route(route: ingress.Route) -> dict:
     }
 
 
-def _rendered(tmp_path: Path, profile: str) -> dict:
-    """Everything the core renders that points at a module service, in one document."""
-    config, tree = _install(tmp_path, profile, "papaia-flow", "papaia-assist")
+def _rendered(tmp_path: Path, profile: str, profiles: str = PROFILES) -> dict:
+    """Everything the core renders that points at a module service, in one document. With
+    the workplace on, also the back-channel addresses the realm sync sets."""
+    config, tree = _install(tmp_path, profile, "papaia-flow", "papaia-assist", profiles=profiles)
     routes = ingress.routes(tree, config, REPO)
     gen_override.generate_overrides(config, REPO)
     override = config / "overrides" / module_tls.OVERRIDE
     me_host = npm_provision.core_route_body(tree[""], "me")
-    return {
+    rendered = {
         "profile": profile,
         "routes": {f"{r.module}:{r.host_key}": _route(r) for r in routes},
         "core_hosts": {"me": me_host},
         "catalog": _addresses(config),
         "override": yaml.safe_load(override.read_text()) if override.is_file() else None,
     }
+    if "work" in profiles.split(","):
+        rendered["backchannel"] = sign_in.backchannel_targets(tree, [])
+    return rendered
 
 
 # ── the profile ──────────────────────────────────────────────────────────────
@@ -130,10 +149,10 @@ def test_only_kritis_asks_for_tls_to_the_module_services():
 # ── golden render for both profiles ──────────────────────────────────────────
 
 
-@pytest.mark.parametrize("profile", ["standard", "kritis"])
-def test_render_matches_the_golden_upstreams(tmp_path, profile):
-    rendered = _rendered(tmp_path, profile)
-    path = GOLDEN / f"{profile}.json"
+@pytest.mark.parametrize("golden", sorted(GOLDEN_CASES))
+def test_render_matches_the_golden_upstreams(tmp_path, golden):
+    rendered = _rendered(tmp_path, *GOLDEN_CASES[golden])
+    path = GOLDEN / f"{golden}.json"
     if UPDATE:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(rendered, indent=2, sort_keys=True) + "\n")
@@ -166,6 +185,60 @@ def test_standard_keeps_plain_http_on_the_module_networks(tmp_path):
     assert rendered["core_hosts"]["me"]["forward_scheme"] == "http"
     assert rendered["catalog"]["assist.me"] == "http://assist-api:8080/api/v2/me"
     assert rendered["override"] is None
+
+
+# ── the workplace (Fidonis/papaia#553) ───────────────────────────────────────
+
+
+def test_the_workplace_is_reached_over_tls_only_under_kritis(tmp_path):
+    rendered = _rendered(tmp_path, *GOLDEN_CASES["kritis-work"])
+    route = rendered["routes"]["core:work"]
+    assert route["target"] == "https://work-web:8080"
+    config = route["advanced_config"]
+    assert "proxy_ssl_verify on;" in config and "proxy_ssl_verify off" not in config
+    assert f"proxy_ssl_trusted_certificate {module_tls.EDGE_TLS_DIR}/ca.crt;" in config
+    assert "proxy_ssl_name work-web;" in config and "proxy_ssl_server_name on;" in config
+    # Me calls the module API under the name the certificate of papaia-work-bff covers.
+    assert rendered["catalog"]["work.me"] == "https://papaia-work-bff:8000/api/me/settings"
+    assert rendered["backchannel"]["papaia-work"] == (
+        f"https://work.itest.papaia.localhost:{EDGE}/auth/backchannel-logout"
+    )
+    services = rendered["override"]["services"]
+    assert services["papaia-work-bff"]["environment"]["WORK_TLS_CERT_FILE"]
+    assert services["work-web"]["environment"]["WORK_BFF_UPSTREAM"] == (
+        "https://papaia-work-bff:8000"
+    )
+
+
+def test_standard_keeps_the_workplace_on_plain_http(tmp_path):
+    rendered = _rendered(tmp_path, *GOLDEN_CASES["standard-work"])
+    route = rendered["routes"]["core:work"]
+    assert route["target"] == "http://work-web:8080"
+    assert "proxy_ssl" not in route["advanced_config"]
+    assert rendered["catalog"]["work.me"] == "http://papaia-work-bff:8000/api/me/settings"
+    assert rendered["backchannel"]["papaia-work"] == (
+        "http://papaia-work-bff:8000/auth/backchannel-logout"
+    )
+    assert rendered["override"] is None
+
+
+def test_a_workplace_without_its_server_certificate_is_refused_under_kritis(
+    tmp_path, monkeypatch
+):
+    """The catalog never gives the workplace's module API in plain text under kritis: a
+    `pki:` request without the name it is reached under stops the render."""
+    config, _ = _install(tmp_path, "kritis", profiles=WORK_PROFILES)
+    shipped = catalog._core_pki
+
+    def without_bff(path: Path, where: str) -> object:
+        block = shipped(path, where)
+        if where != "core:work":
+            return block
+        return {"services": [s for s in block["services"] if s["name"] != "papaia-work-bff"]}
+
+    monkeypatch.setattr(catalog, "_core_pki", without_bff)
+    with pytest.raises(catalog.CatalogError, match="papaia-work-bff.*refused"):
+        catalog.build(config, REPO)
 
 
 # ── the proxy ────────────────────────────────────────────────────────────────
@@ -237,6 +310,54 @@ def test_a_matching_me_host_is_left_alone(monkeypatch):
     assert not [c for c in writes if c[1].endswith("/4") or me in c[2].get("domain_names", [])]
 
 
+WORK_HOST = "work.itest.papaia.localhost"
+
+
+def _work_root(profile: str) -> dict[str, str]:
+    return _root(profile, COMPOSE_PROFILES=WORK_PROFILES)
+
+
+def _writes_to_work(fake: _FakeNpm) -> list:
+    return [
+        call
+        for call in fake.calls
+        if call[0] in ("PUT", "POST")
+        and (call[1].endswith("/5") or WORK_HOST in (call[2] or {}).get("domain_names", []))
+    ]
+
+
+def test_a_plain_work_host_is_corrected_to_tls_when_the_profile_becomes_kritis(monkeypatch):
+    plain = {**npm_provision.core_route_body(_work_root("standard"), "work"), "id": 5}
+    fake = _provision(monkeypatch, {"": _work_root("kritis")}, [plain])
+    puts = [body for method, path, body in fake.calls if method == "PUT" and path.endswith("/5")]
+    assert len(puts) == 1
+    assert puts[0]["forward_scheme"] == "https" and puts[0]["forward_host"] == "work-web"
+    assert puts[0]["forward_port"] == 8080
+    assert "proxy_ssl_name work-web;" in puts[0]["advanced_config"]
+
+
+def test_under_standard_the_work_host_is_created_and_kept_as_before(monkeypatch):
+    fake = _provision(monkeypatch, {"": _work_root("standard")}, [])
+    posts = [c[2] for c in _writes_to_work(fake)]
+    assert posts == [npm_provision.core_host_body(WORK_HOST, "work-web", 8080, "http", True, False)]
+    # A host that forwards in plain HTTP keeps what the operator added.
+    custom = {
+        **posts[0],
+        "id": 5,
+        "advanced_config": posts[0]["advanced_config"] + "client_max_body_size 12m;\n",
+    }
+    assert not _writes_to_work(_provision(monkeypatch, {"": _work_root("standard")}, [custom]))
+
+
+def test_a_work_host_left_with_tls_goes_back_to_plain_under_standard(monkeypatch):
+    left = {**npm_provision.core_route_body(_work_root("kritis"), "work"), "id": 5}
+    fake = _provision(monkeypatch, {"": _work_root("standard")}, [left])
+    puts = [body for method, path, body in fake.calls if method == "PUT" and path.endswith("/5")]
+    assert len(puts) == 1
+    assert puts[0]["forward_scheme"] == "http" and puts[0]["forward_host"] == "work-web"
+    assert "proxy_ssl" not in puts[0]["advanced_config"]
+
+
 def test_the_main_address_redirects_from_a_tls_upstream_under_kritis():
     tree = {"": _root("kritis")}
     body = npm_provision.entry_host_body(sign_in.entry(tree), tree[""])
@@ -252,22 +373,32 @@ def test_the_main_address_redirects_from_a_tls_upstream_under_kritis():
 # ── the identity provider: the back-channel sign-out of Mein Bereich ─────────
 
 
-def test_mein_bereich_hears_of_a_sign_out_through_the_proxy_under_kritis():
-    """Under kritis me-web listens with TLS of the platform PKI only, which the identity
-    provider does not trust; it calls Me's public address through the proxy instead of
-    the plain stack-network address."""
-    public = f"https://me.itest.papaia.localhost:{EDGE}/auth/backchannel-logout"
-    # The workplace is no module service of module TLS (lib/module_tls.py): its
-    # back-channel stays on the stack network under either profile.
-    work = "http://papaia-work-bff:8000/auth/backchannel-logout"
+def test_mein_bereich_and_the_workplace_hear_of_a_sign_out_through_the_proxy_under_kritis():
+    """Under kritis me-web and papaia-work-bff listen with TLS of the platform PKI only,
+    which the identity provider does not trust; it calls their public addresses through
+    the proxy instead of the plain stack-network addresses."""
+    me = f"https://me.itest.papaia.localhost:{EDGE}/auth/backchannel-logout"
+    work = f"https://work.itest.papaia.localhost:{EDGE}/auth/backchannel-logout"
     kritis = {"": _root("kritis")}
-    assert sign_in.backchannel_targets(kritis, []) == {"papaia-me": public}
-    assert sign_in.owned_addresses(kritis) == {"papaia-me": public, "papaia-work": work}
-    internal = "http://me-web:8000/auth/backchannel-logout"
-    standard = {"": _root("standard")}
-    assert sign_in.backchannel_targets(standard, []) == {"papaia-me": internal}
-    assert sign_in.owned_addresses(standard) == {"papaia-me": internal, "papaia-work": work}
+    assert sign_in.backchannel_targets(kritis, []) == {"papaia-me": me}
+    assert sign_in.owned_addresses(kritis) == {"papaia-me": me, "papaia-work": work}
+    with_work = {"": _root("kritis", COMPOSE_PROFILES=WORK_PROFILES)}
+    assert sign_in.backchannel_targets(with_work, []) == {"papaia-me": me, "papaia-work": work}
+    internal_me = "http://me-web:8000/auth/backchannel-logout"
+    internal_work = "http://papaia-work-bff:8000/auth/backchannel-logout"
+    standard = {"": _root("standard", COMPOSE_PROFILES=WORK_PROFILES)}
+    assert sign_in.backchannel_targets(standard, []) == {
+        "papaia-me": internal_me,
+        "papaia-work": internal_work,
+    }
+    assert sign_in.owned_addresses(standard) == {
+        "papaia-me": internal_me,
+        "papaia-work": internal_work,
+    }
     assert sign_in.backchannel_targets({"": _root("kritis", ME_PUBLIC_URL="")}, []) == {}
+    # Without its public address the workplace gets none under kritis.
+    no_work_url = {"": _root("kritis", WORK_PUBLIC_URL="")}
+    assert sign_in.owned_addresses(no_work_url) == {"papaia-me": me}
 
 
 # ── the catalog: what Me and the other modules call ──────────────────────────
@@ -310,6 +441,29 @@ def test_me_web_and_the_proxy_request_their_certificates_with_their_profiles():
     assert not off & {"core/me-web", "core/nginx-proxy-manager"}
 
 
+def test_the_workplace_requests_its_server_certificates_with_its_profile():
+    """Each for the name the core reaches it under, readable by the image's user."""
+    on = {r.label: (r.dns, r.client, r.uid) for r in pki.core_requests(REPO, {"work"})}
+    assert on == {
+        "core/papaia-work-bff": (("papaia-work-bff",), False, 999),
+        "core/work-web": (("work-web",), False, 101),
+    }
+    others = {r.label for r in pki.core_requests(REPO, {"me", "nginx", "connect"})}
+    assert not others & set(on)
+
+
+@pytest.mark.parametrize("profile", ["standard", "kritis"])
+def test_the_workplace_certificates_are_issued_under_both_profiles(tmp_path, profile):
+    """The one effect of the workplace's module TLS under `standard`: the PKI issues its
+    two server certificates there as well, as for every `pki:` request (me-web's too);
+    only `kritis` mounts them."""
+    config, _ = _install(tmp_path, profile, profiles=WORK_PROFILES)
+    labels = {r.label for r in pki.collect(config, REPO)}
+    assert {"core/papaia-work-bff", "core/work-web"} <= labels
+    gen_override.generate_overrides(config, REPO)
+    assert (config / "overrides" / module_tls.OVERRIDE).is_file() is (profile == "kritis")
+
+
 def test_the_override_mounts_the_certificates_and_checks_the_name(tmp_path):
     config, _ = _install(tmp_path, "kritis")
     gen_override.generate_overrides(config, REPO)
@@ -326,6 +480,43 @@ def test_the_override_mounts_the_certificates_and_checks_the_name(tmp_path):
     assert edge["volumes"] == ["${PAPAIA_PKI_DIR}/core/nginx-proxy-manager:/run/papaia/tls:ro"]
     # Only names the core compose files define; no new network or volume.
     assert set(override) == {"services"}
+    # The workplace only while its profile is on.
+    assert not {"papaia-work-bff", "work-web"} & set(override["services"])
+
+
+def test_the_override_gives_the_workplace_its_certificates(tmp_path):
+    config, _ = _install(tmp_path, "kritis", profiles=WORK_PROFILES)
+    gen_override.generate_overrides(config, REPO)
+    override = yaml.safe_load((config / "overrides" / module_tls.OVERRIDE).read_text())
+    server = {
+        "WORK_TLS_CERT_FILE": "/run/papaia/tls/tls.crt",
+        "WORK_TLS_KEY_FILE": "/run/papaia/tls/tls.key",
+    }
+    assert override["services"]["papaia-work-bff"] == {
+        "environment": server,
+        "volumes": ["${PAPAIA_PKI_DIR}/core/papaia-work-bff:/run/papaia/tls:ro"],
+    }
+    # work-web forwards with https and checks papaia-work-bff against the platform CA.
+    assert override["services"]["work-web"] == {
+        "environment": {
+            **server,
+            "WORK_BFF_UPSTREAM": "https://papaia-work-bff:8000",
+            "WORK_BFF_CA_FILE": "/run/papaia/tls/ca.crt",
+        },
+        "volumes": ["${PAPAIA_PKI_DIR}/core/work-web:/run/papaia/tls:ro"],
+    }
+    # The override replaces the compose file's plain upstream and adds a mount target the
+    # compose file does not use.
+    compose = yaml.safe_load((REPO / "src" / "infra" / "work" / "docker-compose.yml").read_text())
+    services = compose["services"]
+    assert services["work-web"]["environment"]["WORK_BFF_UPSTREAM"] == "http://papaia-work-bff:8000"
+    for name in ("papaia-work-bff", "work-web"):
+        targets = [
+            v.split(":")[1] if isinstance(v, str) else v["target"]
+            for v in services[name].get("volumes", [])
+        ]
+        assert module_tls.TLS_DIR not in targets
+        assert not set(server) & set(services[name]["environment"])
 
 
 def test_the_override_follows_the_profile_and_the_active_services(tmp_path):

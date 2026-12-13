@@ -271,14 +271,16 @@ def test_a_refused_allow_list_fails_the_setup(real_repo, config_dir, monkeypatch
     assert _setup(real_repo, config_dir, *_EXTERNAL) == 3
 
 
-def test_an_external_setup_writes_an_empty_list_until_a_pairing_is_confirmed(
+def test_an_external_setup_lists_only_the_manager_until_a_pairing_is_confirmed(
     real_repo, config_dir
 ):
     assert _setup(real_repo, config_dir, *_EXTERNAL) == 0
     path = config_dir / "security" / "azp" / "azp-allowlist.json"
+    # No pairing is confirmed yet: the list holds the platform pairing of the manager
+    # (read) and nobody else.
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "version": 1,
-        "audiences": {"papaia-prefs": {}},
+        "audiences": {"papaia-prefs": {"papaia-manager": ["read"]}},
     }
 
 

@@ -26,7 +26,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from lib import compat, own_images
+from lib import compat, own_images, render_core
 
 REPO = Path(__file__).resolve().parents[2]
 MODULE_DIR = REPO / "src" / "infra" / "docker-gate"
@@ -614,3 +614,133 @@ def test_a_daemon_that_does_not_answer_is_an_error_row(stack):
     assert row["result"] == "error"
     assert row["error_code"] == "docker_gate.upstream_failed"
     _valid(row)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the projects of the add-ons (render)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _installation(tmp_path: Path, addons: list[dict], project: str = "papaia") -> Path:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / ".env").write_text(f"COMPOSE_PROJECT_NAME={project}\n", encoding="utf-8")
+    (config / "deployment.yaml").write_text(yaml.safe_dump({"addons": addons}), encoding="utf-8")
+    return config
+
+
+def _gate_override(config: Path) -> dict | None:
+    path = config / render_core.DOCKER_GATE_OVERRIDE
+    return yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def test_the_gate_names_the_projects_of_the_active_add_ons(tmp_path):
+    config = _installation(tmp_path, [
+        {"name": "paperless", "path": "addons/paperless", "active": True,
+         "project": "paperless"},
+        {"name": "qdrant-ingest", "path": "addons/qdrant-ingest", "active": True,
+         "project": "qdrant-ingest"},
+        # Removed (`addon remove`): no longer part of the installation's containers.
+        {"name": "mediawiki", "path": "addons/mediawiki", "active": False,
+         "project": "mediawiki"},
+    ])
+
+    assert render_core.render_docker_gate_projects(config, tmp_path) == []
+
+    value = _gate_override(config)["services"][SERVICE]["environment"]["DOCKER_GATE_PROJECTS"]
+    assert value == "papaia,paperless,qdrant-ingest"
+    assert _gate().load_projects(value) == {"papaia", "paperless", "qdrant-ingest"}
+
+
+def test_an_add_on_of_an_earlier_core_is_named_by_its_directory(tmp_path):
+    # Installed before `project` was recorded: its containers carry the directory's name.
+    config = _installation(tmp_path, [
+        {"name": "paperless", "path": "addons/papaia-addon-paperless", "active": True},
+    ], project="papaia-stage")
+
+    render_core.render_docker_gate_projects(config, tmp_path)
+
+    environment = _gate_override(config)["services"][SERVICE]["environment"]
+    assert environment == {"DOCKER_GATE_PROJECTS": "papaia-stage,papaia-addon-paperless"}
+
+
+def test_a_name_compose_would_not_take_or_a_repeated_one_is_left_out(tmp_path):
+    config = _installation(tmp_path, [
+        {"name": "a", "path": "addons/a", "active": True, "project": "papaia"},
+        {"name": "b", "path": "addons/Bad Name", "active": True},
+        {"name": "c", "path": "addons/c", "active": True, "project": "c"},
+        {"name": "c2", "path": "addons/c", "active": True, "project": "c"},
+        {"path": "addons/nameless", "active": True, "project": "nameless"},
+    ])
+
+    assert render_core.docker_gate_projects(config, tmp_path) == ["papaia", "c"]
+
+
+def test_without_an_active_add_on_the_override_is_removed(tmp_path):
+    config = _installation(tmp_path, [
+        {"name": "paperless", "path": "addons/paperless", "active": True,
+         "project": "paperless"},
+    ])
+    render_core.render_docker_gate_projects(config, tmp_path)
+    assert _gate_override(config) is not None
+
+    (config / "deployment.yaml").write_text(yaml.safe_dump({"addons": []}), encoding="utf-8")
+    render_core.render_docker_gate_projects(config, tmp_path)
+
+    # The compose file's own value, the core's project, stands again.
+    assert _gate_override(config) is None
+    assert _service()["environment"]["DOCKER_GATE_PROJECTS"] == "${COMPOSE_PROJECT_NAME}"
+
+
+def test_more_projects_than_the_gate_takes_leave_the_core_only_with_a_warning(tmp_path):
+    gate = _gate()
+    assert render_core.MAX_GATE_PROJECTS == gate.MAX_PROJECTS
+    config = _installation(tmp_path, [
+        {"name": f"a{i}", "path": f"addons/a{i}", "active": True, "project": f"a{i}"}
+        for i in range(gate.MAX_PROJECTS)
+    ])
+
+    warnings = render_core.render_docker_gate_projects(config, tmp_path)
+
+    assert len(warnings) == 1 and "at most 32" in warnings[0]
+    assert _gate_override(config) is None
+
+
+def test_the_render_writes_the_gate_override_for_an_installed_add_on(repo_root, config_dir):
+    from tests.test_render_core import _librechat_addon, _setup_minimal
+
+    _setup_minimal(repo_root, config_dir)
+    _librechat_addon(repo_root, config_dir)
+
+    render_core.render(config_dir, repo_root)
+
+    environment = _gate_override(config_dir)["services"][SERVICE]["environment"]
+    assert environment == {"DOCKER_GATE_PROJECTS": "papaia,papaia-addon-paperless"}
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
+def test_compose_takes_the_projects_of_the_override(tmp_path):
+    """The override replaces the compose file's value, which names the core alone."""
+    import subprocess
+
+    probe = subprocess.run(["docker", "compose", "version"], capture_output=True, check=False)
+    if probe.returncode != 0:
+        pytest.skip("docker compose is not installed")
+    config = _installation(tmp_path, [
+        {"name": "paperless", "path": "addons/paperless", "active": True,
+         "project": "paperless"},
+    ])
+    render_core.render_docker_gate_projects(config, tmp_path)
+    env = tmp_path / ".env"
+    env.write_text("COMPOSE_PROJECT_NAME=papaia\nDOCKER_GID=999\n", encoding="utf-8")
+
+    done = subprocess.run(
+        ["docker", "compose", "--project-directory", str(MODULE_DIR), "--env-file", str(env),
+         "--profile", PROFILE, "-f", str(MODULE_DIR / "docker-compose.yml"),
+         "-f", str(config / render_core.DOCKER_GATE_OVERRIDE), "config", "--format", "json"],
+        capture_output=True, text=True, check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    service = json.loads(done.stdout)["services"][SERVICE]
+    assert service["environment"]["DOCKER_GATE_PROJECTS"] == "papaia,paperless"

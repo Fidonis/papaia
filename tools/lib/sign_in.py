@@ -118,15 +118,14 @@ def backchannel_targets(tree: dict, found: list[ingress.Route]) -> dict[str, str
 
 
 def _core_target(root: dict, client: SignInClient) -> str | None:
-    """The back-channel address of a core profile's sign-in client: on the stack network,
-    or under `kritis` (the module service listens with TLS of the platform PKI only,
-    lib/module_tls.py, which the identity provider does not trust) at the profile's
-    public address through the proxy, like an add-on; None when that is not set."""
+    """The back-channel address of a core profile's sign-in client (Mein Bereich, the
+    workplace): on the stack network, or under `kritis` (the module service listens with
+    TLS of the platform PKI only, lib/module_tls.py, which the identity provider does not
+    trust) at the profile's public address through the proxy, like an add-on; None when
+    that is not set."""
     if client.internal is None or client.path is None:
         return None
-    service = urlsplit(client.internal).hostname or ""
-    scheme, _, _ = ingress.core_upstream(root, client.module, service, "http", False)
-    if scheme == "http":
+    if not ingress.core_profile_tls(root, client.module):
         return client.internal + client.path
     public = (root.get(_PUBLIC_URL_KEYS[client.module]) or "").strip()
     return public.rstrip("/") + client.path if public else None

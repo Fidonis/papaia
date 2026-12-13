@@ -548,6 +548,12 @@ cmd_start() {
         info "Starting the containers; missing images are pulled without progress output..."
     fi
 
+    # A whole start (no --profiles) runs exactly the profiles that are on: what a profile
+    # switched off since the last start left running goes now, its data stays.
+    if [ -z "$profiles" ]; then
+        _remove_inactive_core_services ${compose_args[@]+"${compose_args[@]}"}
+    fi
+
     if [ -n "$profiles" ]; then
         info "Starting core with profiles: $profiles"
         COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up ${up_flags[@]+"${up_flags[@]}"}
@@ -576,6 +582,12 @@ cmd_start() {
     # port it runs in the one-shot container whose image the check above covered.
     if ! py_cli keycloak-role-sync; then
         failed_steps+=("Keycloak role sync failed: the realm may lack the clients, roles and rights of the core and the modules. Once Keycloak is healthy, run 'papaia-ctl keycloak-role-sync' to retry.")
+    fi
+
+    # The realm's signing keys for papaia-audit's read API (service/token-keys.json), with
+    # the audit profile and the bundled Keycloak; without them the read API answers 503.
+    if ! py_cli audit-token-keys --when-audit; then
+        failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi
 
     # The database role papaia-replay reads the chat with.
@@ -627,6 +639,10 @@ cmd_start() {
         failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
     fi
 
+    # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
+    # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.
+    py_cli audit-deliver --wait=60 --quiet || true
+
     if [ "${#failed_steps[@]}" -gt 0 ]; then
         local step_error
         for step_error in ${failed_steps[@]+"${failed_steps[@]}"}; do
@@ -636,6 +652,46 @@ cmd_start() {
         return 3
     fi
     success "start complete."
+}
+
+# Remove the containers of the core services whose profiles are all off. `up` acts on the
+# services of the profiles that are on and leaves the others alone: they are not orphans,
+# the service is still declared. So after `setup --no-librechat` the chat would go on
+# running as before. `rm --stop --force` removes the containers and keeps every volume (the
+# data comes back with the profile). Add-ons are projects of their own and are not touched.
+# The arguments are the Compose arguments of `up` (CORE_COMPOSE_ARGS). Every profile the
+# files declare is passed as COMPOSE_PROFILES, so a service is found and named by Compose
+# whatever its profile; `COMPOSE_PROFILES=*` is not relied on (see _uninstall_clean_up_core).
+# A failure only warns: the stack still starts, and the next start tries again.
+_remove_inactive_core_services() {
+    local declared active running service
+    local -a gone=()
+    if ! declared="$(docker compose "$@" config --profiles 2>/dev/null)"; then
+        warn "Could not list the profiles of the core; containers of a profile switched off were not looked for."
+        return 0
+    fi
+    declared="$(printf '%s\n' "$declared" | tr -d '\r' | sed '/^$/d' | paste -sd, -)"
+    [ -n "$declared" ] || return 0
+    if ! active="$(docker compose "$@" config --services 2>/dev/null)" \
+            || ! running="$(COMPOSE_PROFILES="$declared" docker compose "$@" ps --all --format '{{.Service}}' 2>/dev/null)"; then
+        warn "Could not list the containers of the core; those of a profile switched off were not looked for."
+        return 0
+    fi
+    active="$(printf '%s\n' "$active" | tr -d '\r')"
+    while IFS= read -r service; do
+        service="${service%$'\r'}"
+        [ -n "$service" ] || continue
+        case $'\n'"$active"$'\n' in *$'\n'"$service"$'\n'*) continue ;; esac
+        case " ${gone[*]+${gone[*]}} " in *" $service "*) continue ;; esac
+        gone+=("$service")
+    done <<< "$running"
+    [ "${#gone[@]}" -gt 0 ] || return 0
+    info "Removing the containers of profiles that are off: ${gone[*]} (their volumes are kept)"
+    if ! COMPOSE_PROFILES="$declared" docker compose "$@" rm --stop --force ${gone[@]+"${gone[@]}"}; then
+        warn "Could not remove: ${gone[*]}. They are still running; 'papaia-ctl stop --clean-up --profiles=<profile>' removes them."
+        return 0
+    fi
+    success "Removed the containers of switched-off profiles: ${gone[*]}"
 }
 
 # The outcome of _model_keys_sync: 1 when not every key could be checked, the add-ons

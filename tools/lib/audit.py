@@ -26,7 +26,8 @@ certificate and lists only that one for the source: the previous one stops worki
 `ensure_source_certificates`, also before every start, issues one for each source of an
 enabled core profile (PROFILE_SOURCES) whose folder holds no usable certificate, and never
 replaces a usable one. Run as root, both hand the files of the client folder of such a
-source to the user its services run as (SOURCE_READERS); the folder stays root's.
+source to the user its services run as (SOURCE_READERS, ENV_READERS); the folder stays
+root's.
 `write_token_keys` stores the realm's signing keys that `papaia-ctl audit token-keys`
 fetched; the read API accepts no token without them.
 
@@ -312,7 +313,13 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
     path = audit_dir(config_dir) / "service" / "token-keys.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
-    common.atomic_write(path, json.dumps(document, indent=2) + "\n")
+    text = json.dumps(document, indent=2) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:  # unchanged keys leave the file as it is (start writes it every time)
+        common.atomic_write(path, text)
     os.chmod(path, 0o644)
     return path
 
@@ -485,11 +492,28 @@ def issue_source_certificate(config_dir: Path, source: str) -> Path:
     out_dir = _client_dir(base / "clients" / source, source)
     certificate, _ = _issue(base / "pki", out_dir, source, "clientAuth")
     _replace_file(out_dir / "ca.crt", (base / "pki" / "ca.crt").read_bytes(), 0o644)
-    _hand_over(out_dir, source)
+    _hand_over(out_dir, source, source_reader(config_dir, source))
     sources = load_sources(config_dir)
     sources[source] = [fingerprint(certificate)]
     _write_sources(config_dir, sources)
     return out_dir
+
+
+def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
+    """Take the certificate of the add-on source `source` back: its fingerprints leave
+    sources.json, which papaia-audit re-reads at once, and its client folder is removed.
+    Returns the fingerprint that was listed, or None when nothing was. Only an add-on
+    source: a core source is rotated with `audit cert`, never revoked here."""
+    if source not in ADDON_SOURCES:
+        raise AuditError(f"'{source}' is not an add-on that is an audit source.")
+    sources = load_sources(config_dir)
+    prints = sources.pop(source, None)
+    if prints is not None:
+        _write_sources(config_dir, sources)
+    folder = audit_dir(config_dir) / "clients" / source
+    if _folder_exists(folder, source):
+        shutil.rmtree(folder)
+    return prints[0] if prints else None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -505,6 +529,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "work": ("papaia-work",),
     "connect": ("papaia-connect",),
     "litellm": ("litellm",),
+    "manager": ("papaia-manager",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -520,6 +545,31 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-connect": 10001,
     "litellm": 0,
 }
+# Sources whose services run as the host account `setup` stamps into the root .env
+# (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
+# and the default compose takes without it. source_reader() resolves them.
+ENV_READERS: dict[str, tuple[str, int]] = {
+    "papaia-manager": ("UID", 1000),
+}
+
+
+def source_reader(config_dir: Path, source: str) -> int | None:
+    """The numeric user the services of `source` run as (SOURCE_READERS, ENV_READERS), or
+    None for a source no core service reads from a client folder."""
+    if source in SOURCE_READERS:
+        return SOURCE_READERS[source]
+    entry = ENV_READERS.get(source)
+    if entry is None:
+        return None
+    key, default = entry
+    value = common.parse_env_file(Path(config_dir) / ".env").get(key, "").strip()
+    if not value:
+        return default
+    if not value.isdigit():
+        raise AuditError(f"{key}={value!r} in {Path(config_dir) / '.env'} is not a user id.")
+    return int(value)
+
+
 # Module add-ons that deliver audit rows as the source of their own name. `addon install`,
 # `addon start` and `start` issue the certificate of an active one into its client folder
 # before its containers start (ensure_source_certificates with `addons`). The module's
@@ -527,7 +577,19 @@ SOURCE_READERS: dict[str, int] = {
 # core hands nothing over: such a source has no entry in SOURCE_READERS. Only these
 # names: an add-on is installed under a name the operator chooses, and the certificate of
 # a core source would let it write rows in that source's name.
-ADDON_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+# MCP servers of add-ons that deliver audit rows as the source named like the audience
+# they serve. Which add-on gets the certificate follows its `exposes` (lib/cli_addon.py,
+# addon_source_owners): the one active add-on that declares the audience, never by the
+# add-on's name, so `paperless` and an alternative add-on serving the same archive both
+# qualify, and an add-on that does not serve the audience never gets its certificate.
+# Taken back (revoke_source_certificate) when that add-on is removed or uninstalled.
+AUDIENCE_SOURCES: tuple[str, ...] = ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
+ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
+# Sources on the host itself, per core profile: papaia-ctl delivers its own outbox
+# (lib/audit_delivery.py) while the audit store runs. Nothing is handed over: papaia-ctl
+# reads the folder as the account that runs it (root's, 0700, after a run as root).
+HOST_SOURCES: dict[str, tuple[str, ...]] = {PROFILE: ("papaia-ctl",)}
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
 _PROFILE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
@@ -636,13 +698,12 @@ def _replace_file(path: Path, content: bytes, mode: int) -> None:
         raise
 
 
-def _hand_over(folder: Path, source: str) -> None:
+def _hand_over(folder: Path, source: str, uid: int | None) -> None:
     """Run as root: the three files to the user the source's services run as, the folder
     root's with mode 0711. The file modes stay (key 0600); the group is left alone; a
     link is never followed, and a name that is not a single regular file is refused.
     Nothing for a source no core service reads from a client folder, and nothing when not
-    run as root."""
-    uid = SOURCE_READERS.get(source)
+    run as root. `uid`: source_reader()."""
     if uid is None or not _is_root():
         return
     _claim(folder)
@@ -793,9 +854,10 @@ def _certificate_problem(base: Path, source: str, listed: Sequence[str]) -> str 
 def _wanted_sources(
     profiles: Sequence[str], known_profiles: Collection[str], addons: Sequence[str] = ()
 ) -> list[str]:
-    """The sources of the enabled profiles, in the order of PROFILE_SOURCES, then the
-    add-on sources `addons`. A malformed or unknown profile, a table entry for an unknown
-    source and an add-on that is no add-on source (ADDON_SOURCES) are refused."""
+    """The sources of the enabled profiles, in the order of PROFILE_SOURCES and
+    HOST_SOURCES, then the add-on sources `addons`. A malformed or unknown profile, a
+    table entry for an unknown source and an add-on that is no add-on source
+    (ADDON_SOURCES) are refused."""
     known = set(known_profiles)
     enabled = set()
     for profile in profiles:
@@ -805,14 +867,17 @@ def _wanted_sources(
             raise AuditError(f"'{profile}' is not a profile of the core.")
         enabled.add(profile)
     wanted: list[str] = []
-    for profile, sources in PROFILE_SOURCES.items():
-        if profile not in enabled:
-            continue
-        for source in sources:
-            if source not in SOURCES:
-                raise AuditError(f"'{source}' (profile '{profile}') is not an audit source.")
-            if source not in wanted:
-                wanted.append(source)
+    for table in (PROFILE_SOURCES, HOST_SOURCES):
+        for profile, sources in table.items():
+            if profile not in enabled:
+                continue
+            for source in sources:
+                if source not in SOURCES:
+                    raise AuditError(
+                        f"'{source}' (profile '{profile}') is not an audit source."
+                    )
+                if source not in wanted:
+                    wanted.append(source)
     for name in addons:
         if name not in ADDON_SOURCES or name not in SOURCES:
             raise AuditError(f"'{name}' is not an add-on that is an audit source.")
@@ -864,7 +929,8 @@ def ensure_source_certificates(
     due: list[tuple[str, str]] = []
     for source in wanted:
         folder = base / "clients" / source
-        reader = SOURCE_READERS.get(source)  # None: an add-on source, never handed over
+        # None: an add-on or host source, never handed over
+        reader = source_reader(config_dir, source)
         exists = _folder_exists(folder, source)
         if root and exists:
             _claim(folder)
@@ -889,7 +955,7 @@ def ensure_source_certificates(
         if reason:
             due.append((source, reason))
     if not due:
-        return SourceCertificates([], _reader_warnings(base, wanted))
+        return SourceCertificates([], _reader_warnings(config_dir, wanted))
 
     from . import realm_sync
 
@@ -908,7 +974,7 @@ def ensure_source_certificates(
                 change = realm_sync.Change("audit_source_certificate", f"{source}/{print_}",
                                            "handed_over", "hand_over")  # fmt: skip
                 try:
-                    _hand_over(folder, source)
+                    _hand_over(folder, source, source_reader(config_dir, source))
                 except OSError as exc:
                     log.write(change, "error", "file", host=True)
                     raise AuditError(f"audit source {source} ({reason}): {exc}") from None
@@ -928,20 +994,22 @@ def ensure_source_certificates(
                                        "issued", f"issue_{reason}")  # fmt: skip
             log.write(change, "allowed", host=True)
             issued.append(Issued(source, reason, new_print))
-    return SourceCertificates(issued, _reader_warnings(base, wanted))
+    return SourceCertificates(issued, _reader_warnings(config_dir, wanted))
 
 
-def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
+def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
     """On Linux, run as neither root nor the services' user: a client folder the services
     cannot read. Docker Desktop's file sharing does not enforce the owner, so elsewhere
     nothing is said."""
     if _is_root() or not hasattr(os, "geteuid") or platform.system() != "Linux":
         return []
     warnings = []
+    base = audit_dir(config_dir)
     for source in sources:
-        if source not in SOURCE_READERS:
+        reader = source_reader(config_dir, source)
+        if reader is None:
             continue  # an add-on source: the module's init reads it as root
-        folder, reader = base / "clients" / source, SOURCE_READERS[source]
+        folder = base / "clients" / source
         # Root in the container (the gateway) reads the files of any owner.
         if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
             warnings.append(
@@ -959,7 +1027,7 @@ def _reader_warnings(base: Path, sources: Sequence[str]) -> list[str]:
 _SOURCE_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 
 
-def find_container(config_dir: Path) -> str:
+def find_container(config_dir: Path, timeout: float | None = None) -> str:
     project = status.compose_project(config_dir)
     result = status.run_command(
         [
@@ -974,7 +1042,7 @@ def find_container(config_dir: Path) -> str:
             "--format",
             "{{.Names}}",
         ],
-        status.DOCKER_TIMEOUT_SECONDS,
+        status.DOCKER_TIMEOUT_SECONDS if timeout is None else timeout,
     )
     names = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if result.returncode != 0 or not names:

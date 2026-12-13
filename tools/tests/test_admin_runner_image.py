@@ -397,6 +397,19 @@ def test_a_failed_role_sync_fails_start_after_the_stack_is_up(tmp_path):
     assert "papaia-ctl keycloak-role-sync" in done.stderr
 
 
+def test_a_failed_token_key_step_fails_start_and_names_its_own_retry(tmp_path):
+    """The realm's signing keys for papaia-audit are a step of their own: its failure
+    names that step and its command, not the role sync."""
+    done = _start(tmp_path, fail="audit-token-keys")
+    assert done.returncode != 0
+    calls = done.stdout.splitlines()
+    assert calls.index("py_cli keycloak-role-sync") < calls.index(
+        "py_cli audit-token-keys --when-audit")
+    assert "signing keys for papaia-audit" in done.stderr
+    assert "papaia-ctl audit token-keys" in done.stderr
+    assert "Keycloak role sync failed" not in done.stderr
+
+
 @pytest.mark.parametrize("step, retry", [
     ("replay-chat-sync", "papaia-ctl start"),
     ("model-keys-sync", "papaia-ctl start --addons"),

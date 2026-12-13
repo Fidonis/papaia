@@ -117,6 +117,41 @@ def ca_paths(config_dir: Path) -> tuple[Path, Path]:
     return config_dir / "certs" / "edge-ca.crt", private_dir(config_dir) / "ca.key"
 
 
+def trust_bundle_path(config_dir: Path) -> Path:
+    """The platform CA and the edge CA in one PEM file, for the services that reach the
+    edge's host names from their containers (lib/edge_reach.py). Public certificates
+    only, so it sits in `certs/` next to the two it is made of."""
+    return config_dir / "certs" / "edge-trust.crt"
+
+
+def write_trust_bundle(config_dir: Path) -> Path | None:
+    """Writes `certs/edge-trust.crt` from the platform CA (`certs/local-ca.crt`) and the
+    edge CA, whichever exist; the path, or None (and no file) when neither does. The file
+    is only rewritten when its content changes."""
+    certs = config_dir / "certs"
+    parts = []
+    for source in (certs / "local-ca.crt", ca_paths(config_dir)[0]):
+        try:
+            text = source.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text and text not in parts:
+            parts.append(text)
+    path = trust_bundle_path(config_dir)
+    if not parts:
+        path.unlink(missing_ok=True)
+        return None
+    content = "\n".join(parts) + "\n"
+    try:
+        if path.read_text(encoding="ascii") == content:
+            return path
+    except (OSError, UnicodeDecodeError):
+        pass
+    common.atomic_write(path, content)
+    os.chmod(path, 0o644)
+    return path
+
+
 def leaves_dir(config_dir: Path) -> Path:
     return private_dir(config_dir) / "leaves"
 
@@ -542,6 +577,7 @@ def _issue(
             operation = "ca_create" if state == "created" else "ca_replace"
             audit.step("ca", CA_NAME, state, operation, lambda: _create_ca(config_dir, allowed))
             result.ca = state
+        write_trust_bundle(config_dir)
         crt, key = ca_paths(config_dir)
         os.chmod(key, 0o600)
         issuer = hashlib.sha256(crt.read_bytes()).hexdigest()

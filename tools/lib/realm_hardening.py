@@ -186,6 +186,10 @@ class Hardening:
     sign_in_clients: frozenset[str] = frozenset()
     # The addresses the core sets on the stack network, by client (cleared when unset).
     sign_out_owned: dict[str, str] = field(default_factory=dict)
+    # Whether a sign-in client of the core is enabled, by client: the chat's client is
+    # disabled while the chat is off, so its sessions and tokens end with it and nothing
+    # signs in at a chat that is not there.
+    enabled: dict[str, bool] = field(default_factory=dict)
     # KC_REALM_ADMIN_PASSWORD (a secret: never printed, never in an audit row); None when
     # it is not set.
     realm_admin_password: str | None = field(default=None, repr=False)
@@ -277,6 +281,8 @@ def load(
         )
 
     for client_id, sources in _CLIENT_HOSTS.items():
+        if client_id == _CHAT_CLIENT:
+            hardening.enabled[client_id] = chat
         if client_id == _CHAT_CLIENT and not chat:
             hardening.clients[client_id] = ClientUris((), ())
             continue
@@ -480,6 +486,9 @@ def harden_client(
         wanted_attributes[PKCE] = "S256"
     if client.get("publicClient") and str(attributes.get(TOKEN_EXCHANGE, "")).lower() == "true":
         wanted_attributes[TOKEN_EXCHANGE] = "false"
+    wanted_enabled = hardening.enabled.get(client_id)
+    if wanted_enabled is not None and bool(client.get("enabled", True)) != wanted_enabled:
+        body["enabled"] = wanted_enabled
     sign_out_fields, sign_out_attributes = _sign_out(client_id, attributes, hardening)
     body.update({k: v for k, v in sign_out_fields.items() if client.get(k) != v})
     wanted_attributes.update(sign_out_attributes)

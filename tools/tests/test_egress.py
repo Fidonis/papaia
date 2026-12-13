@@ -1124,6 +1124,33 @@ def test_a_protected_name_keeps_its_addresses_when_its_resolution_fails(tmp_path
     assert instance.protected_addresses >= set(_ips("10.20.0.15", "10.20.0.16"))
 
 
+def test_a_protected_name_without_an_answer_is_tried_again_soon(tmp_path, monkeypatch):
+    """The protected host's container may come up after the proxy: the ranges opened for the
+    add-ons must not stay closed for a whole refresh period (Fidonis/papaia#527)."""
+    path = tmp_path / "egress.json"
+    _protected_config(path, ["10.20.0.0/16"])
+    answers: dict = {"erp-sql.firma.local": None}
+
+    async def fake_lookup(host, timeout):
+        return answers.get(host)
+
+    monkeypatch.setattr(proxy, "_lookup", fake_lookup)
+    instance = proxy.Proxy(path, proc=tmp_path)
+    instance.load()
+    assert instance.protected_wait() == proxy.PROTECTED_RETRY_SECONDS
+    asyncio.run(instance.refresh_protected())
+    assert instance.protected_wait() == proxy.PROTECTED_RETRY_SECONDS
+    assert _decide_now(instance, "llm.firma.example", "10.20.0.99").error_code == (
+        "blocked_address"
+    )
+
+    answers["erp-sql.firma.local"] = _ips("10.20.0.15")
+    asyncio.run(instance.refresh_protected())
+    assert instance.protected_wait() == proxy.PROTECTED_REFRESH_SECONDS
+    assert _decide_now(instance, "llm.firma.example", "10.20.0.99").result == "allowed"
+    assert proxy.PROTECTED_RETRY_SECONDS < proxy.PROTECTED_REFRESH_SECONDS
+
+
 def test_a_protected_name_that_never_resolved_closes_the_internal_ranges(tmp_path, monkeypatch):
     path = tmp_path / "egress.json"
     _protected_config(path, ["10.20.0.0/16"])

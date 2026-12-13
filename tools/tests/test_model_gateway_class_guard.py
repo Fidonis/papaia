@@ -25,6 +25,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -121,6 +122,7 @@ class Gateway:
         self.outbox.parent.mkdir()
         self.outbox.touch()
         self.outbox.with_name("litellm.seq").touch()
+        self.outbox.with_name("litellm.quarantine.jsonl").touch()
         self.halt = hooks._PlatformHalt(str(halt.state_path(self.halt_dir)))
         self.guard = hooks._ClassGuard(
             routes=str(self.routes_path), outbox=str(self.outbox), halt=self.halt
@@ -524,6 +526,30 @@ def test_the_audit_row_names_the_module_key_alias_as_actor(gw):
     assert row["aud"] is None
 
 
+@pytest.mark.parametrize("alias", [None, "", "abc def", "-flow", "a" * 129, "sk-" + "A" * 24])
+def test_a_key_without_a_usable_alias_is_named_by_a_digest_of_the_key(gw, alias):
+    """papaia.audit/1 requires sub, azp and service_account in a service row; a null one
+    is refused by papaia-audit and would hold every later row."""
+    gw.refused(Key(alias=alias, metadata={}))
+    gw.refused(Key(alias=alias, metadata={}, api_key="f" * 64))
+
+    first, second = gw.rows()
+    for row in (first, second):
+        _valid_audit(row)
+        assert row["sub"] == row["azp"] == row["service_account"]
+        assert re.fullmatch(r"unidentified-key:[0-9a-f]{16}", row["sub"])
+    # The rows of one key stay together; the key's hash itself is never written.
+    assert first["sub"] != second["sub"]
+    assert TOKEN not in json.dumps(first) and TOKEN[:16] not in first["sub"]
+
+
+def test_a_key_without_alias_or_hash_is_the_unidentified_key(gw):
+    gw.refused(Key(alias=None, metadata={}, api_key=None))
+    (row,) = gw.rows()
+    _valid_audit(row)
+    assert row["sub"] == row["azp"] == row["service_account"] == "unidentified-key"
+
+
 def test_source_seq_is_gapless_and_survives_a_drained_outbox(gw, hooks):
     for _ in range(3):
         gw.refused(Key(metadata={}))
@@ -603,6 +629,12 @@ def test_the_gateway_mounts_its_outbox_and_nothing_else_writable():
             "type": "bind",
             "source": "${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.seq",
             "target": "/run/papaia-audit/litellm.seq",
+            "bind": {"create_host_path": False},
+        },
+        {
+            "type": "bind",
+            "source": "${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.quarantine.jsonl",
+            "target": "/run/papaia-audit/litellm.quarantine.jsonl",
             "bind": {"create_host_path": False},
         },
     ]

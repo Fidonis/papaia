@@ -54,6 +54,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    audit_outbox,
     backup,
     catalog,
     cli_addon,
@@ -65,6 +66,7 @@ from . import (
     direct_ports,
     edge_guard,
     edge_pki,
+    edge_reach,
     egress,
     envtree,
     erasure_journal,
@@ -398,13 +400,21 @@ def _kernel_clock_synchronized() -> bool | None:
 
 
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
-    """`realm sync --check` in this process: (exit code, what it printed). It reads the
-    realm with the sync account and the master admin and writes nothing."""
+    """`realm sync --check`: (exit code, what it printed). It reads the realm with the
+    sync account and the master admin and writes nothing; in this process, or on the host
+    without a published Keycloak port in the one-shot container of the admin steps."""
     import contextlib
     import io
 
-    from . import realm_sync
+    from . import keycloak_admin_path, realm_sync
 
+    root = common.parse_env_file(config_dir / ".env")
+    if keycloak_admin_path.needs_oneshot(root):
+        # On the host Keycloak publishes no port: the comparison runs where the admin
+        # steps run, in the one-shot container on the stack network.
+        return keycloak_admin_path.run_captured(
+            root, config_dir, repo_root, ["realm-sync", "--check"]
+        )
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -1675,7 +1685,31 @@ def check_ports(ctx: Context) -> CheckResult:
         summary = f"{len(items)} port(s) free or held by this installation" + (
             f" ({held} held)" if held else ""
         )
-    return CheckResult(name, overall, summary, {"ports": items})
+    details: dict[str, Any] = {"ports": items}
+    unreachable = _loopback_edge_finding(ctx)
+    if unreachable:
+        details["edge_reach"] = unreachable
+        if overall == PASS:
+            overall, summary = WARN, unreachable
+    return CheckResult(name, overall, summary, details)
+
+
+def _loopback_edge_finding(ctx: Context) -> str:
+    """The sentence for an edge bound to 127.0.0.1 on Docker Engine for Linux, where the
+    services that read the identity provider at its edge name cannot reach it (lib/edge_reach.py);
+    "" where that does not apply. Docker Desktop forwards to the host's loopback."""
+    address = edge_reach.loopback_edge(ctx.env, ctx.active_profiles)
+    if not address or not sys.platform.startswith("linux"):
+        return ""
+    info = ctx.run(["docker", "info", "--format", "{{.OperatingSystem}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    if info.returncode != 0 or "docker desktop" in info.stdout.lower():
+        return ""
+    return (
+        f"the edge is bound to {address}, which a container on Docker Engine does not reach"
+        " through host-gateway: the chat and the services that read the identity provider at"
+        " its address cannot sign in; set HOST_IP (--host-ip) to 0.0.0.0 or the host's address"
+    )
 
 
 def check_direct_ports(ctx: Context) -> CheckResult:
@@ -2106,7 +2140,15 @@ def check_container_health(ctx: Context) -> CheckResult:
         )
     else:
         summary = f"all {len(items)} module(s) healthy"
-    return CheckResult(name, overall, summary, {"modules": items})
+    details: dict = {"modules": items}
+    if report.inactive:
+        # A profile switched off does not stop what ran before: nothing but `start` does.
+        overall = _worst([overall, WARN])
+        summary += "; running although their profile is off: " + ", ".join(
+            f"{c.service} ({','.join(c.profiles)})" for c in report.inactive
+        ) + " (run 'papaia-ctl start' to remove them)"
+        details["inactive"] = [c.service for c in report.inactive]
+    return CheckResult(name, overall, summary, details)
 
 
 _IMAGE_INSPECT_FORMAT = "{{.Name}}\t{{.Config.Image}}\t{{.Image}}"
@@ -3470,6 +3512,51 @@ def _platform_cookies(
     return covering, unread
 
 
+def check_idp_console(ctx: Context) -> CheckResult:
+    """The window in which the edge serves Keycloak's admin console (ADR 0038, README
+    "Keycloak admin console window"): `warn` while one is open and for a recorded window
+    the installation no longer allows or that cannot be read; `pass` without an open one;
+    `skip` where the installation has no windows."""
+    from . import idp_console
+
+    name = "idp_console"
+    if not ctx.configured:
+        return _not_set_up(name)
+    root = {**ctx.tree.get("", {}), **common.parse_env_file(ctx.config_dir / ".env")}
+    doc = idp_console.status(root, ctx.config_dir, now=ctx.now.timestamp())
+    window = doc["window"]
+    details: dict[str, Any] = {"max_minutes": doc["max_minutes"], "window": window}
+    if window is None and doc.get("note"):
+        return CheckResult(name, WARN, doc["note"], details)
+    if doc["open"]:
+        return CheckResult(
+            name, WARN,
+            f"the admin console is open at the edge until {window['until']} "
+            f"(by {window['by']}: {window['reason']}); "
+            "'papaia-ctl keycloak-console close' ends it",
+            details,
+        )  # fmt: skip
+    if window is not None and not doc["available"]:
+        return CheckResult(
+            name, WARN,
+            f"a window is recorded that is no longer allowed ({doc['refusal']}); "
+            "the next start removes it",
+            details,
+        )  # fmt: skip
+    if not doc["available"]:
+        return CheckResult(name, SKIP, f"no windows: {doc['refusal']}", details)
+    if window is not None:
+        return CheckResult(
+            name, PASS,
+            f"closed; the last window ended at {window['until']} (the next start removes "
+            "its record)",
+            details,
+        )  # fmt: skip
+    return CheckResult(
+        name, PASS, f"closed; windows of up to {doc['max_minutes']} minutes are allowed", details
+    )
+
+
 def check_edge_app_origin(ctx: Context) -> CheckResult:
     """The edge's controls for Studio app hosts (security §4.1, E-20; docs in README,
     "Studio app hosts at the edge"): the bundled proxy refuses writes whose `Origin` is
@@ -3672,6 +3759,16 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
         ))
     else:
         findings.extend(_journal_mounts(ctx, report, folder))
+    # A journal that existed and is gone keeps its add-on down (journal_missing).
+    try:
+        writers = erasure_journal.writer_addons(ctx.config_dir, ctx.repo_root)
+    except erasure_journal.ErasureJournalError as exc:
+        writers = []
+        findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
+    for module in writers:
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (
@@ -3959,9 +4056,10 @@ def check_model_gateway_content(ctx: Context) -> CheckResult:
 def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> CheckResult:
     """The data class of every model route (`doctor model_gateway_classes`, ADR 0031):
     `fail` when the route file the gateway reads is missing, malformed or differs from the
-    rendered configuration, or a module declares a class outside the scale; `warn` for a
-    module need above the class of its route, an alias a module needs without a route and
-    a need without a declared class (module, alias, both classes)."""
+    rendered configuration, or a module declares a class outside the scale; the modules
+    are the active add-ons and the core modules of a profile that is on (the workplace);
+    `warn` for a module need above the class of its route, an alias a module needs without a
+    route and a need without a declared class (module, alias, both classes)."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -3994,6 +4092,7 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     missing: list[dict[str, str]] = []
     undeclared: list[dict[str, str]] = []
     invalid: list[str] = []
+    needs: list[tuple[str, list[str], dict[str, str]]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         module = str(addon.get("name"))
         manifest, _ = deployment.load_addon_manifest(
@@ -4002,11 +4101,20 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         if manifest is None:
             continue  # addon_compat reports a manifest that cannot be read
         try:
-            aliases = model_gateway.module_aliases(manifest)
-            classes = model_gateway.module_need_classes(manifest)
+            needs.append((module, model_gateway.module_aliases(manifest),
+                          model_gateway.module_need_classes(manifest)))
+        except model_gateway.ModelGatewayError as exc:
+            invalid.append(f"{module}: {exc}")
+    # The core modules of a profile that is on (the workplace) call the gateway with a key
+    # of their own, judged like the key of an add-on.
+    for module in model_gateway.active_core_modules(config_dir):
+        try:
+            aliases, classes = model_gateway.core_module_needs(repo_root, module)
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
             continue
+        needs.append((module, aliases, classes))
+    for module, aliases, classes in needs:
         found_above, found_missing, found_undeclared = model_routes.above_route(
             classes, aliases, routes
         )
@@ -4071,6 +4179,35 @@ def check_halt(ctx: Context) -> CheckResult:
         f"emergency halt set by {state.by} since {since}; lift it with "
         "'papaia-ctl halt clear --reason=...'",
         {"active": True, "since": state.since, "by": state.by},
+    )
+
+
+# ─── audit_outbox ────────────────────────────────────────────────────────
+
+
+def check_audit_outbox(ctx: Context) -> CheckResult:
+    """The audit outboxes of the host's sources (`doctor audit_outbox`, docs/audit.md,
+    lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
+    PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, while a quarantine holds
+    rows papaia-audit refused and while the circuit breaker holds the rows; `fail` when a
+    quarantine is full. Reads the files only."""
+    name = "audit_outbox"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        problems, details = audit_outbox.findings(ctx.config_dir)
+    except audit_outbox.OutboxError as exc:
+        return CheckResult(name, WARN, str(exc))
+    if not details:
+        return CheckResult(name, SKIP, "no audit outbox on this host")
+    if any(d.get("quarantine_full") for d in details.values()):
+        # A full quarantine takes no entry: the next refused row holds the source for good.
+        return CheckResult(name, FAIL, "; ".join(problems), details)
+    if problems:
+        return CheckResult(name, WARN, "; ".join(problems), details)
+    waiting = sum(d["rows"] for d in details.values())
+    return CheckResult(
+        name, PASS, f"{waiting} rows waiting, none for long, nothing in quarantine", details
     )
 
 
@@ -4208,6 +4345,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("startgate", check_startgate),
     ("state_epoch", check_state_epoch),
     ("siem", check_siem),
+    ("audit_outbox", check_audit_outbox),
     ("approvals", check_approvals),
     ("halt", check_halt),
     ("contact_point", check_contact_point),
@@ -4220,6 +4358,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),
+    ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
 ]
 

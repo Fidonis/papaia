@@ -47,6 +47,7 @@
 #   papaia-ctl stop          [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--node=NAME]
 #                            [--config-dir=PATH]
 #   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run] [--force] [-y] [--insecure-images]
+#                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
 #                            [--addon-path=NAME=DIR] [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
@@ -58,7 +59,8 @@
 #                            [--config-dir=PATH] — back to R0 of the last upgrade
 #   papaia-ctl uninstall     [--clean-up] [--addons] [-y] [--config-dir=PATH]
 #   papaia-ctl backup        [--backup-dir=PATH] [--keep=N] [--retention-period-days=N]
-#                            [--only=SELECTOR[,SELECTOR]] [--config-dir=PATH]
+#                            [--only=SELECTOR[,SELECTOR]] [--exclude-volume=NAME[,NAME]]
+#                            [--config-dir=PATH]
 #   papaia-ctl backup recipients list|add|remove [--name=NAME] [--key=age1...]
 #   papaia-ctl backup keys generate [--names=A,B]
 #   papaia-ctl backup target init|check [--backup-dir=PATH]
@@ -80,6 +82,10 @@
 #                            configuration directory, for in-stack callers
 #   papaia-ctl post-restore  [--since=EPOCH] [--config-dir=PATH] — revoke the sessions
 #                            and delegations a restore brought back (restore runs it)
+#   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
+#                            an add-on's lost erasure journal is not coming back: record
+#                            it (audit row first), start the add-on with an empty journal;
+#                            without --confirm only says what is lost and whom to erase again
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -133,11 +139,16 @@
 #                            [--config-dir=PATH] — recertify one row (role papaia-admin)
 #   papaia-ctl breakglass create|rotate|status [--address=EMAIL] [--config-dir=PATH]
 #                            — the emergency account; its password is shown once
+#                            (create and rotate on a pre-release core: --test-password-file=FILE)
 #   papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
 #                            --confirmed-by=SUB [--config-dir=PATH] — open the core start
 #                            gate without the erasure journal (two persons with papaia-admin)
 #   papaia-ctl startgate acknowledge --reason=TEXT --by=SUB [--config-dir=PATH]
 #                            — acknowledge an override whose persons were locked afterwards
+#   papaia-ctl keycloak-console open --minutes=N --reason=TEXT [--requested-by=SUB]
+#                            [--config-dir=PATH] — the edge serves Keycloak's admin console
+#                            until the window ends (off until KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES)
+#   papaia-ctl keycloak-console close|status [--config-dir=PATH] — end the window now / show it
 #   papaia-ctl service-account list   [--json] [--config-dir=PATH]
 #   papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 #   papaia-ctl secrets rotate paperless-gate/proxy|connect/credentials [--config-dir=PATH]
@@ -215,6 +226,10 @@
 #   papaia-ctl audit siem skip --source=NAME --until=SEQ --reason=TEXT [--target=TARGET]
 #   papaia-ctl audit idmap --ticket=ID (--pseud=P-XXXXXXXX | --tid=ID --oid=ID)
 #       (token of the auditor in PAPAIA_AUDIT_TOKEN) [--config-dir=PATH]
+#   papaia-ctl audit deliver [--config-dir=PATH] — papaia-ctl's audit rows to papaia-audit
+#   papaia-ctl audit quarantine [--source=NAME] [--archive] [--config-dir=PATH] — rows
+#                            papaia-audit refused; --archive files those already replaced
+#   papaia-ctl audit quarantine --source=NAME --resume — resets the circuit breaker
 #   papaia-ctl help
 #
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
@@ -222,7 +237,9 @@
 # module offer), restore and restore-scoped (their image checks), addon install and addon
 # start (their image checks) accepts a bill of materials of scope test signed with the
 # public key in FILE; banner and audit row, refused on a release core (ADR 0030). Never
-# read from the environment or a file.
+# read from the environment or a file. Likewise --test-password-file=FILE on breakglass
+# create and rotate also writes the new password to that new file (mode 0600), for a test
+# without a terminal; banner and audit row, refused on a release core.
 #
 # Internal, set by papaia-ctl when 'upgrade' re-executes itself from the
 # release it just checked out:
@@ -239,7 +256,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,232p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,249p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -300,6 +317,10 @@ if [ ! -f "$COMPOSE_FILE" ]; then
     exit 2
 fi
 
+# Before any command runs git: a checkout of another owner than the caller is still one
+# (lib/sh/runtime.sh).
+ctl_trust_checkout
+
 # lib.cli runs from the runtime environment only (lib/sh/runtime.sh): setup, upgrade and
 # rollback build or reuse it, every other command checks it and stops with one line.
 ctl_runtime_preflight "${1:-}"
@@ -342,12 +363,14 @@ case "$cmd" in
     restore)       cmd_restore "$@" ;;
     restore-scoped) cmd_restore_scoped "$@" ;;
     post-restore)  cmd_post_restore "$@" ;;
+    erasure-journal) cmd_erasure_journal "$@" ;;
     recover-snapshot) cmd_recover_snapshot "$@" ;;
     halt)          cmd_halt "$@" ;;
     delegations)   cmd_delegations "$@" ;;
     report)        cmd_report "$@" ;;
     breakglass)    cmd_breakglass "$@" ;;
     startgate)     cmd_startgate "$@" ;;
+    keycloak-console) cmd_keycloak_console "$@" ;;
     npm-provision) cmd_npm_provision "$@" ;;
     proxy)         cmd_proxy "$@" ;;
     keycloak-role-sync) cmd_keycloak_role_sync "$@" ;;

@@ -63,6 +63,18 @@ backend (85 MB, about 5 s) and the second does not, all layers run on the GPU, `
 still stops the darwin binary, and the key protects `/v1`, `/api` and `/metrics` with
 `/readyz` open. `start` after a changed pin replaces the binary and restarts the job.
 
+The stack pins **LocalAI v5.2.0** (Fidonis/papaia#546) for the container and the native
+binary alike. The measurements above are from v4.7.1 and v4.12.1; the darwin binary of v5.2.0
+has **not been re-checked on a Mac** yet. What the checklist of that issue has to show: the
+binary matches its line in `LocalAI-v5.2.0-checksums.txt` and is notarised; `start` installs it
+and the job answers `/readyz` within 60 s; the first start downloads the Metal backend and the
+second does not; a chat request through LiteLLM with the default model answers and the log
+shows the layers on the GPU; `LOCALAI_AUTH=true` is still not accepted by the darwin binary
+(the start script does not set it), and `/v1`, `/api` and `/metrics` still need the key.
+LocalAI 5 runs an add-on owner, server-side chats, connectors and collections next to the
+engine; the start script sets `LOCALAI_ADDONS_ENABLED=false`, `LOCALAI_DISABLE_CHATS=true`
+and `LOCALAI_DISABLE_COLLECTIONS=true`, as the Compose file does for the container.
+
 The 16 GB baseline is **not measured**. The numbers come from a 128 GB Mac, and generation
 speed scales with memory bandwidth, so a base Mac is slower by an unknown factor. With the
 Docker VM at 8 GB, a 16 GB Mac has about 8 GB left for macOS and the native process; the 5.4 GB

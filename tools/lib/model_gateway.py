@@ -114,11 +114,13 @@ MODULE_ROUTES = (
     "/v1/models",
     "/models",
 )
-# The gateway's own audit outbox and its counter (papaia_hooks, docs/model-gateway.md),
-# mounted read-write into the gateway alone; `render` makes them, Compose must not.
+# The gateway's own audit outbox, its counter and the quarantine of the rows papaia-audit
+# refused (papaia_hooks, docs/model-gateway.md), mounted read-write into the gateway
+# alone; `render` makes them, Compose must not.
 OUTBOX_FILES = (
     Path("audit") / "outbox" / "litellm.jsonl",
     Path("audit") / "outbox" / "litellm.seq",
+    Path("audit") / "outbox" / "litellm.quarantine.jsonl",
 )
 _CALLBACK_KEYS = (
     "callbacks",
@@ -939,6 +941,19 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     if not isinstance(doc, dict) or set(doc) != {"exposes"}:
         raise ModelGatewayError(f"{path} must hold exactly exposes")
     return {"exposes": doc["exposes"]}
+
+
+def active_core_modules(config_dir: Path) -> list[str]:
+    """The core modules whose profile is on in the root `.env` (CORE_MODULES), sorted."""
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    return sorted(m for m, (profile, *_rest) in CORE_MODULES.items() if profile in profiles)
+
+
+def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str, str]]:
+    """The aliases and the declared classes of a core module's model needs. Raises
+    ModelGatewayError when its exposes.yaml cannot be read or declares a malformed need."""
+    manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    return module_aliases(manifest), module_need_classes(manifest)
 
 
 def core_services(module: str) -> tuple[str, ...]:

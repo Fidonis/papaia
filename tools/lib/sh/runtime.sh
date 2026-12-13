@@ -204,3 +204,30 @@ ctl_runtime_preflight() {
         *) ctl_runtime_require ;;
     esac
 }
+
+# git refuses a repository that belongs to another user ("detected dubious ownership"), and
+# every git call of papaia-ctl then reads as if there were no checkout: root running it from
+# an operator's clone, or the management panel's container, which runs as the UID setup was
+# run with. So the checkout is named safe.directory for this process and every child
+# (lib.cli, the target release an upgrade hands over to) when it and its .git belong to root
+# or to the owner of tools/: the owners _ctl_runtime_unsafe accepts, who can already change
+# what papaia-ctl runs. A .git of anyone else, or a .git file (a linked worktree, whose
+# repository lives elsewhere), is left to git's own check. The entry goes into the command
+# scope (GIT_CONFIG_COUNT), one of the scopes git reads safe.directory from, after any
+# entries the caller set.
+ctl_trust_checkout() {
+    local count="${GIT_CONFIG_COUNT:-0}" root owner path uid
+    [[ "$count" =~ ^[0-9]{1,4}$ ]] || return 0
+    if [ ! -d "$REPO_ROOT/.git" ] || [ -L "$REPO_ROOT/.git" ]; then
+        return 0
+    fi
+    root="$(cd "$REPO_ROOT" && pwd -P)" || return 0
+    owner="$(_ctl_runtime_uid "$root/tools")" || return 0
+    for path in "$root" "$root/.git"; do
+        uid="$(_ctl_runtime_uid "$path")" || return 0
+        [ "$uid" = "0" ] || [ "$uid" = "$owner" ] || return 0
+    done
+    count=$((10#$count))
+    export "GIT_CONFIG_KEY_$count=safe.directory" "GIT_CONFIG_VALUE_$count=$root"
+    export GIT_CONFIG_COUNT=$((count + 1))
+}

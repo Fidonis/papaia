@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from lib import npm_provision
@@ -161,3 +163,28 @@ def test_a_drifted_identity_provider_host_gets_back_only_the_fields_setup_owns(m
     # Nothing the operator owns is sent back, so NPM keeps it.
     for key in ("certificate_id", "ssl_forced", "hsts_enabled", "http2_support", "locations"):
         assert key not in body
+
+
+def test_a_core_host_without_a_name_is_removed_with_a_row_papaia_audit_takes(
+    monkeypatch, tmp_path
+):
+    """The proxy host of a profile that is off, with no domain name left: its row names it
+    `host-<id>` (an object id allows no space). The suite's outbox check (conftest.py,
+    audit_row_check.py) runs papaia-audit's ingest check over the row."""
+    from lib import audit_outbox, realm_sync
+
+    config = tmp_path / "config"
+    config.mkdir()
+    deleted: list[int] = []
+    hosts = [{"id": 7, "forward_host": "librechat", "forward_port": 3080, "domain_names": []}]
+    monkeypatch.setattr(npm_provision, "_list_proxy_hosts", lambda base_url, token: hosts)
+    monkeypatch.setattr(npm_provision, "_delete_proxy_host",
+                        lambda base_url, token, host_id: deleted.append(host_id))  # fmt: skip
+
+    assert npm_provision._inactive_core_hosts("http://npm", "t", config, {"keycloak"}, set())
+
+    assert deleted == [7]
+    line = realm_sync.audit_path(config).read_bytes().splitlines()[-1]
+    row = json.loads(line)
+    assert row["object_ref"] == {"type": "proxy_host", "id": "host-7"}
+    assert not audit_outbox.legacy_row("papaia-ctl", line)

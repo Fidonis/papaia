@@ -507,6 +507,9 @@ class FakeKeycloak:
         self.extra_listed: list[object] = []
         # The id of papaia-persons as the realm sync writes it next to the account key.
         self.group_id: str | None = PERSONS_GROUP_ID
+        # What the realm answers for an account that does not exist: 404, or 403 with
+        # fine-grained admin permissions on (the account is not in a group it may see).
+        self.missing_status = 404
 
     def persons_group(self) -> str:
         if self.group_id is None:
@@ -609,7 +612,7 @@ class FakeKeycloak:
         if uid in self.forbidden:
             raise lc.HttpError(403)
         if uid not in self.users:
-            raise lc.HttpError(404)
+            raise lc.HttpError(self.missing_status)
         if len(parts) == 2 and method == "GET":
             return dict(self.users[uid])
         if len(parts) == 2 and method == "PUT":

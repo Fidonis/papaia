@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.11.1 |
-| **Manager** | papaia-manager 1.9.0 |
-| **Date** | 2026-12-06 |
-| **Status** | Active — describes the 1.11.1 release as built |
+| **Version** | 1.12.0 |
+| **Manager** | papaia-manager 1.10.0 |
+| **Date** | 2026-12-13 |
+| **Status** | Active — describes the 1.12.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |
@@ -806,12 +806,21 @@ organisational control with audit evidence (the `pairing.approve` row of the sec
 account), not a barrier against that account.
 
 Task sources ("My tasks", `GET /api/v1/me/tasks[/summary]`, read with the person's
-token) are pairings like any other: Me (`papaia-me`) on `flow`, `papaia-data` and
-`papaia-studio`; Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's
-console (`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The
-module serving the audience limits such a pairing to these two routes (any other route
-is answered with 403). `flow-console` may be paired with these two audiences only; a
+token) are pairings like any other: Me (`papaia-me`) on `flow` and `papaia-studio`;
+Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
+(`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The module
+serving the audience limits such a pairing to these two routes (any other route is
+answered with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
+
+Data serves its module API for Me under its own audience `papaia-data` as well, and a
+client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
+therefore holds the effects of that module API, `r` (summary and export), `w` (Data's
+settings) and `d` (erasure of the person's projects), as the bill of materials of suite
+1.11.1 lists it; suite 1.12.0 lists no pairing of Data, so an operator who installs Data
+adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
+--effects=rwd` (a second host account approves it). Data 0.1.0 serves no task routes:
+Me's task list leaves Data out and shows the kit's hint line for it.
 
 Mein Bereich at the connection registry (profiles `me` and `connect`) is a pairing of the
 bill of materials as well: `papaia-me` -> `papaia-connect` with the effects `r` (list the
@@ -821,6 +830,16 @@ pair any other effect (`w`, `x`) is refused (`realm_sync.PAIRING_EFFECTS`). The 
 wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
 `CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
 (`tools/lib/me_connect.py`).
+
+The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
+`papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
+with `papaia-audit`, set by the realm sync (`me_area.platform_pairings`; the manager's client
+belongs to the realm template, so the sync keeps this one optional scope `aud-papaia-prefs`
+on it and nothing else of the client). `pairings.yaml` may name the pair for further effects:
+the manager's write of its footer and account menu is a `w` pairing that waits for a second
+host account like any other write. `prefs` lists the manager with the union of both. Service
+accounts that declare the audience `papaia-prefs` while it is installed are listed with the
+effect `read` and no other, whatever effects they declare; they never write preferences.
 
 What the sync manages:
 
@@ -906,7 +925,9 @@ realm". Alternatives:
 
 Every write is one `papaia.audit/1` line (submission form; `source`, `seq` and
 `prev_hash` are set by `papaia-audit`) in `$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl`
-(mode 0600) with one UUIDv7 correlation id per run, the host account that ran
+(mode 0600; papaia-ctl delivers it to papaia-audit itself as the source `papaia-ctl`, see
+[audit.md](audit.md#certificates-of-the-sources)) with one UUIDv7 correlation id per run,
+the host account that ran
 `papaia-ctl` as `sub`, and `result: error` for a write Keycloak refused
 (`http_<status>`) or one that failed on the way (`transport`; Keycloak may have applied
 it); event `exchange_right_changed` for exchange scopes (also their role mappings),
@@ -999,7 +1020,14 @@ names on a list that the realm sync writes on every run, also on every `start`:
 - A Paperless module that declares no role leaves the list empty (the gate then admits
   no name) and the run says so in a note. When no module serves `mcp-paperless` any
   more, the list is removed.
-- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync) holds
+- Before the first sync: `addon start` of the add-on serving `mcp-paperless` (also within
+  `start`, where the add-ons come up before Keycloak is ready for the sync) creates the
+  directory and, when it holds no list yet, an empty one in the same format, with one
+  audit row (`realm_sync.paperless_users.write`). The gate mounts the directory and Docker
+  refuses a bind source that does not exist; the empty list admits no name until the sync
+  writes the real one. An existing list is never touched there.
+- Where: the directory `security/paperless-gate/` (mode 0755, created by the sync or the
+  step above) holds
   only `users.json` (mode 0644): the gate runs under a user of its own and must read it;
   only the user running `papaia-ctl` (or root) may be able to change the directory, a
   symbolic link or a directory writable by group or others stops the sync. The list is
@@ -1194,7 +1222,16 @@ read-only; the core is their only writer.
 - **Declarations.** An add-on declares its surfaces in `exposes:` of its
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
-  `src/infra/connect/exposes.yaml`). Every section is
+  `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
+  `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). Mein Bereich is no
+  module declaration but a page of the core for every signed-in person: the core lists
+  the entry of `src/infra/me/catalog.yaml` itself, in the catalog's own form with
+  `visible_for_roles: []`, while the profile `me` is on. Its `ui` item `me` is what the
+  page frame of papaia-kit links in its account menu ("My area"), from the brand and in
+  the switcher. Mein Bereich's `exposes.yaml` with the REST offer `prefs` is read by the
+  realm sync only. A `ui` item of the core needs a public https address
+  (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`); without one its entry stays out of the catalog,
+  with a note. Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
   install`, `addon start` and `addon upgrade` refuse an invalid section, name the field
@@ -1354,7 +1391,12 @@ client secret and the app share the same value (one source).
 
 `addon start` copies the config bundle (`.env`) into the add-on checkout so that
 `docker compose` can read variables via `env_file: ./.env`. The checkout stays
-git-pristine; the source of truth lives in the config directory.
+git-pristine; the source of truth lives in the config directory. Before that copy exists
+(the image check of `addon install` on a fresh checkout), the image listing stands in an
+empty `.env` while it runs and removes it again, also on an error or a signal; an
+existing `.env` is never touched. The short form `env_file: ./.env` therefore works from
+a fresh checkout; the long form with `required: false` needs a newer Docker Compose than
+the core's minimum.
 
 ### Keys the core owns
 
@@ -1976,9 +2018,11 @@ claim.
 
 The Users page has no credential of its own: the manager calls Keycloak's Admin API with the
 access token of the signed-in account, so Keycloak applies that account's rights. That is why
-`papaia-admin` carries `manage-users`, `view-users`, `query-users`, `view-realm` and
-`manage-realm` of the `realm-management` client as composites (realm template for a new install, the role sync for an
-existing one). See [ADR 0006](adr/0006-manage-accounts-with-the-signed-in-users-token.md).
+`papaia-admin` carries `manage-users`, `view-users`, `query-users`, `view-realm`,
+`manage-realm`, `query-clients` and `view-clients` of the `realm-management` client as composites (realm template for a new install, the role sync for an
+existing one). The two client rights serve the delegation overview of the Modules page, which
+counts the offline sessions at `flow-engine` and `assist-gate`. See
+[ADR 0006](adr/0006-manage-accounts-with-the-signed-in-users-token.md) and its amendment 1.
 
 ### Integration with the 4 seams
 

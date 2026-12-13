@@ -79,7 +79,8 @@ papaia-ctl breakglass rotate
 `create` adds the local account `breakglass` to the `papaia` realm once:
 
 - the password (32 characters) is shown once on the terminal and stored nowhere: not in an
-  output stream, a log, an audit row or a file. Without a terminal the command refuses;
+  output stream, a log, an audit row or a file. Without a terminal the command refuses.
+  The one exception is the test path of a pre-release core, below;
 - the first sign-in sets up the second factor (`CONFIGURE_TOTP`); every later sign-in asks
   for it;
 - rights: administration of Keycloak (`realm-management` `realm-admin`) and of the platform
@@ -89,6 +90,35 @@ papaia-ctl breakglass rotate
 - the e-mail address is the operator address given with `--address`.
 
 The account is local and works while an upstream identity provider is stopped.
+
+**Test installations of a release candidate.** An unattended end-to-end test of a release
+candidate has no terminal. On a pre-release core (`VERSION` with a pre-release part, for
+example `1.12.0-rc.1`) `create` and `rotate` therefore take `--test-password-file=FILE`,
+limited the same way as the [test trust
+anchor](adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md):
+
+```sh
+papaia-ctl breakglass create --address=betrieb@example.org --test-password-file=/path/to/new-file
+papaia-ctl breakglass rotate --test-password-file=/path/to/another-new-file
+```
+
+- On a release version, or on any doubt about the version, the option is refused before
+  Keycloak is called or anything is written.
+- Only the command line sets it: no environment variable, configuration file or stored state.
+- `FILE` must not exist and must not be a symbolic link. It is created with mode 0600 and
+  receives the password and one line feed, nothing else; a command that fails removes it
+  again. The account, its rights, `CONFIGURE_TOTP`, the record and the audit row
+  `breakglass_change` are those of a run without the option, and a terminal that is
+  attached still shows the password. The second factor is set up at the first sign-in.
+- A banner on standard error opens and closes the command, and one audit row
+  `test_password_file_used` records the use: command, operator, core version and the
+  correlation id of the `breakglass_change` row, never the password, the file's name or its
+  content. Like the rows of the test trust anchor it is appended to the host's audit journal
+  `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`, before Keycloak is called, not to the outbox
+  that papaia-audit reads.
+
+Without the option every command behaves as described above: the password is shown on the
+terminal only.
 
 papaia-ctl knows the account by its id, which it records with the time of the last
 rotation in `security/breakglass/account.json` of the configuration directory (folder

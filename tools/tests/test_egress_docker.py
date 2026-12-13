@@ -19,6 +19,7 @@ not collide with other stacks on the same host.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -205,7 +206,14 @@ def stack(tmp_path: Path):
     targets = {
         "services": {
             **{name: server(name, egress.EGRESS_NETWORK, name) for name in OUTSIDE},
-            egress.SERVICE: {"image": image},
+            # The proxy resolves the protected names at its start and, while one has no answer,
+            # opens no internal range until its next round. Started before the servers it
+            # refused the allowed host with blocked_address (Fidonis/papaia#527). The servers
+            # come first here, so the probe does not depend on that round.
+            egress.SERVICE: {
+                "image": image,
+                "depends_on": {name: {"condition": "service_started"} for name in OUTSIDE},
+            },
         },
         "networks": {egress.EGRESS_NETWORK: {"ipam": {"config": [{"subnet": str(outside)}]}}},
     }
@@ -232,12 +240,45 @@ def stack(tmp_path: Path):
         assert up.returncode == 0, up.stderr
         up = _run(*compose, "up", "-d", "--wait", env=env, check=False)
         assert up.returncode == 0, up.stderr
-        yield {"compose": compose, "addon": addon, "env": env, "gateway": gateway}
+        yield {"compose": compose, "addon": addon, "env": env, "gateway": gateway,
+               "outside": outside, "inside": inside, "addon_network": addon_network}
     finally:
         _run(*compose, "down", "-v", "--remove-orphans", env=env, check=False)
         _run(*addon, "down", "-v", "--remove-orphans", env=env, check=False)
         _run("docker", "network", "rm", addon_network, check=False)
         _run("docker", "image", "rm", image, check=False)
+
+
+def _network_rows(name: str) -> str:
+    """One Docker network as the proxy sees it: subnet, gateway and the address of every
+    container on it."""
+    shown = _run(
+        "docker", "network", "inspect", "--format",
+        "{{range .IPAM.Config}}subnet={{.Subnet}} gateway={{.Gateway}}{{end}}"
+        "{{range .Containers}} {{.Name}}={{.IPv4Address}}{{end}}", name, check=False,
+    )  # fmt: skip
+    return (shown.stdout or shown.stderr).strip()
+
+
+def _diagnostics(stack: dict, address: str, proxy_log: str) -> str:
+    """What an analysis of a refused probe needs and the assertions alone do not show:
+    the block `live_names.subnet` gave and its two halves, the address of the allowed
+    host, both networks with their containers, and the proxy's own log. Printed before the
+    assertions, so pytest shows it for a failing run (Fidonis/papaia#527)."""
+    block = ipaddress.ip_network(stack["outside"].supernet())
+    pool = os.environ.get("PAPAIA_TEST_SUBNET_POOL") or "unset"
+    lines = [
+        f"block: {block} (PAPAIA_TEST_SUBNET_POOL={pool})",
+        f"outside half (exit network, the servers): {stack['outside']}",
+        f"inside half (the add-on's egress network): {stack['inside']}",
+        f"allowed.example.test has the address {address}"
+        f" (in the outside half: {ipaddress.ip_address(address) in stack['outside']})",
+        f"exit network: {_network_rows(f'{PROJECT}_{egress.EGRESS_NETWORK}')}",
+        f"add-on network: {_network_rows(stack['addon_network'])}",
+        "proxy log, read before the assertions:",
+        *(f"  {line}" for line in proxy_log.splitlines()),
+    ]
+    return chr(10).join(lines)
 
 
 def test_an_addon_reaches_only_allowed_hosts_and_only_through_the_proxy(stack):
@@ -252,6 +293,11 @@ def test_an_addon_reaches_only_allowed_hosts_and_only_through_the_proxy(stack):
 
     probe = _run(*addon, "exec", "-T", "client", "python3", "-c", _CLIENT, address, hosts, env=env)
     results = json.loads(probe.stdout)
+    # The proxy's log is read here, before the assertions: with the decisions and the
+    # notices of its own (a protected name it could not resolve closes the opened ranges).
+    logs = _run(*compose, "logs", "--no-log-prefix", egress.SERVICE, env=env).stdout
+    print(_diagnostics(stack, address, logs))
+    print("probe results:", json.dumps(results, indent=2))
 
     assert results["allowed.example.test"] == {
         "status": 200,
@@ -274,7 +320,6 @@ def test_an_addon_reaches_only_allowed_hosts_and_only_through_the_proxy(stack):
     assert results["direct_by_name"] != "reached"
     assert results["direct_by_address"] != "reached"
 
-    logs = _run(*compose, "logs", "--no-log-prefix", egress.SERVICE, env=env).stdout
     rows = [json.loads(line) for line in logs.splitlines() if line.startswith("{")]
     outcomes = {(r["detail"]["host"], r["result"], r["error_code"]) for r in rows}
     assert ("allowed.example.test", "allowed", None) in outcomes

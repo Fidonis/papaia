@@ -83,6 +83,19 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   die Rand-CA und ihre Zertifikate mit Ablaufdatum. Ein Hostname lässt sich mit
   `openssl s_client -connect 127.0.0.1:<Randport> -servername <Hostname> -CAfile
   "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt" -verify_return_error` prüfen.
+- **Dienste, die den Anmeldedienst über seine öffentliche Adresse lesen.** Chat, LocalAI,
+  der RAG-Werkzeugserver mit seinem Ingest-Dienst, die Verbindungsregistry, die Wissenskarte und der Server des
+  Arbeitsbereichs holen die Konfiguration des Anmeldedienstes in ihrem Container unter dessen
+  Adresse am Rand. `setup` und `render` schreiben dafür für die aktiven Dienste das Override
+  `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name
+  (unterhalb von `localhost`) zeigt auf den Host (`extra_hosts` mit `host-gateway`), und die
+  Variable für zusätzliche Stammzertifikate nennt `certs/edge-trust.crt` (Plattform-CA und
+  Rand-CA in einer Datei, nur öffentliche Zertifikate). Die Anmeldung im Chat braucht dafür
+  kein `--allow-direct-port-access`. Der Rand muss auf der Adresse antworten, für die
+  `host-gateway` steht: mit dem Standard `HOST_IP=0.0.0.0` tut er das; mit `HOST_IP=127.0.0.1`
+  auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
+  nur Listener an der Adresse der Bridge). Dann `--host-ip` auf `0.0.0.0` oder die Adresse des
+  Hosts setzen. Eine verteilte Installation deckt das Override nicht ab.
 - **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
   Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
 - **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
@@ -123,6 +136,35 @@ Modellschlüssel ein.
 Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg ist
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
+
+**Eigener Proxy (`external_proxy`) beim Sprung über 1.10.** Bis 1.9 veröffentlichten die
+Kerndienste je einen Port (`KEYCLOAK_EXT_PORT`, `MANAGER_EXT_PORT` und so fort), auf den ein
+eigener Proxy auf demselben oder einem anderen Rechner weiterleitete. Ab 1.10 veröffentlicht
+nur noch der Rand einen Port; ein Proxy, der auf `HOST_IP:<Port>` weiterleitet, antwortet
+danach für jeden Kern-Hostnamen mit 502. `papaia-ctl upgrade` ab 1.12.0 hält deshalb in Stufe 0
+an, bevor es etwas sichert oder stoppt, und nennt die gesetzten `*_EXT_PORT`-Werte. Der Weg:
+
+- **Proxy auf demselben Rechner:** den Proxy-Container an `papaia-net` hängen
+  (`docker network connect papaia-net <proxy>`) und auf die Ziele aus `papaia-ctl proxy list`
+  weiterleiten.
+- **Proxy auf einem anderen Rechner:** auf den mitgelieferten Rand wechseln
+  (`papaia-ctl setup --reverse-proxy-provider=internal_nginx` mit denselben `--app-host` und
+  `--auth-host`) und am anderen Proxy jeden Namen aus `papaia-ctl hostnames` auf
+  `https://<HOST_IP>:<INGRESS_HTTPS_EXT_PORT>` weiterleiten, mit dem ursprünglichen
+  `Host`-Header und den `X-Forwarded-*`-Headern. Der Direktzugriff auf Ports
+  (`--allow-direct-port-access`) ist dafür kein Weg: `setup` verweigert ihn, solange `me-web`
+  oder ein Modul mit Header-Identität oder Vollmacht dabei ist, und er veröffentlichte die
+  Dienste ohne TLS unter `<Rechner>:<Port>`. Die Schritte stehen im README unter
+  „External reverse proxy“.
+
+Erst wenn der Proxy die Ports nicht mehr nutzt, läuft das Upgrade mit
+`--external-proxy-checked` weiter. Das ist die ausdrückliche Bestätigung des Betriebs; ohne sie
+bricht das Upgrade ab.
+
+Dieser Halt gehört zur ersten Phase des Upgrades, und die läuft immer aus der installierten
+Version. Ein Sprung über 1.10 beginnt bei einer Version vor 1.10; deren erste Phase kennt
+weder den Halt noch `--external-proxy-checked` (unbekannte Option, Exit-Code 2) und hält nicht
+an. Stellen Sie den Proxy vor einem solchen Upgrade selbst um.
 
 ## Vorabversionen testen (Test-Vertrauensanker)
 
@@ -174,6 +216,36 @@ papaia-ctl addon start papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.
 ```
 
 Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.
+
+### Notfallkonto in einer Testinstallation (`--test-password-file`)
+
+Ein Test einer Vorabversion läuft auf einer frischen Installation ohne Person am Terminal.
+`papaia-ctl breakglass create` und `breakglass rotate` zeigen das Passwort sonst nur auf dem
+Terminal (`/dev/tty`). Auf einer Vorabversion nehmen beide Befehle die Option
+`--test-password-file=<Datei>` an, die das neue Passwort zusätzlich in eine neue Datei schreibt.
+Für sie gelten dieselben Grenzen wie für den Test-Vertrauensanker:
+
+- Ein Kern mit Release-Version lehnt die Option ab, ebenso jeder Zweifel an der Version, bevor
+  Keycloak aufgerufen oder irgendetwas geschrieben wird.
+- Nur die Kommandozeile schaltet sie ein: keine Umgebungsvariable, kein Eintrag in der `.env`
+  und kein gespeicherter Zustand.
+- Die Datei darf nicht existieren und kein symbolischer Link sein. Sie wird mit dem Modus `0600`
+  angelegt und enthält das Passwort und einen Zeilenumbruch, sonst nichts. Scheitert der Befehl,
+  wird sie wieder entfernt. Das Konto, seine Rechte, die Pflichtaktion `CONFIGURE_TOTP`, der
+  Kontoeintrag und die Audit-Zeile `breakglass_change` bleiben wie ohne die Option; der zweite
+  Faktor wird bei der ersten Anmeldung eingerichtet. Ist ein Terminal angeschlossen, zeigt es das
+  Passwort wie bisher; nötig ist es nicht mehr.
+- Am Anfang und am Ende des Befehls steht ein Warnhinweis auf der Fehlerausgabe. Eine Zeile
+  `test_password_file_used` im Audit-Log `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl` hält die
+  Benutzung fest (Befehl, ausführende Person, Kernversion, Korrelationskennung, nie das Passwort
+  oder die Datei).
+
+```bash
+papaia-ctl breakglass create --address=betrieb@example.org --test-password-file=/pfad/zur/neuen-datei
+papaia-ctl breakglass rotate --test-password-file=/pfad/zu/einer-anderen-neuen-datei
+```
+
+Ohne die Option ändert sich nichts: das Passwort erscheint nur auf dem Terminal.
 
 ## Begriffe
 

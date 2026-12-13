@@ -587,6 +587,127 @@ def test_shipped_matrix_matches_this_checkout():
     assert (newest["addon_api"]["min"], newest["addon_api"]["current"]) == window
 
 
+# A bill of materials lies inside its row of the matrix: every repo the row names has a
+# version in its cell, the manager by role, the others by repo name.
+
+SHIPPED_BOMS = sorted(
+    path for path in (REPO / "compat").glob("suite-*.yaml") if path.name != "suite-kit.yaml"
+)
+
+
+def _row_matrix() -> dict:
+    return {
+        "schema": "papaia.compat-matrix/1",
+        "components": ["manager", "papaia-flow", "paperless"],
+        "suites": [
+            {
+                "suite": "1.10.0",
+                "status": "released",
+                "core": ">=1.10.0,<1.10.1",
+                "addon_api": {"min": 1, "current": 7},
+                "versions": {
+                    "manager": ">=1.8.0,<1.9.0",
+                    "papaia-flow": ">=0.1.0,<0.2.0",
+                    "paperless": ">=2.0.0,<3.0.0",
+                },
+            },
+            {
+                "suite": "1.10.1",
+                "status": "released",
+                "core": ">=1.10.1,<1.11.0",
+                "addon_api": {"min": 1, "current": 8},
+                "versions": {"manager": ">=1.8.0,<1.9.0"},
+            },
+        ],
+    }
+
+
+def test_shipped_bills_of_materials_lie_inside_their_matrix_row():
+    matrix = suite.load_matrix(REPO)
+    assert {path.name for path in SHIPPED_BOMS} >= {"suite-1.10.0.yaml", "suite-1.10.1.yaml"}
+    for path in SHIPPED_BOMS:
+        bom = yaml.safe_load(path.read_text("utf-8"))
+        suite.validate_bom(bom)
+        assert suite.bom_outside_row(bom, matrix) == [], path.name
+
+
+def test_a_bom_inside_its_row_reports_nothing():
+    matrix = _row_matrix()
+    suite.validate_matrix(matrix)
+    assert suite.bom_outside_row(_bom(), matrix) == []
+
+
+@pytest.mark.parametrize(
+    ("version", "outside"),
+    [("0.0.9", True), ("0.1.0", False), ("0.1.9", False), ("0.2.0", True), ("1.0.0", True)],
+)
+def test_a_module_below_or_above_its_cell_is_reported(version, outside):
+    bom = _bom()
+    flow = next(repo for repo in bom["repos"] if repo["name"] == "papaia-flow")
+    flow["version"] = version
+    flow["tag"] = f"v{version}"
+
+    problems = suite.bom_outside_row(bom, _row_matrix())
+
+    assert bool(problems) is outside
+    if outside:
+        assert problems == [
+            f"papaia-flow {version} is outside >=0.1.0,<0.2.0 of the row of suite 1.10.0"
+        ]
+
+
+def test_the_manager_is_judged_by_its_role_not_by_its_name():
+    bom = _bom()
+    manager = next(repo for repo in bom["repos"] if repo["role"] == "manager")
+    assert manager["name"] == "papaia-manager"
+    manager["version"], manager["tag"] = "1.9.0", "v1.9.0"
+
+    assert suite.bom_outside_row(bom, _row_matrix()) == [
+        "papaia-manager 1.9.0 is outside >=1.8.0,<1.9.0 of the row of suite 1.10.0"
+    ]
+
+
+def test_every_repo_outside_its_cell_is_reported():
+    bom = _bom()
+    for repo in bom["repos"]:
+        if repo["name"] in ("papaia-manager", "papaia-flow"):
+            repo["version"], repo["tag"] = "2.0.0", "v2.0.0"
+
+    problems = suite.bom_outside_row(bom, _row_matrix())
+
+    assert [p.split(" ", 1)[0] for p in problems] == ["papaia-manager", "papaia-flow"]
+
+
+def test_a_bom_is_judged_by_the_row_that_holds_its_suite_version():
+    """A patch release (suite 1.10.1 here, 1.11.1 for the shipped one) has the row of the
+    suite whose core range holds it, and only the cells of that row count."""
+    bom = _bom()
+    bom["suite"] = "1.10.1"
+    flow = next(repo for repo in bom["repos"] if repo["name"] == "papaia-flow")
+    flow["version"], flow["tag"] = "0.5.0", "v0.5.0"
+
+    # Row 1.10.1 names no cell for papaia-flow, so there is nothing to be outside of.
+    assert suite.bom_outside_row(bom, _row_matrix()) == []
+
+
+def test_a_bom_without_a_row_is_an_error():
+    bom = _bom()
+    bom["suite"] = "1.12.0"
+    with pytest.raises(suite.SuiteError, match="no row holds the suite 1.12.0"):
+        suite.bom_outside_row(bom, _row_matrix())
+    with pytest.raises(suite.SuiteError, match="no row holds the suite 1.12.0"):
+        suite.bom_row_notes(bom, _row_matrix())
+
+
+def test_row_components_without_a_repo_are_no_error_but_are_listed():
+    bom = _bom()
+
+    assert suite.bom_outside_row(bom, _row_matrix()) == []
+    assert suite.bom_row_notes(bom, _row_matrix()) == [
+        "paperless >=2.0.0,<3.0.0: not a repo of the bill of materials"
+    ]
+
+
 def test_public_table_matches_the_matrix():
     matrix = suite.load_matrix(REPO)
     text = (REPO / "docs/compatibility.md").read_text("utf-8")

@@ -24,6 +24,7 @@ from . import (
     deployment,
     edge_guard,
     edge_pki,
+    idp_console,
     ingress,
     module_tls,
     paperless_gate,
@@ -137,9 +138,10 @@ def proxy_host_body(
     }
 
 
-# The admin console and admin REST API of the identity provider are never served by the
+# The admin console and admin REST API of the identity provider are not served by the
 # public edge (BE-06): the papaia-ctl steps reach them on the stack network
-# (lib/keycloak_admin_path.py), papaia-manager with the signed-in account's own token.
+# (lib/keycloak_admin_path.py), papaia-manager with the signed-in account's own token. The
+# one exception is a recorded window with an end time (lib/idp_console.py, ADR 0038).
 IDP_SERVICE = "keycloak"
 IDP_ADMIN_BLOCK = "location ~ ^/admin(/|$) {\n    return 403;\n}\n"
 # The fields of the identity provider's host that setup owns and corrects: where it
@@ -163,15 +165,17 @@ def core_host_body(
     websocket: bool,
     *,
     certificate_id: int = 0,
+    admin_until: int | None = None,
 ) -> dict:
     """The NPM API body of a core interface; the identity provider's host refuses its
-    admin paths."""
+    admin paths. With `admin_until` (seconds since the epoch, an open window of
+    lib/idp_console.py) it forwards them until then and refuses them from then on."""
     advanced = None
     if service == IDP_SERVICE:
         advanced = (
             paperless_gate.strip_config()
             + ("" if ssl_verify else "proxy_ssl_verify off;\n")
-            + IDP_ADMIN_BLOCK
+            + (IDP_ADMIN_BLOCK if admin_until is None else idp_console.admin_block(admin_until))
         )
     return proxy_host_body(
         domain,
@@ -264,6 +268,28 @@ def _entry_host(
 # The fields of a module service's host (module_tls.CORE_ROUTES) that setup owns and
 # corrects, so a change of the security profile reaches a host created before it.
 MODULE_OWNED_FIELDS = IDP_OWNED_FIELDS
+# Module services of the core whose host setup keeps as it is under `standard`, as before
+# they were reached with TLS under `kritis`; only the https upstream `kritis` left goes
+# back to the plain one. Mein Bereich's host follows the profile under both.
+KEPT_UNDER_STANDARD = frozenset({"work"})
+
+
+def _tls_left_over(base_url: str, token: str, route: ingress.Route) -> bool:
+    """Whether the host of the plain `route` still forwards to its service with https, as
+    `kritis` set it; the service no longer listens with TLS."""
+    current = next(
+        (
+            h
+            for h in _list_proxy_hosts(base_url, token)
+            if set(route.hostnames) & set(h.get("domain_names") or [])
+        ),
+        None,
+    )
+    return (
+        current is not None
+        and current.get("forward_host") == route.service
+        and current.get("forward_scheme") == "https"
+    )
 
 
 def _core_spec(label: str) -> tuple:
@@ -438,6 +464,59 @@ def _uninstalled_hosts(
     except (rs.RealmSyncError, uninstall_journal.JournalError, urllib.error.URLError,
             OSError, ValueError) as exc:
         print(f"Proxy hosts of uninstalled add-ons kept: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
+
+
+def _inactive_core_hosts(
+    base_url: str, token: str, config_dir: Path, active: set[str], served: set[str]
+) -> bool:
+    """Delete the proxy hosts of core interfaces whose profile is off. Without this the
+    host of the chat kept forwarding to a running LibreChat after `setup --no-librechat`.
+    A host counts only when it is the one setup creates (it forwards to the interface's
+    service and port, ingress.CORE_PROXY_HOSTS) and no interface that is on serves one of
+    its names, so a host an operator pointed elsewhere stays. Each deletion is one
+    `papaia.audit/1` row. False when that failed."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if not active:
+        return True  # no profile list at all (before the first setup): nothing is "off"
+    on = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] in active}
+    off = {(spec[4], spec[5]) for spec in ingress.CORE_PROXY_HOSTS if spec[0] not in active} - on
+    try:
+        stale = [
+            host
+            for host in _list_proxy_hosts(base_url, token)
+            if (host.get("forward_host"), host.get("forward_port")) in off
+            and not set(host.get("domain_names") or []) & served
+        ]
+        if not stale:
+            return True
+        with rs.AuditLog(
+            rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER
+        ) as audit:
+            for host in stale:
+                domains = sorted(host.get("domain_names") or [])
+                change = rs.Change(
+                    "proxy-host",
+                    domains[0] if domains else f"host-{host.get('id')}",  # object_ref id
+                    "removed, its profile is off",
+                    "delete_proxy_host",
+                    effect="delete",
+                )
+                try:
+                    _delete_proxy_host(base_url, token, host.get("id"))
+                except (urllib.error.URLError, OSError, ValueError):
+                    audit.write(change, "error", "transport", host=True)
+                    raise
+                audit.write(change, "allowed", host=True)
+                print(
+                    f"  removed proxy host: {', '.join(domains)} (profile of"
+                    f" {host.get('forward_host')} is off)",
+                    flush=True,
+                )
+    except (rs.RealmSyncError, urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"Proxy hosts of profiles that are off kept: {exc}", file=sys.stderr, flush=True)
         return False
     return True
 
@@ -857,7 +936,7 @@ class _EdgeCertificates:
                             rs.audit_path(self.config_dir), rs.new_correlation_id(),
                             writer=WRITER,
                         )  # fmt: skip
-                    name = label or f"certificate {cert_id}"
+                    name = label or f"certificate-{cert_id}"  # an identifier: object_ref id
                     change = rs.Change(
                         "certificate", name, "deleted from the proxy", "delete_certificate",
                         effect="delete",
@@ -954,6 +1033,14 @@ def provision_npm_hosts(
     created = 0
     skipped_existing = 0
     skipped_port_based = 0
+    # A running window of the admin console stays; an ended one is removed (ADR 0038).
+    admin_until = (
+        idp_console.effective_until(
+            {**root, **common.parse_env_file(Path(config_dir) / ".env")}, Path(config_dir)
+        )
+        if config_dir is not None
+        else None
+    )
 
     served: set[str] = set()  # host names an installed interface serves
     for spec in ingress.CORE_PROXY_HOSTS:
@@ -967,19 +1054,23 @@ def provision_npm_hosts(
             continue
         domain = urlsplit(url).hostname or ""
         if module_tls.CORE_ROUTES.get(label) == fwd_host:
-            # Created or corrected, so the upstream follows the security profile.
             route = core_route(root, label, url)
-            if _correct_host(base_url, token, route, route_body(route),
-                             owned=MODULE_OWNED_FIELDS, certs=certs):  # fmt: skip
-                existing.add(domain)
-                created += 1
-            else:
-                skipped_existing += 1
-            continue
+            kept = not route.platform_tls and label in KEPT_UNDER_STANDARD
+            if not kept or _tls_left_over(base_url, token, route):
+                # Created or corrected, so the upstream follows the security profile.
+                if _correct_host(base_url, token, route, route_body(route),
+                                 owned=MODULE_OWNED_FIELDS, certs=certs):  # fmt: skip
+                    existing.add(domain)
+                    created += 1
+                else:
+                    skipped_existing += 1
+                continue
         route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
         if fwd_host == IDP_SERVICE:
             # Created or corrected, so an earlier host without the admin block gets it.
-            body = core_host_body(domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws)
+            body = core_host_body(
+                domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws, admin_until=admin_until
+            )
             if _correct_host(base_url, token, route, body, owned=IDP_OWNED_FIELDS, certs=certs):
                 existing.add(domain)
                 created += 1
@@ -1025,6 +1116,8 @@ def provision_npm_hosts(
             served |= {h for r in found for h in r.hostnames}
             ok = _uninstalled_hosts(base_url, token, Path(config_dir), served) and ok
     if config_dir is not None:
+        # After the interfaces that are on, so a name one of them serves is never deleted.
+        ok = _inactive_core_hosts(base_url, token, Path(config_dir), active_profiles, served) and ok
         try:
             block = _startgate_block(tree, Path(config_dir), found or [])
         except startgate.StartgateError as exc:
@@ -1049,6 +1142,43 @@ def provision_npm_hosts(
             flush=True,
         )
     return ok
+
+
+def correct_idp_host(tree: EnvTree, config_dir: Path) -> bool:
+    """Write the identity provider's proxy host from the window of lib/idp_console.py: the
+    one host `keycloak-console open` and `close` change, with the fields setup owns. True
+    when the host matches afterwards, or when the bundled proxy serves no such host; False
+    when the NPM API cannot be reached or refuses the change."""
+    root = tree.get("", {})
+    if root.get("REVERSE_PROXY_PROVIDER") != "internal_nginx":
+        return True
+    spec = next(s for s in ingress.CORE_PROXY_HOSTS if s[4] == IDP_SERVICE)
+    _profile, node, key, label, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws = spec
+    url = _public_url(tree, node, key)
+    if not _is_subdomain_url(url, ingress.edge_ports(root)):
+        print(f"  the bundled proxy serves no host for {url or 'Keycloak'}", flush=True)
+        return True
+    domain = urlsplit(url).hostname or ""
+    nginx = tree.get(_NGINX_NODE, {})
+    base_url = _api_base_url(nginx)
+    password = nginx.get("NPM_ADMIN_PASSWORD", "")
+    if not password or password.startswith("GENERATE_"):
+        print(f"NPM_ADMIN_PASSWORD is not set in {_NGINX_NODE}/.env", file=sys.stderr, flush=True)
+        return False
+    merged = {**root, **common.parse_env_file(Path(config_dir) / ".env")}
+    admin_until = idp_console.effective_until(merged, Path(config_dir))
+    body = core_host_body(
+        domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws, admin_until=admin_until
+    )
+    route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
+    try:
+        _wait_for_npm(base_url, timeout=30)
+        token = _get_token(base_url, nginx.get("NPM_ADMIN_EMAIL", "admin@papaia.local"), password)
+        _correct_host(base_url, token, route, body, owned=IDP_OWNED_FIELDS)
+    except (TimeoutError, urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+        print(f"The proxy host of {domain} was not corrected: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 # The gate key of a core service's public host (sicherheit §4.9 (2a)): the journals of

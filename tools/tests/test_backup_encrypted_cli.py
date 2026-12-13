@@ -219,6 +219,34 @@ def test_backup_writes_only_sealed_archives_without_key_material(tmp_path: Path)
     assert [r["name"] for r in manifest["encryption"]["recipients"]] == ["betrieb", "notfall"]
 
 
+def test_backup_archives_volumes_that_carry_no_compose_label(tmp_path: Path):
+    """A restore creates its volumes without the compose labels, so `docker volume ls` prints
+    an empty project for them. They are declared and they exist: they are archived, and none
+    is reported as missing."""
+    stack = _stack(tmp_path)
+    # The core volumes as a restore leaves them, the add-on's with its label, and a volume
+    # of another project: the listing is not empty, so a volume read as absent is skipped.
+    stack["list"].write_text(
+        "\tpapaia_keycloak-postgresql\n\tpapaia_papaia-lifecycle-key\n\tpapaia_papaia-erasure\n"
+        "flow\tflow_flow-db\nflow\tflow_flow-delegation-key\nother\tother_data\n",
+        encoding="utf-8",
+    )
+    _identity, recipient = age.generate_identity()
+    backup_crypt.add_recipient(stack["config"], "betrieb", recipient)
+    backup_crypt.init_target(stack["config"], stack["target"])
+
+    done, _calls = _run(tmp_path, stack, f'cmd_backup --backup-dir="{stack["target"]}"')
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "does not exist" not in done.stderr
+
+    entry = backup.load_index(stack["target"])["backups"][0]
+    assert entry["result"] == "ok"
+    manifest = backup.read_manifest(stack["target"] / entry["id"])
+    assert {a["target"] for a in manifest["artifacts"] if a["kind"] == "volume"} == {
+        "papaia_keycloak-postgresql", "flow_flow-db",
+    }
+
+
 def test_an_age_key_outside_the_excluded_paths_fails_the_archive(tmp_path: Path):
     stack = _stack(tmp_path)
     (stack["config"] / "copied-key.txt").write_text(AGE_KEY_TEXT, encoding="utf-8")

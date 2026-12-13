@@ -25,16 +25,16 @@ BUMPED = {
         "@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4"
     ),
     ("ai/litellm", "litellm"): (
-        "ghcr.io/berriai/litellm:1.110.2"
-        "@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035"
+        "ghcr.io/berriai/litellm:1.112.3"
+        "@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799"
     ),
     ("ai/rag", "qdrant"): (
         "qdrant/qdrant:v1.20.3"
         "@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"
     ),
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.1.1"
-        "@sha256:da28f8488c1c41c4ebe392a46cc315d28f000d1666ba50b13b89bd1354869a44"
+        "ghcr.io/fidonis/qdrant-ingest:1.1.2"
+        "@sha256:a15556f694011d822bcfbb99e60799f261326662b37951305d129528addcab60"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
         "docker.io/apache/tika:4.2.0-1"

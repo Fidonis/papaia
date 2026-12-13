@@ -10,8 +10,14 @@ schema: papaia.compat-matrix/1
 components:
   - manager
   - papaia-me
+  # The workplace, a core profile pinned in src/infra/work/docker-compose.yml, joins the
+  # suite as a module with 1.12.0.
+  - papaia-work
   # Studio, Data, Flow and the assistant are no part of suite 1.10.0. Suite 1.10.1 names
   # them, together with what the core adds for them (add-on contract generation 20).
+  # They are no part of suite 1.12.0 either: they vendor kit 0.1.0, and kit 0.3.0 changes
+  # how kit UI renders. Core 1.12.0 judges them by row 1.11.0 (core N accepts suites N
+  # and N-1).
   - papaia-studio
   - papaia-data
   - papaia-flow
@@ -76,6 +82,20 @@ suites:
       papaia-data: ">=0.1.0,<0.2.0"
       papaia-flow: ">=0.1.0,<0.2.0"
       papaia-assist: ">=0.1.0,<0.2.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.1.0,<0.2.0"
+      qdrant: ">=3.0.0,<4.0.0"
+      qdrant-connect: ">=3.0.0,<4.0.0"
+  - suite: 1.12.0
+    status: released
+    core: ">=1.12.0,<1.13.0"
+    addon_api:
+      min: 1
+      current: 21
+    versions:
+      manager: ">=1.10.0,<1.11.0"
+      papaia-me: ">=0.2.1,<0.3.0"
+      papaia-work: ">=0.2.0,<0.3.0"
       paperless: ">=3.0.0,<4.0.0"
       papaia-connect: ">=0.1.0,<0.2.0"
       qdrant: ">=3.0.0,<4.0.0"

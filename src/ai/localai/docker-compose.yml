@@ -8,11 +8,11 @@
 # this mapping on every render, so bumping the pins here carries through an
 # upgrade; each tag is the CPU tag plus the variant suffix.
 x-papaia-localai-gpu-images:
-  nvidia-cuda-12: localai/localai:v4.12.1-gpu-nvidia-cuda-12@sha256:d676068fa363a92e6aab3e199c28dd26b6b36afbb558ee31a1c7f8f06d662f07
-  nvidia-cuda-13: localai/localai:v4.12.1-gpu-nvidia-cuda-13@sha256:fb9a2bc78820b6e4e8b3a0f1366c46a7b7acbf6bc2267eb5fbb7d34b17fee7f8
-  intel: localai/localai:v4.12.1-gpu-intel@sha256:48865a8231014220585344c07b1f922c126149611899d245beadd1ffb0d4116b
-  hipblas: localai/localai:v4.12.1-gpu-hipblas@sha256:dd1780d582213e98b06ec90e4b7425e2d91a28170b6eb214529ff39d75839126
-  vulkan: localai/localai:v4.12.1-gpu-vulkan@sha256:34d1f9fe3acd8e93504a275e496a8f9bfc057faab5abc94914f74aee3f2b6dba
+  nvidia-cuda-12: localai/localai:v5.2.0-gpu-nvidia-cuda-12@sha256:f60346350d0ee5713062a2c93a24a5fd7d9ef1e3c058c7380ac8fdd5e17757c9
+  nvidia-cuda-13: localai/localai:v5.2.0-gpu-nvidia-cuda-13@sha256:0a5f7e3a5e5b3b204c6e5dc654e7c0dde525b5c71a993c480c815557d395f02f
+  intel: localai/localai:v5.2.0-gpu-intel@sha256:483e4a2bb694f44f0f8591621809e6fb3179d4c9990160c9cf8c62bc7a480d5e
+  hipblas: localai/localai:v5.2.0-gpu-hipblas@sha256:3e09c894454aa2f9c7bf17e0fb158e51e786c81e23a47de866175d320b4a27dc
+  vulkan: localai/localai:v5.2.0-gpu-vulkan@sha256:07269dbed7b28d362c9a981c598733865cb69109b6872dcc7356d55e846fccc5
 
 # Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
 # "Logs and log rotation").
@@ -130,7 +130,7 @@ services:
     # CPU image. `papaia-ctl setup` rewrites this to the matching accelerator
     # tag (-gpu-nvidia-cuda-13, -gpu-intel, ...) via a generated override in
     # $PAPAIA_CONFIG_DIR/overrides/, reusing the version pinned right here.
-    image: localai/localai:v4.12.1@sha256:c8556c4f7b6dd9b76e915d515ab5cfe5a765d8ea8fd3f0cf563f9c690b48a7f4
+    image: localai/localai:v5.2.0@sha256:a1d7e168f81f4da1ebaf065933c862b0a4377a16cfa5c3e8642c46cafea28a2c
     restart: unless-stopped
     # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     # Per-service variables (LOCALAI_OIDC_CLIENT_SECRET, log level, healthcheck
@@ -141,6 +141,12 @@ services:
     environment:
       MODELS_PATH: /models
       LOCALAI_EXTERNAL_BACKENDS: "llama-cpp"
+      # LocalAI 5 also runs an add-on owner, server-side chats, connectors and
+      # collections. papAIa uses it as the inference engine behind LiteLLM, with LibreChat
+      # as the chat surface, so the new surface stays off (src/ai/README.md).
+      LOCALAI_ADDONS_ENABLED: "false"
+      LOCALAI_DISABLE_CHATS: "true"
+      LOCALAI_DISABLE_COLLECTIONS: "true"
       # Enable the auth subsystem — without this flag LocalAI does not register
       # any auth routes (including /api/auth/oidc/login) regardless of other OIDC vars.
       LOCALAI_AUTH: "true"

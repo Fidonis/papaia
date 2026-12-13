@@ -3,15 +3,21 @@
 Under `kritis` every way the core points at a module service goes over TLS with a
 certificate of the platform PKI (docs/pki.md), checked against the platform CA:
 
-- the proxy forwards the interfaces of Flow and the assistant (`integration.nginx`) and
-  Mein Bereich (`me-web`) with https; it checks the certificate and the service name and
-  presents its own client certificate (src/infra/nginx/pki.yaml);
-- the catalog (`platform/services.json`) gives the addresses of Flow, the assistant and
-  the connection registry as https, so Me and every other module call them with TLS;
+- the proxy forwards the interfaces of Flow and the assistant (`integration.nginx`),
+  Mein Bereich (`me-web`) and the workplace (`work-web`) with https; it checks the
+  certificate and the service name and presents its own client certificate
+  (src/infra/nginx/pki.yaml);
+- the catalog (`platform/services.json`) gives the addresses of Flow, the assistant, the
+  workplace's module API and the connection registry as https, so Me and every other
+  module call them with TLS;
 - `me-web` listens with its server certificate (src/infra/me/pki.yaml) and checks the
   modules it calls against the platform CA (the override below); the identity provider,
   which does not trust that CA, calls Me's back-channel logout through the proxy
-  (lib/sign_in.py).
+  (lib/sign_in.py);
+- the workplace's `papaia-work-bff` and `work-web` listen with their server certificates
+  (src/infra/work/pki.yaml), and `work-web` forwards to `papaia-work-bff` with https checked
+  against the platform CA; the identity provider calls the workplace's back-channel
+  logout through the proxy, as Me's.
 
 A module service that has no server certificate of the platform PKI for the name it is
 reached under is refused when the configuration is rendered; it is never forwarded in
@@ -25,17 +31,21 @@ from . import security_profile
 
 # The module services this applies to: add-ons by name, core profiles by profile.
 ADDONS = frozenset({"papaia-flow", "papaia-assist"})
-CORE_PROFILES = frozenset({"me", "connect"})
+CORE_PROFILES = frozenset({"me", "work", "connect"})
 # Core interfaces of the proxy (label of ingress.CORE_PROXY_HOSTS -> service) that are
 # module services.
-CORE_ROUTES = {"me": "me-web"}
+CORE_ROUTES = {"me": "me-web", "work": "work-web"}
 
-# Where the proxy and me-web find their directory of the platform PKI.
+# Where the proxy and the module services of the core find their directory of the
+# platform PKI.
 TLS_DIR = "/run/papaia/tls"
 EDGE_TLS_DIR = TLS_DIR
 EDGE_SERVICE = "nginx-proxy-manager"
 ME_SERVICE = "me-web"
 ME_PORT = 8000
+WORK_BFF_SERVICE = "papaia-work-bff"
+WORK_BFF_PORT = 8000
+WORK_WEB_SERVICE = "work-web"
 OVERRIDE = "docker-compose.module-tls.override.yml"
 
 
@@ -122,5 +132,25 @@ def override(profiles: set[str]) -> dict | None:
             },
             "volumes": [_mount(ME_SERVICE)],
             "healthcheck": {"test": ["CMD", "python", "-c", probe]},
+        }
+    if "work" in profiles:
+        # Both images serve https only with these two files, on their ports, and check
+        # their own health with the scheme they listen with (papaia-work 0.2.0).
+        server = {
+            "WORK_TLS_CERT_FILE": f"{TLS_DIR}/tls.crt",
+            "WORK_TLS_KEY_FILE": f"{TLS_DIR}/tls.key",
+        }
+        services[WORK_BFF_SERVICE] = {
+            "environment": dict(server),
+            "volumes": [_mount(WORK_BFF_SERVICE)],
+        }
+        services[WORK_WEB_SERVICE] = {
+            # work-web checks papaia-work-bff against the platform CA and its name.
+            "environment": {
+                **server,
+                "WORK_BFF_UPSTREAM": f"https://{WORK_BFF_SERVICE}:{WORK_BFF_PORT}",
+                "WORK_BFF_CA_FILE": f"{TLS_DIR}/ca.crt",
+            },
+            "volumes": [_mount(WORK_WEB_SERVICE)],
         }
     return {"services": services} if services else None

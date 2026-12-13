@@ -17,7 +17,7 @@ import yaml
 from . import addon_core_env, common
 
 
-def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
+def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) -> None:
     """Non-destructively seed an addon's .env.example into <config>/addons/<name>/.env.
 
     The canonical .env lives in the config bundle so the addon repo checkout
@@ -29,6 +29,11 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
     - Keys the core owns (lib/addon_core_env.py) are not seeded: the core passes them.
     - Values marked GENERATE_* get a fresh random secret.
     - All other values (CHANGE_ME markers, literals) are copied verbatim.
+
+    The bundle is the add-on's registered `name` when the caller passes one, else the name
+    in its manifest. `addon install` passes the registered name: every later step reads
+    that bundle, so an entry registered under another name than its manifest's (an install
+    of an earlier core) must not split into two bundles.
     """
     example_path = addon_path / ".env.example"
     if not example_path.is_file():
@@ -40,7 +45,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path) -> None:
     except Exception:
         addon_name = addon_path.name
 
-    bundle_dir = config_dir / "addons" / addon_name
+    bundle_dir = config_dir / "addons" / (name or addon_name)
     common.ensure_dir(bundle_dir)
     env_path = bundle_dir / ".env"
 

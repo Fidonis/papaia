@@ -79,7 +79,9 @@ def setup(tmp_path: Path) -> dict[str, Path]:
     backup = tmp_path / "backup"
     folder = backup / "erasure-journal"
     folder.mkdir(parents=True, mode=0o700)
-    (folder / EPOCH_FILE).write_text('{"format": "papaia.erasure-epoch/1"}\n', "utf-8")
+    (folder / EPOCH_FILE).write_text(
+        '{"format":"papaia.erasure-epoch/1","generation":1,"seq":{}}\n', "utf-8"
+    )
     os.chmod(folder / EPOCH_FILE, 0o640)
     config = tmp_path / "papaia-config"
     (config / "overrides" / "addons").mkdir(parents=True)
@@ -184,6 +186,302 @@ def test_a_journal_another_account_could_write_stops_the_render(setup):
 
     with pytest.raises(erasure_journal.ErasureJournalError, match="alpha.jsonl"):
         erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+
+def _epoch(setup, seq: dict) -> None:
+    (setup["folder"] / EPOCH_FILE).write_text(json.dumps(
+        {"format": "papaia.erasure-epoch/1", "generation": 3, "seq": seq}) + "\n", "utf-8")
+
+
+def test_a_journal_the_epoch_records_entries_of_is_never_created_again(setup):
+    """A restore without alpha's journal: the epoch at the target still counts its
+    entries. An empty journal would let `erasure-replay` end with nothing to do and the
+    erased persons come back, so it is not created; the render goes on for the rest."""
+    _epoch(setup, {"identity": 4, "alpha": 2})
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+    # beta's journal is made as always; alpha's mount stays, without a file Compose
+    # refuses to start the service.
+    assert (setup["folder"] / "beta.jsonl").read_text("utf-8") == ""
+    override = yaml.safe_load(_override(setup["config"], "alpha").read_text("utf-8"))
+    assert _binds(override["services"]["alpha-api"])[0]["bind"] == {"create_host_path": False}
+    problem = erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha")
+    assert problem is not None and problem.startswith("journal_missing")
+    assert "alpha.jsonl" in problem and "2 entries" in problem and "accept-loss" in problem
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "beta") is None
+
+
+def test_a_lost_journal_keeps_only_its_addon_down(setup, monkeypatch, capsys):
+    """The render of the whole platform goes on (Keycloak and the core start); `addon
+    start`, which `start` runs for every add-on before its `up`, refuses that add-on."""
+    import argparse
+
+    from lib import cli_addon, model_gateway
+
+    _epoch(setup, {"beta": 1})
+    gen_override.generate_addon_join_overrides(setup["config"], setup["repo"])
+    assert (setup["folder"] / "alpha.jsonl").exists()
+    assert not (setup["folder"] / "beta.jsonl").exists()
+
+    monkeypatch.setattr(cli_addon, "_compat_gate_addon", lambda *a, **k: False)
+    monkeypatch.setattr(model_gateway, "module_need_classes", lambda manifest: None)
+    args = argparse.Namespace(config_dir=str(setup["config"]), repo_root=str(setup["repo"]),
+                              name="beta", force=False, no_keycloak=True)
+    assert cli_addon.cmd_addon_start(args) == 2
+    assert "journal_missing" in capsys.readouterr().err
+    assert not (setup["folder"] / "beta.jsonl").exists()
+
+
+def test_a_journal_without_recorded_entries_is_created_empty(setup):
+    # Entries of another module only, or none: nothing was lost, an empty journal is right.
+    _epoch(setup, {"identity": 7, "gamma": 2})
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert (setup["folder"] / "alpha.jsonl").read_text("utf-8") == ""
+    assert (setup["folder"] / "beta.jsonl").read_text("utf-8") == ""
+
+
+def test_an_epoch_that_cannot_be_read_creates_no_journal(setup):
+    (setup["folder"] / EPOCH_FILE).write_text("not json\n", "utf-8")
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+    problem = erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha")
+    assert problem is not None and "cannot be read" in problem
+
+
+def test_an_existing_journal_needs_no_epoch_to_be_handed_over(setup):
+    for name in ("alpha", "beta"):
+        (setup["folder"] / f"{name}.jsonl").write_text("", "utf-8")
+        os.chmod(setup["folder"] / f"{name}.jsonl", 0o600)
+    (setup["folder"] / EPOCH_FILE).write_text("not json\n", "utf-8")
+
+    erasure_journal.generate_overrides(setup["config"], setup["repo"])
+
+    assert _override(setup["config"], "alpha").is_file()
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha") is None
+
+
+# ── accepting a loss ─────────────────────────────────────────────────────────
+
+
+class _Docker:
+    """`docker ps` for accept-loss: the running containers of papaia-lifecycle and of
+    the add-on."""
+
+    def __init__(self, running: dict[str, list[str]] | None = None, reachable=True):
+        self.running = running or {}
+        self.reachable = reachable
+
+    def __call__(self, argv, timeout=None):
+        if not self.reachable:
+            return CommandResult(1, "", "Cannot connect to the Docker daemon")
+        # papaia-lifecycle is asked by its service in the core project; the add-on by its
+        # own project.
+        lifecycle = any(a.endswith("compose.service=papaia-lifecycle") for a in argv)
+        key = "lifecycle" if lifecycle else "addon"
+        return CommandResult(0, "".join(f"{c}\n" for c in self.running.get(key, [])))
+
+
+def _accept(setup, monkeypatch, *flags: str, docker: _Docker | None = None) -> int:
+    from lib import cli
+
+    monkeypatch.setattr(cli.status, "run_command", docker or _Docker())
+    return cli.main(["--repo-root", str(setup["repo"]), "--config-dir", str(setup["config"]),
+                     "erasure-journal-accept-loss", *flags])
+
+
+def _outbox(setup) -> list[dict]:
+    path = setup["config"] / "audit" / "outbox" / "papaia-ctl.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+
+
+def test_accepting_a_loss_records_it_first_and_creates_the_empty_journal(
+    setup, monkeypatch, capsys
+):
+    _epoch(setup, {"identity": 4, "alpha": 2, "beta": 5})
+    before = (setup["folder"] / EPOCH_FILE).read_bytes()
+
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 0
+
+    # The epoch is papaia-lifecycle's: not touched.
+    assert (setup["folder"] / EPOCH_FILE).read_bytes() == before
+    journal = setup["folder"] / "alpha.jsonl"
+    assert journal.read_text("utf-8") == ""
+    assert stat.S_IMODE(os.stat(journal).st_mode) == 0o600
+    assert os.stat(journal).st_uid == os.stat(setup["config"]).st_uid
+    assert erasure_journal.addon_journal_problem(setup["config"], setup["repo"], "alpha") is None
+    assert [(r["operation"], r["object_ref"], r["detail"]) for r in _outbox(setup)] == [
+        ("erasure_journal.accept_loss", {"type": "erasure_journal", "id": "alpha"},
+         {"count": 2}),
+    ]
+    out = capsys.readouterr().out
+    assert out.index("WARNING: 2 erasure entries of 'alpha' are lost") < out.index("recorded")
+    assert "may reappear in alpha and will not be erased again; re-run those erasures" in out
+    assert "re-run the erasures" in out
+
+
+_REQ_A = "0b5e9c1a-7d2f-4e3b-9a1c-2d3e4f5a6b7c"
+_REQ_B = "1c6f0d2b-8e30-4f4c-8b2d-3e4f5a6b7c8d"
+
+
+def _core_line(kind: str, request: str, at: str, seq: int) -> str:
+    return json.dumps({"id": f"00000000-0000-4000-8000-{seq:012d}", "module": "core-chat",
+                       "seq": seq, "kind": kind, "object_ref": f"person_request:{request}",
+                       "subject_ref": "a" * 64, "at": at, "reason": "person_erase"}) + "\n"
+
+
+def test_accept_loss_names_the_person_erasures_the_core_journaled_before_it_acts(
+    setup, monkeypatch, capsys
+):
+    """The lost module journal named persons by HMAC only; the core journals name every
+    person erasure by its request, which `person status` resolves to the person."""
+    _epoch(setup, {"alpha": 2})
+    (setup["folder"] / "core-chat.jsonl").write_text(
+        _core_line("erase_subject", _REQ_B, "2026-12-03T10:00:00.000Z", 1)
+        + _core_line("erase", _REQ_A, "2026-12-01T10:00:00.000Z", 2)
+        + _core_line("erase_subject", _REQ_A, "2026-12-02T10:00:00.000Z", 3)
+        + "{not json\n", "utf-8")
+    (setup["folder"] / "model-gateway.jsonl").write_text(
+        _core_line("erase_subject", _REQ_B, "2026-12-03T10:00:01.000Z", 1), "utf-8")
+
+    assert _accept(setup, monkeypatch, "--module=alpha") == 2
+
+    captured = capsys.readouterr()
+    assert "needs --confirm" in captured.err
+    lines = captured.out.splitlines()
+    assert lines[0].startswith("WARNING: 2 erasure entries")
+    assert [ln.split() for ln in lines if ln.startswith("  ")] == [
+        ["2026-12-02", _REQ_A], ["2026-12-03", _REQ_B]]
+    assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
+
+
+def test_accept_loss_says_where_to_look_when_the_core_journals_name_no_erasure(
+    setup, monkeypatch, capsys
+):
+    _epoch(setup, {"alpha": 1})
+    os.symlink("/etc/hostname", setup["folder"] / "model-gateway.jsonl")
+    assert _accept(setup, monkeypatch, "--module=alpha") == 2
+    out = capsys.readouterr().out
+    assert "1 erasure entry of 'alpha' is lost" in out
+    assert "audit trail (operation person.erase)" in out
+    assert "Not read: the core journal(s) model-gateway" in out
+
+
+@pytest.mark.parametrize(("flags", "docker", "says"), [
+    (("--module=alpha",), None, "--confirm"),
+    (("--module=beta", "--confirm"), None, "exists"),
+    (("--module=gamma", "--confirm"), None, "no entries"),
+    (("--module=alpha", "--confirm"), _Docker({"lifecycle": ["lc1"]}), "papaia-lifecycle"),
+    (("--module=alpha", "--confirm"), _Docker({"addon": ["a1"]}), "addon stop alpha"),
+    (("--module=alpha", "--confirm"), _Docker(reachable=False), "Docker cannot be asked"),
+])  # fmt: skip
+def test_accept_loss_refuses_and_changes_nothing(setup, monkeypatch, capsys, flags, docker,
+                                                 says):  # fmt: skip
+    _epoch(setup, {"alpha": 2})
+    (setup["folder"] / "beta.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "beta.jsonl", 0o600)
+    before = (setup["folder"] / EPOCH_FILE).read_bytes()
+
+    assert _accept(setup, monkeypatch, *flags, docker=docker) == 2
+
+    assert says in capsys.readouterr().err
+    assert (setup["folder"] / EPOCH_FILE).read_bytes() == before
+    assert not (setup["folder"] / "alpha.jsonl").exists()
+    assert not (setup["folder"] / "gamma.jsonl").exists()
+    assert _outbox(setup) == []
+
+
+class _Nodes:
+    """A distributed installation: papaia-lifecycle placed on `edge`, the add-on on the
+    controller `internal`; `status` of each node as `papaia-ctl node-shell` answers it."""
+
+    def __init__(self, answers: dict[str, dict | None]):
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def install(self, monkeypatch):
+        from lib import cli, cluster, topology
+
+        topo = topology.Topology(
+            mode=topology.DISTRIBUTED, controller="internal",
+            nodes={n: topology.Node(n) for n in ("internal", "edge")},
+            placement={"lifecycle": "edge"})  # fmt: skip
+        monkeypatch.setattr(cli.topology, "is_distributed", lambda config_dir: True)
+        monkeypatch.setattr(cli.cluster, "load", lambda config_dir, repo_root: cluster.Cluster(
+            config_dir, repo_root, topo, ["keycloak", "lifecycle"]))  # fmt: skip
+
+        def node_json(cl, name, verb, timeout=120):
+            self.asked.append(name)
+            answer = self.answers.get(name)
+            return (answer, "") if answer is not None else (None, "ssh: connection refused")
+
+        monkeypatch.setattr(cli.cluster, "_node_json", node_json)
+
+
+def _node_status(*running: tuple[str, str, str]) -> dict:
+    """(kind, module name, service) of running containers."""
+    return {"modules": [
+        {"name": name, "kind": kind, "compose_project": name,
+         "containers": [{"service": service, "state": "running"}]}
+        for kind, name, service in running]}
+
+
+@pytest.mark.parametrize(("answers", "says"), [
+    ({"edge": _node_status(("core", "lifecycle", "papaia-lifecycle")),
+      "internal": _node_status()}, "papaia-lifecycle is running on node 'edge'"),
+    ({"edge": _node_status(), "internal": _node_status(("addon", "alpha", "web"))},
+     "add-on 'alpha' is running on node 'internal'"),
+    ({"edge": None, "internal": _node_status()},
+     "node 'edge' cannot be asked whether papaia-lifecycle runs"),
+])  # fmt: skip
+def test_accept_loss_asks_the_nodes_of_a_distributed_installation(
+    setup, monkeypatch, capsys, answers, says
+):
+    """papaia-lifecycle may run on another node than the one accept-loss runs on: the
+    node the topology places it on is asked, as is the add-on's node."""
+    _epoch(setup, {"alpha": 2})
+    nodes = _Nodes(answers)
+    nodes.install(monkeypatch)
+
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 2
+
+    err = capsys.readouterr().err
+    assert says in err and "nothing was changed" in err
+    assert "edge" in nodes.asked
+    assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
+
+
+def test_accept_loss_goes_ahead_when_every_node_has_them_stopped(setup, monkeypatch):
+    _epoch(setup, {"alpha": 2})
+    nodes = _Nodes({"edge": _node_status(("core", "keycloak", "keycloak")),
+                    "internal": _node_status(("addon", "beta", "web"))})
+    nodes.install(monkeypatch)
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 0
+    assert sorted(nodes.asked) == ["edge", "internal"]
+    assert (setup["folder"] / "alpha.jsonl").exists()
+
+
+def test_accept_loss_changes_nothing_when_the_audit_row_cannot_be_written(
+    setup, monkeypatch, capsys
+):
+    from lib import realm_sync
+
+    _epoch(setup, {"alpha": 2})
+
+    def refused(*args, **kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(realm_sync, "AuditLog", refused)
+    assert _accept(setup, monkeypatch, "--module=alpha", "--confirm") == 2
+    assert "audit row could not be written" in capsys.readouterr().err
+    assert not (setup["folder"] / "alpha.jsonl").exists()
 
 
 @pytest.mark.parametrize("name", ["identity", "core-chat", "model-gateway", "Bad_Name"])
@@ -469,6 +767,24 @@ def test_doctor_fails_when_the_folder_is_missing(tmp_path):
         path.unlink()
     stack["folder"].rmdir()
     assert _check(stack, {}).status == doctor.FAIL
+
+
+def test_doctor_fails_naming_the_module_whose_journal_is_lost(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    folder = stack["folder"]
+    addon = Path(yaml.safe_load((stack["config"] / "deployment.yaml").read_text("utf-8"))
+                 ["addons"][0]["path"])
+    (addon / "papaia-app.yaml").write_text(
+        'name: paperless\npapaia_compat: ">=1.0.0"\n'
+        "actions:\n  erasure-replay: {service: paperless}\n", encoding="utf-8")
+    (folder / "paperless.jsonl").unlink()
+    (folder / EPOCH_FILE).write_text(
+        '{"format":"papaia.erasure-epoch/1","generation":2,"seq":{"paperless":3}}\n', "utf-8")
+
+    result = _check(stack, {"papaia-lifecycle-1": [_bind(folder, CONTAINER_DIR)]})
+
+    assert result.status == doctor.FAIL
+    assert "paperless.jsonl" in result.summary and "journal_missing" in result.summary
 
 
 def test_doctor_lists_the_check():

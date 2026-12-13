@@ -41,9 +41,9 @@ checked against the module by a test.
 - `kritis`: realm `sslRequired: all`; every configured host https; offline sessions at most
   7 / 30 days (default and upper bound); an add-on without a `pki:` request is refused at
   `addon install`, and `start` refuses an active one; the proxy and the catalog reach the
-  module services (Flow, the assistant, Me, the connection registry) over TLS of the
-  platform CA, and a module service without a server certificate for the name it is
-  reached under stops the render (`tools/lib/module_tls.py`, docs/pki.md).
+  module services (Flow, the assistant, Me, the workplace, the connection registry) over
+  TLS of the platform CA, and a module service without a server certificate for the name
+  it is reached under stops the render (`tools/lib/module_tls.py`, docs/pki.md).
 
 The table states only what the core enforces. Apart from the module services, links
 between core containers do not use TLS in either profile yet; when a later change wires

@@ -308,6 +308,110 @@ def test_build_plan_includes_labelled_volumes_that_are_no_longer_declared(tmp_pa
     assert "papaia_searxng_data" in [a.source for a in plan.artifacts if a.kind == "volume"]
 
 
+def _listing(tmp_path: Path, text: str) -> Path:
+    """The `PROJECT<TAB>VOLUME` file bash writes from `docker volume ls`, byte for byte."""
+    path = tmp_path / "volumes.tsv"
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def test_parse_existing_volumes_reads_project_and_name(tmp_path: Path):
+    listing = _listing(tmp_path, "papaia\tpapaia_keycloak-postgresql\nflow\tflow_flow-db\n")
+
+    assert backup.parse_existing_volumes(listing) == [
+        ("papaia", "papaia_keycloak-postgresql"),
+        ("flow", "flow_flow-db"),
+    ]
+
+
+def test_parse_existing_volumes_keeps_a_volume_without_a_compose_label(tmp_path: Path):
+    """`docker volume create`, which a restore runs, sets no compose label, so `docker volume
+    ls` prints an empty project: the line is `<TAB>name`. Stripping the line ate that TAB and
+    read the name as the project of a volume without a name."""
+    listing = _listing(
+        tmp_path, "\tpapaia_keycloak-postgresql\npapaia\tpapaia_librechat-images\n"
+    )
+
+    assert backup.parse_existing_volumes(listing) == [
+        ("", "papaia_keycloak-postgresql"),
+        ("papaia", "papaia_librechat-images"),
+    ]
+
+
+def test_parse_existing_volumes_accepts_crlf_line_ends(tmp_path: Path):
+    """A docker.exe writes CRLF; the CR belongs to neither the project nor the name."""
+    listing = _listing(
+        tmp_path, "\tpapaia_keycloak-postgresql\r\npapaia\tpapaia_librechat-images\r\n"
+    )
+
+    assert backup.parse_existing_volumes(listing) == [
+        ("", "papaia_keycloak-postgresql"),
+        ("papaia", "papaia_librechat-images"),
+    ]
+
+
+def test_parse_existing_volumes_skips_blank_lines_and_a_missing_file(tmp_path: Path):
+    listing = _listing(tmp_path, "\n\npapaia\tpapaia_keycloak-postgresql\n  \n\t\n")
+
+    assert backup.parse_existing_volumes(listing) == [("papaia", "papaia_keycloak-postgresql")]
+    assert backup.parse_existing_volumes(None) == []
+    assert backup.parse_existing_volumes(tmp_path / "absent.tsv") == []
+
+
+def test_build_plan_includes_declared_volumes_that_carry_no_label(tmp_path: Path):
+    """A restore leaves its volumes without the compose label. They are declared and they
+    exist, so they are archived: reading them as absent made every later backup, and the
+    restore point of the next upgrade, hold no volume at all."""
+    repo = _core_repo(tmp_path)
+    config_dir = _config_dir(tmp_path)
+    # One volume of the project still carries its label and another project's volume is
+    # there too, so the listing is not empty and a volume read as absent is skipped.
+    listing = _listing(
+        tmp_path,
+        "\tpapaia_keycloak-postgresql\n\tpapaia_librechat-images\n"
+        "papaia\tpapaia_librechat-mongodb\nother\tother_data\n",
+    )
+
+    plan = backup.build_plan(
+        config_dir,
+        repo,
+        tmp_path / "backups",
+        existing=backup.parse_existing_volumes(listing),
+    )
+
+    assert [a.source for a in plan.artifacts if a.kind == "volume"] == [
+        "papaia_keycloak-postgresql",
+        "papaia_librechat-images",
+        "papaia_librechat-mongodb",
+    ]
+    assert plan.skipped == []
+
+
+def test_build_plan_leaves_an_unlabelled_volume_that_is_not_declared_alone(tmp_path: Path):
+    """Without a label nothing ties a volume to this project but a declared name; one that no
+    compose file declares is not picked up, and nobody else's volume is archived by mistake."""
+    repo = _core_repo(tmp_path)
+    listing = _listing(
+        tmp_path,
+        "\tpapaia_keycloak-postgresql\n\tpapaia_leftover\n\tsomeone-elses-data\n"
+        "papaia\tpapaia_librechat-images\npapaia\tpapaia_librechat-mongodb\n",
+    )
+
+    plan = backup.build_plan(
+        _config_dir(tmp_path),
+        repo,
+        tmp_path / "backups",
+        existing=backup.parse_existing_volumes(listing),
+    )
+
+    assert [a.source for a in plan.artifacts if a.kind == "volume"] == [
+        "papaia_keycloak-postgresql",
+        "papaia_librechat-images",
+        "papaia_librechat-mongodb",
+    ]
+    assert plan.skipped == []
+
+
 def test_build_plan_falls_back_to_declared_names_without_docker(tmp_path: Path):
     plan = backup.build_plan(
         _config_dir(tmp_path), _core_repo(tmp_path), tmp_path / "backups", existing=[]

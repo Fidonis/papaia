@@ -18,6 +18,7 @@ module keys and the start rule.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
@@ -33,6 +34,7 @@ from jsonschema import Draft202012Validator
 
 from lib import (
     catalog,
+    cli,
     cli_addon,
     common,
     deployment,
@@ -687,6 +689,95 @@ def test_doctor_reports_a_need_above_its_route(repo_root, config_dir, tmp_path, 
         {"module": "flow", "alias": "papaia-chat", "need_class": "special",
          "route_class": "internal"}
     ]
+
+
+# ── the workplace (a core module) is judged like an add-on ─────────────────
+
+
+def _with_workplace(repo_root: Path, config_dir: Path, **root: str) -> None:
+    """The gateway installation with the profile `work` on and its declaration in place."""
+    _install(repo_root, config_dir, _model("checker-model"), PAPAIA_DEFAULT_MODEL="checker-model",
+             **root)
+    render_core.render(config_dir, repo_root)
+    declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
+    declaration.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REAL_REPO / "src" / "infra" / "work" / "exposes.yaml", declaration)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm,work")
+
+
+def test_doctor_reports_the_workplace_above_its_routes(repo_root, config_dir):
+    # The defaults: every route takes `internal`, the workplace declares the highest class.
+    _with_workplace(repo_root, config_dir)
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.WARN
+    assert result.details["above_route"] == [
+        {"module": "papaia-work", "alias": alias, "need_class": "professional_secret",
+         "route_class": "internal"}
+        for alias in ("papaia-chat", "papaia-structured")
+    ]
+    assert "papaia-work needs papaia-chat up to professional_secret" in result.summary
+
+
+def test_doctor_passes_when_the_routes_take_the_class_of_the_workplace(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir, PAPAIA_MODEL_MAX_CLASS="professional_secret")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["above_route"] == []
+
+
+def test_doctor_names_a_declaration_of_the_workplace_that_cannot_be_read(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir)
+    declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
+    declaration.write_text("exposes: 3\n", encoding="utf-8")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.FAIL
+    assert result.summary.startswith("papaia-work: ")
+
+
+def test_doctor_leaves_the_workplace_out_while_its_profile_is_off(repo_root, config_dir):
+    _with_workplace(repo_root, config_dir)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+
+
+def test_the_start_check_warns_about_the_workplace_above_its_routes(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _with_workplace(repo_root, config_dir)
+    (config_dir / "infra" / "work").mkdir(parents=True)
+    (config_dir / "infra" / "work" / ".env").write_text("WORK_LITELLM_API_KEY=\n", encoding="utf-8")
+    gateway = FakeLiteLLM()
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), timeout=1)
+
+    assert cli.cmd_model_keys_sync(args) == 0
+
+    out, err = capsys.readouterr()
+    assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
+    for alias in ("papaia-chat", "papaia-structured"):
+        assert (f"WARNING: core module 'papaia-work': its model need {alias} declares "
+                "max_class professional_secret, above the class of the route (internal)") in err
+    (row,) = gateway.keys.values()  # the key is made all the same
+    assert row["metadata"]["papaia_need_classes"] == {
+        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+
+
+def test_the_start_check_is_silent_when_the_routes_take_the_workplace_class(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _with_workplace(repo_root, config_dir, PAPAIA_MODEL_MAX_CLASS="professional_secret")
+    (config_dir / "infra" / "work").mkdir(parents=True)
+    (config_dir / "infra" / "work" / ".env").write_text("WORK_LITELLM_API_KEY=\n", encoding="utf-8")
+    gateway = FakeLiteLLM()
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), timeout=1)
+
+    assert cli.cmd_model_keys_sync(args) == 0
+
+    assert "WARNING" not in capsys.readouterr().err
 
 
 def test_doctor_skips_without_the_gateway(repo_root, config_dir):

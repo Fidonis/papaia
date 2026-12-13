@@ -65,6 +65,10 @@ RELOAD_SECONDS = 5
 SOURCE_REFRESH_SECONDS = 2
 LOCAL_REFRESH_SECONDS = 2
 PROTECTED_REFRESH_SECONDS = 30
+# While a protected name has no answer the opened internal ranges stay closed, so the next
+# round comes sooner: a name that was not resolvable yet at the start (its container came up
+# after the proxy) must not keep them closed for a whole refresh period.
+PROTECTED_RETRY_SECONDS = 3
 RESOLVE_TIMEOUT_SECONDS = 5
 IDLE_TIMEOUT_SECONDS = 300
 MAX_CONNECTIONS = 512
@@ -611,9 +615,15 @@ class Proxy:
         self.protected_failing = failing
         self._protected_union()
 
+    def protected_wait(self) -> float:
+        """Seconds to the next round: PROTECTED_RETRY_SECONDS while a protected name has no
+        answer, otherwise PROTECTED_REFRESH_SECONDS."""
+        return PROTECTED_RETRY_SECONDS if self.protected_failing else PROTECTED_REFRESH_SECONDS
+
     async def keep_protected(self) -> None:
         """Resolve the protected names off the request path: every
-        PROTECTED_REFRESH_SECONDS, and at once after a new configuration."""
+        PROTECTED_REFRESH_SECONDS (every PROTECTED_RETRY_SECONDS while a name has no answer),
+        and at once after a new configuration."""
         while True:
             self.protected_due.clear()
             try:
@@ -621,7 +631,7 @@ class Proxy:
             except Exception as exc:  # the refresh must never stop; failing names stay
                 _log(f"protected names not refreshed: {type(exc).__name__}")
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self.protected_due.wait(), PROTECTED_REFRESH_SECONDS)
+                await asyncio.wait_for(self.protected_due.wait(), self.protected_wait())
 
     async def handle(self, reader, writer) -> None:
         source = None

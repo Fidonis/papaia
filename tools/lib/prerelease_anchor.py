@@ -75,14 +75,15 @@ class Anchor:
     version: str
 
 
-def require_prerelease(repo_root: Path) -> str:
+def require_prerelease(repo_root: Path, flag: str = FLAG) -> str:
     """The core version when it is a pre-release; AnchorError otherwise. Reads `VERSION`
-    and nothing else."""
+    and nothing else. `flag` names the option in the refusal: the test path of the
+    emergency account (lib/breakglass.py) is held to the same gate."""
     path = Path(repo_root) / VERSION_PATH
     try:
         raw = suite._read_limited(path, MAX_VERSION_BYTES, "VERSION")
     except suite.SuiteError as exc:
-        raise AnchorError(f"{exc}; {FLAG} is accepted by pre-release cores only") from None
+        raise AnchorError(f"{exc}; {flag} is accepted by pre-release cores only") from None
     try:
         text = raw.decode("ascii")
     except UnicodeDecodeError:
@@ -91,7 +92,7 @@ def require_prerelease(repo_root: Path) -> str:
     if not _PRERELEASE_RE.match(version):
         shown = version[:40] if version.isprintable() else repr(version[:40])
         raise AnchorError(
-            f"core VERSION {shown!r} is not a pre-release; {FLAG} is accepted by "
+            f"core VERSION {shown!r} is not a pre-release; {flag} is accepted by "
             "pre-release cores only (for example 1.10.0-rc.1). Nothing else was read."
         )
     return version

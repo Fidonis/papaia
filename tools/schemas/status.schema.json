@@ -50,6 +50,19 @@
         "addons": { "oneOf": [{ "$ref": "#/$defs/health" }, { "type": "null" }] }
       }
     },
+    "inactive": {
+      "type": "array",
+      "description": "Containers of the core that run although every profile of their service is off; a start removes them and keeps their data. Absent in a report of an older release.",
+      "items": {
+        "type": "object",
+        "required": ["name", "service", "profiles"],
+        "properties": {
+          "name": { "type": "string" },
+          "service": { "type": "string" },
+          "profiles": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
     "nodes": {
       "type": "array",
       "description": "Distributed installations only: every node, whether it answered and the papAIa release it runs. Absent on a single host.",

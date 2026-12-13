@@ -227,6 +227,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # startgate: the lifecycle profile is off
         SKIP,  # state_epoch: no backup target in the fixture
         SKIP,  # siem: the audit profile is off
+        SKIP,  # audit_outbox: no outbox on this host
         PASS,  # approvals: four eyes off by default
         SKIP,  # halt: no halt folder before the first start
         PASS,  # contact_point
@@ -239,6 +240,7 @@ def test_healthy_installation_passes_and_validates(stack):
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
         SKIP,  # edge_app_origin: the bundled proxy is not enabled
+        SKIP,  # idp_console: no windows (the bundled proxy is not enabled)
         SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
     ]
     assert report.ok
@@ -277,6 +279,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "startgate",
         "state_epoch",
         "siem",
+        "audit_outbox",
         "approvals",
         "halt",
         "contact_point",
@@ -289,6 +292,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "person_export",
         "erasure_journal",
         "edge_app_origin",
+        "idp_console",
         "ctl_runtime",
     )
 
@@ -2025,6 +2029,21 @@ def test_a_never_started_module_is_only_a_warning(stack):
     assert "auth (missing)" in check.summary
 
 
+def test_a_container_of_a_profile_that_is_off_is_a_warning(stack):
+    # `localai` is not among the stack's profiles, but its container still runs.
+    live = healthy_core() + [
+        ps_line(
+            "papaia-localai-1", "running", "Up 2 hours", "localai", "papaia-localai",
+            "inference-engine",
+        )  # fmt: skip
+    ]
+    check = result(run_doctor(stack, docker=FakeDocker(live + healthy_addon())), "container_health")
+
+    assert check.status == WARN
+    assert "running although their profile is off: localai (localai)" in check.summary
+    assert "papaia-ctl start" in check.summary
+
+
 def test_docker_unreachable_is_a_warning_not_an_outage(stack):
     docker = healthy_docker(ps_result=CommandResult(1, "", "Cannot connect to the Docker daemon"))
     check = result(run_doctor(stack, docker=docker), "container_health")
@@ -3082,3 +3101,63 @@ def test_the_doctor_json_with_a_leftover_job_matches_the_schema(stack):
     report = run_doctor(stack, docker=launchd_docker(JOB_RUNNING), launchd_host=lambda: True)
     assert result(report, "localai_native").status == WARN
     assert not list(VALIDATOR.iter_errors(json.loads(doctor.to_json(report))))
+
+
+# The chat and the services that read the identity provider at its edge name reach the edge
+# through host-gateway (lib/edge_reach.py): an edge on 127.0.0.1 is not reachable that way
+# from a container on Docker Engine for Linux.
+
+
+def _edge_on_loopback(stack, monkeypatch, *, platform="linux", **extra):
+    set_env(
+        stack,
+        REVERSE_PROXY_PROVIDER="internal_nginx",
+        AUTH_PROVIDER="internal_keycloak",
+        OIDC_ISSUER="https://auth.itest.papaia.localhost:52143/realms/papaia",
+        COMPOSE_PROFILES="keycloak,librechat",
+        KEYCLOAK_EXT_PORT="8110",
+        HOST_IP="127.0.0.1",
+        **extra,
+    )
+    monkeypatch.setattr(sys, "platform", platform)
+
+
+def _with_engine(docker, operating_system):
+    def run(cmd, timeout):
+        if cmd[:2] == ["docker", "info"]:
+            return CommandResult(0, operating_system + "\n", "")
+        return docker(cmd, timeout)
+
+    return run
+
+
+def test_an_edge_on_loopback_is_named_on_docker_engine_for_linux(stack, monkeypatch):
+    _edge_on_loopback(stack, monkeypatch)
+    docker = _with_engine(healthy_docker(), "Ubuntu 24.04.1 LTS")
+    check = result(run_doctor(stack, docker, connect=lambda host, port: False), "ports")
+
+    assert check.status == WARN
+    assert "127.0.0.1" in check.summary and "--host-ip" in check.summary
+    assert check.details["edge_reach"] == check.summary
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"operating_system": "Docker Desktop"},
+        {"operating_system": "Ubuntu 24.04.1 LTS", "platform": "darwin"},
+        {"operating_system": "Ubuntu 24.04.1 LTS", "HOST_IP": "0.0.0.0"},
+        {"operating_system": "Ubuntu 24.04.1 LTS", "REVERSE_PROXY_PROVIDER": "no_proxy"},
+    ],
+)
+def test_an_edge_the_services_reach_is_not_named(stack, monkeypatch, case):
+    case = dict(case)
+    operating_system = case.pop("operating_system")
+    platform = case.pop("platform", "linux")
+    _edge_on_loopback(stack, monkeypatch, platform=platform)
+    set_env(stack, **case)  # later lines of the file win
+    docker = _with_engine(healthy_docker(), operating_system)
+    check = result(run_doctor(stack, docker, connect=lambda host, port: False), "ports")
+
+    assert check.status == PASS
+    assert "edge_reach" not in check.details

@@ -296,3 +296,54 @@ def test_an_account_removed_from_the_realm_is_missing_from_the_list_after_the_ne
     writes = [r for r in rows if r["operation"] == "realm_sync.paperless_users.write"]
     assert len(writes) == 3  # first (empty) list, anna and ben, ben alone
     assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
+
+
+# ── before the first sync: the empty list the gate mounts ─────────────────────
+
+
+def test_before_the_first_sync_an_empty_list_admits_nobody(tmp_path):
+    assert rs.ensure_paperless_users(tmp_path) is True
+
+    path = rs.paperless_users_path(tmp_path)
+    # Byte for byte what the sync writes for a list without a name, so the first sync
+    # with names replaces it and one without names leaves it as it is.
+    assert path.read_bytes() == (
+        json.dumps({"format": rs.PAPERLESS_USERS_FORMAT, "users": []}, indent=2) + "\n"
+    ).encode("utf-8")
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert path.parent.stat().st_mode & 0o777 == 0o755
+    assert not [p for p in path.parent.iterdir() if p.name != path.name]
+
+
+def test_the_empty_list_is_what_the_sync_keeps_for_a_module_without_roles(tmp_path):
+    rs.ensure_paperless_users(tmp_path)
+    realm = _realm_with_people()
+
+    changes = rs.sync_paperless_users(
+        realm.call, _plan(_paperless(roles=())), tmp_path, apply=False
+    )
+
+    assert changes == []
+
+
+def test_an_existing_list_is_never_touched(tmp_path):
+    realm = _realm_with_people()
+    rs.sync_paperless_users(realm.call, _plan(_paperless()), tmp_path, apply=True)
+    path = rs.paperless_users_path(tmp_path)
+    before = (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+
+    assert rs.ensure_paperless_users(tmp_path) is False
+
+    assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == before
+    assert _list(tmp_path)["users"] == ["anna", "ben", "carla", "dora"]
+
+
+def test_the_empty_list_is_refused_behind_a_symlinked_directory(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    (tmp_path / "security").mkdir(mode=0o700)
+    os.symlink(elsewhere, rs.paperless_users_path(tmp_path).parent)
+
+    with pytest.raises(rs.RealmSyncError):
+        rs.ensure_paperless_users(tmp_path)
+    assert list(elsewhere.iterdir()) == []

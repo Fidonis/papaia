@@ -120,7 +120,7 @@ _upgrade_addon_check() {
 
 cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
-    local assume_yes=0 dry_run=0 insecure_images=0
+    local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
     local -a addon_paths=()
     local resume_from="" resume_target="" resume_restore_point=""
@@ -142,6 +142,9 @@ cmd_upgrade() {
             --finalize) finalize=1 ;;
             --no-rollback-key) no_rollback_key=1 ;;
             --force) force=1 ;;
+            # Volumes R0 leaves out on purpose (model caches); R0 does not hold them.
+            --exclude-volume=*) exclude_volumes="${exclude_volumes:+$exclude_volumes,}${1#*=}" ;;
+            --external-proxy-checked) external_proxy_checked=1 ;;
             --dry-run) dry_run=1 ;;
             --insecure-images) insecure_images=1 ;;
             -y|--yes) assume_yes=1 ;;
@@ -253,7 +256,19 @@ cmd_upgrade() {
     trap _upgrade_cleanup EXIT INT TERM
 
     # --- preflight --------------------------------------------------------
-    if ! git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    local git_problem line
+    if ! git_problem="$(git -C "$REPO_ROOT" rev-parse --git-dir 2>&1 >/dev/null)"; then
+        # A .git that git will not use is not a missing checkout: name git's own reason
+        # (another owner, a damaged repository, no git at all) instead of asking for a
+        # fresh clone.
+        if [ -e "$REPO_ROOT/.git" ]; then
+            error "git cannot use the checkout $REPO_ROOT:"
+            while IFS= read -r line; do
+                [ -n "$line" ] && error "  $line"
+            done <<< "$git_problem"
+            error "'upgrade' moves the checkout to a release tag, so git must be able to use it."
+            exit 2
+        fi
         error "$REPO_ROOT is not a git checkout."
         error "'upgrade' moves the checkout to a release tag, so it needs one."
         error "Re-clone with 'git clone https://github.com/Fidonis/papaia.git' and re-run"
@@ -443,6 +458,7 @@ cmd_upgrade() {
     local -a preflight_flags=()
     [ -n "$kept_point" ] && preflight_flags+=(--kept-restore-point)
     [ "$migrations_due" -eq 1 ] && preflight_flags+=(--migrations-due)
+    [ "$external_proxy_checked" -eq 1 ] && preflight_flags+=(--external-proxy-checked)
     info "Checking the restore point and the target's configuration..."
     if ! _py_cli_at "$worktree" upgrade-preflight \
             ${preflight_flags[@]+"${preflight_flags[@]}"}; then
@@ -534,10 +550,26 @@ cmd_upgrade() {
         info "Stage 1: creating restore point R0..."
         local -a backup_flags=(--config-dir="$CONFIG_DIR")
         [ -n "$upgrade_id" ] && backup_flags+=(--rollback-key="$upgrade_id")
+        [ -n "$exclude_volumes" ] && backup_flags+=(--exclude-volume="$exclude_volumes")
         cmd_backup ${backup_flags[@]+"${backup_flags[@]}"}
         restore_point="$LAST_BACKUP_ID"
         if [ -z "$restore_point" ]; then
             error "No restore point was created. Nothing has been changed."
+            exit 3
+        fi
+        # An R0 that lacks an artifact cannot bring everything back: the upgrade stops here,
+        # with -y as well, before the write lock, the stop and the checkout. Nothing has been
+        # changed; the stack runs as before. cmd_backup replaced the EXIT trap.
+        if [ "${LAST_BACKUP_RESULT:-ok}" != "ok" ] && [ "${LAST_BACKUP_FAILED:-0}" != "0" ]; then
+            _upgrade_cleanup
+            error "Restore point $restore_point is incomplete${LAST_BACKUP_FAILED_LIST:+: it lacks $LAST_BACKUP_FAILED_LIST}."
+            error "The upgrade does not go on with a restore point that cannot bring everything"
+            error "back, and -y does not change that. Nothing has been changed: the stack is running."
+            error "Fix the cause named above (the backup target full? see 'papaia-ctl backup target check'),"
+            error "or leave a volume out that can be filled again, such as a model cache, on purpose:"
+            error "    papaia-ctl upgrade --exclude-volume=NAME ...   (a restore does not bring it back)"
+            error "The incomplete point stays at the target; 'papaia-ctl backup-delete --restore-point=$restore_point' removes it."
+            _upgrade_log "$current" "$target" failed "stage=restore-point reason=incomplete-R0"
             exit 3
         fi
     fi

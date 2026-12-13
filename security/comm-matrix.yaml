@@ -157,7 +157,6 @@ rows:
     when: as soon as a SIEM target is set
     required: true
     via: egress
-    pending: the SIEM export is not part of this release.
 
   - id: K-12
     direction: outbound
@@ -232,7 +231,6 @@ rows:
     when: federation
     required: false
     via: egress
-    pending: the directory reconciliation is not part of this release.
 
   - id: K-18
     direction: outbound

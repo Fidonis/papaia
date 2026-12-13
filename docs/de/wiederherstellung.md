@@ -82,6 +82,21 @@ höchstens 60 Minuten.
   anderen Konto gehört oder von anderen beschreibbar ist, und wenn in einem Journal eine Zeile
   eines anderen Moduls steht. Ein solches Journal spielt das Modul nicht ein: Herkunft der
   Zeile klären, erst dann die Zeile entfernen.
+- **Fehlt das Löschjournal eines Add-ons, bleibt dieses Add-on aus.** Zählt `epoch` Einträge
+  des Add-ons, seine Datei aber fehlt (ein Zurückspielen ohne sie, eine verlorene Datei),
+  legt `render` keine leere an (`journal_missing`): Sonst endete `erasure-replay` ohne Arbeit,
+  und gelöschte Personen kämen zurück. `start` und `addon start` lassen dieses Add-on aus,
+  `papaia-ctl doctor erasure_journal` meldet `fail` mit dem Modul; Kern und andere Add-ons
+  starten. Das Journal aus dem Spiegel oder der lokalen Kopie des Moduls zurückholen, dann
+  neu starten. Gibt es keine Kopie, lässt sich der Verlust einmal je Modul bewusst annehmen:
+  `papaia-ctl stop --profiles=lifecycle` und `papaia-ctl addon stop <name>`, dann
+  `papaia-ctl erasure-journal accept-loss --module=<name>` ohne `--confirm`: Es nennt die
+  Folgen und die Löschaufträge der Kern-Journale und ändert nichts. Erst mit `--confirm` legt
+  es ein leeres Journal an (eine Audit-Zeile vorab; `epoch` bleibt). Danach
+  `papaia-ctl start --addons` und die Löschungen der Liste, die nach der Sicherung lagen,
+  erneut ausführen. Ablauf und Grenzen:
+  [docs/lifecycle.md](../lifecycle.md#the-erasure-journal-identity), Absatz *The modules'
+  journals*.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
@@ -250,6 +265,16 @@ Sicherungsziel.
 - **Datenverlust.** War das Upgrade schon abgeschlossen, hat die Installation seither
   Änderungen angenommen; sie gehen verloren. `rollback` sagt das und verlangt
   `--accept-data-loss` oder die Eingabe „ja“; `-y` ersetzt diese Bestätigung nicht.
+- **R0 ist vollständig oder das Upgrade beginnt nicht.** Kann ein Archiv von R0 nicht
+  geschrieben werden (Sicherungsziel voll, Volume nicht lesbar), hält `upgrade` an, nennt, was R0
+  fehlt, und ändert nichts; `-y` hebt den Halt nicht auf. Ein Volume, das sich von selbst wieder
+  füllt (der Modell-Zwischenspeicher `papaia_localai-models`), nimmt der Betrieb ausdrücklich mit
+  `upgrade --exclude-volume=<Name>` aus. R0 enthält es dann nicht: `rollback` löscht das Volume
+  mit `--restart-clean`, der Dienst lädt seine Daten neu, und die Ausgabe von `rollback` (und von
+  `restore`) nennt jedes so ausgenommene Volume, bevor etwas ersetzt wird. Ein Name, der kein
+  Volume der Installation ist, wird abgelehnt. Der Halt und die Option gehören zur ersten
+  Phase des Upgrades und gelten ab dem Upgrade, dessen erste Phase aus 1.12.0 oder neuer läuft;
+  beim Upgrade von 1.11.x auf 1.12.0 fehlen sie (siehe [Sicherung](betrieb/sicherung.md)).
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“

@@ -160,6 +160,26 @@ def test_with_the_chat_off_its_client_signs_nobody_in():
     assert "redirectUris" not in body and "webOrigins" not in body
 
 
+def test_with_the_chat_off_its_client_is_disabled_and_enabled_again_with_it():
+    """A disabled client refuses every refresh and token, so a chat session that was open
+    before ends with the switch; the chat switched on again gets its client back."""
+    client = {"clientId": "librechat", "enabled": True}
+    body, drift = rh.harden_client(client, rh.load(HOSTS, LIBRECHAT, chat=False), uris_only=True)
+    assert body["enabled"] is False and "enabled" in drift
+
+    disabled = {"clientId": "librechat", "enabled": False}
+    body, _ = rh.harden_client(disabled, rh.load(HOSTS, LIBRECHAT, chat=False), uris_only=True)
+    assert "enabled" not in body, "already in line"
+
+    body, _ = rh.harden_client(disabled, rh.load(HOSTS, LIBRECHAT), uris_only=True)
+    assert body["enabled"] is True
+    # Another client is not switched by the chat's profile.
+    other = {"clientId": "litellm", "enabled": True}
+    assert "enabled" not in rh.harden_client(
+        other, rh.load(HOSTS, LIBRECHAT, chat=False), uris_only=True
+    )[0]
+
+
 def test_with_the_chat_off_its_plain_http_address_does_not_stop_kritis():
     env = {rh.PROFILE_KEY: "kritis"}
     plain = {"DOMAIN_CLIENT": "http://chat.example.org", "DOMAIN_SERVER": "http://chat.example.org"}

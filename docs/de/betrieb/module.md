@@ -161,9 +161,12 @@ papaia-ctl doctor
 - `<modul>` in den Befehlen `addon install`, `start`, `stop`, `remove`, `uninstall` und
   `upgrade` von `papaia-ctl` ist der Manifestname des Moduls (`name` in `papaia-app.yaml`): `papaia-studio`
   (Studio), `papaia-data` (Data), `papaia-flow` (Flow), `papaia-assist` (Assistant) und
-  `paperless` (Paperless). `addon install` trägt das Modul unter dem angegebenen Namen ein;
-  `addon upgrade`, die Reihenfolge beim Start und die Hinweise beim Entfernen gelten nur, wenn
-  dieser Name der Manifestname ist.
+  `paperless` (Paperless). `addon install` lehnt einen neuen Eintrag ab, dessen Name
+  nicht der Manifestname ist (`… is the manifest of 'papaia-flow', not of 'flow'.`), bevor etwas
+  geschrieben wird. Ein bereits eingetragenes Modul unter einem anderen Namen läuft weiter;
+  `addon install` warnt dann mit dem Manifestnamen, und `addon upgrade`, das Auditzertifikat, der
+  Abgleich der Anmeldeclients, die Reihenfolge beim Start und die Hinweise beim Entfernen gelten
+  nur, wenn dieser Name der Manifestname ist. Zum Beheben `addon uninstall` und neu installieren.
 - `addon install` prüft vor jeder Änderung die Verträglichkeit mit dem Kern und der Suite und
   die Images gegen die signierte Stückliste.
 - Sind zwei Module mit „erweitert um …“ beide vorhanden, startet und hebt der Kern sie in der
@@ -189,6 +192,13 @@ ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
   --profiles=librechat --volumes` die Daten löscht.
 - Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
   außerhalb der Suite warten, bis er wieder an ist.
+- Das Ausschalten wirkt mit dem nächsten `papaia-ctl start`: es entfernt die Container des
+  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso die Websuche) und nennt sie;
+  die Daten bleiben. Derselbe Lauf nimmt den Proxy-Host des Chats samt Zertifikat aus dem
+  Nginx Proxy Manager und deaktiviert den Client des Chats im Realm, sodass früher
+  begonnene Sitzungen enden. Ein Host, den ein Betreiber auf ein anderes Ziel gelegt hat,
+  bleibt. `papaia-ctl status` und `papaia-ctl doctor` nennen einen Container, der läuft,
+  obwohl sein Profil aus ist. Dasselbe gilt für jedes andere Profil, das `setup` ausschaltet.
 - Add-ons, die an den Chat andocken, bleiben verträglich (Generation 21 des
   Add-on-Vertrags); was sie für den Chat mitbringen, liegt bis zum Einschalten ungenutzt.
 - Der Chat ruft die Modelle mit dem Hauptschlüssel des Modell-Gateways auf. Die
@@ -332,6 +342,19 @@ oberhalb der Klasse ab.
 angibt, als die Route zulässt; das Modul startet trotzdem. `papaia-ctl doctor
 model_gateway_classes` meldet dieselben Fälle als Warnung und schlägt fehl, wenn die
 Routendatei fehlt oder nicht zur Konfiguration passt; dann hilft `papaia-ctl start`.
+Beides gilt auch für den Arbeitsplatz (`papaia-work`): `papaia-ctl start` warnt für ihn, und
+die Prüfung nennt ihn wie ein Add-on.
+
+Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
+`professional_secret` an, denn ein Gespräch kann beliebige Inhalte enthalten, und nennt für
+seine Anfragen noch keine eigene Klasse. Das Gateway beurteilt deshalb jede Anfrage als
+`professional_secret` und antwortet auf einer Route mit der Standardklasse `internal` mit
+`403` und `class_exceeded`. Der Arbeitsplatz erhält erst dann Antworten, wenn der Betreiber
+beiden Routen diese Klasse gibt: im Overlay mit `model_info.papaia_max_class:
+professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
+`PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
+Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
+innerhalb der Installation.
 
 ### Ablehnung am Modell-Gateway
 
@@ -353,10 +376,21 @@ mit dem Hauptschlüssel (Chat) werden nicht geprüft.
 Jede Ablehnung ist eine Zeile `papaia.audit/1` in
 `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.jsonl` (Zähler in `litellm.seq` daneben): Modul,
 Alias, Klasse der Anfrage, Fehlercode und Korrelationskennung, nie Inhalt oder Schlüssel.
-`papaia-ctl start` legt beide Dateien an; Docker darf sie nicht anlegen. Das Gateway liefert
-die Zeilen als Audit-Quelle `litellm` an `papaia-audit`, mit dem Client-Zertifikat, das
-`start` für das Profil `litellm` ausstellt (erneuern: `papaia-ctl audit cert litellm`); eine
-Zeile verlässt die Datei erst, wenn `papaia-audit` sie bestätigt hat. Läuft das Gateway in
+`papaia-ctl start` legt beide Dateien an, dazu die Quarantäne `litellm.quarantine.jsonl`;
+Docker darf sie nicht anlegen. Das Gateway liefert die Zeilen als Audit-Quelle `litellm` an
+`papaia-audit`, mit dem Client-Zertifikat, das `start` für das Profil `litellm` ausstellt
+(erneuern: `papaia-ctl audit cert litellm`); eine Zeile verlässt die Datei erst, wenn
+`papaia-audit` sie bestätigt hat. Eine Zeile, die `papaia-audit` als ungültig ablehnt, kommt
+in die Quarantäne; eine Markerzeile übernimmt ihre `source_seq`, und
+`papaia-ctl doctor audit_outbox` warnt. Ein Format, das `papaia-audit` noch nicht kennt, ein
+laufendes Upgrade, drei Quarantänen innerhalb einer Stunde und eine volle Quarantäne halten
+die Zeilen stattdessen an. Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
+ohne Akteur, die `papaia-audit` ablehnt; nach dem Upgrade auf 1.12.0 kommen sie alle in die
+Quarantäne, als Altzeilen markiert und ohne für die drei je Stunde zu zählen, und die
+Zeilen dahinter folgen. `papaia-ctl audit quarantine --source=litellm` zeigt die Einträge;
+`--archive` legt erledigte Einträge ab, `--resume` lässt nach einem Halt wegen dreier
+Quarantänen die nächsten sofort durch (Einzelheiten:
+[docs/audit.md](../../audit.md#rows-papaia-audit-refuses)). Läuft das Gateway in
 einer verteilten Installation nicht auf dem Controller, bleiben die Zeilen in der Datei
 seines Knotens.
 

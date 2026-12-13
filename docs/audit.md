@@ -69,6 +69,169 @@ is never closed by `papaia-audit`: it means that rows were removed from a source
 
 The service logs reason codes, sources and line counts only, never an event.
 
+### Rows papaia-audit refuses
+
+A row `papaia-audit` refuses with `422` and `audit.invalid_submission` can never be stored,
+and since the next row must carry its `source_seq`, it would hold every later row of the
+source for good. The deliveries of the model gateway (`litellm`) and of `papaia-ctl`
+therefore move such a row out of the way, without rewriting the outbox (here for
+`litellm`; `papaia-ctl` the same with its own files and writer `papaia-ctl/audit-delivery`):
+
+1. It appends one entry to the quarantine next to the outbox,
+   `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.quarantine.jsonl` (format
+   `papaia.audit-quarantine/1`: `source_seq`, the refusal code, the time of the
+   quarantine, the line, its SHA-256 and the marker row), and syncs it.
+2. It sends the marker alone under the same `source_seq`: an `operation` row of the source
+   itself (writer `litellm/audit-delivery`, `sub`, `azp` and `service_account` the source,
+   `identity_kind` `service`, `catalog_id` `litellm.audit_outbox`, operation
+   `audit_outbox.quarantine`, effect `write`, `object_ref` `audit_row`/`<source_seq>`,
+   `result` `error`, `error_code` the refusal code, `detail.statement_hash` the SHA-256 of
+   the refused line and `detail.bytes` its length; the correlation id of the refused row
+   when it is a valid one). The chain stays gapless and records that a row was replaced,
+   never its content. The existing event `operation` and `detail` fields are used; the
+   schema is unchanged.
+3. Once `papaia-audit` took the marker, the delivery goes on with the next row. Until the
+   outbox is emptied, the marker is sent in place of the refused line, also after a
+   restart.
+
+Two fields of the marker read differently from an ordinary row. Its `time` is the time of
+the quarantine, not of the refused row; the original row, with its own `time`, is in the
+quarantine entry (and in the archive), which `detail.statement_hash` names. That field
+holds the SHA-256 of the refused outbox line, not of a database statement: `detail` takes
+no other key for a hash (`additionalProperties: false` in the schema, which is
+byte-identical to the platform kit's and is not extended here), and the
+`audit_outbox.quarantine` operation says which reading applies.
+
+**What is never quarantined.** Only a refusal that names the row itself moves it. Any
+other answer holds the rows where they are, and the delivery tries again with backoff:
+
+* `audit.unsupported_format`: the row has a format the running `papaia-audit` does not
+  know yet. That is version skew (a `papaia-audit` older than its sources, for example in
+  the middle of an upgrade), not a bad row; the rows go once `papaia-audit` is current.
+* A gap (`audit.source_seq_gap`), `403` and `503`.
+* A row refused while an upgrade is underway (the write lock of a staged upgrade,
+  `$PAPAIA_CONFIG_DIR/state/write-lock.json`, which the gateway sees in its read-only
+  state folder; for `papaia-ctl` also the version-skew lock `upgrade.lock` of a
+  distributed installation). During an upgrade, sources and `papaia-audit` may briefly
+  disagree about what is valid; quarantining then would replace rows that are fine.
+  Error `upgrade_underway`.
+* The circuit breaker: from the third quarantine within an hour (counted from the times
+  of the entries, so a restart does not reset it) further refused rows wait, error
+  `quarantine_limit`. Several refused rows in a short time point to a fault of the
+  writer, the certificate or `papaia-audit`, not to single bad rows; nothing more is
+  replaced until the operator has looked. The rows wait, none is lost; the breaker opens
+  again once the hour has passed, or at once with `papaia-ctl audit quarantine
+  --source=<source> --resume`. An entry counts from one hour ago up to five minutes
+  ahead of now, so an entry dated further ahead (a clock set back) never holds it.
+* Not counted by the breaker: rows a core before 1.12.0 wrote into papaia-ctl's outbox
+  outside the schema. Its PKI wrote `result: "success"` (the schema knows `allowed`,
+  `denied` and `error`) and, on `pki import-trust` and the import of a company CA, an
+  object id that was a sentence; the edge proxy's provisioning wrote the object id
+  `certificate <n>`; the support bundle wrote an operation without `identity_kind`, `azp`
+  and `catalog_id`. Nothing delivered papaia-ctl's outbox then, so an upgraded host still
+  holds them, and `papaia-audit` refuses them. They are quarantined like any refused row,
+  unchanged: a delivery never edits a row, and the marker in `papaia-audit` records each
+  by its SHA-256 and length. Their entries carry `"legacy": true` and do not count toward
+  the breaker, so an upgrade does not
+  hold the rows behind them. A row is legacy only in exactly the shape 1.11.1 wrote
+  (`audit_outbox.LEGACY_ROWS`): writer `papaia-ctl/pki` with `result: "success"`; writer
+  `papaia-ctl/npm-provision` with an object of type `certificate` whose id is
+  `certificate <number>`; writer `papaia-ctl/support-bundle` with event `operation`, an
+  object of type `support_bundle` and `identity_kind`, `azp` and `catalog_id` all null;
+  writer `papaia-ctl/post-restore` with event `sessions_revoked` (the schema knows no
+  such event; now `post_restore_applied`), operation `post_restore.not_before` and an object of type `realm`.
+  The gateway's own outbox has one such shape: from 1.10.0 to 1.11.1 its class guard
+  wrote the refusal of a key without a usable alias with `sub`, `service_account` and
+  `azp` null (writer `litellm/class-guard`, event `operation`, operation `model.request`,
+  `catalog_id` `litellm.model_request`, `identity_kind` `service`, `result` `denied`).
+  The gateway's delivery marks those entries legacy itself (`papaia_hooks.legacy_row`,
+  the same rule as `audit_outbox.LEGACY_ROWS["litellm"]`; a test keeps the two alike).
+  No writer of this version writes any of these shapes (a test holds every writer the
+  suite runs to that), so a current writer's refused row always counts.
+  `doctor audit_outbox` warns on them like on any entry; look at them (`papaia-ctl audit
+  quarantine`) and archive them with `papaia-ctl audit quarantine --source=<source>
+  --archive`.
+* A full quarantine (64 MiB, with room for one more entry kept free), error
+  `quarantine_full`. The rows before the refused one are still delivered; the refused
+  one and the rows after it wait. Archive the quarantine (below) to make room.
+
+When the marker is refused as well, the fault is not the row's (for example rows delivered
+with the certificate of another source): the entry is taken back, by its content and
+under the lock of the quarantine, so an archive running at the same time loses nothing,
+and the rows wait as before. A marker that is refused later holds the delivery with
+`marker_refused`.
+
+**Clearing a hold.** The holds above clear themselves once their cause is gone; no file
+is edited by hand. `papaia-ctl doctor` (check `audit_outbox`) names a breaker that holds
+and fails on a full quarantine; the gateway logs the reason
+(`papaia_audit_delivery: failed quarantine_limit (audit.invalid_submission), rows held`),
+`papaia-ctl audit deliver` prints it for `papaia-ctl`.
+
+* `upgrade_underway`: finish the upgrade (`papaia-ctl upgrade`) or go back as it says;
+  the write lock ends with it.
+* `quarantine_limit`: list the entries (`papaia-ctl audit quarantine`), fix what makes
+  the rows invalid (usually a writer that is older or newer than `papaia-audit`; update
+  the two together), then either wait for the hour to pass or continue at once with
+  `papaia-ctl audit quarantine --source=<source> --resume`. That writes one audit row of
+  papaia-ctl (operation `audit_quarantine.resume`) and then appends a resume line to the
+  quarantine (format `papaia.audit-quarantine-resume/1`, kept by `--archive`) that names
+  the row by its correlation id and `source_seq`: the entries before it no longer count,
+  the delivery quarantines the next refused rows at its next attempt, and the breaker
+  counts again from there. A row that cannot be written leaves no line and the command
+  exits 2; a line that cannot be written after the row is recorded by a second row with
+  result `error`, and the command exits 2. `doctor audit_outbox` warns on a resume line
+  that no such row backs, since only `--resume` may reset the breaker: while the row
+  waits in papaia-ctl's outbox the line must name that row (operation, correlation id,
+  source); after its delivery the row is in `papaia-audit` (`papaia-ctl audit verify
+  --source=papaia-ctl`), and the line's `source_seq` must lie below the outbox and within
+  papaia-ctl's counter. Run as root in another account's configuration directory (a second host
+  account with `sudo`), it writes the row and the line as the other papaia-ctl writers do
+  there (lib/config_owner.py): nothing through a symbolic link, a new file 0600 and owned
+  by the directory's owner, an existing one only when it is that owner's. `--archive` does not reset the breaker while it
+  holds: it moves only entries whose row has left the outbox, and the outbox is emptied
+  only once every row in it is delivered, which a held row prevents.
+* `quarantine_full`: `papaia-ctl audit quarantine --source=<source> --archive`.
+* `marker_refused`: the certificate the delivery uses is not the one of its source, or
+  `papaia-audit` refuses the source's writer. Issue the certificate of the source again
+  (`papaia-ctl audit cert <source>`; the gateway reads it at its next batch); with the
+  next attempt the marker goes and the rows behind it follow.
+
+**Recovery of a blocked installation.** Up to 1.11, a refusal of a key without a usable
+alias was written with `null` actor fields, which `papaia-audit` refuses, and the gateway
+held every later row (`papaia_audit_delivery: failed rejected (status 422
+audit.invalid_submission)`). After the upgrade to 1.12.0 no outbox file is edited; the
+delivery replaces such rows one by one. While the upgrade runs, it holds them
+(`upgrade_underway`); after it, it quarantines every one of them at its next attempts
+(one per attempt), since they are legacy rows (above) and the circuit breaker does not
+count them, and the rows behind them follow. `doctor audit_outbox` warns while the
+entries are in the quarantine. Look at them, then file them:
+
+```sh
+tools/papaia-ctl audit quarantine --source=litellm           # the refused rows: seq, code, hash
+tools/papaia-ctl audit quarantine --source=litellm --archive # filed; the warning ends
+```
+
+A refused row of 1.12.0 itself still counts; from the third within an hour the breaker
+holds as described above, also when legacy rows came before it.
+
+**Seeing and filing the quarantine.** `papaia-ctl doctor` (check `audit_outbox`) warns
+while a quarantine holds an entry, while the circuit breaker holds, fails while a
+quarantine is full, and warns while the oldest row of an outbox has waited longer than
+`PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` for `papaia-audit`: a setting of the root `.env` like
+every `PAPAIA_*` setting ([configuration.md](configuration.md)), 1 to 10080 minutes,
+default 60; another value is a warning of the check, which then uses the default and
+still fails on a full quarantine. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the
+entries (`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
+whose marker `papaia-audit` already took to
+`$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a
+second archive within the same second), with one row
+(operation `audit_quarantine.archive`), and keeps those whose row still waits in the
+outbox; the warning then ends. Run as root in another account's configuration directory,
+it makes the folder (0700), the archive and its row as `--resume` does: nothing through a
+symbolic link, each handed to the directory's owner, so a later `--archive` of that
+account adds to the same folder. Keep the archive as long as the audit rows of that
+period: its hash is the one in the marker.
+
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
 `papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite
 runs the kit's submission vectors against the ingest. Revision 1.1.0 adds the optional token
@@ -203,13 +366,32 @@ audience itself, never through `pairings.yaml`: `papaia-manager` (effect `r`) wh
 
 **Signing keys.** The service checks tokens against `service/token-keys.json` (format
 `papaia.audit-token-keys/1`: the realm's issuer and its RS256 signing keys) and re-reads it
-when it changes. Write it after setup and after every rotation of the realm keys:
+when it changes. With the `audit` profile and the bundled Keycloak, every `start` on one
+host writes it in a step of its own after the Keycloak step (`audit token-keys
+--when-audit`); an unchanged key set leaves the file alone, and a key set it cannot fetch
+fails `start` with a message naming this step. After a rotation of the realm keys between
+two starts, write it at once:
 
 ```sh
 papaia-ctl audit token-keys
 ```
 
-Without the file no token is accepted (`503`).
+On a host where Keycloak publishes no port, the documents are fetched in the one-shot
+container of the admin steps, which prints them and writes nothing: it runs under the
+installation's `UID`, which cannot write papaia-audit's folder when papaia-ctl runs as
+root. papaia-ctl writes the file itself, 0644. Without the file no token is accepted
+(`503`): the manager cannot confirm a person request and the page "Aktivität" of
+papaia-me shows nothing.
+
+Known limit, distributed installation: `start` does not write the file there. papaia-audit
+runs on the controller, and the controller does not reach Keycloak's admin port on
+another node. Fetch the keys from the realm's public address (`OIDC_ISSUER`; discovery and
+key set need no account) on the controller, after the first `start` and after every
+rotation of the realm keys:
+
+```sh
+papaia-ctl audit token-keys --from-issuer
+```
 
 **Pseudonyms.** Rows show `P-` and eight characters instead of `sub`:
 `base32(HMAC-SHA-256(key, sub))`, with the key `secrets/pseudonym-key` that only
@@ -582,12 +764,38 @@ per request, with the retries of the platform kit's writer. A row leaves the out
 after `papaia-audit` acknowledged it; once every row of the file is acknowledged, the file
 is emptied in place and the counter `litellm.seq` next to it keeps the numbering. Without
 a usable certificate, or while `papaia-audit` is unreachable, the rows wait in the outbox
-and the gateway logs the reason code (`papaia_audit_delivery: failed …`), never a row.
+and the gateway logs the reason code (`papaia_audit_delivery: failed …`), never a row. A
+row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
+([Rows papaia-audit refuses](#rows-papaia-audit-refuses)).
+
+`papaia-ctl` itself is the source `papaia-ctl`: its commands write their rows into
+`$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl` (counter `papaia-ctl.seq`, under an
+flock while a command writes). While the `audit` profile is on, `start` issues the
+certificate of `papaia-ctl` into `infra/audit/clients/papaia-ctl/` like those of the
+profiles below; nothing is handed over, papaia-ctl reads the folder as the account that
+runs it (after a run as root: root's, 0700, and a later run as another account delivers
+nothing). The delivery has the contract of the gateway's: `source_seq` order, at most 500
+rows per request, a row leaves the outbox only once acknowledged, the file is emptied in
+place under the writer's lock, refused rows are quarantined
+([Rows papaia-audit refuses](#rows-papaia-audit-refuses)). It runs after `up` in `start`
+(waiting up to 60 seconds for papaia-audit), at the end of every command that wrote rows
+(best effort and silent, at most 5 seconds in all; an interrupt ends it quietly and the
+command keeps its exit code; what has not gone by then waits for the next run) and with `papaia-ctl audit deliver` (exit 1 while rows wait; usable
+from a timer). papaia-audit listens on its internal networks only, so the request is made
+inside the running papaia-audit container: `docker exec -i <container> python3 -I -c
+<fixed script>`, with the body, the certificate, the key and the CA on stdin; the key goes
+into an anonymous in-memory file of that one process, never onto a disk of the container.
+This adds no capability: whoever can run `docker exec` in papaia-audit can already act as
+papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warns when they
+wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
+delivering (the test suite does).
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
 the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,
-`papaia-connect` for `connect`, `litellm` for `litellm`. It issues one only when the folder holds no usable
+`papaia-connect` for `connect`, `litellm` for `litellm`, `papaia-manager` for `manager`
+(the confirmation of a person request is one of its rows: without the certificate the
+manager refuses it). It issues one only when the folder holds no usable
 certificate: a file missing, `ca.crt` not the current ingest CA, the certificate not
 signed by it, expired, not for `clientAuth` with the source as common name, its key not
 matching it, its fingerprint not listed for the source in `sources.json`, or one of the
@@ -596,7 +804,9 @@ file (a symbolic link, a hard link or a special file is never read and is replac
 reason `not_regular`). A usable certificate is never replaced, so
 `audit cert` stays the way to rotate one; sources of profiles that are off are never
 issued by `start`, and the add-on sources follow the add-on (see "Module add-ons"
-below). Each issue prints one line and writes one
+below). Switching a profile off does not revoke the certificate of its source (for every
+core source alike): it stays listed in `sources.json` until `papaia-ctl audit cert
+<source>` replaces it. Each issue prints one line and writes one
 `papaia.audit/1` row (writer `papaia-ctl/audit-cert`, operation
 `audit_cert.issue_<reason>`, object the source and the new fingerprint, never key material)
 to the outbox of `papaia-ctl`; a start with nothing to issue prints and writes nothing. When
@@ -618,7 +828,9 @@ dropped by a later release; Compose ignores it) does not: `start` names it and t
 with "remove it or run setup again" and goes on with the others.
 
 Ownership: the services of `papaia-me` and `papaia-connect` run as uid 10001, those of
-`papaia-work` as uid 999, with every capability dropped, and the key is 0600. The gateway's image runs as root, which reads the
+`papaia-work` as uid 999, with every capability dropped, and the key is 0600. The manager
+runs as the host account `setup` writes into the root `.env` (`UID`, 1000 without it):
+run as root, `papaia-ctl` hands its files to that uid. The gateway's image runs as root, which reads the
 files whoever owns them: run as root, `papaia-ctl` keeps them root's (the folder 0711), and
 otherwise nothing is said for `litellm`. When `papaia-ctl` runs as root, it hands the three files to the
 service's uid (10001, 999 for `papaia-work`) and keeps the folder itself (root, mode 0711): uid 10001 opens the files by name but can
@@ -637,11 +849,36 @@ and names it: remove it, or run `start` as root. Docker Desktop's file sharing o
 not enforce the owner, so there nothing is said.
 
 Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the sources
-`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.ADDON_SOURCES`;
+`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
 only an add-on installed under one of these names whose manifest carries the same name).
-`addon install`, `addon start` and `start` (for every active one, in the same step as the
-sources of the profiles) issue its certificate into
-`$PAPAIA_CONFIG_DIR/infra/audit/clients/<add-on>/` by the rules above: only when the
+
+MCP servers of add-ons. The sources `mcp-paperless`, `mcp-qdrant` and `mcp-mssql`
+(`audit.AUDIENCE_SOURCES`) are named like the audience the MCP server serves. An add-on
+becomes such a source by serving that audience: the one active add-on whose `exposes`
+declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
+whatever the add-on is called (`paperless`, or an alternative add-on for the same archive).
+The add-on's name plays no part, so an add-on that does not serve the audience never gets
+its certificate, and neither does any add-on while two active add-ons declare the audience
+(the catalog refuses that anyway) or while an enabled core profile serves it itself (the
+`rag` profile serves `mcp-qdrant`). The add-on mounts `infra/audit/clients/<source>/`
+read-only in its MCP service, attaches `papaia-audit` and keeps its own outbox. `addon
+remove` and `addon uninstall` take the certificate back when no other active add-on serves
+the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
+re-reads at once, so further rows of that certificate are refused, and the folder is
+removed (one row, operation `audit_cert.revoke`, effect `delete`, object
+`<source>/<fingerprint>`). They do so before anything else changes: when the revocation
+fails, the command stops with exit 2 while the add-on is still registered and active, and
+running it again retries. `start` also revokes, in the step that issues the certificates,
+every MCP source that holds a certificate while nothing serves its audience, so nothing an
+earlier `remove` left behind stays valid. It does so only when that is certain: every
+active add-on's manifest was read and none of them, nor an enabled core profile, declares
+the audience. While a manifest cannot be read (a checkout that is missing) it revokes
+nothing and says why, and an audience two add-ons declare keeps its certificate. Rows already stored stay
+verifiable. A module source keeps its certificate when the module is removed, as before.
+
+For both kinds, `addon install`, `addon start` and `start` (for every active one, in the
+same step as the sources of the profiles) issue the certificate into
+`$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` by the rules above: only when the
 folder holds no usable certificate, one line and one row per issue, and exit 2 with the
 source and the cause when it cannot be issued; the add-on then does not start (after
 `addon install` it stays registered, and `addon start` tries again). An `addon install`
@@ -654,7 +891,7 @@ three files for the module's service user at every start, so the core hands noth
 run as root, `papaia-ctl` keeps the folder root's (mode 0700), and a later run as another
 account leaves such a folder alone. A folder of a third account with any other mode (the
 empty one Docker created for an earlier core) stops the step as for the profile sources.
-`audit cert <add-on>` rotates the certificate; the module takes the new one at its next
+`audit cert <source>` rotates the certificate; the add-on takes the new one at its next
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
 
@@ -675,6 +912,16 @@ Under `$PAPAIA_CONFIG_DIR/infra/audit/`:
 | `service/siem-ca.crt` | optional CA of the SIEM target | 0644 |
 | `heads-target` | the backup target `audit-heads/` was set up on | 0600 |
 | `clients/<source>/` | certificate and key of one source | dir 0700 (0711 and root's once handed over), key 0600 |
+
+Under `$PAPAIA_CONFIG_DIR/audit/`:
+
+| Path | Content | Mode |
+|---|---|---|
+| `outbox/litellm.jsonl`, `outbox/litellm.seq` | outbox and `source_seq` counter of the model gateway | 0600 |
+| `outbox/litellm.quarantine.jsonl` | rows `papaia-audit` refused, each with its marker | 0600 |
+| `outbox/papaia-ctl.jsonl`, `outbox/papaia-ctl.seq` | outbox and counter of `papaia-ctl` | 0600 |
+| `outbox/papaia-ctl.quarantine.jsonl` | rows of `papaia-ctl` that `papaia-audit` refused (made at the first) | 0600 |
+| `quarantine/<source>-<time>.jsonl` | quarantine entries filed by `audit quarantine --archive` | dir 0700, 0600 |
 
 The database schema, function, triggers and roles are created by `papaia-audit-schema`
 from `schema.sql` in the image (`src/infra/audit/papaia_audit/schema.sql`), in one

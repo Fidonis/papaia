@@ -1022,7 +1022,34 @@ def person_request(client, request: object) -> dict:
                 return None
             raise
 
-    account = get(f"/users/{sub}")
+    def deleted() -> bool:
+        """Under fine-grained admin permissions the realm answers 403, not 404, for an
+        account that no longer exists, as for one outside papaia-persons. Only a stored
+        deletion of exactly this account (an admin event; view-events) that is its newest
+        event says it is gone: a later creation, import or update with the same id, an
+        event at the same time or one without a time leaves the 403 standing."""
+        path = f"users/{sub}"
+        query = urllib.parse.urlencode(
+            [("resourcePath", path), ("resourceTypes", "USER"), ("direction", "desc"),
+             ("max", "100")]
+        )
+        rows = client.call("GET", f"/admin-events?{query}")
+        if not isinstance(rows, list):
+            raise LifecycleError("admin-events: not a list")
+        mine = [r for r in rows if isinstance(r, dict)
+                and r.get("resourceType") == "USER" and r.get("resourcePath") == path]
+        if not mine or any(type(r.get("time")) is not int for r in mine):
+            return False
+        newest = max(r["time"] for r in mine)
+        last = [r for r in mine if r["time"] == newest]
+        return all(r.get("operationType") == "DELETE" for r in last)
+
+    try:
+        account = client.call("GET", f"/users/{sub}")
+    except HttpError as exc:
+        if not (exc.status == 404 or (exc.status == 403 and deleted())):
+            raise
+        account = None
     if account is not None and not isinstance(account, dict):
         raise LifecycleError("the identity provider answered no account")
     if operation == "check":

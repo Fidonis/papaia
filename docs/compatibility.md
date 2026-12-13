@@ -19,15 +19,16 @@ A `candidate` row describes a suite whose release is still being prepared.
 The row of a core is the first whose core range holds its version, so a patch suite
 such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 
-| Suite | Status | Core | Add-on API | Manager | Me | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
-| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
-| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
-| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
+| Suite | Status | Core | Add-on API | Manager | Me | Work | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
+| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
+| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
+| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
+| 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
 
-Columns map to add-on names: Me `papaia-me`, Studio `papaia-studio`, Data
-`papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
+Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
+`papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
 `paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`.
 
 The two Qdrant add-ons join the suite with 1.11.0: from 3.0.0 on they describe their tool
@@ -43,6 +44,20 @@ generation 20, which a 1.10.0 core does not serve). A core whose row does not na
 module judges it by the add-on contract alone and notes that the matrix lists no version
 of it, and the platform catalog lists it as an add-on outside the suite (`trust: addon`,
 [ADR 0029](adr/0029-reach-a-tool-server-outside-the-suite-through-a-core-chat-relay.md)).
+
+The workplace `papaia-work` joins the suite as a module with 1.12.0. Like My area, it is a
+core profile (`work`), pinned in `src/infra/work/docker-compose.yml`; its row cell and its
+entry in the kit file name the release the core pins.
+
+Studio, Data, Flow and the assistant are no part of suite 1.12.0 either: they vendor kit
+0.1.0, and kit 0.3.0, which papaia-manager 1.10.0, papaia-me 0.2.1 and papaia-work 0.2.0
+vendor, changes how kit UI renders, so `pk-check bom` refuses the mix. Core 1.12.0 judges
+an installed module by the row of suite 1.11.0, so the matrix keeps it. The bill of
+materials of suite 1.12.0 lists none of their images: `upgrade` stops at its first check,
+before any change, while one of them is active, and installing one under 1.12.0 takes
+`papaia-ctl addon install <name> --accept-unlisted-images`, which accepts exactly those
+digests for that add-on. A host that runs one of them stays on 1.11.x until these modules
+release on kit 0.3.x.
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
@@ -63,6 +78,14 @@ command exits 2 (in `warn` mode or with `--force` it only warns). A malformed
 matrix is always an error. A core without `compat/suite.yaml` (1.9.0 and older
 tags) is checked as before, without the matrix. With `--target-core` the matrix
 of the candidate is used.
+
+The bill of materials of a suite must agree with its row: `suite.bom_outside_row`
+(`tools/lib/suite.py`) reports every repo whose version lies outside its cell (the repo
+with role `manager` is judged by the cell `manager`, any other repo by the cell of its
+own name), and a bill of materials whose suite has no row is an error. Row components
+without a repo in the bill of materials, such as the add-ons that ship inside
+`papaia-addons`, are no error. The test suite runs the check on every shipped
+`compat/suite-<version>.yaml`.
 
 Edge cases:
 
@@ -136,7 +159,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 9 modules (6 render kit UI), kit 0.1.0, 0.2.0 may be combined
+# bom: 6 modules (3 render kit UI), kit 0.1.0, 0.3.1 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -147,10 +170,10 @@ record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used 
 build of kit 0.1.0, commit `849e344`). The MCP servers
 (`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
-them out (9 of the 11 repos besides the kit carry a kit).
+them out (6 of the 8 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.2.0, the release build of kit commit `99bf55e`; the files it copies
+itself vendors kit 0.3.1, the release build of kit commit `b2fbce5`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
@@ -497,10 +520,12 @@ the base (apt checks the archive signature and each package's hash), installs
 them with `dpkg --root` into a copy of the target base without running any of
 its programs, and the final stage copies only the changed files and the dpkg
 records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851),
-`zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091) and the OpenSSL
+`zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091), the OpenSSL
 packages `libssl3t64`, `openssl` and `openssl-provider-legacy` `3.5.10-1~deb13u1`
-(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`. No other
-package is upgraded, and no exception is written for a finding that has a fix.
+(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, and the
+glibc packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base
+carries `2.41-12+deb13u4`. No other package is upgraded, and no exception is written
+for a finding that has a fix.
 Once a digest of the base tag carries these versions, the pin moves to it and
 the stage goes. A fixed version that the Debian archive no longer serves fails
 the build loudly rather than silently taking another one.
@@ -520,7 +545,9 @@ CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
 `3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
 and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r32`: the base carries
 `1.37.0-r31` with CVE-2026-140044, fixed in `1.37.0-r32`, the version the
-repositories of the base serve.
+repositories of the base serve, and `sqlite-libs` `3.54.1-r0`: the base carries
+`3.53.4-r0` with CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in
+`3.54.1-r0`, the version the repositories of the base serve.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.

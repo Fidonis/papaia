@@ -747,6 +747,33 @@ def test_a_removed_addon_disappears_from_the_catalog(tmp_path):
     assert list(_hashes(config_dir)) == ["qdrant.collections"]
 
 
+def test_the_web_crawler_is_listed_only_while_its_profile_is_active(tmp_path):
+    """`mcp-firecrawl` runs with the profile `librechat-websearch`; its entry (core profile
+    declaration `src/ai/mcp-firecrawl/exposes.yaml`) follows the profile in the same render."""
+    config_dir = _install(tmp_path, "rag,librechat-websearch", [])
+    catalog.render(config_dir, REPO, now=NOW)
+    entry = next(e for e in _services(config_dir)["services"] if e["id"] == "firecrawl")
+
+    assert entry["provider"] == "core:librechat-websearch"
+    assert entry["kind"] == "mcp" and entry["trust"] == "platform"
+    assert entry["address"] == "http://mcp-firecrawl:3000/mcp"
+    assert entry["audience"] == "mcp-firecrawl" and entry["identity"] == ["service"]
+    assert entry["state"] == "running"
+    assert {o["name"] for o in entry["operations"]} == {
+        "firecrawl_scrape", "firecrawl_map", "firecrawl_search", "firecrawl_crawl",
+        "firecrawl_check_crawl_status", "firecrawl_extract",
+    }
+
+    _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
+    catalog.render(config_dir, REPO, now=NOW)
+    assert list(_hashes(config_dir)) == ["qdrant.collections"]
+
+
+def test_the_web_crawler_declaration_passes_the_exposes_check():
+    doc = yaml.safe_load((REPO / "src/ai/mcp-firecrawl/exposes.yaml").read_text())
+    exposes.check(doc["exposes"], "core:librechat-websearch")
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # groups.json: no member data, no personal data
 # ─────────────────────────────────────────────────────────────────────────

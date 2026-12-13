@@ -12,7 +12,19 @@ import json
 import sys
 from pathlib import Path
 
-from . import comm_matrix, common, egress, envtree, executor, link, nodes, sql_uplink, topology
+from . import (
+    audit,
+    comm_matrix,
+    common,
+    egress,
+    envtree,
+    executor,
+    federation,
+    link,
+    nodes,
+    sql_uplink,
+    topology,
+)
 from .topology import Node
 
 
@@ -326,7 +338,13 @@ def cmd_topology_firewall(args: argparse.Namespace) -> int:
         try:
             routes = comm_matrix.routes(config_dir, repo_root)
             rules = sql_uplink.expected_rules(config_dir)
-        except (comm_matrix.MatrixError, sql_uplink.SqlUplinkError, egress.EgressError) as exc:
+        except (
+            comm_matrix.MatrixError,
+            sql_uplink.SqlUplinkError,
+            egress.EgressError,
+            audit.AuditError,
+            federation.FederationError,
+        ) as exc:
             return _fail(exc, 2)
         rules_file = config_dir / sql_uplink.RULES_FILE
         print(comm_matrix.format_routes(routes, rules, rules_file, args.format))
