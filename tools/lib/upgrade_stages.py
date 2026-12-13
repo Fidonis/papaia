@@ -90,7 +90,7 @@ class StageError(Exception):
 
 def _audit(config_dir: Path, operation: str, event: str, detail: dict,
            result: str = "allowed") -> None:
-    """One `papaia.audit/1` row per write; versions, stage names and ids only."""
+    """One journal row per write; versions, stage names and ids only."""
     backup_crypt.audit(config_dir, operation, event, detail, result=result)
 
 
@@ -386,8 +386,7 @@ def read_lock(config_dir: Path) -> LockState:
 
 def _write_json(path: Path, doc: dict, mode: int) -> None:
     data = json.dumps(doc, sort_keys=True, indent=1) + "\n"
-    common.atomic_write(path, data)
-    os.chmod(path, mode)
+    common.atomic_write(path, data, mode=mode)
 
 
 def _set_lock(config_dir: Path, state: dict) -> None:

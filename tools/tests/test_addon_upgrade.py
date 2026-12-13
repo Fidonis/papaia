@@ -1081,7 +1081,7 @@ def test_a_refusal_before_the_switch_is_recorded_with_the_registered_version(wor
 
     assert _snapshot(world["config"]) == before
     (row,) = _audit_rows(world["config"])
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["operation"] == "addon-upgrade"
     assert row["correlation_id"] == _CID
     assert (row["result"], row["error_code"]) == ("denied", "images_refused")

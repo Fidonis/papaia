@@ -80,6 +80,14 @@ BASE_RENDER_TARGETS: list[str] = [
     "infra/keycloak/themes/papaia",
 ]
 
+# The realm Keycloak imports on its first start (bake_realm_secrets), a folder it mounts.
+REALM_IMPORT_DIR = "infra/keycloak/realm-import"
+# What containers mount from the rendered configuration: Keycloak (its configuration, the
+# realm import and the login theme), LibreChat, LiteLLM, SearXNG and the others. A container
+# that runs as an account of its own reads a file only when everyone may read it and lists a
+# folder only when everyone may search it (doctor rendered_files).
+CONTAINER_READ_PATHS: tuple[str, ...] = (*BASE_RENDER_TARGETS, REALM_IMPORT_DIR)
+
 _STRUCTURED_SUFFIXES = {".yaml", ".yml", ".json"}
 
 # Core modules that ship integration fragments of their own (same layout as an
@@ -268,6 +276,32 @@ def _active_layers(config_dir: Path) -> list[dict]:
     return _profile_layers(config_dir) + deployment.active_addons(deployment.load(config_dir))
 
 
+def unreadable_paths(config_dir: Path) -> list[str]:
+    """The rendered paths of CONTAINER_READ_PATHS a container that runs as an account of its
+    own cannot read: a file not everyone may read, a folder not everyone may list and search.
+    Relative to `config_dir`, with the mode, in order; a path not rendered yet is no finding.
+    Symbolic links are not followed (the overlay is never linked into the rendered tree)."""
+    found: list[str] = []
+    for rel_path in CONTAINER_READ_PATHS:
+        top = config_dir / rel_path
+        if top.is_symlink() or not top.exists():
+            continue
+        walked = [top]
+        if top.is_dir():
+            for folder, dirs, files in os.walk(top, followlinks=False):
+                dirs.sort()
+                walked += [Path(folder) / name for name in sorted(dirs + files)]
+        for path in walked:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            needed = 0o005 if stat.S_ISDIR(info.st_mode) else 0o004
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & needed != needed:
+                found.append(f"{path.relative_to(config_dir).as_posix()} ({mode:o})")
+    return found
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -278,6 +312,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         base_path = repo_root / "src" / target
         if base_path.is_dir():
             _render_dir(target, repo_root, config_dir, active_addons)
+            common.share_tree(config_dir / target)
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
@@ -1210,6 +1245,7 @@ def _render_binary(
     common.ensure_dir(target.parent)
     tmp_path = target.with_suffix(target.suffix + ".tmp")
     tmp_path.write_bytes(content_path.read_bytes())
+    os.chmod(tmp_path, common.SHARED_FILE_MODE)
     os.replace(tmp_path, target)
 
 
@@ -1421,6 +1457,7 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     resolved = json.dumps(realm, indent=2, ensure_ascii=False) + "\n"
 
-    out_dir = config_dir / "infra/keycloak/realm-import"
+    out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
+    common.share_tree(out_dir)

@@ -110,6 +110,16 @@ höchstens 60 Minuten.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
+- **Löschprüfung.** Danach (auch nach `rollback` und `recover-snapshot`, mit dem Profil
+  `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre ihren
+  Vergleich beendet hat: Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte
+  Person wieder aktiv, eine entzogene Gruppe wieder zugeordnet oder melden Add-ons mit der
+  Prüfaktion `erasure-verify` Daten gelöschter Personen, nennt die Ausgabe Anzahlen und
+  Journal-Nummern (keine Namen) und die Startsperre bleibt zu (`doctor startgate`:
+  `CORE-STARTGATE-ERASURE-HOLD`). Sie öffnet, wenn nach erneutem Löschen
+  `papaia-ctl person verify-erasures` sauber durchläuft oder eine Administratorin mit
+  `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigt (ein Audit-Eintrag).
+  `restore` selbst endet trotzdem erfolgreich.
 - **Dauer.** `restore` gibt „Restore took N s“ aus und schreibt die Dauer in `backup.log`
   (`duration=`) und in das Audit (`restore_applied`, `duration_s`). Das ist die gemessene
   Wiederherstellungszeit; Ziel sind höchstens 60 Minuten.
@@ -137,6 +147,7 @@ Chat-Datenbank läuft; bis dahin bleibt ein Rückstand im Chat geschlossen. `pap
 | `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Schnappschuss geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen und die Konten aktivieren. |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Schnappschuss eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen und die Konten aktivieren. |
+| `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
 
 Ist das Sicherungsziel dauerhaft verloren (`CORE-STARTGATE-UNVERIFIED`), öffnen zwei
 Personen mit `papaia-admin` den Zugang ohne Prüfung. Bei einem fehlgeschlagenen
@@ -209,8 +220,8 @@ mit Ausgang 3. Einspielen geschieht nur über `restore`, `rollback` und `recover
 
 | Ergebnis | Bedeutung | Was tun |
 |---|---|---|
-| `fail` | Ein Add-on hat sein Löschjournal noch nicht eingespielt, die Startsperre ist im Rückstand oder ihr Nachspielen scheiterte, oder `epoch` am Ziel ist beschädigt. Satz: „Datenstand älter als das Löschjournal (z. B. nach Rückspielen einer VM-Sicherung). Ausführen: papaia-ctl recover-snapshot“. | `papaia-ctl recover-snapshot`; bei beschädigtem `epoch` das Sicherungsziel prüfen. |
-| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`. |
+| `fail` | Ein Add-on hat sein Löschjournal noch nicht eingespielt, die Startsperre ist im Rückstand oder ihr Nachspielen scheiterte, oder `epoch` am Ziel ist beschädigt. Satz: „Datenstand älter als das Löschjournal (z. B. nach Rückspielen einer VM-Sicherung). Ausführen: papaia-ctl recover-snapshot“. | `papaia-ctl recover-snapshot`; bei beschädigtem `epoch` das Sicherungsziel prüfen. Hält die letzte Löschprüfung die Startsperre: erneut löschen und `papaia-ctl person verify-erasures`, oder `--ack --reason=<Text>`. |
+| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`. |
 | `pass` | Kein Add-on und kein Kerndienst steht hinter dem Löschjournal. | – |
 
 ## Kopien außer Haus

@@ -24,13 +24,19 @@ def pytest_configure(config: pytest.Config) -> None:
         "refused_audit_rows: the test leaves papaia.audit/1 rows papaia-audit refuses on "
         "purpose (audit_row_check.py)",
     )
+    config.addinivalue_line(
+        "markers",
+        "old_journal_lines: the test leaves lines in the host's audit journal that are not "
+        "papaia.host-journal/1 on purpose, as a core before it wrote them (audit_row_check.py)",
+    )
 
 
 @pytest.fixture(autouse=True)
 def _audit_rows_follow_the_schema(request: pytest.FixtureRequest):
     """Every papaia.audit/1 row a test leaves below its tmp_path is one papaia-audit takes
     (audit_row_check.py): a writer of the core with a value outside the schema fails the
-    test that exercises it, not a host's ingest."""
+    test that exercises it, not a host's ingest. Every line it leaves in a host audit
+    journal is papaia.host-journal/1."""
     root = None
     if "tmp_path" in request.fixturenames:
         root = request.getfixturevalue("tmp_path")
@@ -40,8 +46,13 @@ def _audit_rows_follow_the_schema(request: pytest.FixtureRequest):
     rep = getattr(request.node, "rep_call", None)
     if rep is not None and rep.failed:
         return
-    refused = audit_row_check.refused_rows(root)
+    files = audit_row_check.jsonl_files(root)
+    refused = audit_row_check.refused_rows(root, files)
     assert not refused, "audit rows papaia-audit would refuse:\n" + "\n".join(refused[:20])
+    if request.node.get_closest_marker("old_journal_lines") is None:
+        off = audit_row_check.journal_lines_off_format(root, files)
+        assert not off, ("lines of the host's audit journal outside papaia.host-journal/1:\n"
+                         + "\n".join(off[:20]))
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
