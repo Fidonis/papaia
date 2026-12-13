@@ -1387,9 +1387,11 @@ by `addon start` like the other add-on overrides. No add-on sees the journal of 
 `epoch` or the journals of the core; only `papaia-lifecycle` mounts the folder read-write.
 `papaia-manager` mounts the backup target read-write for its restore points; while the
 `lifecycle` profile is on, `render` mounts the journal folder read-only over it
-(`$PAPAIA_CONFIG_DIR/overrides/docker-compose.manager-erasure-journal.override.yml`). An add-on
-with a new journal installed from the manager therefore needs one `papaia-ctl addon start
-<name>` on the host, which creates its empty journal. An add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
+(`$PAPAIA_CONFIG_DIR/overrides/docker-compose.manager-erasure-journal.override.yml`). For an
+add-on with a new journal installed from the manager, papaia-ctl there has `papaia-lifecycle`
+create the empty journal (`lifecycle.py journal-create` through `docker exec`, the name as JSON
+on stdin); only while `papaia-lifecycle` does not run does it need one `papaia-ctl addon start
+<name>` on the host. An add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
 refused by the compatibility gate, even with `--force`. A link, a second name, a file of another
 account or one that others can write in place of a journal stops `render` (and with it `setup`
 and `start`). `doctor erasure_journal` reports a container that can write the folder, the
