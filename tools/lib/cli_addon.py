@@ -33,6 +33,7 @@ from . import (
     egress,
     envtree,
     erasure_journal,
+    events,
     gen_override,
     images,
     keycloak_admin_path,
@@ -517,6 +518,8 @@ def _render_integration(config_dir: Path, repo_root: Path) -> None:
     auth_provider = tree.get("", {}).get("AUTH_PROVIDER", "internal_keycloak")
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # A side that went away: its event secrets and rendered targets go (addon_api 23).
+    events.render(config_dir, repo_root, operation="addon")
 
 
 def _module_source(name: object, manifest: object) -> str | None:
@@ -920,6 +923,34 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_placeholders(config_dir: Path, name: str, manifest: dict) -> bool:
+    """Name the keys of add-on `name` that still hold CHANGE_ME or REPLACE_WITH_ once the
+    start has filled what it fills itself, and say where to set them. True when there is
+    one: the add-on is not started."""
+    keys = addons.unset_placeholders(config_dir, name, manifest)
+    if not keys:
+        return False
+    env_path = config_dir / "addons" / name / ".env"
+    print(
+        f"ERROR: addon '{name}' is not started: {len(keys)} key(s) of its .env still hold "
+        "a placeholder:",
+        file=sys.stderr,
+    )
+    bundle = common.parse_env_file(env_path)
+    for key in keys:
+        what = (
+            "the secret of its Keycloak client, copied from Keycloak after the client import"
+            if bundle.get(key, "").startswith("REPLACE_WITH_")
+            else "a value to supply"
+        )
+        print(f"  {key}: {what}", file=sys.stderr)
+    print(
+        f"  Set them in {env_path} and run 'papaia-ctl addon start {name}'.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def cmd_addon_start(args: argparse.Namespace) -> int:
     """Materialize .env into checkout and re-render. Docker compose up is done by bash."""
     config_dir = Path(args.config_dir)
@@ -978,10 +1009,17 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     # is generated before the .env is materialized, so the containers start with the value
     # the client gets. `start` creates the clients in its own keycloak-role-sync step after
     # `up` and passes --no-keycloak: on a cold start Keycloak is not up yet at this point.
-    if keycloak_role_sync.managed_clients(manifest):
+    managed = keycloak_role_sync.managed_clients(manifest)
+    if managed:
         keycloak_role_sync.fill_client_secrets(
             manifest, config_dir / "addons" / name / ".env", name
         )
+    # A value only the operator can supply keeps the add-on down: started with CHANGE_ME
+    # it restarts in a loop or runs with a placeholder for a key. `start` leaves it out
+    # and starts the rest.
+    if _refuse_placeholders(config_dir, name, manifest):
+        return 2
+    if managed:
         if not args.no_keycloak:
             tree = envtree.load_config_dir_tree(config_dir, repo_root)
             if not _sync_addon_clients(tree, config_dir, repo_root, {name}):
@@ -997,6 +1035,9 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         return 2
     if _ensure_paperless_users(config_dir, name, manifest):
         return 2
+    # Event signing secrets and the receiver's address (addon_api 23), into the bundle
+    # before it is materialized, so the containers start with them.
+    events.render(config_dir, repo_root, operation="addon-start", starting={name})
     addons.materialize_addon_env(config_dir, addon_path, name)
     if state_before != catalog.RUNNING:
         deployment.save(config_dir, deployed)
@@ -1741,11 +1782,12 @@ def cmd_addon_action(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
         return 2
     if module_actions.is_reserved(args.action):
-        runner = (
-            "papaia-ctl person export|erase runs it for one person"
-            if args.action in module_actions.PERSON_ACTIONS
-            else "only restore runs it, before the add-on starts"
-        )
+        if args.action in module_actions.PERSON_ACTIONS:
+            runner = "papaia-ctl person export|erase runs it for one person"
+        elif args.action == module_actions.CHECK_ACTION:
+            runner = "papaia-ctl person verify-erasures runs it"
+        else:
+            runner = "only restore runs it, before the add-on starts"
         print(
             f"ERROR: '{args.action}' of addon '{args.name}' is a reserved step: {runner}.",
             file=sys.stderr,

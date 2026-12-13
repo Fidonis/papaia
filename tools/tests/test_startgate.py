@@ -887,6 +887,100 @@ def test_the_health_report_carries_the_gate(stack, tmp_path):
     assert gate["failed"] == ["identity"]
     assert gate["lease"] == "closed"
     assert isinstance(gate["correlation_id"], str)
+    assert gate["hold"] is None
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the hold of `person verify-erasures`
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _hold(stack, **request) -> dict | None:
+    request = {"hold": True, "findings": 2, "correlation_id": "cid-verify", **request}
+    return lc.set_hold(stack.gate.store, request, int(stack.clock.now))
+
+
+def test_a_hold_keeps_an_open_gate_closed_until_it_is_lifted(stack):
+    _running(stack, PERSON)
+    assert _open_for(stack, "core")
+
+    _hold(stack)
+    path = stack.key_dir / lc.GATE_HOLD_FILE
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    stack.gate.renew()
+    lease = _lease(stack)
+    assert lease["state"] == "closed" and lease["code"] == "BLOCKED"
+    for key in ("core", "identity", "papaia-flow"):
+        assert not _open_for(stack, key)
+    assert _open_for(stack, "admin")
+    report = stack.gate.status()
+    assert report["status"] == "open"
+    assert report["hold"] == {
+        "reason": "erasure_verify", "findings": 2, "correlation_id": "cid-verify",
+        "at": int(stack.clock.now),
+    }  # fmt: skip
+
+    # The comparison every 60 s does not open it either.
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.gate.step()
+    assert not _open_for(stack, "core")
+
+    assert _hold(stack, hold=False) is None
+    assert not path.exists()
+    stack.gate.renew()
+    assert _open_for(stack, "core")
+    assert stack.gate.status()["hold"] is None
+
+
+def test_a_hold_that_cannot_be_read_still_holds(stack):
+    _running(stack, PERSON)
+    path = stack.key_dir / lc.GATE_HOLD_FILE
+    path.write_bytes(b"{not json")
+    path.chmod(0o600)
+    stack.gate.renew()
+    assert not _open_for(stack, "core")
+    assert stack.gate.status()["hold"]["reason"] == "unreadable"
+
+
+def test_a_malformed_hold_request_is_refused(stack):
+    _running(stack, PERSON)
+    for request in (
+        {"hold": "yes", "findings": 1, "correlation_id": "a"},
+        {"hold": True, "findings": 0, "correlation_id": "a"},
+        {"hold": True, "findings": 1, "correlation_id": "a b"},
+        {"hold": True, "findings": 1},
+    ):
+        with pytest.raises(lc.LifecycleError):
+            lc.set_hold(stack.gate.store, request, int(stack.clock.now))
+    assert not (stack.key_dir / lc.GATE_HOLD_FILE).exists()
+    assert _open_for(stack, "core")
+
+
+def test_the_gate_state_stays_in_its_format_with_a_hold(stack):
+    """The hold is a file of its own: an older image still reads the gate's state."""
+    _running(stack, PERSON)
+    _hold(stack)
+    stack.gate.renew()
+    state = json.loads((stack.key_dir / lc.GATE_STATE_FILE).read_text(encoding="utf-8"))
+    assert set(state) == lc._GATE_STATE_KEYS
+
+
+def test_the_hold_command_reads_one_request_from_stdin(stack, monkeypatch, capsys):
+    _running(stack, PERSON)
+    data = json.dumps({"hold": True, "findings": 1, "correlation_id": "c-1"}).encode()
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data)))
+    assert lc.main(["startgate-hold", f"--key-dir={stack.key_dir}"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"applied": True, "hold": True}
+    assert lc.read_hold(stack.key_dir)["findings"] == 1
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"[]")))
+    assert lc.main(["startgate-hold", f"--key-dir={stack.key_dir}"]) == 2
+
+
+def test_the_health_report_carries_the_hold(stack):
+    _running(stack, PERSON)
+    _hold(stack, findings=3)
+    code, report = lc.health(stack.state_dir, stack.key_dir, now=stack.clock.now)
+    assert report["startgate"]["hold"]["findings"] == 3
 
 
 # ─────────────────────────────────────────────────────────────────────────

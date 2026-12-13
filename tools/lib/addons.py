@@ -383,14 +383,45 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
         shutil.copyfile(bundle_env, target_env)
         os.chmod(target_env, 0o600)
         manifest, _ = deployment.load_addon_manifest(addon_path)
-        original = bundle_env.read_text(encoding="utf-8")
-        text = original
-        keys = filled_later(manifest or {}, common.parse_env_file(bundle_env))
-        if keys:
-            text = _with_stand_ins(text, keys, PENDING_STAND_IN)
-        if any(addon_core_env.owned(key) for key in common.parse_env_file(bundle_env)):
-            text = addon_core_env.with_core_values(
-                text, common.parse_env_file(config_dir / ".env")
-            )
-        if text != original:
+        text = materialized_env_text(config_dir, addon_name, manifest or {})
+        if text != bundle_env.read_text(encoding="utf-8"):
             common.atomic_write_private(target_env, text)
+
+
+def materialized_env_text(config_dir: Path, addon_name: str, manifest: dict) -> str:
+    """The text materialize_addon_env copies into the add-on's checkout: the bundle `.env`
+    with PENDING_STAND_IN for the keys the core fills after `up` and the core's values for
+    the keys the core owns. Empty without a bundle `.env`."""
+    bundle_env = config_dir / "addons" / addon_name / ".env"
+    if not bundle_env.is_file():
+        return ""
+    text = bundle_env.read_text(encoding="utf-8")
+    bundle = common.parse_env_file(bundle_env)
+    keys = filled_later(manifest, bundle)
+    if keys:
+        text = _with_stand_ins(text, keys, PENDING_STAND_IN)
+    if any(addon_core_env.owned(key) for key in bundle):
+        text = addon_core_env.with_core_values(text, common.parse_env_file(config_dir / ".env"))
+    return text
+
+
+# A value only the operator can supply: CHANGE_ME, or REPLACE_WITH_ for the secret of a
+# Keycloak client that is copied in by hand after the client is imported.
+PLACEHOLDER_PREFIXES = (_CHANGE_ME, "REPLACE_WITH_")
+
+
+def unset_placeholders(config_dir: Path, addon_name: str, manifest: dict) -> list[str]:
+    """The keys of the add-on's `.env`, as `up` would read it (materialized_env_text), whose
+    value still begins with CHANGE_ME or REPLACE_WITH_: values the install did not get and
+    the start does not fill (generated secrets, secrets of managed clients and the model
+    key are filled or stand in by then). A key the manifest declares optional
+    (`env_prompts.<key>.optional: true`) is the add-on's own business and not listed."""
+    prompts = manifest.get("env_prompts") or {}
+    if not isinstance(prompts, dict):
+        prompts = {}
+    found = common.parse_env_text(materialized_env_text(config_dir, addon_name, manifest))
+    return [
+        key for key, value in found.items()
+        if value.startswith(PLACEHOLDER_PREFIXES)
+        and not (isinstance(prompts.get(key), dict) and prompts[key].get("optional") is True)
+    ]

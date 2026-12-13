@@ -41,6 +41,7 @@ from . import (
     breakglass,
     catalog,
     chat_optin,
+    class_ceiling,
     cli_addon,
     cli_node,
     cli_pki,
@@ -58,6 +59,7 @@ from . import (
     envtree,
     erasure_journal,
     erasure_mirror,
+    events,
     external_proxy,
     federation,
     gen_override,
@@ -1011,6 +1013,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_ssl_cert_override(config_dir, auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # Event signing secrets between add-ons (addon_api 23): provisioned before `up`.
+    events.render(config_dir, repo_root, operation="start")
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
     # before bringing the stack up, so a stale override would otherwise survive
     # an upgrade, a variant change and a change of the image mirror.
@@ -1963,6 +1967,14 @@ def cmd_override_external_nets(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_override_services(args: argparse.Namespace) -> int:
+    """Print the core services one add-on override attaches (one per line), for
+    `addon start` to recreate the running ones."""
+    for service in gen_override.attached_services(Path(args.file)):
+        print(service)
+    return 0
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -1999,6 +2011,44 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         print(ingress.format_table(provider, found, entry), end="")
         if args.if_external:
             print(external_proxy.proxy_list_note())
+    return 0
+
+
+def cmd_events_list(args: argparse.Namespace) -> int:
+    """`papaia-ctl events list`: the event deliveries between add-ons and their signing
+    secrets (lib/events.py), read only, never a secret value. With --check, exit 1 when a
+    secret is missing, invalid or used by no delivery."""
+    doc = events.listing(Path(args.config_dir), Path(args.repo_root))
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(events.format_listing(doc))
+    if args.check and doc["problems"]:
+        for problem in doc["problems"]:
+            print(f"WARNING: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_events_rotate(args: argparse.Namespace) -> int:
+    """`papaia-ctl events rotate`: replace the signing secret of one delivery; the
+    consumer accepts the old one until the overlap window ends (lib/events.py)."""
+    try:
+        delivery, not_after = events.rotate(
+            Path(args.config_dir), Path(args.repo_root), args.entry, args.consumer,
+            overlap_hours=args.overlap_hours, correlation=args.correlation_id,
+        )
+    except events.EventsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"Rotated the secret of {delivery.entry} -> {delivery.consumer}; the old one is"
+        f" accepted until {not_after.strftime('%Y-%m-%dT%H:%M:%SZ')}."
+    )
+    print(
+        f"Start the receiver first, then the sender: 'papaia-ctl addon start"
+        f" {delivery.consumer}', then 'papaia-ctl addon start {delivery.provider}'."
+    )
     return 0
 
 
@@ -2289,6 +2339,68 @@ def cmd_post_restore(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
     return post_restore.main(tree, config_dir, args.since)
+
+
+def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
+    """The add-on checks of `person verify-erasures`, one tab-separated line each."""
+    from . import erasure_verify as ev
+
+    try:
+        lines = ev.plan(
+            Path(args.config_dir), Path(args.repo_root), Path(args.work),
+            since_raw=args.since, trigger=args.trigger, point=args.restore_point,
+        )  # fmt: skip
+    except ev.NotApplicable:
+        return 3
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
+    """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
+    every part checked."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        result = ev.finish(config_dir, repo_root, Path(args.work), tree)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    return int(result["exit_code"])
+
+
+def cmd_erasure_verify_ack(args: argparse.Namespace) -> int:
+    from . import erasure_verify as ev
+
+    try:
+        return ev.acknowledge(Path(args.config_dir), args.reason)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_erasure_verify_keycloak(args: argparse.Namespace) -> int:
+    """The Keycloak step of `person verify-erasures` (an admin step: in the one-shot
+    container on the host). One JSON line: account ids with `enabled`, or the groups of
+    the accounts `--groups-for` names. It reads no key; papaia-ctl matches the ids."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        doc = ev.keycloak_step(tree, config_dir, args.groups_for)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(doc, sort_keys=True))
+    return 0
 
 
 def cmd_halt(args: argparse.Namespace) -> int:
@@ -4327,6 +4439,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cli_node.add_parsers(sub)
     pairing_approval.add_parsers(sub)
+    class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
@@ -4652,6 +4765,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_secrets_rotate.add_argument("--correlation-id", default=None)
     p_secrets_rotate.set_defaults(func=cmd_secrets_rotate)
 
+    p_events_list = sub.add_parser("events-list")
+    p_events_list.add_argument("--json", action="store_true")
+    p_events_list.add_argument("--check", action="store_true")
+    p_events_list.set_defaults(func=cmd_events_list)
+
+    p_events_rotate = sub.add_parser("events-rotate")
+    p_events_rotate.add_argument("--entry", required=True)
+    p_events_rotate.add_argument("--consumer", required=True)
+    p_events_rotate.add_argument("--overlap-hours", type=int,
+                                 default=events.DEFAULT_OVERLAP_HOURS)
+    p_events_rotate.add_argument("--correlation-id", default=None)
+    p_events_rotate.set_defaults(func=cmd_events_rotate)
+
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)
 
@@ -4681,6 +4807,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_post_restore = sub.add_parser("post-restore")
     p_post_restore.add_argument("--since", default=None)
     p_post_restore.set_defaults(func=cmd_post_restore)
+
+    # `papaia-ctl person verify-erasures` (lib/erasure_verify.py): plan the add-on
+    # checks, run by bash, then compare and record.
+    p_ev_plan = sub.add_parser("erasure-verify-plan")
+    p_ev_plan.add_argument("--work", required=True)
+    p_ev_plan.add_argument("--since", default=None)
+    p_ev_plan.add_argument("--trigger", default=None)
+    p_ev_plan.add_argument("--restore-point", default=None)
+    p_ev_plan.set_defaults(func=cmd_erasure_verify_plan)
+    p_ev_finish = sub.add_parser("erasure-verify-finish")
+    p_ev_finish.add_argument("--work", required=True)
+    p_ev_finish.add_argument("--json", action="store_true")
+    p_ev_finish.set_defaults(func=cmd_erasure_verify_finish)
+    p_ev_ack = sub.add_parser("erasure-verify-ack")
+    p_ev_ack.add_argument("--reason", required=True)
+    p_ev_ack.set_defaults(func=cmd_erasure_verify_ack)
+    p_ev_kc = sub.add_parser("erasure-verify-keycloak")
+    p_ev_kc.add_argument("--groups-for", default=None)
+    p_ev_kc.set_defaults(func=cmd_erasure_verify_keycloak)
 
     p_halt = sub.add_parser("halt")
     p_halt.add_argument("--action", required=True, choices=("set", "clear", "status"))
@@ -4743,6 +4888,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_nets = sub.add_parser("override-external-nets")
     p_override_nets.add_argument("--file", required=True)
     p_override_nets.set_defaults(func=cmd_override_external_nets)
+
+    p_override_services = sub.add_parser("override-services")
+    p_override_services.add_argument("--file", required=True)
+    p_override_services.set_defaults(func=cmd_override_services)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)

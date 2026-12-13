@@ -10,7 +10,10 @@ add-on; the stand-in only checks the contract the proxy has to meet.
 Checked: a client cannot make the identity header take effect through the proxy, on the
 Paperless route nor on a proxy host an operator created by hand; a forged gate header is
 replaced; a container in the host network and one on a foreign Compose network do not get
-through; a rotated secret takes effect after the reload `secrets rotate` runs.
+through; with the core start gate's block in `server_proxy.conf` (its `auth_request`
+subrequest), requests to the Paperless route with and without the headers are answered
+and no worker of the proxy crashes (Fidonis/papaia#630); a rotated secret takes effect
+after the reload `secrets rotate` runs.
 
 Needs Docker; skipped without it. The Compose project, the address range (a /24) and the
 first of three host ports (on 127.0.0.1) can be set with
@@ -35,7 +38,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import npm_provision, paperless_gate
+from lib import npm_provision, paperless_gate, startgate
 
 REPO = Path(__file__).resolve().parents[2]
 COMPOSE = REPO / "src" / "infra" / "nginx" / "docker-compose.yml"
@@ -84,6 +87,14 @@ server {
         proxy_pass http://127.0.0.1:8000;
     }
 }
+"""
+# The core start gate's check service: the gate is open for every request.
+_CHECK = f"""
+server {{
+    listen {startgate.CHECK_PORT};
+    location /check {{ return 204; }}
+    location / {{ return 503; }}
+}}
 """
 # A service the operator put behind the proxy by hand, reachable on every interface.
 _ECHO = """
@@ -146,6 +157,8 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
     _write_gate(gate_conf, paperless_gate.read_proxy_secret(config_dir))
     echo_conf = tmp_path / "echo.conf"
     echo_conf.write_text(_ECHO, encoding="utf-8")
+    check_conf = tmp_path / "check.conf"
+    check_conf.write_text(_CHECK, encoding="utf-8")
     password = secrets.token_urlsafe(24)
     extra = {
         "services": {
@@ -157,6 +170,11 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
             "operator-app": {
                 "image": STUB_IMAGE,
                 "volumes": [f"{echo_conf}:/etc/nginx/conf.d/default.conf:ro"],
+                "networks": ["papaia-net"],
+            },
+            startgate.CHECK_SERVICE: {
+                "image": STUB_IMAGE,
+                "volumes": [f"{check_conf}:/etc/nginx/conf.d/default.conf:ro"],
                 "networks": ["papaia-net"],
             },
         },
@@ -182,7 +200,7 @@ def stack(tmp_path_factory: pytest.TempPathFactory):
     try:
         up = _run(
             *compose, "up", "-d", "--wait", "nginx-proxy-manager", "paperless", "operator-app",
-            env=env, check=False,
+            startgate.CHECK_SERVICE, env=env, check=False,
         )  # fmt: skip
         assert up.returncode == 0, up.stderr
         # Another Compose project's network, with nothing of the stack on it.
@@ -297,6 +315,40 @@ def test_a_container_on_a_foreign_network_does_not_get_through(stack):
         f"{PROJECT}-foreign", "http://paperless:8001/api/documents/", "X-Papaia-Remote-User: anna"
     )
     assert "remote=" not in by_name, by_name
+
+
+def test_the_start_gate_subrequest_does_not_crash_the_proxy(stack):
+    # Fidonis/papaia#630: the start gate's auth_request subrequest works on a copy of the
+    # request's header list. A gate header put into the client request by headers-more,
+    # removed there by the server-wide strip, killed the worker (signal 6).
+    block = startgate.edge_block({}, contact=None)
+    assert paperless_gate.install_strip_file(PROJECT, block) is True
+    assert paperless_gate.reload_proxy(PROJECT) is True
+    time.sleep(1)
+    try:
+        answers = [
+            _get(stack["http"], PAPERLESS_HOST, headers)
+            for headers in (
+                {},
+                {"X-Papaia-Remote-User": "anna"},
+                {"X-Papaia-Remote-User": "anna", "X-Papaia-Gate": "forged-" + "x" * 40},
+            )
+        ]
+        # The assertion goes to the container's output, the worker's exit to the error log.
+        logs = _run(*stack["compose"], "logs", "nginx-proxy-manager", env=stack["env"]).stdout
+        logs += _run(
+            *stack["compose"], "exec", "-T", "nginx-proxy-manager",
+            "sh", "-c", "cat /data/logs/*error.log 2>/dev/null || true",
+            env=stack["env"], check=False,
+        ).stdout  # fmt: skip
+    finally:
+        assert paperless_gate.install_strip_file(PROJECT) is True
+        paperless_gate.reload_proxy(PROJECT)
+        time.sleep(1)
+
+    assert answers == [(200, "remote=[] gate=[]\n")] * 3
+    assert "signal 6" not in logs
+    assert "Assertion" not in logs
 
 
 def test_a_rotated_secret_takes_effect_after_the_reload(stack):

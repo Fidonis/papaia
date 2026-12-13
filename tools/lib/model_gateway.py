@@ -23,8 +23,8 @@ Modules reach models through LiteLLM alone and name aliases, never a model or a 
   so a restored database cannot bring the key back unnoticed. A revocation LiteLLM
   cannot take at that moment is kept and done at the next `start`.
 
-Every key that is made or revoked is one `papaia.audit/1` row in the host's audit
-journal, with the key id and never the key.
+Every key that is made or revoked is one row in the host's audit journal, with the
+key id and never the key.
 """
 
 from __future__ import annotations
