@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -41,6 +42,8 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     installed_root = Path(args.installed_root) if args.installed_root else repo_root
     try:
+        if args.json and not args.dry_run:
+            raise ValueError("--json lists the entries of a dry run only")
         paths = upgrade_stages.parse_addon_paths(args.addon_path or [], _active(config_dir))
         sources, known = cm.build_sources(config_dir, repo_root, installed_root,
                                           args.from_version, args.to_version, paths)
@@ -51,6 +54,18 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
         print(f"ERROR: change manifests: {exc}", file=sys.stderr)
         return 2
     targets = {s.component: s.target for s in sources}
+    if args.json:
+        stop = None
+        try:
+            cm.walk(entries, ctx, provided, interactive=False, assume_yes=args.yes,
+                    ask=lambda _e: None, say=lambda _t: None)
+        except cm.ManifestError as exc:
+            stop = str(exc)
+        print(json.dumps(cm.listing(entries, targets, stop), indent=2, sort_keys=True))
+        if stop:
+            print(f"The run would stop here: {stop}", file=sys.stderr)
+            return 2
+        return 0
     if not entries:
         print("Change manifests: nothing between the installed and the target version.")
         if args.out and not args.dry_run:
@@ -90,8 +105,8 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
         print(f"    {decision.entry.key}: {decision.answer}")
     open_actions = [d.entry for d in decisions if d.answer == cm.OPEN]
     if open_actions:
-        print("Required actions to do after the upgrade (then 'papaia-ctl upgrade "
-              "--verify-changes'):")
+        print("Required actions: the upgrade waits for them once the stage with their new "
+              "code is over (then 'papaia-ctl upgrade --resume'):")
         for entry in open_actions:
             for line in cm.describe(entry):
                 print(line)
@@ -202,6 +217,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     p_walk.add_argument("--out", default=None)
     p_walk.add_argument("--answers", default=None)
     p_walk.add_argument("--dry-run", action="store_true")
+    p_walk.add_argument("--json", action="store_true")
     p_walk.add_argument("--yes", action="store_true")
     p_walk.add_argument("--interactive", action="store_true")
     p_walk.add_argument("--topology", choices=("single", "distributed"), default=None)

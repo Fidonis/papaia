@@ -483,7 +483,7 @@ values unchanged.
 papaia-ctl setup     [OPTIONS]
 papaia-ctl start     [--addons] [--profiles=LIST] [--config-dir=PATH]
 papaia-ctl stop      [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--config-dir=PATH]
-papaia-ctl upgrade   [--version=X.Y.Z] [--dry-run] [--force] [-y] [--identity=FILE|-]
+papaia-ctl upgrade   [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--identity=FILE|-]
                      [--no-rollback-key] [--stage=NAME[,NAME]] [--addon-path=NAME=DIR]
                      [--config-dir=PATH]
 papaia-ctl upgrade   --resume [--identity=FILE|-] [--stage=NAME[,NAME]] | --release-lock [-y]
@@ -806,7 +806,7 @@ holds a copy; for the others the module's generated values stay as they are.
 ### `upgrade`
 
 ```bash
-tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run] [--force] [-y] \
+tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--answers=FILE] [--config-dir=PATH]
@@ -924,6 +924,10 @@ those already answered in `$PAPAIA_CONFIG_DIR/changes/answers.json`.
   names every key that is missing or invalid, and nothing has been changed.
 - `--dry-run` lists the entries with their defaults and checks, and asks nothing. Given an
   answer file, it also names what the run would stop at.
+- `--dry-run --json` puts only the listing on standard output, in the format
+  `papaia.change-listing/1`: per entry its key, kind, texts, default, steps and verify or
+  check command, plus `would_stop`. Every other message of the dry run goes to standard
+  error.
 - The answers are recorded once R0 is taken: a yes is written to the component's `.env`
   (the root `.env`, or the add-on's bundle `.env`) before the render of the second phase.
   Each answer gets one `papaia.audit/1` row (event `upgrade_change`) and one record in

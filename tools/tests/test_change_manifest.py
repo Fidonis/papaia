@@ -407,6 +407,36 @@ def test_change_walk_dry_run_names_what_the_run_would_stop_at(tmp_path, capsys):
     assert "core/core.a: needs 'ack'" in capsys.readouterr().err
 
 
+def test_change_walk_json_lists_the_entries_with_defaults_and_commands(tmp_path, capsys):
+    config, root = _config(tmp_path), _tree(tmp_path)
+    assert _main(tmp_path, root, config, "change-walk", "--from=1.12.0", "--to=1.13.0",
+                 "--dry-run", "--json", "--yes") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["format"] == cm.LISTING_FORMAT and doc["would_stop"] is None
+    assert doc["targets"] == {"core": "1.13.0"}
+    by_key = {e["key"]: e for e in doc["entries"]}
+    assert by_key["core/core.a"]["kind"] == "info" and by_key["core/core.a"]["default"] is None
+    assert by_key["core/core.f"]["default"] == "no"
+    assert "FEATURE" in by_key["core/core.f"]["sets"]["env"]
+    assert not (config / cm.RECORD_PATH).exists()
+
+
+def test_change_walk_json_names_what_the_run_would_stop_at(tmp_path, capsys):
+    config, root = _config(tmp_path), _tree(tmp_path)
+    assert _main(tmp_path, root, config, "change-walk", "--from=1.12.0", "--to=1.13.0",
+                 "--dry-run", "--json") == 2
+    captured = capsys.readouterr()
+    assert "core/core.a" in json.loads(captured.out)["would_stop"]
+    assert "The run would stop here" in captured.err
+
+
+def test_change_walk_json_needs_a_dry_run(tmp_path, capsys):
+    config, root = _config(tmp_path), _tree(tmp_path)
+    assert _main(tmp_path, root, config, "change-walk", "--from=1.12.0", "--to=1.13.0",
+                 "--json", "--yes") == 2
+    assert "dry run only" in capsys.readouterr().err
+
+
 def test_change_walk_hands_over_and_change_record_records(tmp_path, capsys):
     config, root = _config(tmp_path), _tree(tmp_path)
     answers = tmp_path / "answers.yaml"
@@ -538,6 +568,21 @@ def test_a_dry_run_lists_and_records_nothing(tmp_path):
     assert done.returncode == 0, done.stderr
     assert any(" change-walk " in c and "--dry-run" in c for c in calls)
     assert not any(c.startswith("py_cli change-record") for c in calls)
+
+
+def test_a_json_dry_run_puts_only_the_listing_on_standard_output(tmp_path):
+    done, calls = _upgrade(tmp_path, "cmd_upgrade --dry-run --json")
+    assert done.returncode == 0, done.stderr
+    assert len(calls) == 1 and " change-walk " in calls[0], calls
+    assert "--json" in calls[0] and "--dry-run" in calls[0]
+    assert "dry run complete" in done.stderr
+
+
+def test_json_needs_a_dry_run(tmp_path):
+    done, calls = _upgrade(tmp_path, "cmd_upgrade --json -y")
+    assert done.returncode == 2
+    assert "add --dry-run" in done.stderr
+    assert not any(" change-walk " in c for c in calls)
 
 
 def test_a_missing_answer_stops_before_anything_is_changed(tmp_path):

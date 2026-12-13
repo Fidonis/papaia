@@ -46,10 +46,10 @@
 #                            --profiles the active add-ons start too
 #   papaia-ctl stop          [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--node=NAME]
 #                            [--config-dir=PATH]
-#   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run] [--force] [-y] [--insecure-images]
+#   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--insecure-images]
 #                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
-#                            [--addon-path=NAME=DIR] [--config-dir=PATH] — stages: core, me,
+#                            [--addon-path=NAME=DIR] [--answers=FILE] [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
 #                            R0 and write lock first (--identity needed with --no-rollback-key)
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]

@@ -142,7 +142,7 @@ cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
     local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
-    local answers_file="" verify_changes=0
+    local answers_file="" verify_changes=0 json=0
     local -a addon_paths=()
     local resume_from="" resume_target="" resume_restore_point=""
     local resume_anchor="" resume_correlation="" resume_stages="" resume_started=""
@@ -171,6 +171,7 @@ cmd_upgrade() {
             # The answers to the change manifests (papaia.upgrade-answers/1, ADR 0039).
             --answers=*) answers_file="${1#*=}" ;;
             --verify-changes) verify_changes=1 ;;
+            --json) json=1 ;;
             -y|--yes) assume_yes=1 ;;
             --resume-from=*) resume_from="${1#*=}" ;;
             --resume-target=*) resume_target="${1#*=}" ;;
@@ -185,6 +186,14 @@ cmd_upgrade() {
         shift
     done
     CONFIG_DIR="$config_dir"
+    if [ "$json" -eq 1 ]; then
+        if [ "$dry_run" -ne 1 ]; then
+            error "--json lists the change manifest entries of a dry run: add --dry-run."
+            exit 2
+        fi
+        # The listing alone on standard output; every other message on standard error.
+        exec 4>&1 1>&2
+    fi
     _require_setup_done
     if [ "$verify_changes" -eq 1 ]; then
         # The verify of every required action an upgrade recorded as open (ADR 0039).
@@ -525,8 +534,13 @@ cmd_upgrade() {
     [ "$dry_run" -eq 1 ] && change_flags+=(--dry-run)
     [ "$assume_yes" -eq 1 ] && change_flags+=(--yes)
     is_tty && change_flags+=(--interactive)
+    local walk_fd=1
+    if [ "$json" -eq 1 ]; then
+        change_flags+=(--json)
+        walk_fd=4
+    fi
     if ! _py_cli_at "$worktree" change-walk ${change_flags[@]+"${change_flags[@]}"} \
-            ${addon_paths[@]+"${addon_paths[@]}"}; then
+            ${addon_paths[@]+"${addon_paths[@]}"} >&"$walk_fd"; then
         error "Nothing has been changed."
         exit 2
     fi

@@ -36,6 +36,7 @@ FORMAT = "papaia.change-manifest/1"
 ANSWERS_FORMAT = "papaia.upgrade-answers/1"
 RECORD_FORMAT = "papaia.change-answers/1"
 PENDING_FORMAT = "papaia.change-pending/1"
+LISTING_FORMAT = "papaia.change-listing/1"
 CHANGES_DIR = "changes"
 RECORD_PATH = Path("changes") / "answers.json"
 CORE = "core"
@@ -558,6 +559,25 @@ def command_text(entry: Entry, command: dict) -> str:
     if "ctl" in command:
         return "papaia-ctl " + " ".join(command["ctl"])
     return f"papaia-ctl addon run {entry.component} {command['action']}"
+
+
+def listing(entries: list[Entry], targets: dict[str, str], stop: str | None) -> dict:
+    """`upgrade --dry-run --json`: the entries a run would walk through, with their
+    defaults and verify/check commands, and why an answer file would stop it (or None)."""
+    def command(entry: Entry, value: dict | None) -> str | None:
+        return command_text(entry, value) if value else None
+
+    return {
+        "format": LISTING_FORMAT, "targets": targets, "would_stop": stop,
+        "entries": [{
+            "key": e.key, "component": e.component, "id": e.id, "version": e.version,
+            "kind": e.kind, "title": e.title, "explanation": " ".join(e.explanation.split()),
+            "applies_to": e.applies_to, "default": NO if e.kind == OPTIONAL else None,
+            "sets": e.sets, "automatic": e.automatic, "after_lock": e.after_lock,
+            "migration": e.migration or None, "steps": list(e.steps),
+            "verify": command(e, e.verify), "check": command(e, e.check),
+        } for e in entries],
+    }
 
 
 # ── handing over and recording ─────────────────────────────────────────────
