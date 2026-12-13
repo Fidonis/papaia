@@ -230,6 +230,12 @@ networks:
                                    # generations from 17 on. Written to overrides/
                                    # addons/docker-compose.<name>-offer-<add-on>.
                                    # override.yml (docs/offered-networks.md)
+      optional: true               # optional (addon_api 22): dock onto a module that
+                                   # may be absent. Needs `network`; the add-on needs
+                                   # no requires.addons entry. Joined only while the
+                                   # module is installed, active, running and offering
+                                   # the network; otherwise left out without a warning
+                                   # (docs/offered-networks.md, "Optional docking")
   egress:                          # optional (addon_api 7): the add-on's way out
                                    # through papaia-egress (docs/egress.md)
     network: ${PAPAIA_PROJECT:-papaia}-<name>-egress
@@ -442,11 +448,13 @@ Only values that differ from the `.env.example` literal are written to the confi
 > and its manifest `version` must satisfy the entry's range; a missing, inactive
 > or too old add-on is `INCOMPATIBLE`, a malformed entry an error. Each
 > `networks.join_addons` entry must name an add-on from `requires.addons` and
-> list at least one service, and has no fields but `addon`, `services` and
-> `network`; anything else is a malformed manifest. An entry with `network`
-> (generation 17) must name a network the target offers through an `exposes`
-> entry, or it is a malformed manifest too (see
-> [offered-networks.md](offered-networks.md)). A `client_addresses` entry
+> list at least one service, and has no fields but `addon`, `services`,
+> `network` and `optional`; anything else is a malformed manifest. An entry with
+> `network` (generation 17) must name a network the target offers through an
+> `exposes` entry, or it is a malformed manifest too (see
+> [offered-networks.md](offered-networks.md)). An entry with `optional: true`
+> (generation 22) needs `network` and no `requires.addons` entry; a target that is
+> absent or does not offer the network is left out with a note, never refused. A `client_addresses` entry
 > (generation 18) that names a client the add-on does not own in the names
 > register, a core client, a public, bearer-only or exchange-only client, a host
 > key outside the add-on's `integration.nginx` list or a path that is not
@@ -461,8 +469,8 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `personal_settings` (8), `pki` (11), the ingress-entry list of
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
-> (16), `network` in a `networks.join_addons` entry (17) or `client_addresses`
-> (18) is `INCOMPATIBLE` on
+> (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
+> (18) or `optional` in a `networks.join_addons` entry (22) is `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
 > the core serves. The reason names every missing generation and its meaning,
@@ -492,7 +500,8 @@ README, generation 14 (the reserved actions `erasure-replay` and
 (`networks.join_addons[].network`) in [`offered-networks.md`](offered-networks.md),
 generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.md),
 generation 20 (azp allow lists, module audit certificates and suite mode) under "azp
-allow lists of the add-on servers" below and in [`audit.md`](audit.md).
+allow lists of the add-on servers" below and in [`audit.md`](audit.md), generation 22
+(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -517,6 +526,7 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md).
 | 19 | `actions.<name>.on_uninstall`: the one action `addon uninstall --purge-data` runs before the add-on's containers and volumes are removed | — |
 | 20 | azp allow lists, module audit certificates and suite mode: the core writes the allow list of every audience an add-on declares in `exposes` (`security/addon-azp/<audience>/`), issues the audit client certificate of a module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`) | — |
 | 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
+| 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -817,9 +827,16 @@ account), not a barrier against that account.
 Task sources ("My tasks", `GET /api/v1/me/tasks[/summary]`, read with the person's
 token) are pairings like any other: Me (`papaia-me`) on `flow` and `papaia-studio`;
 Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
-(`flow-console`) on `papaia-data` and `papaia-studio`, each with effect `x`. The module
-serving the audience limits such a pairing to these two routes (any other route is
-answered with 403). `flow-console` may be paired with these two audiences only; a
+(`flow-console`) on `papaia-data` and `papaia-studio`. A task route only reads, so a
+task source carries the effect `r` and is no write pairing: the bills of materials of
+suites 1.10.1 to 1.11.1 list `flow-console` -> `papaia-data` with `r`, the one task-source
+pairing a bill of materials names. Suite 1.12.0 lists no pairing of Flow or Data, so an
+operator who runs both adds it with `papaia-ctl pairing approve --client=flow-console
+--audience=papaia-data --effects=r` (one host account confirms it). A pair that serves a
+module API for Me as well holds that API's effects too, because a client and audience
+pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
+audience limits a task-source pairing to these two routes (any other route is answered
+with 403). `flow-console` may be paired with these two audiences only; a
 pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
 Data serves its module API for Me under its own audience `papaia-data` as well, and a

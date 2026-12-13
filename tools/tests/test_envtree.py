@@ -91,6 +91,54 @@ def test_stamp_workspace_dir_skips_when_checkout_not_named_papaia(tmp_path):
     assert tree[""]["PAPAIA_WORKSPACE_DIR"] == "/srv/papaia/workspace"
 
 
+@pytest.mark.parametrize("stored", [{"PAPAIA_WORKSPACE_DIR": "/srv/papaia/workspace"}, {}])
+def test_a_checkout_not_named_papaia_leaves_a_warning(tmp_path, stored):
+    checkout = tmp_path / "workspace" / "papaia-1.12"
+    checkout.mkdir(parents=True)
+    tree = envtree.stamp_workspace_dir({"": dict(stored)}, checkout)
+    warning = envtree.workspace_dir_warning(tree, checkout)
+    assert warning is not None
+    shown = stored.get("PAPAIA_WORKSPACE_DIR", "empty")
+    assert warning.startswith(f"PAPAIA_WORKSPACE_DIR stays {shown}: ")
+    assert "this one is named 'papaia-1.12'" in warning
+    assert "--backup-dir" in warning and "Host requirements" in warning
+
+
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [
+        ("papaia", {"PAPAIA_WORKSPACE_DIR": "/srv/papaia/workspace"}),
+        ("papaia", {}),
+        ("papaia-1.12", {"PAPAIA_WORKSPACE_DIR": "/opt/custom/workspace"}),
+    ],
+)
+def test_a_derived_or_hand_set_workspace_leaves_no_warning(tmp_path, name, stored):
+    checkout = tmp_path / "workspace" / name
+    checkout.mkdir(parents=True)
+    tree = envtree.stamp_workspace_dir({"": dict(stored)}, checkout)
+    assert envtree.workspace_dir_warning(tree, checkout) is None
+
+
+def test_setup_warns_when_it_cannot_derive_the_workspace(repo_root, config_dir, capsys):
+    from lib import cli
+
+    assert repo_root.name != "papaia"
+    rc = cli.main(
+        [
+            "--repo-root",
+            str(repo_root),
+            "--config-dir",
+            str(config_dir),
+            "setup",
+            "--app-host=https://papaia.example.com",
+        ]
+    )
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "WARNING: PAPAIA_WORKSPACE_DIR stays " in err
+    assert f"this one is named '{repo_root.name}'" in err
+
+
 @pytest.fixture
 def linux_host(monkeypatch):
     # The socket GID is only read on hosts where the path is the socket containers see.
