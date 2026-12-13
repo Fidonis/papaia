@@ -162,6 +162,12 @@
 #   papaia-ctl certs renew|status — older names of pki renew|status (--ca: pki rotate-ca)
 #   papaia-ctl status        [--json] [--profiles=LIST] [--addons] [--config-dir=PATH]
 #   papaia-ctl doctor        [CHECK...] [--json] [--skip=CHECK[,CHECK]] [--config-dir=PATH]
+#   papaia-ctl checks run    [--json] [--no-mail] [--all] [--config-dir=PATH] — the checks of
+#                            the core and the add-ons that are due (every one with --all);
+#                            mails ALERT_MAIL_TO through the mail relay (docs/alerting.md)
+#   papaia-ctl checks list   [--json] [--config-dir=PATH] — every check and its last result
+#   papaia-ctl checks timer enable|disable|status [--config-dir=PATH] — the systemd timer
+#                            that runs 'checks run' every 5 minutes (enable, disable: root)
 #   papaia-ctl logs          <module|service> [--since=30m|DATE] [--lines=N] [--follow]
 #                            [--config-dir=PATH] — every container of it, merged in time
 #                            order, with the correlation id of each line
@@ -258,7 +264,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,251p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,257p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -299,6 +305,8 @@ source "$SH_LIB/librechat.sh"
 source "$SH_LIB/secrets.sh"
 # shellcheck source=lib/sh/halt.sh
 source "$SH_LIB/halt.sh"
+# shellcheck source=lib/sh/checks.sh
+source "$SH_LIB/checks.sh"
 # shellcheck source=lib/sh/settings.sh
 source "$SH_LIB/settings.sh"
 # shellcheck source=lib/sh/audit.sh
@@ -378,6 +386,7 @@ case "$cmd" in
     keycloak-role-sync) cmd_keycloak_role_sync "$@" ;;
     status)        cmd_status "$@" ;;
     doctor)        cmd_doctor "$@" ;;
+    checks)        cmd_checks "$@" ;;
     logs)          cmd_logs "$@" ;;
     support-bundle) cmd_support_bundle "$@" ;;
     metrics)       cmd_metrics "$@" ;;

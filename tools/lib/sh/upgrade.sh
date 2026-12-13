@@ -892,6 +892,8 @@ _upgrade_module_stages() {
     py_cli upgrade-stage finish || exit 3
     success "upgrade complete: $from → $target; the write lock is off."
     info "Restore point taken before the upgrade: $restore_point"
+    # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
+    if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
 }
 
 # Phase 2 of a distributed installation: every node gets the target release, the

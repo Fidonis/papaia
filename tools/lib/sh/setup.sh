@@ -887,6 +887,8 @@ cmd_setup() {
     fi
     # With an external proxy: the forwards to set up there (also 'papaia-ctl proxy list').
     py_cli proxy-list --if-external || warn "The list of forwards could not be built (see above)."
+    # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
+    if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
     success "setup complete. Run 'papaia-ctl start' to bring up the stack."
 }
 
