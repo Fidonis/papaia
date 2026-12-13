@@ -153,7 +153,15 @@
     },
     "blocked": {
       "type": "boolean",
-      "description": "The compatibility gate would refuse the upgrade (exit status 2)."
+      "description": "The compatibility gate or the image check would refuse the upgrade (exit status 2)."
+    },
+    "images": {
+      "type": "object",
+      "description": "The image check of the new version against the bill of materials, which the upgrade runs before it changes anything. not-checked: --insecure-images, the directory is missing, or the upgrade recreates no container (the add-on is not running, or --no-restart), so the next addon start checks them. Absent in plans of earlier versions.",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["verified", "refused", "not-checked"] }
+      }
     }
   },
   "$defs": {
