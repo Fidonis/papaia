@@ -514,4 +514,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 29, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 30, _SURFACE_CHANGED
