@@ -188,6 +188,44 @@ papaia-ctl doctor
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
   ```
 
+## Rollen der Person im getauschten Token
+
+Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen
+Werkzeug-Server mit einem Token, das es für dessen Zielgruppe tauscht. Ohne weitere Angabe trägt
+dieses Token nur die Rollen des Moduls selbst (seine eigenen Rollen, die `visible_for_roles` der
+installierten Module und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
+Qdrant-Server mit Zugriffsliste, sieht dieselbe Person über den Arbeitsplatz dann mit weniger
+Rollen als über den Chat.
+
+Eine Kopplung kann deshalb Rollen nennen, die der Server im getauschten Token sehen darf
+(ADR 0040):
+
+```sh
+papaia-ctl pairing revoke  --client=papaia-work --audience=mcp-qdrant
+papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant --effects=rwdx \
+    --roles=qdrant-readers,qdrant-admin
+# als zweites Konto des Hosts, mit sudo; es sieht die Rollen in `pairing list`:
+sudo papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant
+papaia-ctl start
+```
+
+- Die Rollen gehören zur Kopplung und brauchen dieselbe Freigabe: Schreibt oder löscht die
+  Kopplung, bestätigt ein zweites Konto des Hosts sie samt Rollen. Andere Rollen für eine
+  eingetragene Kopplung lehnt `pairing approve` ab; die Kopplung wird dann zuerst entzogen und
+  neu freigegeben.
+- Ein Token trägt eine genannte Rolle nur, wenn die Person sie hat; die Kopplung fügt keine
+  Rolle hinzu.
+- Nie genannt werden können `papaia-admin`, `offline_access`, `uma_authorization` und
+  `default-roles-*`, höchstens 16 Rollen, nur Rollen des Realms (keine Client-Rollen). Eine
+  Rolle, die als Komposit Rollen außerhalb der genannten enthält, ordnet der Abgleich nicht zu
+  und meldet das; ihre Teile sind dann einzeln zu nennen.
+- Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
+  alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
+  ist.
+- Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
+  zugeordnete oder entfernte Rolle eine (`<scope>/<rolle>`).
+
 ## Der Chat
 
 Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern und das

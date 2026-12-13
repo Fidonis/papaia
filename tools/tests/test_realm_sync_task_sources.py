@@ -172,7 +172,10 @@ def test_drift_on_the_papaia_person_scope_is_reported_and_repaired(tmp_path):
     groups["config"]["full.path"] = "false"
     scope["_role_scope"].add("offline_access")
     drift = _run(realm, plan, apply=False)
-    assert drift and {(c.kind, c.name) for c in drift} == {("client-scope", "papaia-person")}
+    # A role mapping's row is named <scope>/<role>.
+    assert drift and {(c.kind, c.name.split("/")[0]) for c in drift} == {
+        ("client-scope", "papaia-person")
+    }
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
     rows = _rows(tmp_path / "audit.jsonl")
