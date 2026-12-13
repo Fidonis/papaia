@@ -376,6 +376,18 @@ Root `.env`, read by `papaia-ctl` while `$PAPAIA_CONFIG_DIR/security/idp.yaml` e
 |---|---|
 | `PAPAIA_OPERATIONS_MAIL` | The operations address. `papaia-lifecycle` sends one warning mail to it through the mail relay (profile `smtp`) when the status sync with the upstream directory fails for longer than 300 s. One address; anything else stops the render. Empty sends no mail; `doctor identity` reports the failure either way |
 
+## Alerting variables
+
+Root `.env`, read by `papaia-ctl checks run` and `doctor alerting`
+([alerting.md](alerting.md)). A value out of range is named and its default used.
+
+| Variable | Purpose |
+|---|---|
+| `ALERT_MAIL_TO` | The addresses the alert mails go to through the mail relay (profile `smtp`), plain addresses separated by commas. Empty (the default) keeps the results in `platform/checks.json` and sends no mail. With it set, `setup` and `upgrade` print how to start the timer (`sudo papaia-ctl checks timer enable`) while none runs, and `doctor alerting` warns |
+| `ALERT_REPEAT_HOURS` | Hours after which a persisting problem is mailed again: 1 to 720, default 24 |
+| `ALERT_DISK_PERCENT` | The check `core/disk` fails when a measured path (configuration, backup target, Docker's data root) is at least this full: 50 to 99, default 90 |
+| `ALERT_CHECKS_DISABLED` | Checks that do not run, as `<add-on>/<id>` or `core/<id>`, separated by commas. Empty: every check runs |
+
 ## Hosted test model variable
 
 Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration

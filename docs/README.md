@@ -35,6 +35,9 @@ Welcome to the papAIa documentation.
   one key per module, no stored contents
 - [Platform halt](./halt.md) — `papaia-ctl halt`: stop every write, send and delete of the
   installation with one host command
+- [Operator alerting](./alerting.md) — `papaia-ctl checks`: the checks add-ons declare and
+  the core's own, run by a timer of the host; mails through the relay to `ALERT_MAIL_TO`
+  and the results file `platform/checks.json` (`papaia.checks/1`)
 - [The Docker socket broker](./docker-gate.md) — papaia-docker-gate: the manager's only way to
   Docker, status and start/stop of the installation's containers
 - [The audit store](./audit.md) — papaia-audit: ingest over mutual TLS, hash chain per source,
