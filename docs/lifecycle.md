@@ -235,7 +235,17 @@ it writes `identity` and `epoch` and compares every journal. Each add-on gets it
 `<module>.jsonl` alone, created by `render` and mounted into its writer services under an
 empty folder of their own; no add-on sees `epoch`, the core journals or the journal of
 another add-on, and `doctor erasure_journal` fails for any other mount of the folder that
-can write (README, *Each module reaches its own journal alone*).
+can write (README, *Each module reaches its own journal alone*). papaia-manager mounts the
+backup target read-write for its restore points and gets the journal folder read-only over
+it (`overrides/docker-compose.manager-erasure-journal.override.yml`, written by `render`
+while the folder exists); a mount of a parent of the folder does not count where a deeper
+mount covers the folder's place in the container. A journal the read-only folder cannot
+take there (an add-on installed from the manager) is made by papaia-lifecycle, the one core
+service that mounts the folder read-write: `lifecycle.py journal-create` through `docker
+exec`, `{"module": "<name>"}` on stdin, creates `<name>.jsonl` empty with mode 0600 and
+refuses a name of the core and a module whose entries `epoch` counts, as the render on the
+host does. While papaia-lifecycle does not run, the render names the host step instead
+(`papaia-ctl addon start <name>`).
 
 `render` creates an add-on's journal only where none existed. When `epoch` counts entries
 of the add-on and its file is gone (a restore without it, a lost file), an empty journal
@@ -326,6 +336,19 @@ gate key in `X-Papaia-Gate-Service`, `GET /maintenance` the maintenance page (50
 `Retry-After: 60`, no caching) with the contact point and the correlation id. A lease
 that is missing, unreadable, `closed` or expired, and a check service that does not
 answer, show the maintenance page.
+
+**The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
+persons back after `restore`, `rollback` or `recover-snapshot`
+([person-requests.md](person-requests.md#erasure-check-after-a-restore)), it writes
+`startgate-hold.json` (`papaia.startgate-hold/1`: `{reason, findings, correlation_id, at}`,
+0600) to the service's key volume through `docker exec … lifecycle.py startgate-hold`
+(one JSON object on stdin). While the file is there, a lease that would be `open` is
+`closed` with the code `BLOCKED`; a file that cannot be read holds as well. The hold is a
+file of its own, so `startgate-state.json` keeps its format and stays readable for an
+older image. The health report carries it as `startgate.hold` (counts only) and `doctor
+startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`. A clean run of the check or `person
+verify-erasures --ack --reason=<text>` removes the file; the edge opens at the next lease
+(within 30 s).
 
 **The edge.** `papaia-ctl npm-provision` (also run by `start`) adds a managed block to
 the proxy's `server_proxy.conf`, which every proxy host includes, while the `lifecycle`

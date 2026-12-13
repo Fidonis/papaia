@@ -21,6 +21,7 @@ from lib.cli_addon import (
     cmd_addon_start,
     cmd_addon_uninstall,
 )
+from tests.install_helpers import supply_placeholders
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 ADDON_PAPERLESS = FIXTURES_DIR / "addon-paperless"
@@ -278,6 +279,7 @@ def test_install_warn_mode_degrades_incompatible(repo_root, config_dir, monkeypa
 def test_addon_start_rechecks_after_core_upgrade(repo_root, config_dir):
     _setup(repo_root, config_dir)
     assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+    supply_placeholders(config_dir, "paperless")
 
     # Simulate the core moving under the installed addon: without the
     # VERSION file the fixture core resolves to 0.7.0 again, which no
@@ -297,6 +299,7 @@ def test_addon_start_rechecks_after_core_upgrade(repo_root, config_dir):
 def test_start_materializes_env_into_checkout(repo_root, config_dir):
     _setup(repo_root, config_dir)
     cmd_addon_install(_install_args(config_dir, repo_root))
+    supply_placeholders(config_dir, "paperless")
 
     checkout_env = ADDON_PAPERLESS / ".env"
     assert not checkout_env.exists()
@@ -340,6 +343,7 @@ def test_start_fills_a_managed_secret_before_it_materializes_the_env(
     _setup(repo_root, config_dir)
     addon = _managed_paperless(tmp_path)
     assert cmd_addon_install(_install_args(config_dir, repo_root, path=str(addon))) == 0
+    supply_placeholders(config_dir, "paperless")
     bundle_env = config_dir / "addons" / "paperless" / ".env"
     # As an install from before the add-on named its client: the placeholder is still there.
     common.write_env_file(

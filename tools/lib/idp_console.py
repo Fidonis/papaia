@@ -16,8 +16,8 @@ open` lifts that for one window with an end time:
   `.env` (1 to 120). They are refused under a security profile that forbids them
   (`kritis`, lib/security_profile.py), with another identity provider or proxy than the
   bundled ones and on a distributed installation.
-- Each open, close, refusal and removal is one `papaia.audit/1` row (event
-  `idp_console_window`) in the host's audit journal `audit/papaia-ctl.jsonl`.
+- Each open, close, refusal and removal is one row (event `idp_console_window`) in
+  the host's audit journal `audit/papaia-ctl.jsonl`.
 
 The window opens a door, not an account: signing in to the console stays with Keycloak.
 """
@@ -209,7 +209,7 @@ def audit_row(
     note: str | None = None,
     correlation: str | None = None,
 ) -> dict:
-    """The `papaia.audit/1` row of one step. `by` is the person who asked; without one the
+    """The journal row of one step. `by` is the person who asked; without one the
     step was taken by papaia-ctl itself (an expired window removed by `start`)."""
     now = time.time()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
@@ -223,7 +223,7 @@ def audit_row(
     if note is not None:
         detail["note"] = note
     return {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": stamp,
         "correlation_id": images.correlation_id(correlation),
         "writer": "papaia-ctl",

@@ -179,6 +179,14 @@ papaia-ctl doctor
 - `papaia-ctl pairing list` zeigt danach die Kopplungen, die das neue Modul mitbringt;
   `papaia-ctl pairing confirm --approve-pairings=<sha256>` gibt sie frei; den Prüfwert nennt
   `pairing list`.
+- Aufgabenquellen („Meine Aufgaben“) sind Kopplungen mit der Wirkung `r` (lesen), keine
+  Schreibkopplungen. Die Stücklisten der Suites 1.10.1 bis 1.11.1 führen `flow-console` ->
+  `papaia-data` mit `r`; Suite 1.12.0 führt keine Kopplung von Flow oder Data. Wer beide
+  betreibt, ergänzt sie so; ein Konto des Hosts bestätigt sie:
+
+  ```sh
+  papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
+  ```
 
 ## Der Chat
 
@@ -316,6 +324,44 @@ Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Pro
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
 
+## Datenklasse eines Katalogeintrags senken
+
+Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine
+Installation enthält. Paperless erklärt für alle Inhalts-Operationen `professional_secret`,
+weil ein Archiv Gesundheits- oder Mandantendaten enthalten kann. Damit dürfen Abläufe und
+Assistent Archivinhalte nur über Modell-Routen der Klasse `professional_secret` lesen, in der
+Praxis also nur über lokale Modelle. Enthält das Archiv nur gewöhnliche Geschäftsunterlagen,
+kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operation:
+
+```sh
+papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
+    --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
+# als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
+papaia-ctl catalog render        # oder papaia-ctl start
+papaia-ctl catalog ceiling list
+```
+
+- Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
+  Obergrenze zeigt der Katalog die erklärten Klassen.
+- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
+  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
+- Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
+  gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
+  einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
+  Begründung selbst steht nur in `security/class-ceilings.yaml`.
+
+Verantwortung und Risiko: Mit der Obergrenze erklärt der Betreiber, was die Installation
+tatsächlich enthält. Ist sie zu niedrig, erreichen Inhalte Modell-Routen und Abläufe, die für
+weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begründung sollte
+deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
+überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
+Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
+die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
+Sperre gegen dieses Konto.
+
 ## Datenklasse der Modell-Routen
 
 Jeder Alias des Modell-Gateways (`papaia-chat`, `papaia-structured`, `papaia-embed` und
@@ -346,15 +392,28 @@ Beides gilt auch für den Arbeitsplatz (`papaia-work`): `papaia-ctl start` warnt
 die Prüfung nennt ihn wie ein Add-on.
 
 Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
-`professional_secret` an, denn ein Gespräch kann beliebige Inhalte enthalten, und nennt für
-seine Anfragen noch keine eigene Klasse. Das Gateway beurteilt deshalb jede Anfrage als
-`professional_secret` und antwortet auf einer Route mit der Standardklasse `internal` mit
-`403` und `class_exceeded`. Der Arbeitsplatz erhält erst dann Antworten, wenn der Betreiber
-beiden Routen diese Klasse gibt: im Overlay mit `model_info.papaia_max_class:
-professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
-`PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
-Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
-innerhalb der Installation.
+`professional_secret` als Obergrenze an, denn ein Gespräch kann beliebige Inhalte enthalten.
+Jede Anfrage nennt ihre Klasse im Kopf `x-papaia-data-class`: die höchste aus
+`WORK_INPUT_DATA_CLASS` (was Personen eingeben), `WORK_MAIL_DATA_CLASS` (neben einem
+Postfach), den Klassen der Werkzeugergebnisse und der Klasse, die das Gespräch schon hat.
+Beide Einstellungen stehen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und sind ohne Wert
+`professional_secret`; auf einer Route mit der Standardklasse `internal` antwortet das
+Gateway dann mit `403` und `class_exceeded`. Der Betreiber hat zwei Wege:
+
+- Er gibt beiden Routen diese Klasse: im Overlay mit `model_info.papaia_max_class:
+  professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
+  `PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
+  Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
+  innerhalb der Installation.
+- Geben Personen nichts über einer niedrigeren Klasse ein, senkt er stattdessen
+  `WORK_INPUT_DATA_CLASS` und `WORK_MAIL_DATA_CLASS` auf diese Klasse, danach
+  `papaia-ctl start`. Hebt ein Werkzeugergebnis ein Gespräch über die Route, lehnt das
+  Gateway dessen Anfragen weiter mit `class_exceeded` ab.
+
+`papaia-ctl start` und `papaia-ctl doctor model_gateway_classes` beurteilen den Arbeitsplatz
+nach der höheren der beiden Einstellungen, höchstens nach seiner Obergrenze: Sie nennen eine
+Route, die ablehnt, was die Einstellungen eine Anfrage nennen lassen, und schweigen, sobald
+Einstellungen oder Routen passen. Ein Wert außerhalb der Skala lässt die Prüfung fehlschlagen.
 
 ### Ablehnung am Modell-Gateway
 

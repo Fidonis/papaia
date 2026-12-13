@@ -87,6 +87,7 @@ from . import (
     sql_uplink,
     status,
     subnet_pool,
+    topology,
 )
 from .status import Runner
 
@@ -1787,9 +1788,13 @@ def check_dns(ctx: Context) -> CheckResult:
     keys = [key for profile, key in _HOST_KEYS if profile is None or profile in active]
     if env.get("AUTH_PROVIDER") == "external_oidc":
         keys.append("OIDC_ISSUER")
+    urls = [env.get(key, "") for key in keys]
+    if "nginx" in active:
+        # The admin UI of every further proxy of a distributed installation.
+        urls += topology.admin_hosts_value(ctx.config_dir, env).split(",")
     hosts: list[str] = []
-    for key in keys:
-        hostname = _public_hostname(env.get(key, ""))
+    for url in urls:
+        hostname = _public_hostname(url.strip())
         if hostname and hostname not in hosts:
             hosts.append(hostname)
     if not hosts:
@@ -2077,7 +2082,9 @@ def check_addon_compat(ctx: Context) -> CheckResult:
 def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, str]]:
     """The joins of offered networks (addon_api 17) that `addon start` leaves out because
     the network does not exist: one {addon, target, network} per network named in an
-    active add-on's offer override (gen_override.usable_addon_override_files)."""
+    active add-on's offer override (gen_override.usable_addon_override_files). An optional
+    docking (addon_api 22) is not listed: the add-on is built to run without the module,
+    and a stopped module shows up in container_health."""
     missing: list[dict[str, str]] = []
     for addon in deployment.active_addons(deployed):
         consumer = addon.get("name")
@@ -2085,7 +2092,7 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
             continue
         for path in deployment.addon_override_files(ctx.config_dir, consumer, deployed):
             target = gen_override.offer_target(path, consumer)
-            if target is None:
+            if target is None or gen_override.is_optional_docking(path):
                 continue
             for network in gen_override.external_networks(path):
                 found = ctx.run(
@@ -2995,12 +3002,26 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                 f"confirmed {confirmed if confirmed is not None else 'none'}): a returned "
                 "snapshot is not finished; run 'papaia-ctl recover-snapshot' (Handbuch §S-10)"
             )
+    # The last `person verify-erasures`, which restore, rollback and recover-snapshot run.
+    from . import erasure_verify
+
+    verified = erasure_verify.doctor_line(ctx.config_dir)
+    passed = ""
+    if verified is not None:
+        level, text = verified
+        details["erasure_verify"] = level
+        if level == "fail":
+            fails.append(text)
+        elif level == "warn":
+            warns.append(text)
+        else:
+            passed = f"; {text}"
     if fails:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:
         return CheckResult(name, WARN, "; ".join(warns), details)
     return CheckResult(name, PASS, "no add-on and no core service is behind the erasure "
-                                   "journal", details)
+                                   f"journal{passed}", details)
 
 
 def check_identity(ctx: Context) -> CheckResult:
@@ -4057,9 +4078,10 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     """The data class of every model route (`doctor model_gateway_classes`, ADR 0031):
     `fail` when the route file the gateway reads is missing, malformed or differs from the
     rendered configuration, or a module declares a class outside the scale; the modules
-    are the active add-ons and the core modules of a profile that is on (the workplace);
-    `warn` for a module need above the class of its route, an alias a module needs without a
-    route and a need without a declared class (module, alias, both classes)."""
+    are the active add-ons and the core modules of a profile that is on (the workplace,
+    judged by the class its settings make a request name, a setting off the scale is a
+    `fail`); `warn` for a module need above the class of its route, an alias a module needs
+    without a route and a need without a declared class (module, alias, both classes)."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -4106,10 +4128,13 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
     # The core modules of a profile that is on (the workplace) call the gateway with a key
-    # of their own, judged like the key of an add-on.
+    # of their own, judged like the key of an add-on; the workplace by the class its
+    # settings make each request name (WORK_INPUT_DATA_CLASS, WORK_MAIL_DATA_CLASS).
     for module in model_gateway.active_core_modules(config_dir):
         try:
-            aliases, classes = model_gateway.core_module_needs(repo_root, module)
+            aliases, classes, _settings = model_gateway.core_module_judged(
+                config_dir, repo_root, module
+            )
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
             continue

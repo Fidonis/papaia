@@ -46,7 +46,7 @@ password to a file as well (the test path, held to the gate of the test trust an
   `breakglass_change` are the same as without the option; a terminal that is attached still
   shows the password as above, but none is required.
 - **Visible.** A banner on standard error opens and closes the command, and one
-  `papaia.audit/1` row (event `test_password_file_used`: command, operator, correlation id,
+  row (event `test_password_file_used`: command, operator, correlation id,
   core version; never the password or the path) goes to the host's audit journal before
   Keycloak is called, under the correlation id of the `breakglass_change` row.
 """
@@ -510,7 +510,7 @@ def _require_test_path(action: str, repo_root) -> str:
 
 
 def test_path_row(action: str, version: str, correlation: str) -> dict:
-    """The `papaia.audit/1` row of one use of the test path: command, flag, core version,
+    """The journal row of one use of the test path: command, flag, core version,
     operator and correlation id. Neither the password nor the file is in it, not even the
     file's name."""
     return images._row(

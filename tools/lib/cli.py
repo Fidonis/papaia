@@ -41,6 +41,7 @@ from . import (
     breakglass,
     catalog,
     chat_optin,
+    class_ceiling,
     cli_addon,
     cli_node,
     cli_pki,
@@ -58,6 +59,7 @@ from . import (
     envtree,
     erasure_journal,
     erasure_mirror,
+    events,
     external_proxy,
     federation,
     gen_override,
@@ -83,6 +85,7 @@ from . import (
     post_restore,
     prerelease_anchor,
     privacy_pack,
+    proxies,
     realm_sync,
     recover_snapshot,
     render_core,
@@ -576,6 +579,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
+    workspace_warning = envtree.workspace_dir_warning(tree, repo_root)
+    if workspace_warning:
+        print(f"WARNING: {workspace_warning}", file=sys.stderr)
     # After stamp_workspace_dir: the derived default is <workspace>/backup.
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
@@ -1007,6 +1013,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_ssl_cert_override(config_dir, auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # Event signing secrets between add-ons (addon_api 23): provisioned before `up`.
+    events.render(config_dir, repo_root, operation="start")
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
     # before bringing the stack up, so a stale override would otherwise survive
     # an upgrade, a variant change and a change of the image mirror.
@@ -1356,14 +1364,41 @@ def cmd_topology_show(args: argparse.Namespace) -> int:
         return 3
     env = topology.validation_env(config_dir, Path(args.repo_root))
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
+    served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
     if args.json:
         active = topology.active_services(profiles)
         document = topo.to_dict()
-        document["services"] = {service: topo.node_of(service) for service in active}
+        document["services"] = {
+            service: (
+                list(topo.nodes_of(service)) if len(topo.nodes_of(service)) > 1
+                else topo.node_of(service)
+            )
+            for service in active
+        }
+        if served:
+            document["proxies"] = list(topo.proxy_nodes)
+            document["served_by"] = [a.as_dict() for a in served]
         print(json.dumps(document, indent=2))
     else:
         print(topology.format_table(topo, profiles))
+        if served:
+            print("\nPublic host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0
+
+
+def _proxy_assignments(
+    config_dir: Path, repo_root: Path, topo: topology.Topology
+) -> list[proxies.Assignment]:
+    """Which proxy serves which host name, with more than one proxy; empty otherwise or
+    when it cannot be decided (`topology validate` names why)."""
+    if not topo.distributed or not topo.multi_proxy:
+        return []
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    try:
+        return proxies.assignments(config_dir, repo_root, topo, tree)
+    except proxies.ProxyError:
+        return []
 
 
 def cmd_topology_validate(args: argparse.Namespace) -> int:
@@ -1376,6 +1411,10 @@ def cmd_topology_validate(args: argparse.Namespace) -> int:
     _print_findings(findings)
     if findings.ok:
         print("Topology is valid." if topo.distributed else "Topology: single (one host).")
+        served = _proxy_assignments(config_dir, Path(args.repo_root), topo)
+        if served:
+            print("Public host names and the proxy that serves each:")
+            print(proxies.format_table(served))
     return 0 if findings.ok else 2
 
 
@@ -1394,7 +1433,8 @@ def cmd_topology_node_of(args: argparse.Namespace) -> int:
         # Manager to provision then.
         active = [s for s in active if s != "nginx"]
     # Empty for a service the installation does not run (external OIDC, an external proxy).
-    print(topo.node_of(args.service) if args.service in active else "")
+    # One line per node: the proxy may run on several.
+    print("\n".join(topo.nodes_of(args.service)) if args.service in active else "")
     return 0
 
 
@@ -1927,6 +1967,14 @@ def cmd_override_external_nets(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_override_services(args: argparse.Namespace) -> int:
+    """Print the core services one add-on override attaches (one per line), for
+    `addon start` to recreate the running ones."""
+    for service in gen_override.attached_services(Path(args.file)):
+        print(service)
+    return 0
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -1963,6 +2011,44 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         print(ingress.format_table(provider, found, entry), end="")
         if args.if_external:
             print(external_proxy.proxy_list_note())
+    return 0
+
+
+def cmd_events_list(args: argparse.Namespace) -> int:
+    """`papaia-ctl events list`: the event deliveries between add-ons and their signing
+    secrets (lib/events.py), read only, never a secret value. With --check, exit 1 when a
+    secret is missing, invalid or used by no delivery."""
+    doc = events.listing(Path(args.config_dir), Path(args.repo_root))
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(events.format_listing(doc))
+    if args.check and doc["problems"]:
+        for problem in doc["problems"]:
+            print(f"WARNING: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_events_rotate(args: argparse.Namespace) -> int:
+    """`papaia-ctl events rotate`: replace the signing secret of one delivery; the
+    consumer accepts the old one until the overlap window ends (lib/events.py)."""
+    try:
+        delivery, not_after = events.rotate(
+            Path(args.config_dir), Path(args.repo_root), args.entry, args.consumer,
+            overlap_hours=args.overlap_hours, correlation=args.correlation_id,
+        )
+    except events.EventsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"Rotated the secret of {delivery.entry} -> {delivery.consumer}; the old one is"
+        f" accepted until {not_after.strftime('%Y-%m-%dT%H:%M:%SZ')}."
+    )
+    print(
+        f"Start the receiver first, then the sender: 'papaia-ctl addon start"
+        f" {delivery.consumer}', then 'papaia-ctl addon start {delivery.provider}'."
+    )
     return 0
 
 
@@ -2253,6 +2339,68 @@ def cmd_post_restore(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
     return post_restore.main(tree, config_dir, args.since)
+
+
+def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
+    """The add-on checks of `person verify-erasures`, one tab-separated line each."""
+    from . import erasure_verify as ev
+
+    try:
+        lines = ev.plan(
+            Path(args.config_dir), Path(args.repo_root), Path(args.work),
+            since_raw=args.since, trigger=args.trigger, point=args.restore_point,
+        )  # fmt: skip
+    except ev.NotApplicable:
+        return 3
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
+    """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
+    every part checked."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        result = ev.finish(config_dir, repo_root, Path(args.work), tree)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    return int(result["exit_code"])
+
+
+def cmd_erasure_verify_ack(args: argparse.Namespace) -> int:
+    from . import erasure_verify as ev
+
+    try:
+        return ev.acknowledge(Path(args.config_dir), args.reason)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_erasure_verify_keycloak(args: argparse.Namespace) -> int:
+    """The Keycloak step of `person verify-erasures` (an admin step: in the one-shot
+    container on the host). One JSON line: account ids with `enabled`, or the groups of
+    the accounts `--groups-for` names. It reads no key; papaia-ctl matches the ids."""
+    from . import erasure_verify as ev
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        doc = ev.keycloak_step(tree, config_dir, args.groups_for)
+    except ev.VerifyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(doc, sort_keys=True))
+    return 0
 
 
 def cmd_halt(args: argparse.Namespace) -> int:
@@ -3701,11 +3849,29 @@ def cmd_audit_token_keys_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _token_keys_distributed(config_dir: Path, node: str | None) -> tuple[bool, bool]:
+    """(distributed, due) for `audit token-keys --when-audit` after a `start`: in a
+    distributed installation the keys are due when the start took in the node of
+    papaia-audit (the controller) or of Keycloak; `node` is the one `start --node` named,
+    None for every node."""
+    topo = topology.load_config(config_dir)
+    if not topo.distributed:
+        return False, True
+    if not node:
+        return True, True
+    return True, node in {topo.node_of("audit"), topo.node_of("keycloak")}
+
+
 def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     """Fetch the realm's signing keys for the read API of papaia-audit and write them to
     service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
     audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
-    alone. Without the file the read API refuses every token (503)."""
+    alone. Without the file the read API refuses every token (503).
+
+    In a distributed installation papaia-audit runs on the controller, which does not
+    reach Keycloak's admin port on another node: there `start` (--when-audit) fetches the
+    keys from the realm's public address, as --from-issuer does, when it started the
+    controller or Keycloak's node (--node)."""
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
@@ -3716,8 +3882,18 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
         print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
               file=sys.stderr)
         return 2
+    from_issuer = args.from_issuer
+    if args.when_audit:
+        try:
+            distributed, due = _token_keys_distributed(config_dir, args.node)
+        except topology.TopologyError as exc:
+            print(f"ERROR: deployment.yaml: {exc}", file=sys.stderr)
+            return 1
+        if not due:
+            return 0
+        from_issuer = from_issuer or distributed
     try:
-        if args.from_issuer:
+        if from_issuer:
             discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
         else:
             discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
@@ -4263,6 +4439,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cli_node.add_parsers(sub)
     pairing_approval.add_parsers(sub)
+    class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
@@ -4347,6 +4524,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--version", default=None)
     p_addon_install.add_argument("--force", action="store_true")
     p_addon_install.add_argument("--node", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030, amendment 4).
+    p_addon_install.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                 default=None)
+    p_addon_install.add_argument("--correlation-id", default=None)
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
 
     p_addon_start = sub.add_parser("addon-start")
@@ -4421,6 +4602,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_plan.add_argument("--json", action="store_true")
     p_addon_upgrade_plan.add_argument("--answers-file", default=None)
     p_addon_upgrade_plan.add_argument("--answers-out", default=None)
+    # The result of the image check of the new version that bash ran for a dry run.
+    p_addon_upgrade_plan.add_argument("--images", default=None,
+                                      choices=("verified", "refused", "not-checked"))
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -4429,7 +4613,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--force", action="store_true")
     p_addon_upgrade_apply.add_argument("--answers-file", default=None)
     p_addon_upgrade_apply.add_argument("--restore-point", default=None)
+    p_addon_upgrade_apply.add_argument("--correlation-id", default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
+
+    p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
+    p_addon_upgrade_record.add_argument("--name", required=True)
+    p_addon_upgrade_record.add_argument("--path", required=True)
+    p_addon_upgrade_record.add_argument(
+        "--outcome", required=True,
+        choices=("images-refused", "completed", "rolled-back", "recreate-failed"))
+    p_addon_upgrade_record.add_argument("--correlation-id", default=None)
+    p_addon_upgrade_record.set_defaults(func=cli_addon.cmd_addon_upgrade_record)
 
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
@@ -4571,6 +4765,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_secrets_rotate.add_argument("--correlation-id", default=None)
     p_secrets_rotate.set_defaults(func=cmd_secrets_rotate)
 
+    p_events_list = sub.add_parser("events-list")
+    p_events_list.add_argument("--json", action="store_true")
+    p_events_list.add_argument("--check", action="store_true")
+    p_events_list.set_defaults(func=cmd_events_list)
+
+    p_events_rotate = sub.add_parser("events-rotate")
+    p_events_rotate.add_argument("--entry", required=True)
+    p_events_rotate.add_argument("--consumer", required=True)
+    p_events_rotate.add_argument("--overlap-hours", type=int,
+                                 default=events.DEFAULT_OVERLAP_HOURS)
+    p_events_rotate.add_argument("--correlation-id", default=None)
+    p_events_rotate.set_defaults(func=cmd_events_rotate)
+
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)
 
@@ -4600,6 +4807,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_post_restore = sub.add_parser("post-restore")
     p_post_restore.add_argument("--since", default=None)
     p_post_restore.set_defaults(func=cmd_post_restore)
+
+    # `papaia-ctl person verify-erasures` (lib/erasure_verify.py): plan the add-on
+    # checks, run by bash, then compare and record.
+    p_ev_plan = sub.add_parser("erasure-verify-plan")
+    p_ev_plan.add_argument("--work", required=True)
+    p_ev_plan.add_argument("--since", default=None)
+    p_ev_plan.add_argument("--trigger", default=None)
+    p_ev_plan.add_argument("--restore-point", default=None)
+    p_ev_plan.set_defaults(func=cmd_erasure_verify_plan)
+    p_ev_finish = sub.add_parser("erasure-verify-finish")
+    p_ev_finish.add_argument("--work", required=True)
+    p_ev_finish.add_argument("--json", action="store_true")
+    p_ev_finish.set_defaults(func=cmd_erasure_verify_finish)
+    p_ev_ack = sub.add_parser("erasure-verify-ack")
+    p_ev_ack.add_argument("--reason", required=True)
+    p_ev_ack.set_defaults(func=cmd_erasure_verify_ack)
+    p_ev_kc = sub.add_parser("erasure-verify-keycloak")
+    p_ev_kc.add_argument("--groups-for", default=None)
+    p_ev_kc.set_defaults(func=cmd_erasure_verify_keycloak)
 
     p_halt = sub.add_parser("halt")
     p_halt.add_argument("--action", required=True, choices=("set", "clear", "status"))
@@ -4662,6 +4888,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_nets = sub.add_parser("override-external-nets")
     p_override_nets.add_argument("--file", required=True)
     p_override_nets.set_defaults(func=cmd_override_external_nets)
+
+    p_override_services = sub.add_parser("override-services")
+    p_override_services.add_argument("--file", required=True)
+    p_override_services.set_defaults(func=cmd_override_services)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)
@@ -4957,6 +5187,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_token_keys = sub.add_parser("audit-token-keys")
     p_audit_token_keys.add_argument("--when-audit", action="store_true")
     p_audit_token_keys.add_argument("--from-issuer", action="store_true")
+    # The node `start --node` named, in a distributed installation (with --when-audit).
+    p_audit_token_keys.add_argument("--node", default=None)
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
     p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)

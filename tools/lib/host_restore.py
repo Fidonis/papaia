@@ -393,7 +393,7 @@ def _module_state(module: str, installed: dict, repo_root: Path, pending: dict |
 
 def record_probe(config_dir: Path, restore_point: str, result: ProbeResult,
                  correlation_id: str) -> None:
-    """One papaia.audit/1 row for the probe, with counts per module and no content."""
+    """One journal row for the probe, with counts per module and no content."""
     passed = result.passed
     images.append_audit(Path(config_dir), module_actions._row(
         "restore", "erasure_probe", "check",

@@ -54,5 +54,11 @@
 #      it brings for the chat (its network, tool server entry, chat content and
 #      audience mappers) lies unused until the profile is switched on; `papaia-work-bff`
 #      (profile `work`, the workplace) attachable
-current=21
+#   22  optional docking: `networks.join_addons[].optional` joins the network an add-on
+#      offers only while that add-on is installed, active and offering it; the target
+#      needs no `requires.addons` entry, and its absence is no warning
+#   23  event signing secrets: `events.send` and `events.receive`; the core keeps one
+#      secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)
+#      and renders it with the receiver's address into both bundles
+current=23
 min=1
