@@ -58,6 +58,7 @@ from . import (
     envtree,
     erasure_journal,
     erasure_mirror,
+    events,
     external_proxy,
     federation,
     gen_override,
@@ -1007,6 +1008,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_ssl_cert_override(config_dir, auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # Event signing secrets between add-ons (addon_api 23): provisioned before `up`.
+    events.render(config_dir, repo_root, operation="start")
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
     # before bringing the stack up, so a stale override would otherwise survive
     # an upgrade, a variant change and a change of the image mirror.
@@ -1963,6 +1966,22 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         print(ingress.format_table(provider, found, entry), end="")
         if args.if_external:
             print(external_proxy.proxy_list_note())
+    return 0
+
+
+def cmd_events_list(args: argparse.Namespace) -> int:
+    """`papaia-ctl events list`: the event deliveries between add-ons and their signing
+    secrets (lib/events.py), read only, never a secret value. With --check, exit 1 when a
+    secret is missing, invalid or used by no delivery."""
+    doc = events.listing(Path(args.config_dir), Path(args.repo_root))
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(events.format_listing(doc))
+    if args.check and doc["problems"]:
+        for problem in doc["problems"]:
+            print(f"WARNING: {problem}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -4570,6 +4589,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_secrets_rotate.add_argument("--target", required=True)
     p_secrets_rotate.add_argument("--correlation-id", default=None)
     p_secrets_rotate.set_defaults(func=cmd_secrets_rotate)
+
+    p_events_list = sub.add_parser("events-list")
+    p_events_list.add_argument("--json", action="store_true")
+    p_events_list.add_argument("--check", action="store_true")
+    p_events_list.set_defaults(func=cmd_events_list)
 
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)

@@ -1,0 +1,589 @@
+"""Signing secrets of catalog events between provider and consumer add-ons (addon_api 23).
+
+An add-on that emits the events of one of its `exposes` entries (the provider, first case:
+the Paperless add-on's `document.added@1`) and an add-on that receives catalog events (the
+consumer, Flow) share one signing secret and the receiver's address. The core makes the
+secret and renders both into the two bundles, so no operator types either.
+
+Declarations in `papaia-app.yaml` (the kit's `exposes` entry is closed, so they sit beside
+it):
+
+    events:
+      send:                                  # provider side
+        - entry: paperless.documents         # an own exposes entry that declares events
+          url_env: PAPERLESS_EVENTS_TARGET_URL
+          secret_env: PAPERLESS_EVENTS_SECRET
+      receive:                               # consumer side
+        entry: flow.links                    # an own exposes entry with an address
+        path: /links/{entry_slug}/events     # placeholders {provider} {entry} {entry_slug}
+        secret_env_prefix: FLOW_EVENT_SECRET_
+
+For each `send` entry of an active add-on and the active add-on that receives (one per
+entry; with several, the first by name, and a note), the render
+
+* keeps one secret at `security/events/<entry>/<consumer>/secret` (folders 0700, file
+  0600, 32 random bytes in base64): made once, never rotated by a render (sticky);
+* writes the receiver's address (the scheme, host and port of the receiving entry's
+  catalog address, then `path` with the placeholders filled) into `url_env` and the secret
+  into `secret_env` of the provider's bundle `.env`; the provider appends `/<event>`;
+* writes the secret into `<secret_env_prefix><ENTRY>` of the consumer's bundle `.env`
+  (`ENTRY` = the entry id in upper case, `.` and `-` as `_`), one key per provider entry.
+
+When a side goes away (switched off, uninstalled, the declaration dropped), the next render
+removes the secret, empties the provider's two keys and drops the consumer's key. Every
+creation and removal of a secret is one `papaia.audit/1` row without the value. A bundle
+that changed takes effect at the add-on's next start, which a note names.
+
+Delivery itself (CloudEvents 1.0, HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.
+<bound>` and the body, Standard Webhooks headers) is the two add-ons' business; the core
+only provisions. `papaia-ctl events list` shows what is provisioned, `--check` reports a
+missing secret or one no delivery uses.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import secrets as _secrets
+import shutil
+import stat
+import string
+import sys
+import time
+import urllib.parse
+from collections.abc import Collection
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import addon_core_env, common, deployment
+
+KEY = "events"
+EVENTS_ROOT = "security/events"
+SECRET_FILE = "secret"
+SECRET_BYTES = 32
+_MAX_SECRET_FILE = 512
+_MAX_SENDS = 32
+_PLACEHOLDERS = frozenset({"provider", "entry", "entry_slug"})
+_ENV_RE = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
+_PREFIX_RE = re.compile(r"\A[A-Z][A-Z0-9_]{0,40}_\Z")
+_ENTRY_RE = re.compile(r"\A[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\Z")
+_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
+_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/{}-]{0,200}\Z")
+_SECRET_RE = re.compile(r"\A[A-Za-z0-9+/]{43}=\Z")
+_FORMATTER = string.Formatter()
+_SEND_FIELDS = frozenset({"entry", "url_env", "secret_env"})
+_RECEIVE_FIELDS = frozenset({"entry", "path", "secret_env_prefix"})
+
+
+class EventsError(ValueError):
+    """A malformed `events` declaration or a secret file that is not one."""
+
+
+@dataclass(frozen=True)
+class Send:
+    addon: str
+    entry: str
+    url_env: str
+    secret_env: str
+
+
+@dataclass(frozen=True)
+class Receive:
+    addon: str
+    entry: str
+    path: str
+    secret_env_prefix: str
+
+
+@dataclass(frozen=True)
+class Delivery:
+    provider: str
+    entry: str
+    events: tuple[str, ...]  # "<name>@<version>"
+    consumer: str
+    url: str
+    send: Send
+    receive: Receive
+
+
+# ── declarations ──────────────────────────────────────────────────────────────
+
+
+def _exposes_ids(manifest: dict) -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    for entry in manifest.get("exposes") or ():
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            found[entry["id"]] = entry
+    return found
+
+
+def declarations(manifest: dict, name: str) -> tuple[list[Send], Receive | None]:
+    """The `events` declaration of add-on `name`: its `send` entries and its `receive`.
+    Raises EventsError naming the field."""
+    section = manifest.get(KEY) if isinstance(manifest, dict) else None
+    if section is None:
+        return [], None
+    if not isinstance(section, dict):
+        raise EventsError("events: must be a mapping with `send` and/or `receive`")
+    unknown = sorted(str(key) for key in set(section) - {"send", "receive"})
+    if unknown:
+        raise EventsError(f"events has unknown field(s): {', '.join(unknown)}")
+    own = _exposes_ids(manifest)
+    sends: list[Send] = []
+    raw_sends = section.get("send")
+    if raw_sends is not None:
+        if not isinstance(raw_sends, list) or not raw_sends or len(raw_sends) > _MAX_SENDS:
+            raise EventsError(f"events.send must list 1 to {_MAX_SENDS} entries")
+        env_used: dict[str, str] = {}
+        for index, raw in enumerate(raw_sends):
+            where = f"events.send[{index}]"
+            if not isinstance(raw, dict):
+                raise EventsError(f"{where} must be a mapping with entry, url_env, secret_env")
+            unknown = sorted(str(key) for key in set(raw) - _SEND_FIELDS)
+            if unknown:
+                raise EventsError(f"{where} has unknown field(s): {', '.join(unknown)}")
+            entry = raw.get("entry")
+            if not isinstance(entry, str) or entry not in own:
+                raise EventsError(f"{where}.entry must name an exposes entry of '{name}'")
+            if not own[entry].get("events"):
+                raise EventsError(f"{where}.entry '{entry}' declares no events")
+            if any(send.entry == entry for send in sends):
+                raise EventsError(f"{where}.entry '{entry}' is listed twice")
+            for field in ("url_env", "secret_env"):
+                value = raw.get(field)
+                if not isinstance(value, str) or not _ENV_RE.match(value):
+                    raise EventsError(f"{where}.{field} must be an environment variable name")
+                if addon_core_env.owned(value):
+                    raise EventsError(f"{where}.{field} {value} is a key the core owns")
+                if value in env_used:
+                    raise EventsError(f"{where}.{field} {value} is also {env_used[value]}")
+                env_used[value] = f"{where}.{field}"
+            sends.append(Send(name, entry, raw["url_env"], raw["secret_env"]))
+    receive = None
+    raw_receive = section.get("receive")
+    if raw_receive is not None:
+        where = "events.receive"
+        if not isinstance(raw_receive, dict):
+            raise EventsError(f"{where} must be a mapping with entry, path, secret_env_prefix")
+        unknown = sorted(str(key) for key in set(raw_receive) - _RECEIVE_FIELDS)
+        if unknown:
+            raise EventsError(f"{where} has unknown field(s): {', '.join(unknown)}")
+        entry = raw_receive.get("entry")
+        if not isinstance(entry, str) or entry not in own:
+            raise EventsError(f"{where}.entry must name an exposes entry of '{name}'")
+        if not isinstance(own[entry].get("address"), dict):
+            raise EventsError(f"{where}.entry '{entry}' has no address")
+        path = raw_receive.get("path")
+        if not isinstance(path, str) or not _PATH_RE.match(path) or "//" in path:
+            raise EventsError(f"{where}.path must be an absolute path")
+        try:
+            fields = {f for _, f, _, _ in _FORMATTER.parse(path) if f is not None}
+        except ValueError:
+            raise EventsError(f"{where}.path has an unbalanced placeholder") from None
+        if fields - _PLACEHOLDERS:
+            raise EventsError(
+                f"{where}.path may use only {{provider}}, {{entry}} and {{entry_slug}}"
+            )
+        prefix = raw_receive.get("secret_env_prefix")
+        if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
+            raise EventsError(
+                f"{where}.secret_env_prefix must be an upper-case prefix ending in `_`"
+            )
+        if any(key.startswith(prefix) for key in addon_core_env.KEYS):
+            raise EventsError(f"{where}.secret_env_prefix {prefix} covers a key the core owns")
+        receive = Receive(name, entry, path, prefix)
+    if not sends and receive is None:
+        raise EventsError("events must declare `send` or `receive`")
+    return sends, receive
+
+
+def check_manifest(manifest: dict, name: str) -> None:
+    """For the compatibility gate: raises EventsError for a malformed declaration."""
+    declarations(manifest, name)
+
+
+def entry_key(entry: str) -> str:
+    """`paperless.documents` -> `PAPERLESS_DOCUMENTS`."""
+    return re.sub(r"[.-]", "_", entry).upper()
+
+
+def _receiver_url(address: str, receive: Receive, provider: str, entry: str) -> str:
+    parts = urllib.parse.urlsplit(address)
+    path = receive.path.format(provider=provider, entry=entry, entry_slug=entry.replace(".", "-"))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+# ── plan ──────────────────────────────────────────────────────────────────────
+
+
+def _registered_declarations(
+    config_dir: Path, repo_root: Path
+) -> tuple[list[Send], list[Receive], dict[str, str], list[tuple[list[Send], Receive | None]]]:
+    """The declarations of the active add-ons, per add-on a note for a malformed one (the
+    gate refuses it; the render leaves it out), and the declarations of the add-ons that
+    are installed but switched off (their bundle loses what the core rendered)."""
+    sends: list[Send] = []
+    receives: list[Receive] = []
+    problems: dict[str, str] = {}
+    idle: list[tuple[list[Send], Receive | None]] = []
+    for addon in (deployment.load(config_dir) or {}).get("addons") or []:
+        name = addon.get("name")
+        if not isinstance(name, str) or not addon.get("path"):
+            continue
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(addon, repo_root)
+        )
+        if not isinstance(manifest, dict) or manifest.get(KEY) is None:
+            continue
+        try:
+            found, receive = declarations(manifest, name)
+        except EventsError as exc:
+            if addon.get("active"):
+                problems[name] = str(exc)
+            continue
+        if not addon.get("active"):
+            idle.append((found, receive))
+            continue
+        sends.extend(found)
+        if receive is not None:
+            receives.append(receive)
+    receives.sort(key=lambda receive: receive.addon)
+    return sends, receives, problems, idle
+
+
+def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
+    """The deliveries of the installation (provider entry -> consumer) and notes.
+
+    Raises EventsError when deliveries are declared but the catalog cannot be built: the
+    receiver's address comes from it."""
+    sends, receives, problems, _ = _registered_declarations(config_dir, repo_root)
+    notes = [f"addon '{name}': {reason}; its event declaration is left out"
+             for name, reason in sorted(problems.items())]
+    if not sends or not receives:
+        return [], notes
+    from . import catalog  # catalog imports compat, which imports this module
+
+    try:
+        doc = catalog.build(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        raise EventsError(f"the platform catalog cannot be built: {exc}") from None
+    entries = {e["id"]: e for e in (doc or {}).get("services") or [] if isinstance(e, dict)}
+    deliveries: list[Delivery] = []
+    for send in sends:
+        candidates = [r for r in receives if r.addon != send.addon]
+        if not candidates:
+            continue
+        if len(candidates) > 1:
+            notes.append(
+                f"entry '{send.entry}' of '{send.addon}': several add-ons receive events"
+                f" ({', '.join(r.addon for r in candidates)}); only '{candidates[0].addon}'"
+                " gets them"
+            )
+        receive = candidates[0]
+        source = entries.get(send.entry, {})
+        target = entries.get(receive.entry, {})
+        address = target.get("address")
+        if not isinstance(address, str) or source.get("provider") != send.addon:
+            notes.append(
+                f"entry '{send.entry}' of '{send.addon}': the catalog has no address for"
+                f" '{receive.entry}' of '{receive.addon}'; no delivery"
+            )
+            continue
+        events = tuple(
+            f"{ev.get('name')}@{ev.get('version')}" for ev in source.get("events") or ()
+            if isinstance(ev, dict)
+        )
+        deliveries.append(Delivery(
+            send.addon, send.entry, events, receive.addon,
+            _receiver_url(address, receive, send.addon, send.entry), send, receive,
+        ))
+    return deliveries, notes
+
+
+# ── secrets ───────────────────────────────────────────────────────────────────
+
+
+def secret_dir(config_dir: Path, entry: str, consumer: str) -> Path:
+    return Path(config_dir) / EVENTS_ROOT / entry / consumer
+
+
+def secret_ref(entry: str, consumer: str) -> str:
+    """The secret of one delivery, relative to the configuration directory."""
+    return f"{EVENTS_ROOT}/{entry}/{consumer}/{SECRET_FILE}"
+
+
+def _private_dir(directory: Path) -> None:
+    if directory.is_symlink():
+        raise EventsError(f"{directory} is a symbolic link; remove it and start again")
+    common.ensure_dir(directory)
+    os.chmod(directory, 0o700)
+
+
+def read_secret(config_dir: Path, entry: str, consumer: str) -> str | None:
+    """The stored secret, or None. Raises EventsError for a file that is a symbolic link,
+    too large or not a secret: it is never passed on."""
+    path = secret_dir(config_dir, entry, consumer) / SECRET_FILE
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_SECRET_FILE:
+        raise EventsError(f"{path} is not a secret file; remove it and start again")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as handle:
+        value = handle.read(_MAX_SECRET_FILE + 1).decode("ascii", "replace")
+    if not _SECRET_RE.match(value):
+        raise EventsError(f"{path} does not hold a valid secret; remove it and start again")
+    return value
+
+
+def _new_secret() -> str:
+    return base64.b64encode(_secrets.token_bytes(SECRET_BYTES)).decode("ascii")
+
+
+def _audit(config_dir: Path, operation: str, event: str, detail: dict,
+           correlation: str | None) -> None:
+    from . import images  # images is heavy; only the writers need it
+
+    row = images._row(operation, event, detail, correlation)
+    row["effect"] = "write" if event.endswith("created") else "delete"
+    images.append_audit(config_dir, row)
+
+
+def _ensure_secret(config_dir: Path, delivery: Delivery, operation: str,
+                   correlation: str | None) -> str:
+    current = read_secret(config_dir, delivery.entry, delivery.consumer)
+    if current is not None:
+        return current
+    root = Path(config_dir) / EVENTS_ROOT
+    for directory in (root, root / delivery.entry,
+                      secret_dir(config_dir, delivery.entry, delivery.consumer)):
+        _private_dir(directory)
+    value = _new_secret()
+    common.atomic_write_private(
+        secret_dir(config_dir, delivery.entry, delivery.consumer) / SECRET_FILE, value
+    )
+    _audit(config_dir, operation, "event_secret_created",
+           {"provider": delivery.provider, "entry": delivery.entry,
+            "consumer": delivery.consumer}, correlation)
+    return value
+
+
+def stored(config_dir: Path) -> list[tuple[str, str]]:
+    """Every (entry, consumer) with a folder under security/events/, sorted."""
+    root = Path(config_dir) / EVENTS_ROOT
+    if not root.is_dir() or root.is_symlink():
+        return []
+    found = []
+    for entry_dir in sorted(root.iterdir()):
+        if not entry_dir.is_dir() or entry_dir.is_symlink():
+            continue
+        for consumer_dir in sorted(entry_dir.iterdir()):
+            if consumer_dir.is_dir() and not consumer_dir.is_symlink():
+                found.append((entry_dir.name, consumer_dir.name))
+    return found
+
+
+def _remove_secret(config_dir: Path, entry: str, consumer: str, operation: str,
+                   correlation: str | None) -> None:
+    directory = secret_dir(config_dir, entry, consumer)
+    shutil.rmtree(directory, ignore_errors=True)
+    parent = directory.parent
+    try:
+        parent.rmdir()  # only when empty
+    except OSError:
+        pass
+    _audit(config_dir, operation, "event_secret_removed",
+           {"entry": entry, "consumer": consumer}, correlation)
+
+
+# ── bundles ───────────────────────────────────────────────────────────────────
+
+
+def _bundle_env(config_dir: Path, name: str) -> Path:
+    return Path(config_dir) / "addons" / name / ".env"
+
+
+def update_env(path: Path, values: dict[str, str], drop_prefix: str | None = None) -> bool:
+    """Set `values` in the env file at `path`, keep every other line, drop the keys that
+    start with `drop_prefix` and are not in `values`. Written owner-only (the bundle holds
+    secrets), and only when something changed. Returns whether it did."""
+    original = path.read_text(encoding="utf-8") if path.is_file() else ""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw in original.splitlines():
+        stripped = raw.strip()
+        key = stripped.partition("=")[0].strip() if "=" in stripped and \
+            not stripped.startswith("#") else ""
+        if key in values:
+            if key not in seen:
+                lines.append(f"{key}={values[key]}")
+                seen.add(key)
+            continue
+        if key and drop_prefix and key.startswith(drop_prefix):
+            continue
+        lines.append(raw)
+    missing = [key for key in values if key not in seen]
+    if missing:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [f"{key}={values[key]}" for key in missing]
+    text = "".join(f"{line}\n" for line in lines)
+    if text == original:
+        return False
+    common.atomic_write_private(path, text)
+    return True
+
+
+# ── render ────────────────────────────────────────────────────────────────────
+
+
+def render(
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    operation: str = "render",
+    starting: Collection[str] = (),
+    correlation: str | None = None,
+) -> list[str]:
+    """Provision the secrets and render both sides of every delivery; remove what no
+    delivery uses. Returns the names of the add-ons whose bundle changed. `starting`
+    names add-ons that start right after this (no note for them)."""
+    config_dir = Path(config_dir)
+    sends, receives, _, idle = _registered_declarations(config_dir, repo_root)
+    try:
+        deliveries, notes = plan(config_dir, repo_root)
+    except EventsError as exc:
+        # No address, no change: what is provisioned stays until the catalog builds.
+        print(f"WARNING: event delivery: {exc}; nothing changed", file=sys.stderr)
+        return []
+    for note in notes:
+        print(f"NOTE: event delivery: {note}", file=sys.stderr)
+    wanted = {(d.entry, d.consumer): d for d in deliveries}
+    for entry, consumer in stored(config_dir):
+        if (entry, consumer) not in wanted:
+            _remove_secret(config_dir, entry, consumer, operation, correlation)
+    provider_values: dict[str, dict[str, str]] = {}
+    for send in sends:
+        provider_values.setdefault(send.addon, {}).update({send.url_env: "", send.secret_env: ""})
+    consumer_values: dict[str, dict[str, str]] = {r.addon: {} for r in receives}
+    for delivery in deliveries:
+        try:
+            secret = _ensure_secret(config_dir, delivery, operation, correlation)
+        except EventsError as exc:
+            # Never passed on: both sides stay without it until the file is replaced.
+            print(f"WARNING: event delivery: {exc}", file=sys.stderr)
+            continue
+        provider_values[delivery.provider].update(
+            {delivery.send.url_env: delivery.url, delivery.send.secret_env: secret}
+        )
+        consumer_values[delivery.consumer][
+            delivery.receive.secret_env_prefix + entry_key(delivery.entry)
+        ] = secret
+    # A switched-off add-on keeps its bundle: it loses what the core rendered into it.
+    idle_values: dict[str, dict[str, str]] = {}
+    idle_prefixes: dict[str, str] = {}
+    for found, receive in idle:
+        for send in found:
+            idle_values.setdefault(send.addon, {}).update({send.url_env: "", send.secret_env: ""})
+        if receive is not None:
+            idle_values.setdefault(receive.addon, {})
+            idle_prefixes[receive.addon] = receive.secret_env_prefix
+    for name, values in sorted(idle_values.items()):
+        path = _bundle_env(config_dir, name)
+        if path.is_file():
+            update_env(path, values, drop_prefix=idle_prefixes.get(name))
+    changed: list[str] = []
+    for name, values in sorted(provider_values.items()):
+        if update_env(_bundle_env(config_dir, name), values):
+            changed.append(name)
+    prefixes = {r.addon: r.secret_env_prefix for r in receives}
+    for name, values in sorted(consumer_values.items()):
+        if update_env(_bundle_env(config_dir, name), values, drop_prefix=prefixes[name]) \
+                and name not in changed:
+            changed.append(name)
+    for name in changed:
+        if name not in starting:
+            print(
+                f"NOTE: the event delivery of '{name}' changed; it takes effect at its next"
+                f" start ('papaia-ctl addon start {name}')",
+                file=sys.stderr,
+            )
+    return changed
+
+
+# ── listing ───────────────────────────────────────────────────────────────────
+
+
+def listing(config_dir: Path, repo_root: Path) -> dict:
+    """What is provisioned, read only: one row per delivery and per stored secret no
+    delivery uses, with the secret's age and state. Never a secret value."""
+    config_dir = Path(config_dir)
+    try:
+        deliveries, notes = plan(config_dir, repo_root)
+    except EventsError as exc:
+        return {"deliveries": [], "notes": [str(exc)], "problems": [str(exc)]}
+    now = time.time()
+    rows: list[dict] = []
+    problems: list[str] = []
+    for delivery in deliveries:
+        path = secret_dir(config_dir, delivery.entry, delivery.consumer) / SECRET_FILE
+        try:
+            value = read_secret(config_dir, delivery.entry, delivery.consumer)
+            state = "ok" if value is not None else "missing"
+        except EventsError:
+            value, state = None, "invalid"
+        age = None
+        if value is not None:
+            age = max(0, int((now - path.stat().st_mtime) // 86400))
+        if state != "ok":
+            problems.append(
+                f"{delivery.entry} -> {delivery.consumer}: secret {state}"
+                f" ({secret_ref(delivery.entry, delivery.consumer)}); run"
+                f" 'papaia-ctl addon start {delivery.provider}'"
+            )
+        rows.append({
+            "provider": delivery.provider,
+            "entry": delivery.entry,
+            "events": list(delivery.events),
+            "consumer": delivery.consumer,
+            "url": delivery.url,
+            "secret": secret_ref(delivery.entry, delivery.consumer),
+            "secret_age_days": age,
+            "state": state,
+        })
+    used = {(d.entry, d.consumer) for d in deliveries}
+    for entry, consumer in stored(config_dir):
+        if (entry, consumer) in used:
+            continue
+        rows.append({
+            "provider": None, "entry": entry, "events": [], "consumer": consumer,
+            "url": None, "secret": secret_ref(entry, consumer), "secret_age_days": None,
+            "state": "stale",
+        })
+        problems.append(
+            f"{entry} -> {consumer}: secret stale (no delivery uses it); the next start"
+            " removes it"
+        )
+    return {"deliveries": rows, "notes": notes, "problems": problems}
+
+
+def format_listing(doc: dict) -> str:
+    rows = doc["deliveries"]
+    if not rows:
+        lines = ["No event deliveries: no active add-on sends to an active receiver."]
+    else:
+        lines = []
+        for row in rows:
+            age = "-" if row["secret_age_days"] is None else f"{row['secret_age_days']} d"
+            events = ", ".join(row["events"]) or "-"
+            lines.append(
+                f"{row['entry']} ({row['provider'] or '?'}) -> {row['consumer']}  "
+                f"[{row['state']}]  secret age {age}"
+            )
+            lines.append(f"    events: {events}")
+            lines.append(f"    target: {row['url'] or '-'}")
+            lines.append(f"    secret: {row['secret']}")
+    lines += [f"NOTE: {note}" for note in doc["notes"]]
+    return "\n".join(lines)
