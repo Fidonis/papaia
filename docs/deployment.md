@@ -99,9 +99,10 @@ paperless/paperless.events: "no"
 ```
 
 The answers are recorded in `$PAPAIA_CONFIG_DIR/changes/answers.json` and audited. A
-required action the operator has to do by hand is shown with its steps; `papaia-ctl
-upgrade --verify-changes` checks it afterwards, and `doctor upgrade_changes` fails until
-it passes. See README, `upgrade`, *Change manifests*; upgrades started from 1.13.0 or
+required action the operator has to do by hand is shown with its steps, and the upgrade
+waits before its `finish` stage with the write lock on (an action that writes through a
+module waits after it). `papaia-ctl upgrade --resume` runs only the open checks and then
+finishes; `doctor upgrade_changes` fails until they pass. See README, `upgrade`, *Change manifests*; upgrades started from 1.13.0 or
 newer walk through the manifests.
 
 If a stage fails, the upgrade stops, keeps the write lock and names the way back in one

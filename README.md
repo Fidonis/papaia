@@ -930,12 +930,22 @@ those already answered in `$PAPAIA_CONFIG_DIR/changes/answers.json`.
   `changes/answers.json`. That file is part of every restore point, so a rollback to R0
   returns to the answers of the old version, and a second run asks nothing already
   answered.
-- A manual `required_action` is recorded as open and shown with its steps. Once the steps
-  are done, `papaia-ctl upgrade --verify-changes` runs its verify: a `papaia-ctl`
-  subcommand of the checkout, or an action of the add-on, without a shell and with a
-  timeout. Only the result is kept. A passed verify is recorded as done. `doctor
-  upgrade_changes` fails while an action is open, and warns for every known gap of the
-  installed versions with its check.
+- A `required_action` is done by the upgrade or by the operator.
+  - An `automatic` one is done by its migration. It counts as done once the migration is in
+    `migrations/applied.json` and its verify, if any, passes.
+  - A manual one is recorded as open and shown with its steps once the new code runs.
+  - Before the `finish` stage every open action runs its verify. A verify is a
+    `papaia-ctl` subcommand of the checkout or an action of the add-on, run without a shell
+    and with a timeout; only the result is kept.
+  - While one has not passed, the run stops before `finish` with the write lock on
+    (awaiting_action). `upgrade --resume` runs only the open verifies and then finishes.
+  - An action marked `after_lock` writes through a module, which the lock refuses. It does
+    not hold the lock: `finish` ends the lock and then shows its steps. The run stays
+    awaiting that action until `upgrade --resume` (or `upgrade --verify-changes`) finds its
+    verify passing.
+  - `upgrade --finalize` refuses while an action is open.
+  - `doctor upgrade_changes` fails while an action is open, and warns for every known gap
+    of the installed versions with its check.
 - Stage 0 runs the installed release's code, so the walk-through acts in upgrades started
   from 1.13.0 or newer. The first manifests are `changes/1.12.0.yaml` and
   `changes/1.13.0.yaml`.
@@ -2115,7 +2125,7 @@ raw values behind its summary in `details`.
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
-| `upgrade_changes` | The change manifests of the installed versions (see *Change manifests* under [`upgrade`](#upgrade)): required actions an upgrade recorded as open and known gaps that apply. | `fail` for an open required action (until `upgrade --verify-changes` passes) and a manifest or `changes/answers.json` that cannot be read; `warn` for each known gap that applies, naming its check; `skip` without manifests and recorded answers |
+| `upgrade_changes` | The change manifests of the installed versions (see *Change manifests* under [`upgrade`](#upgrade)): required actions an upgrade recorded as open and known gaps that apply. | `fail` for an open required action (until `upgrade --resume` or `upgrade --verify-changes` finds it done) and a manifest or `changes/answers.json` that cannot be read; `warn` for each known gap that applies, naming its check; `skip` without manifests and recorded answers |
 | `rollback_window` | The rollback key of the last upgrade (see *Rollback key* under [`upgrade`](#upgrade)): how long `rollback` still works without the operator key, and the window (`PAPAIA_ROLLBACK_WINDOW_HOURS`). | `fail` for a key still there after its window or after its run ended, for a key file or folder others can read, a key without a recorded upgrade older than 168 h and a window outside 24–168 h; `warn` for a younger key without a recorded upgrade; `skip` without a rollback key |
 | `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` with external OIDC, before the sync account exists, inside a container and while Keycloak is not healthy |
 | `person_export` | Archives of information requests without an account in `state/person-export/` (see [docs/person-requests.md](docs/person-requests.md)). | `warn` while an archive waits for its hand-over; `fail` for one older than 14 days or a folder others can open; `pass` without any |

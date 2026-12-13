@@ -240,6 +240,10 @@ cmd_upgrade() {
 
     if [ "$resume" -eq 1 ]; then
         _upgrade_correlation
+        # A finished run with required actions still open (after_lock): only their verify.
+        local settled=0
+        py_cli change-verify --if-finished || settled=$?
+        [ "$settled" -ne 10 ] && return "$settled"
         local resumed key value r_from="" r_to="" r_point="" r_key=0
         resumed="$(py_cli upgrade-stage resume-check | tr -d '\r')" || exit 2
         while IFS=$'\t' read -r key value; do
@@ -940,8 +944,20 @@ _upgrade_module_stages() {
         return 0
     fi
     _UPGRADE_STAGE="finish"
+    # The required actions of the change manifests (ADR 0039): automatic ones against the
+    # migrations ledger, manual ones by their verify. An open one keeps the run
+    # awaiting_action under the write lock; `upgrade --resume` runs only the verifies.
+    if ! py_cli change-verify --before-finish; then
+        warn "The upgrade is awaiting the required action(s) above; the write lock stays on."
+        warn "Do their steps, then continue with:"
+        warn "    papaia-ctl upgrade --resume"
+        _upgrade_log "$from" "$target" awaiting_action "stage=finish"
+        return 0
+    fi
     py_cli upgrade-stage finish || exit 3
     success "upgrade complete: $from → $target; the write lock is off."
+    # Actions that write through a module (after_lock): shown now that the lock is off.
+    py_cli change-verify --after-finish || true
     info "Restore point taken before the upgrade: $restore_point"
 }
 

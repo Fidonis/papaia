@@ -121,31 +121,73 @@ def cmd_change_record(args: argparse.Namespace) -> int:
     return 0
 
 
+NOT_APPLICABLE = 10
+
+
+def _show(entries: dict[str, cm.Entry], keys: list[str]) -> None:
+    for key in keys:
+        entry = entries.get(key)
+        if entry is None:
+            print(f"[{key}] required action: its manifest is not found")
+            continue
+        for line in cm.describe(entry):
+            print(line)
+
+
 def cmd_change_verify(args: argparse.Namespace) -> int:
-    """`upgrade --verify-changes`: run the verify of every open required action (no shell,
-    with its timeout; only the result is kept) and record the ones that pass as done.
-    Exit 0 when none is open afterwards, 1 otherwise."""
+    """The required actions of the change manifests (no shell, each verify with its
+    timeout; only the result is kept), recorded `done` once they pass.
+
+    - default (`upgrade --verify-changes`): every automatic and open action; exit 0 when
+      none is open afterwards, 1 otherwise.
+    - `--before-finish` (the run's last stage): automatic actions against the migrations
+      ledger and the open ones the write lock waits for; exit 1 shows their steps and
+      keeps the run awaiting_action under the lock.
+    - `--after-finish`: shows the steps of the open `after_lock` actions; exit 0.
+    - `--if-finished` (`upgrade --resume`): exit 10 while a run is unfinished or nothing
+      is open, so the resume goes on as before; otherwise as the default."""
+    from . import migrations, upgrade_stages
+
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     try:
         correlation = images.correlation_id(args.correlation_id)
         entries = cm.installed_entries(config_dir, repo_root)
-        results = cm.verify_open(config_dir, entries, repo_root / "tools" / "papaia-ctl",
-                                 correlation=correlation)
-    except (cm.ManifestError, images.ImageError, OSError) as exc:
+        if args.if_finished:
+            state = upgrade_stages.load_state(config_dir)
+            unfinished = state is not None and state["finished"] is None \
+                and state["abandoned"] is None
+            if unfinished or not cm.open_actions(config_dir):
+                return NOT_APPLICABLE
+        if args.after_finish:
+            keys = [k for k in cm.open_actions(config_dir) if k not in cm.blocking(
+                config_dir, entries)]
+            if keys:
+                print("The write lock is off. These required actions write through a module "
+                      "and are done now; then run 'papaia-ctl upgrade --resume':")
+                _show(entries, keys)
+            return 0
+        applied = migrations.applied_ids(migrations.load_state(config_dir))
+        results = cm.settle(config_dir, entries, repo_root / "tools" / "papaia-ctl",
+                            correlation=correlation, applied=applied,
+                            after_lock=not args.before_finish)
+        left = cm.blocking(config_dir, entries) if args.before_finish \
+            else cm.open_actions(config_dir)
+    except (cm.ManifestError, images.ImageError, upgrade_stages.StageError, ValueError,
+            OSError) as exc:
         print(f"ERROR: change manifests: {exc}", file=sys.stderr)
         return 2
-    if not results:
-        print("No required action of an upgrade is open.")
-        return 0
     for key, result in results:
         text = {"passed": "done", "failed": "verify failed", "error": "verify failed",
                 "unknown": "its manifest is not found"}[result]
         print(f"    {key}: {text}")
-    left = [key for key, result in results if result != "passed"]
     if left:
-        print(f"{len(left)} required action(s) still open.", file=sys.stderr)
+        print(f"{len(left)} required action(s) open (awaiting_action):", file=sys.stderr)
+        _show(entries, left)
         return 1
-    print("Every required action is done.")
+    if results:
+        print("Every required action is done.")
+    elif not args.before_finish:
+        print("No required action of an upgrade is open.")
     return 0
 
 
@@ -172,4 +214,8 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
     p_verify = sub.add_parser("change-verify")
     p_verify.add_argument("--correlation-id", default=None)
+    mode = p_verify.add_mutually_exclusive_group()
+    mode.add_argument("--before-finish", action="store_true")
+    mode.add_argument("--after-finish", action="store_true")
+    mode.add_argument("--if-finished", action="store_true")
     p_verify.set_defaults(func=cmd_change_verify)

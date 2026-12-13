@@ -692,27 +692,44 @@ def run_command(entry: Entry, command: dict, ctl: Path) -> str:
     return {0: "passed", 1: "failed"}.get(done.returncode, "error")
 
 
-def verify_open(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
-                correlation: str | None) -> list[tuple[str, str]]:
-    """Run the verify of every open required action the record holds; a passed one is
-    recorded `done` with one audit row. Returns (key, result) per open action, `unknown`
-    when its manifest is not found."""
+def settle(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
+           correlation: str | None, applied: set[str] | None = None,
+           after_lock: bool = True) -> list[tuple[str, str]]:
+    """Settle what the record holds as due, one audit row each:
+
+    - an `automatic` action is `done` once its migration is in the ledger `applied` (the
+      core's; an add-on's runs in its `addon upgrade`) and its verify, if any, passes;
+      otherwise it becomes `open`. Skipped when `applied` is None.
+    - an `open` action runs its verify and is `done` when it passes; with `after_lock`
+      False, actions marked `after_lock` are left for after the write lock.
+
+    Returns (key, result) per action looked at, `unknown` when its manifest is not
+    found."""
     doc = load_record(config_dir)
     results: list[tuple[str, str]] = []
     changed = False
     for component, items in sorted(doc["components"].items()):
         for entry_id, item in sorted(items.items()):
-            if item.get("answer") != OPEN:
+            if item.get("answer") not in (OPEN, AUTOMATIC):
                 continue
             key = f"{component}/{entry_id}"
             entry = entries.get(key)
-            if entry is None or entry.verify is None:
+            if entry is None or (not entry.automatic and entry.verify is None):
                 results.append((key, "unknown"))
                 continue
-            result = run_command(entry, entry.verify, ctl)
+            if entry.automatic and applied is None:
+                continue
+            if entry.after_lock and not after_lock:
+                continue
+            if entry.automatic and component == CORE and entry.migration \
+                    and entry.migration not in (applied or set()):
+                result = "failed"
+            elif entry.verify is not None:
+                result = run_command(entry, entry.verify, ctl)
+            else:
+                result = "passed"
             item["verify"], item["verified_at"] = result, _now()
-            if result == "passed":
-                item["answer"] = DONE
+            item["answer"] = DONE if result == "passed" else OPEN
             changed = True
             images.append_audit(config_dir, audit_row(
                 component, entry_id, REQUIRED, item["answer"], upgrade_id=None,
@@ -721,6 +738,19 @@ def verify_open(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
     if changed:
         _save_record(config_dir, doc)
     return results
+
+
+def verify_open(config_dir: Path, entries: dict[str, Entry], ctl: Path, *,
+                correlation: str | None) -> list[tuple[str, str]]:
+    """`upgrade --verify-changes`: the verify of every open required action."""
+    return settle(config_dir, entries, ctl, correlation=correlation)
+
+
+def blocking(config_dir: Path, entries: dict[str, Entry]) -> list[str]:
+    """The open required actions the write lock waits for: all but `after_lock` ones (an
+    action whose manifest is not found counts as waited for)."""
+    return [key for key in open_actions(config_dir)
+            if key not in entries or not entries[key].after_lock]
 
 
 def open_actions(config_dir: Path) -> list[str]:

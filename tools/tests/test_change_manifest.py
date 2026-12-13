@@ -572,3 +572,163 @@ def test_verify_changes_runs_only_the_verify(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "py_cli change-verify" in calls
     assert not any("image-verify" in c or " change-walk " in c for c in calls)
+
+
+# ── required actions: awaiting_action, resume, finalize ─────────────────────
+
+_AFTER = {**_MANUAL, "id": "core.relay-setup", "after_lock": True}
+_AUTO = {"id": "core.auto", "kind": "required_action", "title": "Done by a migration",
+         "explanation": "Reshapes a file.", "automatic": True, "migration": "0042-reshape"}
+
+
+def _recorded(tmp_path: Path, config: Path, entries_raw: list[dict], answers: dict) -> dict:
+    root = tmp_path / "repo"
+    entries = cm.load_manifest(_write(root / "changes", "1.12.0", entries_raw))
+    pending = tmp_path / "pending.json"
+    cm.write_pending(pending, [cm.Decision(e, answers[e.id]) for e in entries],
+                     {"core": "1.12.0"})
+    cm.record(config, cm.read_pending(pending), upgrade_id=None, correlation=None)
+    return {e.key: e for e in entries}
+
+
+def _ledger(config: Path, ids: list[str]) -> None:
+    path = config / "migrations" / "applied.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"applied": [{"id": i} for i in ids]}), "utf-8")
+
+
+def test_an_automatic_action_is_done_once_its_migration_ran(tmp_path):
+    config = _config(tmp_path)
+    entries = _recorded(tmp_path, config, [_AUTO], {"core.auto": "automatic"})
+    got = cm.settle(config, entries, tmp_path / "none", correlation=None, applied=set())
+    assert got == [("core/core.auto", "failed")]
+    assert cm.open_actions(config) == ["core/core.auto"]
+    got = cm.settle(config, entries, tmp_path / "none", correlation=None,
+                    applied={"0042-reshape"})
+    assert got == [("core/core.auto", "passed")]
+    assert cm.open_actions(config) == []
+    assert cm.load_record(config)["components"]["core"]["core.auto"]["answer"] == "done"
+
+
+def test_after_lock_actions_do_not_hold_the_lock(tmp_path):
+    config = _config(tmp_path)
+    entries = _recorded(tmp_path, config, [_MANUAL, _AFTER],
+                        {"core.step": "open", "core.relay-setup": "open"})
+    assert cm.blocking(config, entries) == ["core/core.step"]
+    assert cm.open_actions(config) == ["core/core.relay-setup", "core/core.step"]
+
+
+def _stage_state(config: Path, finished: bool) -> None:
+    from lib import upgrade_stages as us
+
+    us.begin(config, source="1.12.0", target="1.13.0", restore_point="R0", steps=[])
+    if finished:
+        state = us.load_state(config)
+        for stage in us.STAGES[:-1]:
+            state["stages"][stage] = {"status": "ok", "seconds": 0}
+        us._save(config, state)
+        us.finish(config)
+
+
+def test_resume_goes_on_as_before_while_a_run_is_unfinished(tmp_path):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    _recorded(tmp_path, config, [_AFTER], {"core.relay-setup": "open"})
+    _stage_state(config, finished=False)
+    assert _main(tmp_path, root, config, "change-verify", "--if-finished") == 10
+
+
+def test_resume_without_anything_open_goes_on_as_before(tmp_path):
+    config = _config(tmp_path)
+    assert _main(tmp_path, tmp_path / "repo", config, "change-verify", "--if-finished") == 10
+
+
+def test_before_finish_waits_for_a_manual_action_and_shows_its_steps(tmp_path, capsys):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    _recorded(tmp_path, config, [_MANUAL], {"core.step": "open"})
+    # No papaia-ctl in this tree: the verify errs, the action stays open.
+    assert _main(tmp_path, root, config, "change-verify", "--before-finish") == 1
+    captured = capsys.readouterr()
+    assert "awaiting_action" in captured.err and "1. Do it." in captured.out
+    assert cm.open_actions(config) == ["core/core.step"]
+
+
+def test_before_finish_leaves_after_lock_actions_and_after_finish_shows_them(tmp_path,
+                                                                             capsys):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    _recorded(tmp_path, config, [_AFTER], {"core.relay-setup": "open"})
+    assert _main(tmp_path, root, config, "change-verify", "--before-finish") == 0
+    assert cm.load_record(config)["components"]["core"]["core.relay-setup"]["verify"] is None
+    capsys.readouterr()
+    assert _main(tmp_path, root, config, "change-verify", "--after-finish") == 0
+    out = capsys.readouterr().out
+    assert "The write lock is off" in out and "core/core.relay-setup" in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a shell script as papaia-ctl")
+def test_resume_after_the_lock_runs_only_the_verify(tmp_path):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    _recorded(tmp_path, config, [_AFTER], {"core.relay-setup": "open"})
+    _stage_state(config, finished=True)
+    (root / "tools").mkdir(parents=True)
+    _ctl(root / "tools", 0)
+    assert _main(tmp_path, root, config, "change-verify", "--if-finished") == 0
+    assert cm.open_actions(config) == []
+
+
+def test_finalize_refuses_while_an_action_is_open(tmp_path):
+    from lib import upgrade_stages as us
+
+    config = _config(tmp_path)
+    _recorded(tmp_path, config, [_AFTER], {"core.relay-setup": "open"})
+    with pytest.raises(us.StageError, match="core/core.relay-setup"):
+        us.finalize(config)
+
+
+_PHASE2 = """
+eval "$(declare -f py_cli | sed '1s/^py_cli/_harness_py_cli/')"
+py_cli() {
+    case "$1 ${2:-}" in
+        "upgrade-stage steps") printf 'STAGE\\tfinish\\t-\\t-\\t-\\n'; return 0 ;;
+        "upgrade-stage finish") echo "py_cli $*"; return 0 ;;
+        "change-verify --before-finish") echo "py_cli $*"; return @BEFORE@ ;;
+        "change-verify --after-finish") echo "py_cli $*"; return 0 ;;
+    esac
+    _harness_py_cli "$@"
+}
+_upgrade_module_stages 1.9.0 1.10.0 R0 "" 0 0
+"""
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_the_finish_stage_waits_for_open_actions(tmp_path, before):
+    from test_images_scope import _upgrade_addons
+
+    done = _upgrade_addons(tmp_path, _PHASE2.replace("@BEFORE@", str(before)))
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    assert "py_cli change-verify --before-finish" in calls
+    if before:
+        assert "py_cli upgrade-stage finish" not in calls
+        assert "awaiting the required action" in done.stderr
+        assert "papaia-ctl upgrade --resume" in done.stderr
+    else:
+        assert calls.index("py_cli upgrade-stage finish") \
+            < calls.index("py_cli change-verify --after-finish")
+
+
+def test_resume_of_a_finished_run_only_verifies(tmp_path):
+    from test_images_scope import _upgrade_addons
+
+    body = ('eval "$(declare -f py_cli | sed \'1s/^py_cli/_harness_py_cli/\')"\n'
+            'py_cli() { case "$1 ${2:-}" in "change-verify --if-finished") '
+            'echo "py_cli $*"; return 0 ;; esac; _harness_py_cli "$@"; }\n'
+            "cmd_upgrade --resume\n")
+    done = _upgrade_addons(tmp_path, body)
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    assert "py_cli change-verify --if-finished" in calls
+    assert not any("resume-check" in c for c in calls)
