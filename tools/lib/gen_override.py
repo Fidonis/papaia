@@ -387,6 +387,20 @@ def external_networks(override_path: Path) -> list[str]:
     ]
 
 
+def attached_services(override_path: Path) -> list[str]:
+    """The core services one add-on's override puts on its networks (`networks.attach`,
+    the proxy of its host names, the services of its isolated networks), in file order.
+    `addon start` recreates the running ones of them, so they join the add-on's networks
+    without a `start` of the core."""
+    if not override_path.is_file():
+        return []
+    doc = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
+    services = doc.get("services") if isinstance(doc, dict) else None
+    if not isinstance(services, dict):
+        return []
+    return [name for name in services if isinstance(name, str)]
+
+
 def is_optional_docking(override_path: Path) -> bool:
     """Whether an offer override carries only optional entries (addon_api 22)."""
     try:
