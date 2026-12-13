@@ -258,7 +258,7 @@ def test_a_distributed_backup_writes_one_audit_row_per_write_and_delete(
     rows = [r for r in _audit_rows(fake["inst"]) if r["operation"] == "backup"]
     written = [r for r in rows if r["event"] == "backup_written"]
     assert len(written) == 1
-    assert written[0]["format"] == "papaia.audit/1"
+    assert written[0]["format"] == "papaia.host-journal/1"
     assert written[0]["correlation_id"] == "c0ffee00-1234-4abc-8def-0123456789ab"
     assert written[0]["effect"] == "write" and written[0]["result"] == "allowed"
     assert written[0]["detail"]["id"] == backup_id

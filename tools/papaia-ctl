@@ -106,6 +106,15 @@
 #                            a module wrote for the clients in its client_keys
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
 #                            the exposes declarations (setup, start and addon do it too)
+#   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
+#                            the data class of a catalog entry (the catalog never raises
+#                            a declared class)
+#   papaia-ctl catalog ceiling request --entry=ID [--operation=NAME] --class=CLASS
+#                            --justification=TEXT [--config-dir=PATH] — ask to lower it
+#   papaia-ctl catalog ceiling approve --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — a second host account confirms the request
+#   papaia-ctl catalog ceiling revoke --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — back to the declared class
 #   papaia-ctl settings show [--json] [--config-dir=PATH] — contact point, brand, four eyes
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
@@ -132,6 +141,12 @@
 #                            (archive in state/person-export/, encrypted to the
 #                            passphrase only she saw); delete the handed-over archive
 #   papaia-ctl person sweep  [--config-dir=PATH] — delete archives older than 14 days
+#   papaia-ctl person verify-erasures [--json] [--since=TIME] [--config-dir=PATH]
+#                            — whether accounts or add-on data the erasure journals
+#                            record as gone are back (0 none, 1 findings, 2 not all
+#                            checked); runs after restore, rollback, recover-snapshot
+#   papaia-ctl person verify-erasures --ack --reason=TEXT — lift the start gate hold
+#                            a run with findings set (one audit row)
 #   papaia-ctl report permissions --by=person|system [--format=json|csv]
 #                            --token-file=PATH|- [--config-dir=PATH] — the permission
 #                            report, released by papaia-audit (role papaia-auditor)
@@ -152,6 +167,11 @@
 #   papaia-ctl service-account list   [--json] [--config-dir=PATH]
 #   papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 #   papaia-ctl secrets rotate paperless-gate/proxy|connect/credentials [--config-dir=PATH]
+#   papaia-ctl events list   [--json] [--check] [--config-dir=PATH] — event deliveries
+#                            between add-ons and their signing secrets (exit 1 with --check
+#                            when a secret is missing or stale)
+#   papaia-ctl events rotate --entry=ID --consumer=NAME [--overlap-hours=N] [--config-dir=PATH]
+#                            — new signing secret; the receiver accepts the old one N h (24)
 #   papaia-ctl pki status    [--json] [--config-dir=PATH] — exit 1 when one ends soon
 #   papaia-ctl pki renew     [--force] [--config-dir=PATH] — what is due; daily from a timer
 #   papaia-ctl pki rotate-ca [--cert=FILE --key=FILE [--chain=FILE]] [--config-dir=PATH]
@@ -213,7 +233,9 @@
 #                            signed bill of materials, their state and the sha256 of the list
 #   papaia-ctl pairing confirm --approve-pairings=SHA256 [--config-dir=PATH]
 #   papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx]
-#                            [--config-dir=PATH] — a write pairing needs a second person
+#                            [--roles=ROLE,...] [--config-dir=PATH] — a write pairing
+#                            needs a second person; --roles: realm roles of the person
+#                            that reach the audience in an exchanged token (ADR 0040)
 #   papaia-ctl pairing revoke --client=NAME --audience=NAME [--config-dir=PATH]
 #   papaia-ctl paperless-gate list [--json] [--config-dir=PATH] — service accounts admitted
 #                            to the Paperless gate and those waiting for a second person
@@ -263,7 +285,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,256p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,278p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -427,7 +449,8 @@ case "$cmd" in
         sub="${1:-}"; shift || true
         case "$sub" in
             render)    cmd_catalog_render "$@" ;;
-            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render."; exit 2 ;;
+            ceiling)   cmd_catalog_ceiling "$@" ;;
+            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling."; exit 2 ;;
         esac
         ;;
     settings)      cmd_settings "$@" ;;
@@ -441,6 +464,14 @@ case "$cmd" in
         case "$sub" in
             rotate)    cmd_secrets_rotate "$@" ;;
             *) error "Unknown 'secrets' subcommand: '${sub:-<none>}'. Valid: rotate."; exit 2 ;;
+        esac
+        ;;
+    events)
+        sub="${1:-}"; shift || true
+        case "$sub" in
+            list)      cmd_events_list "$@" ;;
+            rotate)    cmd_events_rotate "$@" ;;
+            *) error "Unknown 'events' subcommand: '${sub:-<none>}'. Valid: list, rotate."; exit 2 ;;
         esac
         ;;
     suite)

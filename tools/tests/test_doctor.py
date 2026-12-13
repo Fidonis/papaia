@@ -236,12 +236,14 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # source_protection: no SQL Server source
         SKIP,  # identity: no federation
         SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # rollback_window: no rollback key on this host
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
         SKIP,  # edge_app_origin: the bundled proxy is not enabled
         SKIP,  # idp_console: no windows (the bundled proxy is not enabled)
         SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
+        SKIP,  # rendered_files: nothing rendered in the fixture
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -288,12 +290,14 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "source_protection",
         "identity",
         "realm",
+        "paperless_gate",
         "rollback_window",
         "person_export",
         "erasure_journal",
         "edge_app_origin",
         "idp_console",
         "ctl_runtime",
+        "rendered_files",
     )
 
 
