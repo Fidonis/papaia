@@ -2302,13 +2302,14 @@ def cmd_erasure_verify_ack(args: argparse.Namespace) -> int:
 
 def cmd_erasure_verify_keycloak(args: argparse.Namespace) -> int:
     """The Keycloak step of `person verify-erasures` (an admin step: in the one-shot
-    container on the host). One JSON line of references and states."""
+    container on the host). One JSON line: account ids with `enabled`, or the groups of
+    the accounts `--groups-for` names. It reads no key; papaia-ctl matches the ids."""
     from . import erasure_verify as ev
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     try:
         tree = envtree.load_config_dir_tree(config_dir, repo_root)
-        doc = ev.keycloak_step(tree, config_dir, repo_root, Path(args.checks))
+        doc = ev.keycloak_step(tree, config_dir, args.groups_for)
     except ev.VerifyError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -4678,7 +4679,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev_ack.add_argument("--reason", required=True)
     p_ev_ack.set_defaults(func=cmd_erasure_verify_ack)
     p_ev_kc = sub.add_parser("erasure-verify-keycloak")
-    p_ev_kc.add_argument("--checks", required=True)
+    p_ev_kc.add_argument("--groups-for", default=None)
     p_ev_kc.set_defaults(func=cmd_erasure_verify_keycloak)
 
     p_halt = sub.add_parser("halt")

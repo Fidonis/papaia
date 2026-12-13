@@ -150,8 +150,7 @@ def _keycloak(install: Install, users: dict[str, dict]):
     admin = FakeAdmin(users)
 
     def ask(tree, config_dir, repo_root, expect):
-        checks = ev.checks_doc(expect)
-        return ev.keycloak_states(admin.call, install.key, checks)
+        return ev.keycloak_states(admin.call, install.key, expect)
 
     ask.admin = admin
     return ask
@@ -205,7 +204,7 @@ def test_keycloak_is_matched_by_reference_and_paged(install):
     install.journal("account_delete", CARL, at=AFTER)  # gone for good
     expect, _ = ev.expectations(ev.entries("identity", install.target, None), BEFORE)
     admin = FakeAdmin(users)
-    states = ev.keycloak_states(admin.call, install.key, ev.checks_doc(expect))
+    states = ev.keycloak_states(admin.call, install.key, expect)
     assert ev.compare(expect, states) == {
         "account_back": [1], "account_enabled": [2], "group_back": [3],
     }  # fmt: skip
@@ -214,6 +213,50 @@ def test_keycloak_is_matched_by_reference_and_paged(install):
     assert [p for p in admin.paths if not p.startswith("/users?")] == [
         f"/users/{BEN}/groups?briefRepresentation=true"
     ]
+
+
+def test_on_the_host_the_admin_step_reads_no_key_and_writes_no_file(install):
+    """The one-shot container lists ids and reads the groups it is asked for; the
+    references are made in papaia-ctl, so neither the key nor a file goes to it."""
+    repo = Path(__file__).resolve().parents[2]
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.journal("role_revoke", BEN, at=AFTER, obj=f"group:{GROUP}")
+    install.journal("account_delete", CARL, at=AFTER)
+    expect, _ = ev.expectations(ev.entries("identity", install.target, None), BEFORE)
+    admin = FakeAdmin({
+        ANNA: {"enabled": True, "groups": []},
+        BEN: {"enabled": True, "groups": [GROUP, "other"]},
+    })  # fmt: skip
+    argvs: list[list[str]] = []
+
+    def runner(argv, **_kwargs):
+        argvs.append(argv)
+        step = argv[argv.index(ev.KEYCLOAK_STEP) + 1:]
+        if step:
+            uids = step[0].removeprefix("--groups-for=").split(",")
+            doc = {"format": ev.STEP_FORMAT, "groups": ev.keycloak_groups(admin.call, uids)}
+        else:
+            doc = {"format": ev.STEP_FORMAT, "accounts": ev.keycloak_accounts(admin.call)}
+        out = "Running in a one-shot container\n" + json.dumps(doc) + "\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    before = sorted(p.name for p in install.config.rglob("*"))
+    tree = {"": {"AUTH_PROVIDER": "internal_keycloak"}}
+    states = ev.ask_keycloak(tree, install.config, repo, expect, runner=runner)
+    assert ev.compare(expect, states) == {
+        "account_back": [1], "account_enabled": [], "group_back": [2],
+    }  # fmt: skip
+    assert [a[a.index(ev.KEYCLOAK_STEP):] for a in argvs] == [
+        [ev.KEYCLOAK_STEP], [ev.KEYCLOAK_STEP, f"--groups-for={BEN}"],
+    ]  # fmt: skip
+    assert install.key.hex() not in json.dumps(argvs)
+    assert sorted(p.name for p in install.config.rglob("*")) == before
+
+    def failing(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "ERROR: Keycloak is not reachable\n")
+
+    with pytest.raises(ev.VerifyError, match="not reachable"):
+        ev.ask_keycloak(tree, install.config, repo, expect, runner=failing)
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
@@ -322,7 +365,6 @@ def test_output_state_and_audit_name_no_account(install):
     for text in written:
         for secret in (ANNA, BEN, f"name-{ANNA}", _ref(install.key, ANNA)):
             assert secret not in text
-    assert not (install.config / ev.CHECKS_FILE).exists()
 
 
 def test_the_acknowledgement_lifts_the_hold_with_one_audit_row(install):

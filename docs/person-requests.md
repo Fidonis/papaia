@@ -298,7 +298,8 @@ erasure journals record as gone is back. It only reads:
 - the journals at the backup target (`$PAPAIA_BACKUP_DIR/erasure-journal/`) plus the entries
   only the mirror holds, merged as a restore merges them;
 - Keycloak, through the path the admin steps use (on the host a one-shot container on the
-  stack network): an account the journal `identity` deleted that exists again, an account it
+  stack network, which lists account ids and reads no key; papaia-ctl makes the references
+  in memory): an account the journal `identity` deleted that exists again, an account it
   deactivated that is enabled, a group it removed (`role_revoke` of `group:<id>`) that the
   account holds again. Persons are matched by the journal's `subject_ref` (HMAC under
   `security/erasure-hmac`), never by name or mail address;

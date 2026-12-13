@@ -50,10 +50,10 @@ from pathlib import Path
 from . import common, deployment, erasure_mirror, images, module_actions, startgate
 
 FORMAT = "papaia.erasure-verify/1"
-CHECKS_FORMAT = "papaia.erasure-verify-checks/1"
+STEP_FORMAT = "papaia.erasure-verify-keycloak/1"
 STATE_FILE = Path("state") / "erasure-verify.json"
-# The persons the Keycloak step looks for, for the one-shot container (config dir only).
-CHECKS_FILE = Path("state") / "erasure-verify.checks.json"
+# Accounts whose groups one admin step reads (a command line of ids).
+GROUPS_PER_STEP = 200
 PLAN_FILE = "plan.json"
 ACTION = module_actions.CHECK_ACTION
 KEYCLOAK_STEP = "erasure-verify-keycloak"
@@ -224,16 +224,11 @@ def expectations(journal: list, since: datetime | None) -> tuple[dict[str, Expec
     return expect, skipped
 
 
-def checks_doc(expect: dict[str, Expect]) -> dict:
-    return {
-        "format": CHECKS_FORMAT,
-        "subjects": {
-            ref: {"groups": sorted(x.groups)} for ref, x in sorted(expect.items())
-        },
-    }
-
-
 # ── Keycloak ─────────────────────────────────────────────────────────────────
+# The admin step runs where the admin API is reachable (on the host: a one-shot container
+# as the installation's user). It gets no key and no file: it lists account ids with
+# `enabled`, and the group ids of the accounts it is asked for. The references are made
+# here, in this process, and the ids are never written anywhere.
 
 
 def _uid(value: object) -> str:
@@ -242,47 +237,70 @@ def _uid(value: object) -> str:
     return value
 
 
-def keycloak_states(call: Callable, key: bytes, checks: dict) -> dict:
-    """{subject_ref: {exists, enabled, groups}} for the subjects of `checks`, from the
-    realm's Admin API `call`; only what the checks ask for, by reference."""
-    if not isinstance(checks, dict) or checks.get("format") != CHECKS_FORMAT:
-        raise VerifyError("the checks file is not one")
-    subjects = checks.get("subjects")
-    if not isinstance(subjects, dict) or not all(
-        isinstance(r, str) and _REF_RE.fullmatch(r) for r in subjects
-    ):
-        raise VerifyError("the checks file names no subjects")
-    states = {ref: {"exists": False, "enabled": None, "groups": []} for ref in subjects}
+def keycloak_accounts(call: Callable) -> list[list]:
+    """[[id, enabled], ...] of every account of the realm, page by page."""
+    accounts: list[list] = []
     first = 0
-    while subjects:
+    while True:
         batch = call("GET", f"/users?briefRepresentation=true&first={first}&max={PAGE}")
         if not isinstance(batch, list):
             raise VerifyError("the account list is not a list")
         for user in batch:
             uid = _uid(user.get("id") if isinstance(user, dict) else None)
-            ref = hmac.new(key, uid.encode("utf-8"), "sha256").hexdigest()
-            if ref not in subjects:
-                continue
-            state = states[ref]
-            state["exists"] = True
             enabled = user.get("enabled")
             if not isinstance(enabled, bool):
                 full = call("GET", f"/users/{uid}")
                 enabled = full.get("enabled") if isinstance(full, dict) else None
-            state["enabled"] = enabled is not False
-            wanted = subjects[ref].get("groups") if isinstance(subjects[ref], dict) else None
-            if wanted:
-                held = call("GET", f"/users/{uid}/groups?briefRepresentation=true")
-                if not isinstance(held, list):
-                    raise VerifyError("the group list of an account is not a list")
-                ids = {g.get("id") for g in held if isinstance(g, dict)}
-                state["groups"] = sorted(g for g in wanted if g in ids)
+            accounts.append([uid, enabled is not False])
         if len(batch) < PAGE:
-            break
+            return accounts
         first += PAGE
         if first >= MAX_USERS:
             raise VerifyError(f"more than {MAX_USERS} accounts; stopped")
+
+
+def keycloak_groups(call: Callable, uids: list[str]) -> dict[str, list[str]]:
+    """{id: [group id, ...]} of the given accounts."""
+    groups: dict[str, list[str]] = {}
+    for uid in uids:
+        held = call("GET", f"/users/{_uid(uid)}/groups?briefRepresentation=true")
+        if not isinstance(held, list):
+            raise VerifyError("the group list of an account is not a list")
+        groups[uid] = sorted(
+            g["id"] for g in held if isinstance(g, dict) and isinstance(g.get("id"), str)
+        )
+    return groups
+
+
+def states_for(expect: dict[str, Expect], key: bytes, accounts: list,
+               groups_of: Callable[[list[str]], dict]) -> dict:
+    """{subject_ref: {exists, enabled, groups}} for the subjects of `expect`."""
+    states: dict[str, dict] = {}
+    wanted: dict[str, str] = {}
+    for item in accounts:
+        if not isinstance(item, list) or len(item) != 2 or not isinstance(item[1], bool):
+            raise VerifyError("the Keycloak step gave a malformed account list")
+        uid = _uid(item[0])
+        ref = hmac.new(key, uid.encode("utf-8"), "sha256").hexdigest()
+        if ref not in expect:
+            continue
+        states[ref] = {"exists": True, "enabled": item[1], "groups": []}
+        if expect[ref].groups and expect[ref].gone is None:
+            wanted[uid] = ref
+    if wanted:
+        held = groups_of(sorted(wanted))
+        for uid, ref in wanted.items():
+            ids = held.get(uid) if isinstance(held, dict) else None
+            if not isinstance(ids, list):
+                raise VerifyError("the Keycloak step gave no group list")
+            states[ref]["groups"] = sorted(g for g in expect[ref].groups if g in ids)
     return states
+
+
+def keycloak_states(call: Callable, key: bytes, expect: dict[str, Expect]) -> dict:
+    """`states_for` against the Admin API `call` in this process."""
+    return states_for(expect, key, keycloak_accounts(call),
+                      lambda uids: keycloak_groups(call, uids))
 
 
 def _admin_call(tree: dict, config_dir: Path):
@@ -311,21 +329,26 @@ def read_key(config_dir: Path, repo_root: Path) -> bytes:
         raise VerifyError(f"{path}: {exc}") from None
 
 
-def keycloak_step(tree: dict, config_dir: Path, repo_root: Path, checks_path: Path) -> dict:
-    """The admin step (`lib.cli erasure-verify-keycloak`), here or in the one-shot
-    container: the states for the checks file, as one JSON object."""
+def _guarded(step: Callable):
     try:
-        checks = json.loads(Path(checks_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise VerifyError(f"the checks file cannot be read: {exc}") from None
-    key = read_key(config_dir, repo_root)
-    try:
-        states = keycloak_states(_admin_call(tree, config_dir), key, checks)
+        return step()
     except VerifyError:
         raise
     except Exception as exc:  # noqa: BLE001 - every failure of the admin API is exit 2
         raise VerifyError(f"Keycloak cannot be asked: {exc.__class__.__name__}") from None
-    return {"format": CHECKS_FORMAT, "states": states}
+
+
+def keycloak_step(tree: dict, config_dir: Path, groups_for: str | None) -> dict:
+    """The admin step (`lib.cli erasure-verify-keycloak`), here or in the one-shot
+    container: every account id with `enabled`, or with `groups_for` (ids, comma-
+    separated) the group ids of those accounts."""
+    call = _guarded(lambda: _admin_call(tree, config_dir))
+    if groups_for is None:
+        return {"format": STEP_FORMAT, "accounts": _guarded(lambda: keycloak_accounts(call))}
+    uids = [_uid(u) for u in groups_for.split(",") if u]
+    if not uids or len(uids) > GROUPS_PER_STEP:
+        raise VerifyError(f"--groups-for takes 1 to {GROUPS_PER_STEP} account ids")
+    return {"format": STEP_FORMAT, "groups": _guarded(lambda: keycloak_groups(call, uids))}
 
 
 def ask_keycloak(tree: dict, config_dir: Path, repo_root: Path, expect: dict[str, Expect],
@@ -336,30 +359,38 @@ def ask_keycloak(tree: dict, config_dir: Path, repo_root: Path, expect: dict[str
 
     if not expect:
         return {}
+    key = read_key(config_dir, repo_root)
     root = tree.get("", {})
-    path = Path(config_dir) / CHECKS_FILE
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    common.atomic_write_private(path, json.dumps(checks_doc(expect), sort_keys=True))
-    try:
-        if keycloak_admin_path.needs_oneshot(root):
-            code, out, err = keycloak_admin_path.run_output(
-                root, config_dir, repo_root, [KEYCLOAK_STEP, f"--checks={path}"], runner=runner
-            )
-            if code != 0:
-                last = (err.strip().splitlines() or ["no answer"])[-1]
-                raise VerifyError(f"Keycloak cannot be asked: {last[:300]}")
-            try:
-                doc = json.loads(out.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                raise VerifyError("the Keycloak step gave no answer") from None
-        else:
-            doc = keycloak_step(tree, config_dir, repo_root, path)
-    finally:
-        path.unlink(missing_ok=True)
-    states = doc.get("states") if isinstance(doc, dict) else None
-    if not isinstance(states, dict):
-        raise VerifyError("the Keycloak step gave no answer")
-    return states
+    if not keycloak_admin_path.needs_oneshot(root):
+        call = _guarded(lambda: _admin_call(tree, config_dir))
+        return _guarded(lambda: keycloak_states(call, key, expect))
+
+    def step(args: list[str]) -> dict:
+        code, out, err = keycloak_admin_path.run_output(
+            root, config_dir, repo_root, [KEYCLOAK_STEP, *args], runner=runner
+        )
+        if code != 0:
+            last = (err.strip().splitlines() or ["no answer"])[-1]
+            raise VerifyError(f"Keycloak cannot be asked: {last[:300]}")
+        try:
+            doc = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise VerifyError("the Keycloak step gave no answer") from None
+        if not isinstance(doc, dict) or doc.get("format") != STEP_FORMAT:
+            raise VerifyError("the Keycloak step gave no answer")
+        return doc
+
+    def groups_of(uids: list[str]) -> dict:
+        held: dict = {}
+        for at in range(0, len(uids), GROUPS_PER_STEP):
+            part = uids[at:at + GROUPS_PER_STEP]
+            held.update(step([f"--groups-for={','.join(part)}"]).get("groups") or {})
+        return held
+
+    accounts = step([]).get("accounts")
+    if not isinstance(accounts, list):
+        raise VerifyError("the Keycloak step gave no account list")
+    return states_for(expect, key, accounts, groups_of)
 
 
 def compare(expect: dict[str, Expect], states: dict) -> dict[str, list[int]]:
