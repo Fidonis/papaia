@@ -894,11 +894,12 @@ With `--force` the upgrade goes ahead, and that module is stopped, set inactive 
 the target accepts with `addon install` and start it to bring it back. A module that is not
 installed is not installed by the upgrade.
 
-**Add-ons outside the target's delivery.** An add-on that the installed release lists and the target does not (a module that is not
-part of the target's suite) stops the upgrade at stage 0: the target's bill of materials
-lists none of its image repositories, and `addon install --accept-unlisted-images` checks
-against the bill of the installed release only. `--accept-unlisted-images=ADDON` applies
-the rule of `addon install` to one active add-on during the upgrade:
+**Add-ons outside the target's delivery.** An add-on that the installed release lists and
+the target does not (a module that is not part of the target's suite) stops the upgrade at
+stage 0: the target's bill of materials lists none of its image repositories, and
+`addon install --accept-unlisted-images` checks against the bill of the installed release
+only. `--accept-unlisted-images=ADDON` applies the rule of `addon install` to one active
+add-on during the upgrade:
 
 ```bash
 tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data --dry-run
