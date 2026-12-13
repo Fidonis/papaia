@@ -106,6 +106,15 @@
 #                            a module wrote for the clients in its client_keys
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
 #                            the exposes declarations (setup, start and addon do it too)
+#   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
+#                            the data class of a catalog entry (the catalog never raises
+#                            a declared class)
+#   papaia-ctl catalog ceiling request --entry=ID [--operation=NAME] --class=CLASS
+#                            --justification=TEXT [--config-dir=PATH] — ask to lower it
+#   papaia-ctl catalog ceiling approve --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — a second host account confirms the request
+#   papaia-ctl catalog ceiling revoke --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — back to the declared class
 #   papaia-ctl settings show [--json] [--config-dir=PATH] — contact point, brand, four eyes
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
@@ -258,7 +267,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,251p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,260p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -419,7 +428,8 @@ case "$cmd" in
         sub="${1:-}"; shift || true
         case "$sub" in
             render)    cmd_catalog_render "$@" ;;
-            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render."; exit 2 ;;
+            ceiling)   cmd_catalog_ceiling "$@" ;;
+            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling."; exit 2 ;;
         esac
         ;;
     settings)      cmd_settings "$@" ;;
