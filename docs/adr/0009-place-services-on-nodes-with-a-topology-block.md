@@ -74,9 +74,34 @@ to leave every existing single-host installation exactly as it is.
 - **Negative**: The catalogue is a list in code. A new optional module needs an entry. The
   catalogue tests fail when a profile or an env directory belongs to no service.
 - **Negative**: In distributed mode every public URL has to be a host name without a port,
-  because the bundled proxy serves all of them from its node.
+  because a bundled proxy serves it by name from its node.
 - **Neutral**: The controller's bundle points at the full configuration tree, since
   papaia-manager mounts it. Only the env files differ from the single-node layout.
+
+## Amendment: several proxies (#585)
+
+With one proxy, an add-on that attaches to the proxy runs on the proxy's node. With
+`dmz-split` that put wiki content, documents and n8n's stored credentials on the edge node,
+or left Paperless (proxy and LibreChat) not placeable at all.
+
+- **`nginx` is the one service that may run on several nodes.** `placement.nginx` takes a
+  list (`[edge, internal]`); every node of it runs a Nginx Proxy Manager with its login
+  sidecar and oauth2-proxy. The first is the default proxy. A list of one, or a plain node
+  name, is today's single proxy and writes nothing new.
+- **Every public host name is served by exactly one proxy:** a core URL by the proxy on its
+  service's node, else by the default proxy; an add-on's interface by the proxy on the
+  add-on's node, which is the one it attaches to; the main address by the proxy of Mein
+  Bereich. The optional `ingress` block (host name -> node) moves a core URL or the main
+  address to another proxy; an add-on's interface cannot move, since its network exists on
+  one node only.
+- **Each proxy after the first has an admin UI of its own** (`nodes.<name>.npm_admin_host`).
+  The realm gives every admin URL its login callback.
+- **The controller decides and ships the result.** Each proxy node's bundle carries
+  `ingress-proxy.json`: the host names that proxy serves, the ones the others serve and its
+  admin URL. `npm-provision` runs once per proxy node and creates, corrects and keeps only
+  its own hosts; a core host another proxy now serves is removed there.
+- **The add-on placement check** accepts an add-on on any proxy node, so Paperless becomes
+  placeable next to LibreChat and MediaWiki and n8n can stay on the internal node.
 
 ## Alternatives considered
 
@@ -92,4 +117,5 @@ to leave every existing single-host installation exactly as it is.
 ## References
 
 - `tools/lib/topology.py` — catalogue, model, validation, presets, projection.
+- `tools/lib/proxies.py` — which proxy serves which host name (several proxies).
 - `tools/tests/test_golden_single_node.py` — the single-node output this must not change.

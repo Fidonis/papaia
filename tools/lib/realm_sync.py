@@ -457,13 +457,45 @@ class Name:
     owner: str
     token_exchange: bool = False
     test_profile_only: bool = False
+    # The modules that may declare the entry (Fidonis/papaia-kit#75). The owner is the
+    # accountable repository; for a component repository (`paperless-mcp-rbac`) that is
+    # not the name of the add-on module that declares the entry (`paperless`,
+    # `paperless-connect`). Empty: only the module named like the owner, as before.
+    modules: tuple[str, ...] = ()
+
+    @property
+    def declarers(self) -> tuple[str, ...]:
+        """The module names that may declare the entry."""
+        return self.modules or (self.owner,)
+
+    def declared_by(self, module: str) -> bool:
+        return module in self.declarers
+
+    def refusal(self) -> str:
+        """Why another module may not declare the entry, naming the allowed ones."""
+        text = f"belongs to {self.owner}"
+        if self.declarers != (self.owner,):
+            text += f" and may be declared only by {', '.join(self.declarers)}"
+        return text
+
+
+def _register_entry(row: dict) -> Name:
+    """One entry of the register snapshot; `modules` is a list of module names."""
+    modules = row.get("modules", ())
+    if not isinstance(modules, (list, tuple)) or not all(
+        isinstance(m, str) and _NAME_RE.match(m) for m in modules
+    ):
+        raise RealmSyncError(
+            f"naming register: entry {row.get('name')!r}: modules must be a list of module names"
+        )
+    return Name(**{**row, "modules": tuple(modules)})
 
 
 class Register:
     def __init__(self, data: dict) -> None:
         if data.get("format") != REGISTER_FORMAT:
             raise RealmSyncError(f"naming register: format is not {REGISTER_FORMAT}")
-        entries = [Name(**e) for e in data["entries"]]
+        entries = [_register_entry(e) for e in data["entries"]]
         self._by_kind: dict[str, dict[str, Name]] = {}
         for entry in entries:
             self._by_kind.setdefault(entry.kind, {})[entry.name] = entry
@@ -472,6 +504,8 @@ class Register:
         self.service_accounts = self._by_kind.get("service-account", {})
         self.audiences = set(self._by_kind.get("audience", {}))
         self.owners = {e.owner for e in entries}
+        # Every module that may declare some entry (an owner, or one the entry names).
+        self.declarers = {m for e in entries for m in e.declarers}
         self._removed = {r["name"]: r for r in data["removed"]}
 
     def successor(self, name: str, kind: str | None = None) -> str | None:
@@ -855,6 +889,44 @@ def core_profile_modules(config_dir: Path, repo_root: Path) -> list[Module]:
     return found
 
 
+def core_profile_audiences(
+    config_dir: Path, repo_root: Path, register: Register
+) -> dict[str, frozenset[str]]:
+    """The registered audiences the core serves under its active profiles without a module
+    of their own, audience -> the identity kinds its entry admits: the servers of the
+    platform catalog's core profiles (lib/catalog.py CORE_PROFILES), such as the tool server
+    of `rag` with `mcp-qdrant`. The conflict check of `addon install` counts the same
+    servers, so an audience is installed here exactly when an add-on may not serve it as
+    well (Fidonis/papaia#666). Their clients come from the realm template and are not
+    managed here; a server without a registered audience (the web crawler tool server) gives
+    nothing. The profiles of CORE_PROFILE_MODULES are left out: they are modules."""
+    from . import catalog  # it imports this module through the render path
+
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found: dict[str, set[str]] = {}
+    for profile, directory in catalog.CORE_PROFILES.items():
+        if profile in CORE_PROFILE_MODULES or profile not in active:
+            continue
+        path = repo_root / directory / "exposes.yaml"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise RealmSyncError(f"core profile {profile}: {path} cannot be read: {exc}") from None
+        if not isinstance(doc, dict) or set(doc) != {"exposes"} or not isinstance(
+            doc["exposes"], list
+        ):
+            raise RealmSyncError(f"core profile {profile}: {path} must hold exactly exposes")
+        for entry in doc["exposes"]:
+            if not isinstance(entry, dict):
+                raise RealmSyncError(f"core profile {profile}: an exposes entry must be a mapping")
+            audience = entry.get("audience")
+            if not isinstance(audience, str) or audience not in register.audiences:
+                continue
+            identity = _check_identity(entry, f"core profile {profile}, entry {entry.get('id')}")
+            found.setdefault(audience, set()).update(identity or ())
+    return {audience: frozenset(kinds) for audience, kinds in found.items()}
+
+
 @dataclass
 class ClientSpec:
     client_id: str
@@ -1025,8 +1097,8 @@ def _parse_accounts(
             raise RealmSyncError(f"{label}: service account: unknown field {', '.join(unknown)}")
         sa_label = f"{label}: service account {account.get('id')}"
         name = register.check(account.get("id"), "service-account", sa_label)
-        if register.service_accounts[name].owner != module.name:
-            raise RealmSyncError(f"{sa_label}: belongs to {register.service_accounts[name].owner}")
+        if not register.service_accounts[name].declared_by(module.name):
+            raise RealmSyncError(f"{sa_label}: {register.service_accounts[name].refusal()}")
         if not _ACCOUNT_ID_RE.match(name):
             raise RealmSyncError(f"{sa_label}: a declared account is named svc-<module>-<purpose>")
         owner = _resolve_person(account.get("owner_sub"), module, f"{sa_label}: owner_sub")
@@ -1392,6 +1464,7 @@ def build_plan(
     pairings: list[Pairing],
     *,
     core_audiences: frozenset[str] = frozenset(),
+    profile_audiences: dict[str, frozenset[str]] | None = None,
     platform_pairings: list[Pairing] | tuple[Pairing, ...] = (),
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
@@ -1400,6 +1473,9 @@ def build_plan(
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
     the audiences the core serves itself under its active profiles (persons only);
+    `profile_audiences` the audiences of the servers of core profiles without a module,
+    with the identity kinds they admit (core_profile_audiences), served like an add-on's
+    but with the client of the realm template;
     `platform_pairings` the exchange rights the sync sets itself for them.
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
     add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
@@ -1487,9 +1563,9 @@ def build_plan(
                 if unknown:
                     raise RealmSyncError(f"{entry_label}: role: unknown field {', '.join(unknown)}")
                 name = register.check(role.get("name"), "role", entry_label)
-                if register.roles[name].owner != module.name:
+                if not register.roles[name].declared_by(module.name):
                     raise RealmSyncError(
-                        f"{entry_label}: role {name} belongs to {register.roles[name].owner}"
+                        f"{entry_label}: role {name} {register.roles[name].refusal()}"
                     )
                 roles.add(name)
             for surface in _list(entry, "ui", entry_label):
@@ -1503,9 +1579,9 @@ def build_plan(
                 accounts += _parse_accounts(
                     entry["service_accounts"], module, register, entry_label
                 )
-        if module.name in register.owners:
+        if module.name in register.declarers:
             for client_id, entry in product_clients.items():
-                if entry.owner == module.name:
+                if entry.declared_by(module.name):
                     manage(client_id, module.name)
 
     for audience in sorted(core_audiences):
@@ -1516,6 +1592,16 @@ def build_plan(
         identities.setdefault(audience, set()).add("person")
         person_audiences.add(audience)
         manage(audience, "papaia")
+
+    # The servers of core profiles without a module (the tool server of `rag`): installed,
+    # so a confirmed pairing to them is active as with the add-on that serves the same
+    # audience; their client stays the one of the realm template (Fidonis/papaia#666).
+    for audience, admitted in sorted((profile_audiences or {}).items()):
+        register.check(audience, "audience", "core profile audience")
+        audiences.add(audience)
+        identities.setdefault(audience, set()).update(admitted)
+        if audience in PERSON_ONLY_AUDIENCES or set(admitted) == {"person"}:
+            person_audiences.add(audience)
 
     _plan_chat_relay(
         register,
@@ -1802,10 +1888,8 @@ def _plan_client_keys(
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client!r} is not a registered client"
                 )
-            if entry.owner != module.name:
-                raise RealmSyncError(
-                    f"{label}: client_keys: {decl.client} belongs to {entry.owner}"
-                )
+            if not entry.declared_by(module.name):
+                raise RealmSyncError(f"{label}: client_keys: {decl.client} {entry.refusal()}")
             spec = clients.get(decl.client)
             if spec is None:
                 raise RealmSyncError(
@@ -4307,15 +4391,20 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
+            profile_audiences=core_profile_audiences(config_dir, repo_root, register),
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree),
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
+        from . import topology  # through render_core it imports this module
+
+        admin_hosts = topology.admin_hosts_value(config_dir, root)
         plan.hardening = rh.with_declared(
             rh.load(
-                {**root, **keycloak},
+                {**root, **keycloak, **({topology.ADMIN_HOSTS_KEY: admin_hosts}
+                                        if admin_hosts else {})},  # fmt: skip
                 tree.get("ai/librechat", {}),
                 lifetime=delegation_lifetime.stored(config_dir),
                 chat=chat_servers.chat_on(root),
@@ -4521,6 +4610,7 @@ def sync_external_allowlist(
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
+            profile_audiences=core_profile_audiences(config_dir, repo_root, register),
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree),
             relay_eligible=relay_eligible,
