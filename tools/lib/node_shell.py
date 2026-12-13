@@ -662,6 +662,42 @@ def verb_compose_down(ctx: Context, args: list[str]) -> int:
     return _compose(ctx, "down")
 
 
+def _listing(argv: list[str], env: dict[str, str] | None = None) -> list[str]:
+    """The lines a listing command prints; Failed when it fails."""
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)  # noqa: S603
+    except FileNotFoundError as exc:
+        raise Failed(f"{argv[0]} not found on this node") from exc
+    if done.returncode != 0:
+        raise Failed((done.stderr or "docker compose failed").strip())
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def verb_compose_prune(ctx: Context, args: list[str]) -> int:
+    """Remove the containers of the core services that no longer run on this node: their
+    profiles are all off, or the service now runs on another node. `up` leaves such a
+    container alone, since its service is still declared, so it would keep running. Its
+    volumes stay. Every profile the files declare is set for the listing and the removal,
+    so Compose finds a service whatever its profile, as `start` does on one host."""
+    _no_args(args)
+    materialize(ctx)
+    declared = ",".join(_listing(compose_argv(ctx, "config", "--profiles")))
+    if not declared:
+        return 0
+    active = set(_listing(compose_argv(ctx, "config", "--services")))
+    env = {**os.environ, "COMPOSE_PROFILES": declared}
+    running = _listing(compose_argv(ctx, "ps", "--all", "--format", "{{.Service}}"), env)
+    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]]
+    if not gone:
+        return 0
+    print(
+        f"removing the containers that no longer run on node '{ctx.node}' (a profile that"
+        f" is off, or a service placed elsewhere): {' '.join(gone)}; their volumes are kept",
+        flush=True,
+    )
+    return ctx.run(compose_argv(ctx, "rm", "--stop", "--force", *gone), env=env)
+
+
 def verb_compose_stop(ctx: Context, args: list[str]) -> int:
     names, _ = _split_options(args, set())
     addon = _addon_target(names)
@@ -1141,6 +1177,7 @@ VERBS: dict[str, Verb] = {
     "compose-up": verb_compose_up,
     "compose-down": verb_compose_down,
     "compose-stop": verb_compose_stop,
+    "compose-prune": verb_compose_prune,
     "compose-restart": verb_compose_restart,
     "gateway-reload": verb_gateway_reload,
     "compose-ps": verb_compose_ps,

@@ -160,7 +160,7 @@ rule set -- plain `ufw` among them -- does not apply to the link port at all.
 
 | Command | In a distributed installation |
 |---|---|
-| `start [--node=NAME] [--addons]` | Renders, hands each node its release and bundle, then starts in order: link gateways, Keycloak and the mail relay, LiteLLM, the application, the proxy last. A failing node stops the sequence and is named. |
+| `start [--node=NAME] [--addons]` | Renders, hands each node its release and bundle, then starts in order: link gateways, Keycloak and the mail relay, LiteLLM, the application, the proxy last. A failing node stops the sequence and is named. Without `--profiles`, each node first removes the containers of services that no longer run there (a profile switched off, or a service placed on another node); their volumes stay. |
 | `stop [--node=NAME] [--clean-up] [--addons]` | The same order backwards. |
 | `status [--json]` | One report, a section per node; JSON adds `node` and `nodes`. |
 | `doctor [--json]` | The controller's checks plus `nodes` (each node's own checks, version skew, clock), `links` (a TLS handshake per link, certificate expiry) and `file_modes` (the config dir keeps the mode 600 of the link keys; not the case on a Windows drive in WSL2 without `metadata`). |
@@ -330,7 +330,7 @@ A few names differ from the ones the planning issues used:
 | the services "Nginx Proxy Manager", "LibreChat websearch" | the placement keys `nginx`, `websearch` |
 | a node's config directory | the node's `root`; its configuration is `<root>/config` |
 | the link gateway's "own profile" | the Compose profile `link-gateway` |
-| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host |
+| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host, and `compose-prune`, which removes what no longer runs on the node before a whole `start` |
 
 ## papaia-manager
 

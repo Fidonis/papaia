@@ -93,6 +93,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "compose-up",
         "compose-down",
         "compose-stop",
+        "compose-prune",
         "compose-restart",
         "gateway-reload",
         "links",

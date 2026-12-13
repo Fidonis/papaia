@@ -697,7 +697,9 @@ the chat, its stores and the relay, and the web search) and names them. Their vo
 so the data is there when the profile is switched on again. `npm-provision` removes the
 proxy host of such an interface, and the realm sync disables the chat's client while the
 chat is off, which ends its open sessions. `status` and `doctor` name a container that runs
-although its profile is off. A start with `--profiles` leaves the other profiles as they are.
+although its profile is off. A start with `--profiles` leaves the other profiles as they are. In a
+distributed installation a start without `--profiles` does the same on every node it starts,
+which also removes the containers of a service that now runs on another node.
 
 Adds any variable the checkout's `.env.example` files ship and the config directory's
 `.env` lacks (existing values are never changed), copies the `.env` files from the config

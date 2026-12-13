@@ -220,6 +220,15 @@ def start(
                     print(f"ERROR: add-on {addon} did not start on node '{name}' (exit {code});"
                           " the core starts without it.", file=sys.stderr, flush=True)
                     failed_addons.append(addon)
+    if not profiles:
+        # As on one host: a whole start runs exactly what is on. What a profile switched off
+        # (or a service moved to another node) left running on a node goes now, its data
+        # stays. A failure only warns; the next start tries again.
+        for name in names:
+            if _run(cluster, name, ["compose-prune"]) != 0:
+                print(f"WARNING: node '{name}': the containers of services that no longer run"
+                      " there could not be removed (see above); the next start tries again.",
+                      file=sys.stderr, flush=True)
     for _group, name, services in _groups(cluster, names, profiles, reverse=False):
         _say(f"node {name}: starting {', '.join(services)}")
         code = _run(cluster, name, ["compose-up", *services])
