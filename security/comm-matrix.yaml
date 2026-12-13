@@ -36,7 +36,10 @@ rows:
     to: edge proxy (nginx-proxy-manager)
     ports: [443, 80]
     protocol: tcp
-    purpose: all user interfaces and the login; port 80 only redirects to 443
+    purpose: >-
+      all user interfaces and the login; port 80 only redirects to 443. A
+      distributed installation with several proxies has one such edge per proxy
+      node, each for the host names it serves (papaia-ctl topology show)
     when: always
     required: true
 
