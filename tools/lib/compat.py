@@ -42,7 +42,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, erasure_journal, exposes, semver
+from . import client_addresses, exposes, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -956,6 +956,11 @@ def evaluate_addon(
     # module its own file. A compose file that mounts the target would let the add-on write
     # the journal of another module, so not even --force lets it in.
     if addon_path is not None:
+        # Imported here: erasure_journal needs papaia-kit, which only papaia-ctl's runtime
+        # environment carries, and the image tools (build-images, scan-images,
+        # check-image-pins) reach this module through lib.images on the base interpreter.
+        from . import erasure_journal
+
         mounts = erasure_journal.compose_problems(addon_path)
         if mounts:
             return CompatResult(
