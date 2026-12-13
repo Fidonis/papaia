@@ -615,8 +615,8 @@ _addon_attach_core() {
     info "Joining ${services[*]} to the networks of $addon_name"
     local list verified=0
     list="$(mktemp)"
-    if ! docker compose ${core_args[@]+"${core_args[@]}"} config --images "${services[@]}" \
-            > "$list"; then
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            config --images ${services[@]+"${services[@]}"} > "$list"; then
         verified=1
     else
         ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
@@ -627,7 +627,8 @@ _addon_attach_core() {
         warn "$addon_name at the next 'papaia-ctl start'."
         return 0
     fi
-    if ! docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps "${services[@]}"; then
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            up -d --no-deps ${services[@]+"${services[@]}"}; then
         warn "${services[*]} did not join the networks of $addon_name; run 'papaia-ctl start'"
         warn "to complete it."
     fi
