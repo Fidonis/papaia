@@ -383,13 +383,25 @@ def test_other_roles_for_a_recorded_pairing_are_refused(tmp_path):
     assert not _recorded(config)[("flow-engine", "mcp-paperless")].confirmed
 
 
-def test_forbidden_roles_are_refused_before_anything_is_written(tmp_path):
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("papaia-admin", "never reaches"),
+        ("acl-readers,papaia-admin", "never reaches"),
+        ("realm-management:view-users", "realm role names"),
+        ("acl-readers,papaia-work:work-user", "realm role names"),
+    ],
+)
+def test_papaia_admin_and_client_roles_in_the_roles_option_are_refused(
+    tmp_path, value, message
+):
     config = _config(tmp_path)
 
-    with pytest.raises(pa.PairingError, match="never reaches"):
+    with pytest.raises(pa.PairingError, match=message):
         pa.approve(config, REGISTER, "papaia-studio-gateway", "mcp-paperless", ["r"],
-                   person="host:anna", roles=["papaia-admin"])
+                   person="host:anna", roles=pa._roles_arg(value))
     assert not rs.pairings_path(config).exists()
+    assert _outbox_rows(config) == []
 
 
 def test_the_roles_option_splits_on_commas_and_an_empty_value_names_none():
