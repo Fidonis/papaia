@@ -712,7 +712,16 @@ last part of every `keycloak-role-sync` step, so of every `start`) reconciles th
 - the `exposes:` sections of the active add-ons (generation 7): the module is the
   add-on's name in `deployment.yaml`, and the manifest's `name` must be the same (an
   add-on installed as `foo` whose manifest says `papaia-flow` is refused); its `roles`, the
-  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`;
+  `audience` of each entry, `ui[].visible_for_roles`, `delegation` and `service_accounts`.
+  A module declares a role, a service account, `client_keys` or `client_addresses` of a
+  client, and gets the clients of the register managed, only for entries it may declare:
+  the owner is the accountable repository, and an entry may name the modules allowed to
+  declare it (`modules`, Fidonis/papaia-kit#75), for example
+  `modules: [paperless, paperless-connect]` for names owned by the component
+  `paperless-mcp-rbac`. An entry without `modules` is declared only by the module named
+  like its owner. Any other module is refused (exit 2) with the owner and the allowed
+  modules in the message. When two allowed modules are installed at once, the clients of
+  the entry are claimed twice and the sync is refused as well;
 - `$PAPAIA_CONFIG_DIR/security/pairings.yaml`, which client may exchange tokens for
   which audience. The file grants exchange rights: it and its directory must belong to
   the user running `papaia-ctl` (or root) and must not be writable by group or others; a
@@ -855,7 +864,7 @@ What the sync manages:
 | Object | Rule |
 |---|---|
 | Clients | Every register client of an installed module and the resource-server client of each registered audience a module declares. Attribute `papaia.managed=true` (a fixed value, no wildcard), `papaia.owner=<module>`, `fullScopeAllowed: false`, no implicit flow, no password grant; `standard.token.exchange.enabled` only where the register grants it; PKCE S256 on every managed client (the client policy `papaia-hardening` refuses an update of a managed client without it). Resource servers are bearer-only. A client-level mapper that adds an audience (audience mapper, audience resolve, any mapper writing `aud`) is removed: audiences come only from `aud-*` scopes. So is a client-level mapper that adds a role whatever the token scope says (hardcoded role, role name mapper, script mappers, any other mapper writing `roles`, `realm_access` or `resource_access`); Keycloak's own realm and client role mappers stay, they only show roles already in the token scope. Keycloak puts a client's own client roles, with their composites, into its token scope whatever `fullScopeAllowed` says; module roles are realm roles, so a client role of a managed client may include only other roles of that client, and every other composite (a realm role, a `realm-management` role) is removed, one audit row each. |
-| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed; protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
 | `offline_access` | Only `flow-engine` and `assist-gate`, and only while Flow (`flow.*`) or the assistant (`assist.*`) is installed and declares `delegation` with purposes of its own. It is removed from every other client that can obtain a token, including a holder client whose module is not installed, and from the realm's default scopes for new clients. A manifest of any other module that declares `delegation`, or a purpose of the other holder, is refused. |
 | Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`; `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it. |
 | Token scope | A sign-in client's token carries its module's roles, every existing role of a `visible_for_roles` and `papaia-confirm`. `papaia-admin` never enters a module client's scope (it is a composite of every module's admin role and of `realm-management` roles); an admin gets the module's own admin role through it. A role whose composite reaches outside that set or into client roles is left out and named in a note, and client roles are removed from a module client's scope, so an admin's token of a module client carries nothing of `realm-management` and no other module's admin role. A `visible_for_roles` entry of a module that is not installed waits until its role exists. |
@@ -1784,8 +1793,14 @@ topology:
       bind_ip: <optional>           # HOST_IP on that node (default 127.0.0.1 behind the proxy)
       ingress_ip: <optional>        # edge ports on the proxy's node (default: its address)
       gpu: none | nvidia | amd | intel | vulkan   # optional hint for LocalAI
+      npm_admin_host: <url>         # admin UI of this node's proxy, for every proxy
+                                    # after the first (several proxies only)
   placement:                        # catalogue service -> node; default: the controller
     <service>: <node>
+    nginx: <node> | [<node>, ...]   # the proxy alone may run on several nodes;
+                                    # the first is the default proxy
+  ingress:                          # optional, several proxies: host name -> proxy node
+    <host name>: <node>
 ```
 
 The unit of placement is a service of the catalogue in `tools/lib/topology.py`: a service is
@@ -1795,6 +1810,12 @@ of the whole installation for what is decided cluster-wide (realm clients, proxy
 mail relay). In distributed mode the render projects one bundle per node into
 `$PAPAIA_CONFIG_DIR/nodes/<name>/bundle/` with only that node's env files, configuration,
 certificates and overrides. The decision is recorded in ADR 0009.
+
+With several proxies every public host name is served by exactly one of them
+(`tools/lib/proxies.py`): the proxy on the node of its service or add-on, else the default
+proxy, unless `ingress` names another. Each proxy node's bundle carries `ingress-proxy.json`
+with its share, and `npm-provision` runs once per proxy node (docs/distributed.md, "Several
+proxies").
 
 ### Active set
 

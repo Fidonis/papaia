@@ -426,11 +426,14 @@ def _paperless_gate_missing(name: str, addon_path: Path) -> bool:
     return True
 
 
-def _bom_withholds(name: str, repo_root: Path) -> bool:
+def _bom_withholds(name: str, repo_root: Path,
+                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """A module the signed bill of materials of this checkout does not offer is not
     put in place by another route either: Paperless only when the bill of materials
-    lists its gate (lib/module_offer.py). Not forcible."""
-    reason = module_offer.install_refusal(name, repo_root)
+    lists its gate (lib/module_offer.py). Not forcible. `anchored` is (configuration
+    directory, test trust anchor, correlation id) of `addon install
+    --test-trust-anchor=FILE` on a pre-release core (ADR 0030, amendment 4)."""
+    reason = module_offer.install_refusal(name, repo_root, *(anchored or ()))
     if reason is None:
         return False
     print(f"ERROR: addon '{name}' is not offered: {reason}.", file=sys.stderr)
@@ -438,12 +441,15 @@ def _bom_withholds(name: str, repo_root: Path) -> bool:
     return True
 
 
-def _gate_refuses(name: str, addon_path: Path, repo_root: Path) -> bool:
+def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
+                  anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
     version they would put in place: Paperless only with its gate in the add-on's
     compose file and, with a signed bill of materials in the checkout, in that bill too.
     Not forcible."""
-    return _paperless_gate_missing(name, addon_path) or _bom_withholds(name, repo_root)
+    return _paperless_gate_missing(name, addon_path) or _bom_withholds(
+        name, repo_root, anchored
+    )
 
 
 def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
@@ -794,7 +800,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    if _gate_refuses(name, addon_path, repo_root):
+    anchor = getattr(args, "test_trust_anchor", None)
+    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
+    if _gate_refuses(name, addon_path, repo_root, anchored):
         return 2
 
     node = getattr(args, "node", None)
@@ -1047,17 +1055,47 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 
 
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
-    """The same warning for the core modules of a profile that is on (the workplace)."""
+    """The same warning for the core modules of a profile that is on (the workplace). A
+    module that names a class per request is judged by the class its settings make a
+    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    if not model_routes.gateway_on(config_dir):
+        return
     for module in model_gateway.active_core_modules(config_dir):
         try:
             manifest = model_gateway.core_manifest(
                 Path(repo_root), model_gateway.CORE_MODULES[module][1]
             )
+            aliases, classes, settings = model_gateway.core_module_judged(
+                config_dir, repo_root, module
+            )
         except model_gateway.ModelGatewayError as exc:
             print(f"WARNING: core module '{module}': its model needs are unknown: {exc}",
                   file=sys.stderr)
             continue
-        report_route_classes(config_dir, module, manifest, kind="core module")
+        if not settings:
+            report_route_classes(config_dir, module, manifest, kind="core module")
+            continue
+        try:
+            routes = model_routes.read_route_file(config_dir)
+        except model_routes.ModelRoutesError as exc:
+            print(f"WARNING: core module '{module}': the data classes of its model routes "
+                  f"are unknown: {exc}", file=sys.stderr)
+            continue
+        above, missing, _undeclared = model_routes.above_route(classes, aliases, routes)
+        named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
+        env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
+        for item in above:
+            print(
+                f"WARNING: core module '{module}': its requests of {item['alias']} name up "
+                f"to {item['need_class']} ({named} in {env_file}), above the class of the "
+                f"route ({item['route_class']}); the gateway refuses them until the route "
+                f"takes that class or the settings are lowered to {item['route_class']} "
+                "(docs/model-gateway.md)",
+                file=sys.stderr,
+            )
+        for alias in missing:
+            print(f"WARNING: core module '{module}': its model need {alias} has no route in "
+                  "the gateway", file=sys.stderr)
 
 
 def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: dict) -> int:
@@ -1325,13 +1363,19 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     )
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
-    plan["blocked"] = bool(exit_code)
+    # The image check of the new version, which bash ran before this step (a dry run
+    # only; the real run stops at a refusal before the plan is applied).
+    images_status = getattr(args, "images", None)
+    if images_status:
+        plan["images"] = {"status": images_status}
+    images_refused = images_status == addon_upgrade.IMAGES_REFUSED
+    plan["blocked"] = bool(exit_code) or images_refused
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
-    if exit_code:
+    if exit_code or images_refused:
         return 2
 
     if args.answers_out:
@@ -1422,6 +1466,18 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     if _catalog_refuses(config_dir, repo_root, deployed, name):
         return 2
     deployment.save(config_dir, deployed)
+    # The switch itself, before anything that may still fail after it: the configuration
+    # now belongs to the new version, whatever happens to the containers.
+    detail = {
+        "addon": name,
+        "from": plan["current"]["version"],
+        "to": plan["candidate"]["version"],
+        "outcome": "switched",
+        "in_place": plan["in_place"],
+    }
+    if args.restore_point:
+        detail["restore_point"] = args.restore_point
+    _audit_addon_upgrade(config_dir, detail, getattr(args, "correlation_id", None))
     _render_integration(config_dir, repo_root)
 
     # Managed clients: their secrets were filled in by apply_upgrade before the .env was
@@ -1444,6 +1500,43 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         f"Addon upgraded: {name} {plan['current']['version'] or 'unknown'}"
         f" -> {plan['candidate']['version'] or 'unknown'}"
     )
+    return 0
+
+
+def _audit_addon_upgrade(config_dir: Path, detail: dict, correlation: str | None) -> None:
+    """One `addon_upgrade` row in the host's audit journal. A journal that cannot be
+    written is reported and does not undo what was done."""
+    result, error_code = addon_upgrade.OUTCOMES[detail["outcome"]]
+    try:
+        row = images._row("addon-upgrade", "addon_upgrade", detail, correlation)
+        row["result"], row["error_code"] = result, error_code
+        images.append_audit(config_dir, row)
+    except (images.ImageError, OSError) as exc:
+        print(f"WARNING: the audit row of the add-on upgrade was not written: {exc}",
+              file=sys.stderr)
+
+
+def cmd_addon_upgrade_record(args: argparse.Namespace) -> int:
+    """Record the outcome of `addon upgrade` in the audit journal (event `addon_upgrade`):
+    `images-refused` (stopped before anything changed), `completed` (which also ends the
+    entry's pending state), `rolled-back` (the image check refused after the switch and the
+    entry went back) or `recreate-failed`. Exit 2 when the add-on is not registered."""
+    config_dir = Path(args.config_dir)
+    deployed = deployment.load(config_dir)
+    entry = next((a for a in (deployed or {}).get("addons") or []
+                  if a.get("name") == args.name), None)
+    if entry is None:
+        print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+        return 2
+    new_manifest, _ = deployment.load_addon_manifest(Path(args.path))
+    registered, _ = deployment.load_addon_manifest(
+        deployment.resolve_addon_path(entry, Path(args.repo_root)))
+    detail = addon_upgrade.audit_detail(
+        entry, new_manifest, args.outcome,
+        registered_version=addon_upgrade.manifest_version(registered or {}))
+    _audit_addon_upgrade(config_dir, detail, args.correlation_id)
+    if args.outcome == "completed" and entry.pop(addon_upgrade.PENDING_KEY, None) is not None:
+        deployment.save(config_dir, deployed)
     return 0
 
 
