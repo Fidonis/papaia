@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ctl_uninstall_addon_networks import ADDONS, _HARNESS, _addon_downs, _setup
+from tests.test_ctl_uninstall_addon_networks import _HARNESS, ADDONS, _addon_downs, _setup
 
 TOOLS = Path(__file__).resolve().parents[1]
 SH = TOOLS / "lib" / "sh"
