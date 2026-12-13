@@ -517,11 +517,12 @@ def set_hold(config_dir: Path, findings: int | None, cid: str, *, runner=None) -
 def gate_status(config_dir: Path, *, runner=None) -> str | None:
     """The start gate's status from papaia-lifecycle's health report, None without it."""
     from . import doctor
+    from . import status as probe
 
     project = _project(config_dir)
 
-    def default(argv: list[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+    def default(argv: list[str]) -> probe.CommandResult:
+        return probe.run_command(argv, 30)
 
     run = runner or default
     try:

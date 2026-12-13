@@ -1154,7 +1154,7 @@ _erasure_verify_after() {
     local -a flags=(--trigger="$trigger")
     [ -n "$point" ] && flags+=(--restore-point="$point")
     local rc=0
-    ( _person_verify "${flags[@]}" ) || rc=$?
+    ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
     case "$rc" in
         0|3) ;;
         1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"

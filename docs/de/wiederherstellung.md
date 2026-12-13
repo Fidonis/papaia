@@ -147,6 +147,7 @@ Chat-Datenbank läuft; bis dahin bleibt ein Rückstand im Chat geschlossen. `pap
 | `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Schnappschuss geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen und die Konten aktivieren. |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Schnappschuss eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen und die Konten aktivieren. |
+| `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
 
 Ist das Sicherungsziel dauerhaft verloren (`CORE-STARTGATE-UNVERIFIED`), öffnen zwei
 Personen mit `papaia-admin` den Zugang ohne Prüfung. Bei einem fehlgeschlagenen
