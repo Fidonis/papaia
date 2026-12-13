@@ -242,10 +242,12 @@
 # start, upgrade, pairing list, pairing confirm, suite verify, setup (its pairing step and
 # module offer), restore and restore-scoped (their image checks), addon install and addon
 # start (their image checks) accepts a bill of materials of scope test signed with the
-# public key in FILE; banner and audit row, refused on a release core (ADR 0030). Never
-# read from the environment or a file. Likewise --test-password-file=FILE on breakglass
-# create and rotate also writes the new password to that new file (mode 0600), for a test
-# without a terminal; banner and audit row, refused on a release core.
+# public key in FILE; banner and audit row, refused on a release core (ADR 0030). The
+# module offer is read with it in the question round of setup and in the offer check of
+# addon install too (amendment 4). Never read from the environment or a file. Likewise
+# --test-password-file=FILE on breakglass create and rotate also writes the new password
+# to that new file (mode 0600), for a test without a terminal; banner and audit row,
+# refused on a release core.
 #
 # Internal, set by papaia-ctl when 'upgrade' re-executes itself from the
 # release it just checked out:
@@ -262,7 +264,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,249p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,251p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

@@ -60,7 +60,8 @@ _VALUES = (
 )
 
 
-def _run(tmp_path: Path, args: str, *, size_rc: int = 0, existing: bool = False):
+def _run(tmp_path: Path, args: str, *, size_rc: int = 0, existing: bool = False,
+         before: str = ""):
     config = tmp_path / "papaia-config"
     config.mkdir()
     if existing:
@@ -78,7 +79,7 @@ def _run(tmp_path: Path, args: str, *, size_rc: int = 0, existing: bool = False)
         '            echo "ROUND_APP_HOST=https://example.org" >&3\n',
         "".join(f"            echo '{line}'\n" for line in _VALUES.splitlines()),
     )
-    harness += f'cmd_setup --answers="{answers.as_posix()}" {args}\n'
+    harness += before + f'cmd_setup --answers="{answers.as_posix()}" {args}\n'
     assert BASH is not None
     done = subprocess.run(
         [BASH, "-c", harness], capture_output=True, text=True, timeout=30, check=False,
@@ -120,6 +121,25 @@ def test_the_round_hands_its_record_to_setup_and_sets_up_the_backup(tmp_path):
     assert "py_cli setup-mail-file-notice" in lines
     assert lines.index("py_cli setup-mail-file-notice") > lines.index(
         f"py_cli backup-recipients add --name=betrieb --key={RECIPIENT}")
+
+
+def test_the_round_reads_the_offer_with_the_test_trust_anchor(tmp_path):
+    """`setup --test-trust-anchor=FILE` (lib/sh/trust.sh sets TEST_TRUST_ANCHOR and the
+    correlation id) hands the anchor to the round as to the module offer after the
+    pairings; without it the round is called as before."""
+    done, lines = _run(tmp_path, "-y", before='TEST_TRUST_ANCHOR="/keys/test.pub"\n'
+                       'IMAGES_CORRELATION_ID="cid-1"\n')
+    assert done.returncode == 0, done.stderr
+    round_call = next(line for line in lines if line.startswith("py_cli setup-round "))
+    assert "--test-trust-anchor=/keys/test.pub" in round_call
+    assert "--correlation-id=cid-1" in round_call
+
+
+def test_the_round_without_the_anchor_is_called_as_before(tmp_path):
+    done, lines = _run(tmp_path, "-y")
+    assert done.returncode == 0, done.stderr
+    round_call = next(line for line in lines if line.startswith("py_cli setup-round "))
+    assert "--test-trust-anchor" not in round_call and "--correlation-id" not in round_call
 
 
 def test_answers_are_refused_for_an_existing_installation(tmp_path):
