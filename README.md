@@ -381,6 +381,10 @@ git clone https://github.com/Fidonis/papaia.git
 cd papaia
 ```
 
+Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
+contains the checkout) and the default backup target from it only under that name, and the
+[papaia-manager](#host-requirements) finds the checkout through it.
+
 **2. Run setup**
 
 ```bash
@@ -601,10 +605,10 @@ tools/papaia-ctl setup [OPTIONS]
 | `--approve-pairings=SHA256` | _(prompted)_ | Confirm the pairings of the signed bill of materials whose list has this sha256 (as `setup` and `papaia-ctl pairing list` show it); the one way to confirm them without the question |
 | `--env-only` | — | Re-write the `.env` files only; skip reconfiguration |
 | `--topology=single\|distributed` | `single` (prompted for a new installation) | One machine, or several machines (see [Distributed installations](#distributed-installations)) |
-| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on |
+| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,npm_admin_host=URL]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on. `npm_admin_host` is the admin URL of a second proxy on that node |
 | `--controller=NAME` | _(the node without `ssh=`)_ | Which node is the controller |
 | `--preset=dmz-split\|dmz-edge` | — | Placement for two nodes: `dmz-split` puts Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM on the other node, `dmz-edge` only Nginx Proxy Manager and LiteLLM |
-| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager` |
+| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager`. `nginx` alone takes several nodes (`--place=nginx=edge,internal`, the first the default proxy; see [docs/distributed.md](docs/distributed.md#several-proxies)) |
 | `--link-port=PORT` | `7443` | The port the nodes connect to each other on |
 | `--topology-file=PATH` | — | The `topology` block from a file instead of the flags above; keeps the choice reviewable |
 
@@ -1384,8 +1388,12 @@ the service behind its personal-area entry (`exposes` kind `me`). They find it a
 (tmpfs); run them as that account. The override is
 `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<name>-erasure-journal.override.yml`, applied
 by `addon start` like the other add-on overrides. No add-on sees the journal of another one,
-`epoch` or the journals of the core; only `papaia-lifecycle` mounts the folder read-write. An
-add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
+`epoch` or the journals of the core; only `papaia-lifecycle` mounts the folder read-write.
+`papaia-manager` mounts the backup target read-write for its restore points; while the
+`lifecycle` profile is on, `render` mounts the journal folder read-only over it
+(`$PAPAIA_CONFIG_DIR/overrides/docker-compose.manager-erasure-journal.override.yml`). An add-on
+with a new journal installed from the manager therefore needs one `papaia-ctl addon start
+<name>` on the host, which creates its empty journal. An add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
 refused by the compatibility gate, even with `--force`. A link, a second name, a file of another
 account or one that others can write in place of a journal stops `render` (and with it `setup`
 and `start`). `doctor erasure_journal` reports a container that can write the folder, the
@@ -1866,27 +1874,45 @@ The steps, in this order:
 1. **Preconditions.** The add-on is registered and active, the manifest at `--path` has the same
    `name`, and the directory has the same name as the registered one. Otherwise exit 2.
 2. **Compatibility gate** against the current core (`--force` demotes INCOMPATIBLE to a warning).
-   Nothing is changed up to and including step 4: `deployment.yaml`, the configuration bundle
+   Nothing is changed up to and including step 5: `deployment.yaml`, the configuration bundle
    and the containers stay as they were.
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
    secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
-   new Keycloak clients). `--dry-run` prints it and stops; `--dry-run --json` prints it for
-   machines ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json)),
-   also when the gate refuses (`"blocked": true`).
+   new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
+   and stops; `--dry-run --json` prints it for machines
+   ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
+   image check under `images`), also when the gate or the image check refuses
+   (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
+   when the real run would recreate nothing, it leaves the images unchecked
+   (`"status": "not-checked"`).
 4. **Values.** A new `CHANGE_ME` key whose `env_prompts` entry has no `default` (or a
    `default_from_core` the core can fill) needs a value, from a prompt or without a terminal from
    `--answers-file` (`KEY=VALUE` lines, only keys the plan asks about, mode 0600 recommended,
    never printed). A missing value exits 2.
-5. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
+5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
+   when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
+   the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
+   completed with the keys of the new `.env.example`. A refusal exits 2 before the
+   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
+   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
+   next `addon start`.
+6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
-6. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
+7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
    registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory.
-7. **Recreate.** If the add-on was running (and not `--no-restart`), `docker compose up -d
-   --remove-orphans` recreates it from the new directory. A failure does not roll back; the output
-   names the rollback command.
+   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
+   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
+   with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
+   directory. When that second check refuses, no container of the new version has started: the
+   registration goes back to the old version, whose containers still run, and the command exits 3
+   (`"outcome": "rolled-back"`). When `up` fails, containers of the new version may have started,
+   so nothing is rolled back: the output names the rollback command (`"outcome":
+   "recreate-failed"`), and a retry with the same `--path` keeps `previous` and its restore point.
+   A completed upgrade ends with `"outcome": "completed"`. All rows of one run share a correlation
+   id.
 
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
@@ -1914,7 +1940,9 @@ addons:
 ```
 
 An upgrade in the directory the add-on is already registered at (a checkout pulled in place) is
-accepted, but it keeps no `previous`, since the old files are gone.
+accepted, but it keeps no `previous`, since the old files are gone. The exception is a retry of an
+upgrade whose containers were never recreated from the new version (`upgrade_pending: true` in
+the entry until the upgrade completes): it keeps `previous`.
 
 ### `status`
 
@@ -2255,7 +2283,12 @@ Structured files (YAML / JSON) are deep-merged, with lists appended and de-dupli
 other file type is taken wholesale from the highest layer that provides it. The overlay always
 wins. A layer that does not parse stops the render with one `ERROR:` line that names the file
 and the position (`overlay/ai/librechat/librechat.yaml: invalid YAML at line 7, column 3: ...`),
-and a structured layer must have a mapping at the top level.
+and a structured layer must have a mapping at the top level. In `ai/librechat/librechat.yaml`,
+every name a model spec binds (`modelSpecs.list[].mcpServers`) must be a key of `mcpServers`
+in the merged file: LibreChat would show the spec and let it answer without those tools, so
+a spec that names another server (for example one renamed in the overlay) stops the render
+with the spec, the server and the servers that are defined. Rename the server in the spec
+too.
 
 To see what a draft overlay would render to without writing anything, papaia-manager calls the
 core's `render-preview` command (`python3 -m lib.cli --repo-root R --config-dir C render-preview
@@ -2503,8 +2536,19 @@ bind-mount sources in the Core and add-on compose files. Those paths must theref
 the same thing inside the container as on the host — **path parity**:
 
 - `PAPAIA_WORKSPACE_DIR`, `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` are each mounted at
-  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps all three
-  automatically.
+  their own host path, not remapped to `/workspace` or `/config`. `setup` stamps
+  `PAPAIA_CONFIG_DIR` always. It derives `PAPAIA_WORKSPACE_DIR`, the directory that contains
+  the checkout, and from it the default `PAPAIA_BACKUP_DIR` (`$PAPAIA_WORKSPACE_DIR/backup`)
+  only when the checkout's directory is named `papaia`, because the manager imports `lib.*`
+  from the fixed path `${PAPAIA_WORKSPACE_DIR}/papaia/tools`. Under any other name (`git
+  clone … papaia-1.12`, a directory called `install`) the placeholder `/srv/papaia/workspace`
+  of `src/.env.example` stays in the root `.env`, and `setup` warns about it (`WARNING:
+  PAPAIA_WORKSPACE_DIR stays …`): the manager then finds neither the checkout nor `tools/`
+  (its log says "workspace bootstrap skipped" and "not a git checkout"), its add-on and upgrade actions do not work, and without `--backup-dir` the
+  backup target becomes `/srv/papaia/workspace/backup`. Either clone into a directory named
+  `papaia`, or set `PAPAIA_WORKSPACE_DIR` in the root `.env` by hand to a directory whose
+  entry `papaia` is the checkout, and pass `--backup-dir`; a value set by hand is kept on
+  every later `setup`.
 - `/var/run/docker.sock` is mounted, and `DOCKER_GID` must match the GID owning it inside
   the container. `setup` stamps it: on Linux from the socket on the host, under Docker
   Desktop on macOS as `0`. Check it with:
@@ -2790,6 +2834,14 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   to the host's address. A distributed installation is not covered by the override; with
   `no_proxy` or direct port access the services use `https://host.docker.internal:<port>`
   and need none of this.
+- Add-on services that sign in through the identity provider are named with the variables
+  for their local CA under `local_ca_env` in the add-on's manifest. For a registered add-on
+  `setup` and `render` write
+  `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<add-on>-edge-reach.override.yml`,
+  which `addon start` and `start --addons` apply with the add-on: the same name on the host
+  for these services and, where such a variable names `local-ca.crt` in the mounted `certs/`
+  directory of the configuration, `edge-trust.crt` beside it. A variable left empty or set to
+  another file keeps its value. The file of an add-on that is no longer registered is removed.
 - Check a name: `openssl s_client -connect 127.0.0.1:<edge port> -servername
   auth.<env>.papaia.localhost -CAfile "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt"
   -verify_return_error`. `doctor certs` and `certs status` list the edge CA and its
@@ -3988,8 +4040,8 @@ list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, 
 install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
 `cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
 reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images only after
-the switch to the other version. To upgrade a candidate add-on, stop it, run `addon
+`addon upgrade` and `addon rollback` refuse it, since they check the images when they
+recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
 upgrade --no-restart` and start it with the option.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
@@ -3997,9 +4049,12 @@ post-restore step, the images of each restored add-on before it starts and, for 
 restore, the check of the `start` it ends with. Without the option, a candidate whose bill
 of materials has the scope `test` still stops the restore with exit code 3 before Keycloak
 starts. In `setup` the option reaches only
-the two steps that read the bill of materials: the pairing step (`pairing list --digest`,
-`pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the terminal,
-`pairing confirm`) and the module offer after it; every other step of setup is unchanged.
+the steps that read the bill of materials: the modules on offer in the question round
+(`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
+--digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
+terminal, `pairing confirm`) and the module offer after it; every other step of setup is
+unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
+bill of materials lists its gate).
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;
