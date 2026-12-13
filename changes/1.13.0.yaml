@@ -22,3 +22,14 @@ entries:
       operator beyond its migrations (README, `upgrade`, "Change manifests"), asks for the
       answers before restore point R0 and records them in changes/answers.json. Upgrades
       started from 1.13.0 or newer do this; `--answers=FILE` answers without a terminal.
+  - id: core.keycloak-tls-keys
+    kind: info
+    title: The keys of Keycloak's TLS move from certs/ to keys/
+    explanation: >
+      `$PAPAIA_CONFIG_DIR/certs/` holds certificates only from this release on. The key of
+      the local CA and Keycloak's TLS key move to `$PAPAIA_CONFIG_DIR/keys/` (mode 0700) on
+      the first render; the CA and the certificates stay the same. Keycloak reads its key
+      from `/opt/keycloak/conf/tls/keycloak.key`, mounted as a single file. An override or
+      overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+      `/opt/keycloak/conf/certs/keycloak.key` must name the new place.
+    applies_to: {profiles: [keycloak]}

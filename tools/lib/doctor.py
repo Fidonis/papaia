@@ -80,6 +80,7 @@ from . import (
     host_size,
     images,
     ingress,
+    local_ca,
     localai_native,
     me_area,
     model_gateway,
@@ -1876,6 +1877,27 @@ def _certificate_files(config_dir: Path) -> list[Path]:
 
 
 def check_certs(ctx: Context) -> CheckResult:
+    """Days until expiry of every certificate, and no private key in `certs/`: that folder
+    is mounted into many services (lib/local_ca.py), so a key there is readable in all of
+    them."""
+    result = _check_certificates(ctx)
+    exposed = [
+        path.relative_to(ctx.config_dir).as_posix()
+        for path in local_ca.keys_in_certs(ctx.config_dir)
+    ]
+    if not exposed:
+        return result
+    return CheckResult(
+        result.name,
+        FAIL,
+        f"private key in certs/, which services mount: {', '.join(exposed)}; "
+        f"'papaia-ctl start' moves the keys of Keycloak's TLS to {local_ca.KEYS_DIR}/, "
+        "move any other key out of certs/",
+        {**(result.details or {}), "private_keys": exposed},
+    )
+
+
+def _check_certificates(ctx: Context) -> CheckResult:
     name = "certs"
     files = _certificate_files(ctx.config_dir)
     if not files:

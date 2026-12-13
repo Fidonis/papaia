@@ -180,11 +180,12 @@ Linux host:
   ```
 
   A local CA that `setup` creates can only sign for Keycloak's names (`keycloak`,
-  `localhost`, `host.docker.internal`), and its key `certs/local-ca.key` is readable by
+  `localhost`, `host.docker.internal`), and its key `keys/local-ca.key` is readable by
   its owner only. A CA from an earlier release keeps working without that limit. To
   replace it:
 
-  1. Delete `$PAPAIA_CONFIG_DIR/certs/` and run `setup` again.
+  1. Delete `$PAPAIA_CONFIG_DIR/certs/local-ca.crt`, `certs/keycloak.crt` and
+     `$PAPAIA_CONFIG_DIR/keys/` and run `setup` again.
   2. Restart the stack with `papaia-ctl stop` and `papaia-ctl start`, so that Keycloak
      and the containers that read `local-ca.crt` pick up the new files.
   3. Remove the trust of the old CA from the login keychain. Both CAs are named
@@ -2367,7 +2368,7 @@ raw values behind its summary in `details`.
 | `ports` | The host ports the active core services publish are not in use. A port held by a container of this installation counts as free. | `fail` if another process holds one |
 | `dns` | The public hostnames in the configuration resolve from this host. Local names and IP addresses are not looked up. | `warn` if a name does not resolve, `skip` if the resolver cannot be reached |
 | `time_sync` | The system clock is synchronized by NTP (`timedatectl`; inside a container the kernel's own state, see below). OIDC tokens and TLS certificates are only valid within a time window, so a drifting clock breaks logins in confusing ways. | `warn` if not synchronized; `skip` where neither is usable |
-| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. | `warn` below 30 days, `fail` below 7 days or expired |
+| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. Also: no private key in `certs/`, which services mount (`*.key` or a PEM private key block). | `warn` below 30 days, `fail` below 7 days or expired, or a private key in `certs/` |
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
@@ -2634,7 +2635,8 @@ ${PAPAIA_CONFIG_DIR}/
 ├── .env                    # stack-wide variables (source of truth)
 ├── deployment.yaml         # installation manifest
 ├── deployed.lock           # JSON summary of the last setup run
-├── certs/                  # generated Keycloak CA + server certificate
+├── certs/                  # certificates only (local CA, Keycloak, edge CA, trust bundle); mounted into services
+├── keys/                   # keys of the local CA and of Keycloak (0700); see below
 ├── ai/                     # librechat · litellm · localai · jinaai
 ├── infra/                  # keycloak (incl. realm-import/) · nginx · oauth2-proxy
 ├── services/               # searxng · firecrawl
@@ -2644,6 +2646,19 @@ ${PAPAIA_CONFIG_DIR}/
 ├── overlay/                # customer config overrides (highest merge layer)
 └── overrides/              # auto-generated Compose overrides
 ```
+
+`certs/` is mounted read-only into many services of the core and of the add-ons, so it holds
+certificates only. The keys of the bundled Keycloak's TLS are in `keys/` (directory `0700`):
+`local-ca.key` (`0600`) is mounted into no container, and `keycloak.key` is mounted as a
+single file into Keycloak alone (`/opt/keycloak/conf/tls/keycloak.key`). Keycloak runs as
+uid 1000; its key is `0600` on Docker Desktop, when the key belongs to uid 1000, and when
+`papaia-ctl` runs as root in a configuration directory owned by root (the key is then
+handed to uid 1000); otherwise it is `0644` inside the private folder. Releases up to 1.12
+kept both keys in `certs/`: every render (`setup`, `upgrade`, `start`, also after the
+restore of an older restore point) moves them to `keys/`, and `doctor` fails its `certs`
+check while a private key is in `certs/`. An override or overlay that names
+`certs/local-ca.key`, `certs/keycloak.key` or `/opt/keycloak/conf/certs/keycloak.key`
+has to name the new place.
 
 To customise a rendered config, drop your changes into `overlay/` — mirroring the target's
 path — and run `tools/papaia-ctl start`. Overlay files survive every upgrade untouched.

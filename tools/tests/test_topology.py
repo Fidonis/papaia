@@ -657,15 +657,22 @@ def test_a_remote_node_gets_the_label_of_its_litellm_configuration(full: Install
 def test_no_bundle_contains_the_ca_key(full: Installation):
     certs = full.config / "certs"
     certs.mkdir(exist_ok=True)
-    for name in ("local-ca.key", "local-ca.crt", "keycloak.key", "keycloak.crt"):
+    keys = full.config / "keys"
+    keys.mkdir(exist_ok=True)
+    for name in ("local-ca.crt", "keycloak.crt"):
         (certs / name).write_text(f"{name}\n", encoding="utf-8")
+    for name in ("local-ca.key", "keycloak.key"):
+        (keys / name).write_text(f"{name}\n", encoding="utf-8")
     project(full, dmz_split())
     for node in ("edge", "internal"):
         names = {p.name for p in bundle_files(full, node)}
         assert "local-ca.key" not in names
         assert "local-ca.crt" in names
-    assert (topology.bundle_dir(full.config, "edge") / "certs/keycloak.key").is_file()
-    assert not (topology.bundle_dir(full.config, "internal") / "certs/keycloak.key").exists()
+        # certs/ holds certificates only, on every node as on the controller.
+        assert not list((topology.bundle_dir(full.config, node) / "certs").glob("*.key"))
+    # Keycloak's key travels as its own mount, to Keycloak's node only.
+    assert (topology.bundle_dir(full.config, "edge") / "keys/keycloak.key").is_file()
+    assert not (topology.bundle_dir(full.config, "internal") / "keys").exists()
 
 
 def test_a_keycloak_on_another_node_gets_the_trust_bundle(full: Installation):
