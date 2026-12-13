@@ -19,7 +19,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from lib import addon_upgrade, cli_addon, common, envtree
+from lib import addon_upgrade, cli_addon, common, envtree, images
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
@@ -1011,3 +1011,173 @@ def test_upgrade_followups_ask_for_a_new_chat_mapper_while_the_chat_is_on(tmp_pa
     out = capsys.readouterr().out
     assert "Add the protocol mappers chat.json to the client 'librechat'." in out
     assert "LibreChat is off" not in out
+
+
+# ── the image check and the outcome of an upgrade ────────────────────────────
+
+_CID = "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b"
+
+
+def _record(world, outcome: str, **fields) -> int:
+    fields = {"path": str(world["v2"]), "correlation_id": _CID, **fields}
+    return cli_addon.cmd_addon_upgrade_record(
+        _args(world["config"], world["repo"], outcome=outcome, **fields)
+    )
+
+
+def _audit_rows(config_dir: Path, event: str = "addon_upgrade") -> list[dict]:
+    journal = config_dir / images.AUDIT_LOG
+    if not journal.is_file():
+        return []
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    return [row for row in rows if row["event"] == event]
+
+
+def test_a_dry_run_with_refused_images_is_blocked_and_exits_2(world, capsys):
+    before = _snapshot(world["config"])
+    capsys.readouterr()
+
+    rc = _plan(world["config"], world["repo"], world["v2"], json=True, images="refused")
+
+    assert rc == 2
+    plan = json.loads(capsys.readouterr().out)
+    assert list(Draft202012Validator(UPGRADE_SCHEMA).iter_errors(plan)) == []
+    assert plan["images"] == {"status": "refused"}
+    assert plan["blocked"] is True
+    assert plan["compat"]["status"] == "OK"
+    assert _snapshot(world["config"]) == before
+    assert _audit_rows(world["config"]) == []
+
+
+@pytest.mark.parametrize("status", ["verified", "not-checked"])
+def test_a_dry_run_with_images_that_pass_or_were_not_checked_is_not_blocked(
+    world, capsys, status
+):
+    capsys.readouterr()
+
+    rc = _plan(world["config"], world["repo"], world["v2"], json=True, images=status)
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert list(Draft202012Validator(UPGRADE_SCHEMA).iter_errors(plan)) == []
+    assert plan["images"] == {"status": status}
+    assert plan["blocked"] is False
+
+
+def test_the_text_plan_names_the_result_of_the_image_check(world, capsys):
+    capsys.readouterr()
+
+    assert _plan(world["config"], world["repo"], world["v2"], images="refused") == 2
+
+    out = capsys.readouterr().out
+    assert "Images of the new version: REFUSED" in out
+    assert "before anything is changed" in out
+
+
+def test_a_refusal_before_the_switch_is_recorded_with_the_registered_version(world):
+    before = _snapshot(world["config"])
+
+    assert _record(world, "images-refused") == 0
+
+    assert _snapshot(world["config"]) == before
+    (row,) = _audit_rows(world["config"])
+    assert row["format"] == "papaia.host-journal/1"
+    assert row["operation"] == "addon-upgrade"
+    assert row["correlation_id"] == _CID
+    assert (row["result"], row["error_code"]) == ("denied", "images_refused")
+    assert row["detail"] == {
+        "addon": "paperless", "from": "1.0.0", "to": "1.1.0", "outcome": "images-refused",
+    }
+
+
+def test_the_switch_is_one_audit_row_and_leaves_the_entry_pending(world):
+    assert _apply(
+        world["config"], world["repo"], world["v2"], answers_file=str(world["answers"]),
+        restore_point="2026-10-25_10-00-00", correlation_id=_CID,
+    ) == 0
+
+    assert _entry(world["config"])[addon_upgrade.PENDING_KEY] is True
+    (row,) = _audit_rows(world["config"])
+    assert row["correlation_id"] == _CID
+    assert (row["result"], row["error_code"]) == ("allowed", None)
+    assert row["detail"] == {
+        "addon": "paperless", "from": "1.0.0", "to": "1.1.0", "outcome": "switched",
+        "in_place": False, "restore_point": "2026-10-25_10-00-00",
+    }
+    # No value of the add-on reaches the journal.
+    journal = (world["config"] / images.AUDIT_LOG).read_text(encoding="utf-8")
+    assert "ops@example.org" not in journal
+
+
+def test_a_completed_upgrade_is_recorded_and_ends_the_pending_state(world):
+    _upgraded(world)
+
+    assert _record(world, "completed") == 0
+
+    entry = _entry(world["config"])
+    assert addon_upgrade.PENDING_KEY not in entry
+    assert entry["previous"]["version"] == "1.0.0"
+    row = _audit_rows(world["config"])[-1]
+    assert row["result"] == "allowed"
+    assert row["detail"] == {
+        "addon": "paperless", "from": "1.0.0", "to": "1.1.0", "outcome": "completed",
+        "restore_point": "2026-10-25_10-00-00",
+    }
+
+
+def test_a_failed_recreate_is_recorded_and_the_entry_stays_pending(world):
+    _upgraded(world)
+
+    assert _record(world, "recreate-failed") == 0
+
+    assert _entry(world["config"])[addon_upgrade.PENDING_KEY] is True
+    row = _audit_rows(world["config"])[-1]
+    assert (row["result"], row["error_code"]) == ("failed", "recreate_failed")
+    assert row["detail"]["from"] == "1.0.0"
+
+
+def test_a_retry_of_an_upgrade_that_never_recreated_its_containers_keeps_the_way_back(world):
+    _upgraded(world)
+
+    # The same directory again, as a retry after a failed recreate passes it.
+    assert _apply(world["config"], world["repo"], world["v2"]) == 0
+
+    entry = _entry(world["config"])
+    assert entry["path"] == str(world["v2"].resolve())
+    assert entry["previous"] == {
+        "path": str(world["v1"].resolve()),
+        "version": "1.0.0",
+        "restore_point": "2026-10-25_10-00-00",
+    }
+    assert cli_addon.cmd_addon_rollback_plan(_rollback_args(world)) == 0
+
+
+def test_an_upgrade_in_place_after_a_completed_one_keeps_no_way_back(world):
+    _upgraded(world)
+    assert _record(world, "completed") == 0
+
+    assert _apply(world["config"], world["repo"], world["v2"]) == 0
+
+    assert "previous" not in _entry(world["config"])
+
+
+def test_moving_back_after_the_switch_ends_the_pending_state_and_is_recorded(world):
+    _upgraded(world)
+
+    assert cli_addon.cmd_addon_rollback_apply(_rollback_args(world)) == 0
+    assert _record(world, "rolled-back") == 0
+
+    entry = _entry(world["config"])
+    assert entry["version"] == "1.0.0"
+    assert addon_upgrade.PENDING_KEY not in entry
+    row = _audit_rows(world["config"])[-1]
+    assert (row["result"], row["error_code"]) == ("failed", "images_refused_after_switch")
+    assert row["detail"] == {
+        "addon": "paperless", "from": "1.0.0", "to": "1.1.0", "outcome": "rolled-back",
+    }
+
+
+def test_the_outcome_of_an_add_on_that_is_not_registered_is_refused(world, capsys):
+    assert _record(world, "completed", name="nope") == 2
+    assert "not registered" in capsys.readouterr().err
+    assert _audit_rows(world["config"]) == []

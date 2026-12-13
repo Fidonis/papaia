@@ -268,7 +268,15 @@ _addon_install_image_list() {
     _addon_listed_images install "$@"
 }
 
-# $1 install|start, $2 addon_name, $3 addon_path, $4 list file the images are appended to.
+# The images `up` will start for the new version of an add-on that `addon upgrade` is about
+# to switch to, before the restore point is taken or anything is written: listed as for
+# `addon install`, from the bundle .env completed with the keys of the new version's
+# .env.example (what the upgrade will leave for `up`).
+_addon_upgrade_image_list() {
+    _addon_listed_images upgrade "$@"
+}
+
+# $1 install|upgrade|start, $2 addon_name, $3 addon_path, $4 list file the images are appended to.
 # The env of the listing comes from `addon-image-env --for=$1`, once with each of two
 # stand-ins for the values set later; equal lists show that no image depends on such a
 # value, so they are exactly the images `up` starts, now and once the values exist.
@@ -306,9 +314,14 @@ _addon_listed_images() {
 }
 
 _addon_list_images() {
-    local purpose="$1" addon_name="$2" addon_path="$3" out="$4" rc=0 i nothing
+    local purpose="$1" addon_name="$2" addon_path="$3" out="$4" rc=0 i nothing env_for
     nothing="Nothing was started."
+    env_for="$purpose"
     [ "$purpose" = install ] && nothing="Nothing was installed."
+    if [ "$purpose" = upgrade ]; then
+        nothing="Nothing was changed."
+        env_for=install
+    fi
     if [ ! -f "$addon_path/docker-compose.yml" ]; then
         error "Add-on $addon_name: $addon_path/docker-compose.yml not found; its images cannot be checked."
         exit 2
@@ -319,7 +332,7 @@ _addon_list_images() {
         lists+=("$(mktemp)")
     done
     for i in 0 1; do
-        if ! py_cli addon-image-env --for="$purpose" --name="$addon_name" --path="$addon_path" \
+        if ! py_cli addon-image-env --for="$env_for" --name="$addon_name" --path="$addon_path" \
                 --stand-in="${stand_ins[$i]}" --out="${envs[$i]}"; then
             rc=2
             break
@@ -353,6 +366,9 @@ _verify_addon_images() {
     local list verified=0 lister=_addon_image_list
     # Before the add-on is registered: the env install and start will leave for `up`.
     [ "$command" = "addon-install" ] && lister=_addon_install_image_list
+    # Before the add-on is switched to a new version (cmd_addon_upgrade): the env the
+    # upgrade will leave for `up`.
+    [ "${ADDON_IMAGES_BEFORE_SWITCH:-0}" -eq 1 ] && lister=_addon_upgrade_image_list
     list="$(mktemp)"
     ( "$lister" "$addon_name" "$addon_path" "$list" &&
         _verify_images "$command" "$REPO_ROOT" "" 0 "$insecure" \
@@ -537,6 +553,103 @@ _docker_gate_refresh() {
     fi
 }
 
+# After `addon start` on one host while the core runs, the add-on is usable at once,
+# without a `papaia-ctl start` of the core:
+# 1. the running core services its override attaches (`networks.attach`, the proxy of its
+#    host names, the services of its isolated networks) join its networks: recreated with
+#    every usable core override, after the image check `start` runs; a core service that
+#    does not run (its profile is off) stays off;
+# 2. npm-provision creates the proxy hosts of its host names;
+# 3. keycloak-role-sync, with the realm sync at its end, gives the realm its clients,
+#    `aud-*` scopes, exchange policies and azp allow lists, so confirmed pairings with it
+#    take effect.
+# A step that fails is reported, not fatal: the add-on runs, and the message names the
+# command that completes it. With the core down, or in a distributed installation, the
+# next `papaia-ctl start` does all three, and the command says so.
+# $1 = addon name, $2 = 1 for --insecure-images
+_addon_connect_core() {
+    local addon_name="$1" insecure="${2:-0}" mode
+    mode="$(_topology_mode)" || mode=""
+    if [ "$mode" != "single" ]; then
+        info "The next 'papaia-ctl start' connects $addon_name to the core (networks, proxy"
+        info "hosts, realm)."
+        return 0
+    fi
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    local running
+    running="$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running --quiet \
+        2>/dev/null)" || running=""
+    if [ -z "$running" ]; then
+        info "The core does not run: the next 'papaia-ctl start' connects $addon_name to it"
+        info "(networks, proxy hosts, realm)."
+        return 0
+    fi
+    _addon_attach_core "$addon_name" "$insecure" ${core_args[@]+"${core_args[@]}"}
+    local step
+    for step in npm-provision keycloak-role-sync; do
+        if ! ( cmd_"${step//-/_}" --config-dir="$CONFIG_DIR" ); then
+            case "$step" in
+                npm-provision) warn "npm-provision did not finish: the proxy may not serve the host names of $addon_name yet." ;;
+                *) warn "keycloak-role-sync did not finish: the realm may lack the clients, scopes and pairings of $addon_name." ;;
+            esac
+            warn "Run 'papaia-ctl $step' (or 'papaia-ctl start') to complete it."
+        fi
+    done
+}
+
+# Step 1 of _addon_connect_core. $1 = addon name, $2 = 1 for --insecure-images,
+# rest = the `docker compose` file and env arguments of the core
+_addon_attach_core() {
+    local addon_name="$1" insecure="$2"; shift 2
+    local -a core_args=("$@")
+    local override="$CONFIG_DIR/overrides/docker-compose.$addon_name.override.yml"
+    [ -f "$override" ] || return 0
+    local entry found=0
+    for entry in ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}; do
+        [ "$entry" = "$override" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+        warn "A network of $addon_name does not exist; the core services it attaches join it"
+        warn "at the next 'papaia-ctl start'."
+        return 0
+    fi
+    local service listed
+    local -a services=()
+    listed="$(py_cli override-services --file="$override")" || listed=""
+    while IFS= read -r service; do
+        service="${service//$'\r'/}"
+        [ -z "$service" ] && continue
+        # Naming a service to `up` would start it even with its profile off.
+        if [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+                --quiet "$service" 2>/dev/null)" ]; then
+            services+=("$service")
+        fi
+    done <<< "$listed"
+    [ "${#services[@]}" -gt 0 ] || return 0
+    info "Joining ${services[*]} to the networks of $addon_name"
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            config --images ${services[@]+"${services[@]}"} > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The images of ${services[*]} did not pass the check; they join the networks of"
+        warn "$addon_name at the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            up -d --no-deps ${services[@]+"${services[@]}"}; then
+        warn "${services[*]} did not join the networks of $addon_name; run 'papaia-ctl start'"
+        warn "to complete it."
+    fi
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -572,6 +685,7 @@ cmd_addon_start() {
     _addon_compose_up "$addon_name" "$addon_path"
     _egress_attach "$addon_name"
     _docker_gate_refresh "$addon_name" start "$insecure_images"
+    _addon_connect_core "$addon_name" "$insecure_images"
     success "addon start complete: $addon_name"
 }
 
@@ -798,13 +912,17 @@ _addon_backup() {
 # Recreate an add-on's containers from the directory it is now registered at.
 # --remove-orphans drops the services a newer version no longer has.
 # $1 addon name, $2 command for the image check (addon-upgrade, addon-rollback),
-# $3 1 for --insecure-images
+# $3 1 for --insecure-images. ADDON_RECREATE_STEP names the step that failed: `images`
+# (refused before any container started) or `up`.
+ADDON_RECREATE_STEP=""
 _addon_recreate() {
     local addon_name="$1" command="${2:-addon-upgrade}" insecure="${3:-0}" addon_path
     addon_path="$(_addon_path "$addon_name")"
     # The images of the version it now points at, before any of them starts; a refusal
     # is a failed recreate, reported with the way back like any other.
+    ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
+    ADDON_RECREATE_STEP=up
     info "Recreating addon $addon_name from $addon_path..."
     local up_flags=(-d --remove-orphans)
     if _pull_quietly; then
@@ -848,13 +966,33 @@ cmd_addon_upgrade() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # One correlation id for the image check, the switch and its outcome in the audit journal.
+    IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
 
     local -a target=(--name="$addon_name" --path="$new_path")
     [ "$force" -eq 1 ] && target+=(--force)
+    local -a record=(--name="$addon_name" --path="$new_path")
+    [ -n "$IMAGES_CORRELATION_ID" ] && record+=(--correlation-id="$IMAGES_CORRELATION_ID")
 
     if [ "$dry_run" -eq 1 ]; then
         local -a extra=()
         [ "$json" -eq 1 ] && extra+=(--json)
+        # The image check the real run makes, before the plan, so the plan reports it
+        # (and `blocked` with --json, whose document alone goes to standard output). A
+        # dry run writes no audit row: --insecure-images leaves the images unchecked here.
+        local images=verified
+        if [ "$insecure_images" -eq 1 ]; then
+            images=not-checked
+        elif [ ! -d "$new_path" ]; then
+            images=not-checked  # the plan names the missing directory
+        elif ! _addon_upgrade_recreates "$addon_name" "$no_restart"; then
+            images=not-checked  # nothing is recreated: `addon start` checks them
+        elif [ "$json" -eq 1 ]; then
+            _addon_upgrade_images "$addon_name" "$new_path" 0 >&2 || images=refused
+        else
+            _addon_upgrade_images "$addon_name" "$new_path" 0 || images=refused
+        fi
+        extra+=(--images="$images")
         py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} ${extra[@]+"${extra[@]}"}
         return 0
     fi
@@ -870,6 +1008,20 @@ cmd_addon_upgrade() {
     [ -n "$answers_file" ] && plan_extra+=(--answers-file="$answers_file")
     py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} ${plan_extra[@]+"${plan_extra[@]}"}
 
+    # The images of the new version, before the confirmation, the restore point or any
+    # write, as stage 0 of the core's upgrade checks them: a refusal changes nothing. Only
+    # when the containers are recreated from the new version (they run, no --no-restart);
+    # otherwise the next `addon start` checks them, as before (with --test-trust-anchor
+    # for a candidate, which this command does not take).
+    local was_running=0
+    _addon_upgrade_recreates "$addon_name" "$no_restart" && was_running=1
+    if [ "$was_running" -eq 1 ] &&
+            ! _addon_upgrade_images "$addon_name" "$new_path" "$insecure_images"; then
+        py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=images-refused || true
+        error "The images of the new version of $addon_name may not be started. Nothing was changed."
+        exit 2
+    fi
+
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
             error "Refusing to upgrade without confirmation. Re-run with -y in non-interactive contexts."
@@ -879,12 +1031,6 @@ cmd_addon_upgrade() {
             error "Aborted."
             exit 3
         fi
-    fi
-
-    local was_running=0 old_path
-    old_path="$(_addon_path "$addon_name")"
-    if [ "$no_restart" -eq 0 ] && _addon_running "$addon_name" "$old_path"; then
-        was_running=1
     fi
 
     if [ "$no_backup" -eq 0 ]; then
@@ -899,21 +1045,65 @@ cmd_addon_upgrade() {
 
     local -a apply_extra=(--answers-file="$answers_out")
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
+    [ -n "$IMAGES_CORRELATION_ID" ] && apply_extra+=(--correlation-id="$IMAGES_CORRELATION_ID")
     py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
 
     if [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
-            error "The containers of $addon_name could not be recreated from the new version."
-            error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
-            exit 3
+            _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
         fi
     elif [ "$no_restart" -eq 0 ]; then
         info "Addon $addon_name was not running; start it with 'papaia-ctl addon start $addon_name'."
     fi
+    py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=completed ||
+        warn "The outcome of the upgrade could not be written to the audit journal."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
     success "addon upgrade complete: $addon_name"
+}
+
+# Whether `addon upgrade` of add-on $1 recreates its containers ($2 1 for --no-restart):
+# they run now. An add-on that is not registered (the plan refuses it) recreates nothing.
+_addon_upgrade_recreates() {
+    local addon_name="$1" no_restart="$2" old_path
+    [ "$no_restart" -eq 0 ] || return 1
+    old_path="$(_addon_path "$addon_name" 2>/dev/null)" || return 1
+    [ -n "$old_path" ] || return 1
+    _addon_running "$addon_name" "$old_path"
+}
+
+# The image check of the new version of add-on $1 at $2 before the add-on is switched to it
+# ($3 1 for --insecure-images). Returns 2 when an image may not start.
+_addon_upgrade_images() {
+    ( ADDON_IMAGES_BEFORE_SWITCH=1 _verify_addon_images addon-upgrade "$3" "$1" "$2" )
+}
+
+# The containers of add-on $1 could not be recreated from the version it was just
+# switched to ($2 1 for --force, the rest the flags of `addon-upgrade-record`); exits 3. When the image check refused (nothing of the
+# new version started: an image depends on a value the upgrade wrote), the registration
+# goes back to the version the containers still run. When `up` failed, containers of the
+# new version may have started and changed data, so the way back stays the operator's
+# (with or without --restore-data); a retry with the same --path keeps the version to go
+# back to (lib/addon_upgrade.py). The outcome is one audit row either way.
+_addon_upgrade_failed() {
+    local addon_name="$1" force="$2"
+    shift 2
+    local -a record=("$@") back=(--name="$addon_name")
+    [ "$force" -eq 1 ] && back+=(--force)
+    error "The containers of $addon_name could not be recreated from the new version."
+    if [ "$ADDON_RECREATE_STEP" = images ]; then
+        if py_cli addon-rollback-apply ${back[@]+"${back[@]}"}; then
+            py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=rolled-back || true
+            error "No container of the new version was started; $addon_name was moved back to the"
+            error "version its containers still run. Its data was not touched."
+            exit 3
+        fi
+        error "Moving $addon_name back to the old version failed as well."
+    fi
+    py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=recreate-failed || true
+    error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
+    exit 3
 }
 
 # One step back: repoint the add-on at the version it had before the last

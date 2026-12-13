@@ -141,7 +141,18 @@ _SURFACE_CHANGED = (
 # service of the profile librechat stays compatible while the profile is off, without
 # a warning (compat.SOFT_DOCKING_PROFILES); what it brings for the chat lies unused
 # until the profile is switched on.
-ADDON_API_WINDOW = (1, 21)
+#
+# Gen 22 (additive): `networks.join_addons[].optional` -- an entry with `network` docks onto
+# the network a module offers only while that module is installed, active, running and
+# offering it. The target needs no `requires.addons` entry; its absence is no warning, a
+# change of the docking is a note, and the add-on starts after the module it docks onto.
+#
+# Gen 23 (additive): `events.send` (provider: an own exposes entry with events and the two
+# environment keys for the receiver's address and the secret) and `events.receive`
+# (consumer: an own exposes entry with an address, a path and a key prefix). The core keeps
+# one secret per provider entry and receiver under security/events/<entry>/<consumer>/
+# and renders it into both bundles; lib/events.py.
+ADDON_API_WINDOW = (1, 23)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -213,6 +224,16 @@ ADDON_API_GENERATIONS = {
         " mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile"
         " `work`, the workplace) attachable"
     ),
+    22: (
+        "optional docking: `networks.join_addons[].optional` joins the network an add-on"
+        " offers only while that add-on is installed, active and offering it; the target"
+        " needs no `requires.addons` entry, and its absence is no warning"
+    ),
+    23: (
+        "event signing secrets: `events.send` and `events.receive`; the core keeps one"
+        " secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)"
+        " and renders it with the receiver's address into both bundles"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -233,6 +254,8 @@ GENERATION_FEATURES = {
     "networks.join_addons.network": 17,
     "client_addresses": 18,
     "actions.on_uninstall": 19,
+    "networks.join_addons.optional": 22,
+    "events": 23,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -393,6 +416,10 @@ MANIFEST_KEYS = [
     "client_addresses",
     # Since addon_api 19: the action `addon uninstall --purge-data` runs.
     "actions.<name>.on_uninstall",
+    # Since addon_api 22: dock onto a module that may be absent.
+    "networks.join_addons[].optional",
+    # Since addon_api 23: event deliveries between add-ons (lib/events.py).
+    "events",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -501,4 +528,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 29, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 31, _SURFACE_CHANGED
