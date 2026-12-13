@@ -111,8 +111,8 @@ def _without_entry(name: str, receive: dict) -> dict:
 
 
 def _compose(manifest: dict) -> dict:
-    services = {e["address"]["service"]: {"image": "busybox"} for e in manifest["exposes"]
-                if "address" in e}
+    services = {e["address"]["service"]: {"image": "busybox"}
+                for e in manifest.get("exposes", []) if "address" in e}
     # A receiver's own service outside its exposes entries (events.receive.address).
     services["link-in"] = {"image": "busybox", "container_name": "papaia-link-in"}
     return {"services": services}
@@ -197,7 +197,8 @@ def _without_address(manifest: dict) -> dict:
         (_provider(entry="docs.other"), "must name an exposes entry of 'docs'"),
         (_without_events(_provider()), "declares no events"),
         (_provider(url_env="PAPAIA_PROJECT"), "is a key the core owns"),
-        (_provider(url_env="DOCS_EVENTS_SECRET"), "is also events.send[0].secret_env"),
+        (_provider(url_env="DOCS_EVENTS_SECRET"),
+         "secret_env DOCS_EVENTS_SECRET is also events.send[0].url_env"),
         (_provider(url_env="docs_url"), "must be an environment variable name"),
         ({**_provider(), "events": {"send": [{**_provider()["events"]["send"][0], "x": 1}]}},
          "events.send[0] has unknown field(s): x"),
@@ -228,7 +229,10 @@ def test_a_malformed_declaration_is_refused(manifest, fragment):
     assert fragment in str(raised.value)
     result = compat.evaluate_addon(name, manifest, _core((1, 23)))
     assert result.status == compat.STATUS_ERROR
-    assert result.axis == compat.EVENTS_AXIS
+    # An entry without an address is already a malformed exposes section.
+    assert result.axis == (
+        compat.EXPOSES_AXIS if fragment == "has no address" else compat.EVENTS_AXIS
+    )
     assert compat.gate([result], mode=compat.MODE_WARN, force=True) == 2
 
 
@@ -594,7 +598,7 @@ def test_rotate_is_audited_without_a_value(config, tmp_path):
     events.render(config, REPO, now=NOW)
     old = _secret(config)
     events.rotate(config, REPO, "docs.files", "flow", overlap_hours=6, now=NOW,
-                  correlation="c-1")
+                  correlation="1b4e28ba-2fa1-41d2-883f-0016d3cca427")
     events.render(config, REPO, now=NOW + timedelta(hours=7))
 
     assert _secret_events(config) == [
