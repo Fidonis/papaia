@@ -738,3 +738,102 @@ def known_gaps(entries: list[Entry], installed: str, ctx: Context) -> list[Entry
             if e.kind == GAP and semver.compare(e.since, installed) <= 0
             and (not e.until or semver.compare(installed, e.until) < 0)
             and _static_match(e, ctx) and env_match(e, ctx)]
+
+
+# ── the installation ───────────────────────────────────────────────────────
+
+
+def installation_context(config_dir: Path, topology_mode: str | None = None) -> Context:
+    """`applies_to` is matched against the installation as it is: the profiles and the
+    security profile of the root .env, the active add-ons, the topology, and per component
+    its .env (the core's root .env, an add-on's bundle .env)."""
+    from . import deployment, security_profile, topology  # local: deployment imports compat
+
+    config_dir = Path(config_dir)
+    root_env = common.parse_env_file(config_dir / ".env")
+    deployed = deployment.load(config_dir) or {}
+    names = [str(a["name"]) for a in deployment.active_addons(deployed) if a.get("name")]
+    try:
+        security = security_profile.name_of(root_env)
+    except security_profile.ProfileError:
+        security = "standard"
+    if topology_mode is None:
+        try:
+            topology_mode = topology.load(deployed).mode
+        except topology.TopologyError:
+            topology_mode = "single"
+    env = {CORE: root_env}
+    for name in names:
+        env[name] = common.parse_env_file(config_dir / "addons" / name / ".env")
+    profiles = frozenset(p.strip() for p in root_env.get("COMPOSE_PROFILES", "").split(",")
+                         if p.strip())
+    return Context(profiles=profiles, addons=frozenset(names), security_profile=security,
+                   topology=str(topology_mode), env=env)
+
+
+def _stage_rank(name: str) -> int:
+    from . import upgrade_stages
+
+    addons = [addon for _, addon in upgrade_stages.MODULE_STAGES]
+    return addons.index(name) if name in addons else len(addons)
+
+
+def registered_addon(config_dir: Path, installed_root: Path, name: str) -> tuple[str, Path]:
+    """The version and directory of add-on `name` as registered, or ManifestError."""
+    from . import deployment
+
+    deployed = deployment.load(Path(config_dir)) or {}
+    entry = next((a for a in deployed.get("addons") or [] if a.get("name") == name), None)
+    if entry is None:
+        raise ManifestError(f"add-on {name} is not registered")
+    path = deployment.resolve_addon_path(entry, Path(installed_root))
+    manifest, error = deployment.load_addon_manifest(path)
+    if not isinstance(manifest, dict):
+        raise ManifestError(f"add-on {name}: {error or 'papaia-app.yaml is not a mapping'}")
+    return str(manifest.get("version") or ""), path
+
+
+def build_sources(config_dir: Path, target_root: Path, installed_root: Path, current: str,
+                  target: str, addon_paths: dict[str, Path]) -> tuple[list[Source], set[str]]:
+    """The core (its manifests in the target tree) and every add-on the upgrade moves with
+    --addon-path (installed: its registered manifest; target: the one in DIR), in stage
+    order; and every key of their manifests, which an answer file may name."""
+    from . import deployment
+
+    sources = [Source(CORE, tuple(load_dir(Path(target_root) / CHANGES_DIR, CORE)),
+                      current, target)]
+    for name in sorted(addon_paths, key=lambda n: (_stage_rank(n), n)):
+        installed, _ = registered_addon(config_dir, installed_root, name)
+        manifest, error = deployment.load_addon_manifest(Path(addon_paths[name]))
+        if not isinstance(manifest, dict):
+            raise ManifestError(f"--addon-path {name}: {error or 'papaia-app.yaml'}")
+        to = str(manifest.get("version") or "")
+        if not _VERSION_RE.match(installed) or not _VERSION_RE.match(to):
+            # Not SemVer: no bound to collect between, so nothing is collected.
+            continue
+        sources.append(Source(name, tuple(load_dir(Path(addon_paths[name]) / CHANGES_DIR,
+                                                   name)), installed, to))
+    known = {e.key for s in sources for e in s.entries}
+    return sources, known
+
+
+def installed_entries(config_dir: Path, repo_root: Path) -> dict[str, Entry]:
+    """Every entry of the installed core and of the registered add-ons, by key: what the
+    verify of an open action and the known gaps of `doctor` are looked up in."""
+    from . import deployment
+
+    entries = {e.key: e for e in load_dir(Path(repo_root) / CHANGES_DIR, CORE)}
+    deployed = deployment.load(Path(config_dir)) or {}
+    for addon in deployment.active_addons(deployed):
+        name = str(addon.get("name") or "")
+        if not _NAME_RE.match(name):
+            continue
+        path = deployment.resolve_addon_path(addon, Path(repo_root))
+        entries.update({e.key: e for e in load_dir(path / CHANGES_DIR, name)})
+    return entries
+
+
+def installed_core_version(config_dir: Path, repo_root: Path) -> str:
+    from . import upgrade
+
+    return upgrade.resolve_current_version(Path(config_dir), Path(repo_root))

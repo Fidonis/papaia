@@ -118,10 +118,31 @@ _upgrade_addon_check() {
     return 1
 }
 
+# Record the answers stage 0 gave to the change manifests (ADR 0039) now that R0 holds
+# changes/answers.json as it was: a rollback to R0 returns to the answers of the old
+# version. A failure stops the upgrade under the write lock, before the stack is stopped
+# or the checkout moves. $1 pending file, $2 upgrade id, $3 installed, $4 target version.
+_upgrade_changes_record() {
+    local pending="$1" upgrade_id="$2" current="$3" target="$4"
+    [ -s "$pending" ] || return 0
+    local -a flags=(--pending-file="$pending")
+    [ -n "$upgrade_id" ] && flags+=(--upgrade-id="$upgrade_id")
+    [ -n "$IMAGES_CORRELATION_ID" ] && flags+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    if ! py_cli change-record ${flags[@]+"${flags[@]}"}; then
+        py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
+        error "The answers to the change manifests could not be recorded. The stack still runs"
+        error "and the checkout is unchanged; end the write lock with"
+        error "'papaia-ctl upgrade --release-lock -y' before you try again."
+        _upgrade_log "$current" "$target" failed "stage=record-changes"
+        exit 3
+    fi
+}
+
 cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
     local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
+    local answers_file="" verify_changes=0
     local -a addon_paths=()
     local resume_from="" resume_target="" resume_restore_point=""
     local resume_anchor="" resume_correlation="" resume_stages="" resume_started=""
@@ -147,6 +168,9 @@ cmd_upgrade() {
             --external-proxy-checked) external_proxy_checked=1 ;;
             --dry-run) dry_run=1 ;;
             --insecure-images) insecure_images=1 ;;
+            # The answers to the change manifests (papaia.upgrade-answers/1, ADR 0039).
+            --answers=*) answers_file="${1#*=}" ;;
+            --verify-changes) verify_changes=1 ;;
             -y|--yes) assume_yes=1 ;;
             --resume-from=*) resume_from="${1#*=}" ;;
             --resume-target=*) resume_target="${1#*=}" ;;
@@ -162,6 +186,15 @@ cmd_upgrade() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    if [ "$verify_changes" -eq 1 ]; then
+        # The verify of every required action an upgrade recorded as open (ADR 0039).
+        py_cli change-verify
+        return $?
+    fi
+    if [ -n "$answers_file" ] && [ ! -f "$answers_file" ]; then
+        error "--answers=$answers_file: no such file. Nothing has been changed."
+        exit 2
+    fi
     local distributed=0 mode
     mode="$(_topology_mode)" || exit 3
     [ "$mode" = "distributed" ] && distributed=1
@@ -477,6 +510,23 @@ cmd_upgrade() {
             >/dev/null || exit 3
     fi
 
+    # Stage 0, last: the change manifests of the core and of the add-ons moved with
+    # --addon-path between the installed and the target version (ADR 0039). Every answer
+    # is given here, before R0 and the write lock; a dry run lists the entries. Run by the
+    # installed code against the target's tree, as the image check is.
+    local changes_file="$_UPGRADE_TMPDIR/changes.json"
+    local -a change_flags=(--from="$current" --to="$target" --topology="$mode"
+        --installed-root="$REPO_ROOT" --out="$changes_file")
+    [ -n "$answers_file" ] && change_flags+=(--answers="$answers_file")
+    [ "$dry_run" -eq 1 ] && change_flags+=(--dry-run)
+    [ "$assume_yes" -eq 1 ] && change_flags+=(--yes)
+    is_tty && change_flags+=(--interactive)
+    if ! _py_cli_at "$worktree" change-walk ${change_flags[@]+"${change_flags[@]}"} \
+            ${addon_paths[@]+"${addon_paths[@]}"}; then
+        error "Nothing has been changed."
+        exit 2
+    fi
+
     info "Upgrade stages:"
     local line
     while IFS= read -r line; do
@@ -578,6 +628,7 @@ cmd_upgrade() {
         ${upgrade_id:+--upgrade-id="$upgrade_id"} || exit 3
     _UPGRADE_NEW_KEY=""
     info "Write lock on: every module accepts reads only until the upgrade ends."
+    _upgrade_changes_record "$changes_file" "$upgrade_id" "$current" "$target"
     local stage_started
     stage_started="$(date +%s)"
 

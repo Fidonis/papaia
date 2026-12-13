@@ -42,6 +42,7 @@ from . import (
     catalog,
     chat_optin,
     cli_addon,
+    cli_changes,
     cli_node,
     cli_pki,
     cli_setup_round,
@@ -4792,6 +4793,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_plan.add_argument("--to", dest="to_version", required=True)
     p_upgrade_plan.add_argument("--check-markers", action="store_true")
     p_upgrade_plan.set_defaults(func=cmd_upgrade_plan)
+
+    # The change manifests of an upgrade (ADR 0039): change-walk, -record, -verify.
+    cli_changes.add_parsers(sub)
 
     p_upgrade_record = sub.add_parser("upgrade-record")
     p_upgrade_record.add_argument("--migration-id", required=True)

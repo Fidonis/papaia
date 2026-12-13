@@ -57,6 +57,7 @@ from . import (
     audit_outbox,
     backup,
     catalog,
+    change_manifest,
     cli_addon,
     common,
     compat,
@@ -4253,6 +4254,60 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     )
 
 
+# ─── upgrade_changes ─────────────────────────────────────────────────────
+
+
+def check_upgrade_changes(ctx: Context) -> CheckResult:
+    """The change manifests of the installed versions (`doctor upgrade_changes`, ADR 0039,
+    lib/change_manifest.py): `fail` while a required action an upgrade recorded is open
+    (`papaia-ctl upgrade --verify-changes` runs its verify) or a manifest or the record
+    cannot be read; `warn` for every known gap of the installed versions that applies,
+    naming its check; `skip` without manifests and recorded answers."""
+    name = "upgrade_changes"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        entries = change_manifest.installed_entries(ctx.config_dir, ctx.repo_root)
+        open_keys = change_manifest.open_actions(ctx.config_dir)
+    except change_manifest.ManifestError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    if not entries and not open_keys:
+        return CheckResult(name, SKIP, "no change manifests and no recorded answers")
+    if open_keys:
+        return CheckResult(
+            name, FAIL,
+            f"{len(open_keys)} required action(s) of the last upgrade open: "
+            f"{', '.join(open_keys)}; do the steps 'papaia-ctl upgrade --dry-run' showed, "
+            "then run 'papaia-ctl upgrade --verify-changes'",
+            {"open": open_keys},
+        )
+    ctx_installed = change_manifest.installation_context(ctx.config_dir)
+    versions = {change_manifest.CORE: change_manifest.installed_core_version(
+        ctx.config_dir, ctx.repo_root)}
+    gaps: list[change_manifest.Entry] = []
+    for component in sorted({e.component for e in entries.values()}):
+        if component not in versions:
+            try:
+                versions[component], _ = change_manifest.registered_addon(
+                    ctx.config_dir, ctx.repo_root, component)
+            except change_manifest.ManifestError:
+                continue
+        own = [e for e in entries.values() if e.component == component]
+        try:
+            gaps += change_manifest.known_gaps(own, versions[component], ctx_installed)
+        except ValueError:
+            continue  # an add-on version that is not SemVer has no window
+    if gaps:
+        return CheckResult(
+            name, WARN,
+            "; ".join(f"known gap {g.key}: {g.title} (check: "
+                      f"{change_manifest.command_text(g, g.check or {})})" for g in gaps),
+            {"known_gaps": [g.key for g in gaps]},
+        )
+    return CheckResult(name, PASS, "no open required action and no known gap",
+                       {"open": [], "known_gaps": []})
+
+
 # ─── realm ───────────────────────────────────────────────────────────────
 
 # Lines `realm sync --check` prints for a deviation; more are cut off in the details.
@@ -4355,6 +4410,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("identity", check_identity),
     ("realm", check_realm),
     ("rollback_window", check_rollback_window),
+    ("upgrade_changes", check_upgrade_changes),
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),

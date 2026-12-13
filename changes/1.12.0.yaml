@@ -1,0 +1,19 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.12.0
+entries:
+  - id: core.restore-erasure-gap
+    kind: known_gap
+    title: Erased accounts may return after a restore
+    explanation: >
+      After a restore to a point taken before an erasure, an erased person's Keycloak
+      account may be back and active, and the start gate stays open (Fidonis/papaia#641).
+      Run the check after every restore until the release that fixes it.
+    applies_to: {profiles: [lifecycle]}
+    since: 1.11.0
+    until: 1.13.0
+    check: {ctl: [person, verify-erasures], timeout: 300}
+  - id: core.idp-console-window
+    kind: info
+    title: The Keycloak admin console opens for a recorded window only
+    explanation: See "Keycloak admin console window" in the README (ADR 0038).
