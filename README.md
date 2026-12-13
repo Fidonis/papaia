@@ -2259,7 +2259,12 @@ Structured files (YAML / JSON) are deep-merged, with lists appended and de-dupli
 other file type is taken wholesale from the highest layer that provides it. The overlay always
 wins. A layer that does not parse stops the render with one `ERROR:` line that names the file
 and the position (`overlay/ai/librechat/librechat.yaml: invalid YAML at line 7, column 3: ...`),
-and a structured layer must have a mapping at the top level.
+and a structured layer must have a mapping at the top level. In `ai/librechat/librechat.yaml`,
+every name a model spec binds (`modelSpecs.list[].mcpServers`) must be a key of `mcpServers`
+in the merged file: LibreChat would show the spec and let it answer without those tools, so
+a spec that names another server (for example one renamed in the overlay) stops the render
+with the spec, the server and the servers that are defined. Rename the server in the spec
+too.
 
 To see what a draft overlay would render to without writing anything, papaia-manager calls the
 core's `render-preview` command (`python3 -m lib.cli --repo-root R --config-dir C render-preview

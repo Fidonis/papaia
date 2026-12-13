@@ -1042,6 +1042,38 @@ def _deep_merge(base, overlay):
 _ON_DISK = object()
 
 
+def _model_spec_problems(merged: object) -> list[str]:
+    """The model specs of the merged librechat.yaml that bind an MCP server it does not
+    define: every name in `modelSpecs.list[].mcpServers` must be a key of `mcpServers`.
+    LibreChat drops such a name without a word, and the spec keeps answering without the
+    tools (a server renamed in the overlay, a spec that kept the old name)."""
+    if not isinstance(merged, dict):
+        return []
+    specs = merged.get("modelSpecs")
+    items = specs.get("list") if isinstance(specs, dict) else None
+    if not isinstance(items, list):
+        return []
+    servers = merged.get("mcpServers")
+    defined = sorted(servers) if isinstance(servers, dict) else []
+    problems: list[str] = []
+    for index, spec in enumerate(items):
+        if not isinstance(spec, dict) or spec.get("mcpServers") is None:
+            continue
+        name = spec.get("name")
+        label = f"'{name}'" if isinstance(name, str) and name else f"#{index + 1}"
+        names = spec["mcpServers"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            problems.append(f"model spec {label}: mcpServers is not a list of server names")
+            continue
+        unknown = [n for n in names if n not in defined]
+        if unknown:
+            problems.append(
+                f"model spec {label} names the MCP server(s) {', '.join(unknown)}, which "
+                "mcpServers does not define (defined: " + (", ".join(defined) or "none") + ")"
+            )
+    return problems
+
+
 def _merge_layer(merged, layer, label: str):
     """Merge one parsed layer onto what is below it. A mapping below takes only a mapping:
     anything else would replace the whole configuration with it."""
@@ -1101,6 +1133,11 @@ def _effective_text(
                 logger.warning("%s", report)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
+        if rel_path == LIBRECHAT_CONFIG:
+            # Every layer is in: a model spec may bind only the MCP servers they define.
+            problems = _model_spec_problems(merged)
+            if problems:
+                raise RenderError(f"{rel_path}: " + "; ".join(problems))
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.
