@@ -59,6 +59,7 @@ from . import (
     envtree,
     erasure_journal,
     erasure_mirror,
+    events,
     external_proxy,
     federation,
     gen_override,
@@ -1012,6 +1013,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_ssl_cert_override(config_dir, auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # Event signing secrets between add-ons (addon_api 23): provisioned before `up`.
+    events.render(config_dir, repo_root, operation="start")
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
     # before bringing the stack up, so a stale override would otherwise survive
     # an upgrade, a variant change and a change of the image mirror.
@@ -2008,6 +2011,44 @@ def cmd_proxy_list(args: argparse.Namespace) -> int:
         print(ingress.format_table(provider, found, entry), end="")
         if args.if_external:
             print(external_proxy.proxy_list_note())
+    return 0
+
+
+def cmd_events_list(args: argparse.Namespace) -> int:
+    """`papaia-ctl events list`: the event deliveries between add-ons and their signing
+    secrets (lib/events.py), read only, never a secret value. With --check, exit 1 when a
+    secret is missing, invalid or used by no delivery."""
+    doc = events.listing(Path(args.config_dir), Path(args.repo_root))
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(events.format_listing(doc))
+    if args.check and doc["problems"]:
+        for problem in doc["problems"]:
+            print(f"WARNING: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_events_rotate(args: argparse.Namespace) -> int:
+    """`papaia-ctl events rotate`: replace the signing secret of one delivery; the
+    consumer accepts the old one until the overlap window ends (lib/events.py)."""
+    try:
+        delivery, not_after = events.rotate(
+            Path(args.config_dir), Path(args.repo_root), args.entry, args.consumer,
+            overlap_hours=args.overlap_hours, correlation=args.correlation_id,
+        )
+    except events.EventsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"Rotated the secret of {delivery.entry} -> {delivery.consumer}; the old one is"
+        f" accepted until {not_after.strftime('%Y-%m-%dT%H:%M:%SZ')}."
+    )
+    print(
+        f"Start the receiver first, then the sender: 'papaia-ctl addon start"
+        f" {delivery.consumer}', then 'papaia-ctl addon start {delivery.provider}'."
+    )
     return 0
 
 
@@ -4723,6 +4764,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_secrets_rotate.add_argument("--target", required=True)
     p_secrets_rotate.add_argument("--correlation-id", default=None)
     p_secrets_rotate.set_defaults(func=cmd_secrets_rotate)
+
+    p_events_list = sub.add_parser("events-list")
+    p_events_list.add_argument("--json", action="store_true")
+    p_events_list.add_argument("--check", action="store_true")
+    p_events_list.set_defaults(func=cmd_events_list)
+
+    p_events_rotate = sub.add_parser("events-rotate")
+    p_events_rotate.add_argument("--entry", required=True)
+    p_events_rotate.add_argument("--consumer", required=True)
+    p_events_rotate.add_argument("--overlap-hours", type=int,
+                                 default=events.DEFAULT_OVERLAP_HOURS)
+    p_events_rotate.add_argument("--correlation-id", default=None)
+    p_events_rotate.set_defaults(func=cmd_events_rotate)
 
     p_join_net = sub.add_parser("join-stack-network")
     p_join_net.set_defaults(func=cmd_join_stack_network)

@@ -277,6 +277,22 @@ client_addresses:                  # optional (addon_api 18): sign-in addresses 
     web_origin: true               # optional (default false): the host as web origin
                                    # (docs/client-addresses.md, ADR 0028)
 
+events:                            # optional (addon_api 23): event deliveries between
+  send:                            # add-ons (docs/events.md). Provider side:
+    - entry: paperless.documents   # an own exposes entry that declares events
+      url_env: PAPERLESS_EVENTS_TARGET_URL   # gets the receiver's address
+      secret_env: PAPERLESS_EVENTS_SECRET    # gets the signing secret
+  receive:                         # Consumer side:
+    entry: flow.links              # an own exposes entry with an address, or
+                                   # address: {service, port, scheme}
+    path: /links/{entry_slug}/events   # {provider} {entry} {entry_slug}
+    secret_env_prefix: FLOW_EVENT_SECRET_  # one key per provider entry
+    secrets_env: FLOW_EVENT_SECRETS    # optional: every secret in one key
+                                   # The core keeps the secret at security/events/
+                                   # <entry>/<consumer>/secret (0600, sticky) and
+                                   # renders both bundles; `papaia-ctl events list`
+                                   # and `events rotate` (docs/events.md)
+
 local_ca_env:                      # optional: env vars pointing at the local
   <service>: [SSL_CERT_FILE]       # Keycloak CA certificate — cleared via override
                                    # when auth_provider=external_oidc
@@ -473,7 +489,8 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
 > (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
-> (18) or `optional` in a `networks.join_addons` entry (22) is `INCOMPATIBLE` on
+> (18), `optional` in a `networks.join_addons` entry (22) or `events` (23) is
+> `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
 > the core serves. The reason names every missing generation and its meaning,
@@ -504,7 +521,8 @@ README, generation 14 (the reserved actions `erasure-replay` and
 generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.md),
 generation 20 (azp allow lists, module audit certificates and suite mode) under "azp
 allow lists of the add-on servers" below and in [`audit.md`](audit.md), generation 22
-(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md).
+(`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md),
+generation 23 (`events`) in [`events.md`](events.md).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -530,6 +548,7 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md), generati
 | 20 | azp allow lists, module audit certificates and suite mode: the core writes the allow list of every audience an add-on declares in `exposes` (`security/addon-azp/<audience>/`), issues the audit client certificate of a module add-on (`infra/audit/clients/<add-on>/`) before it starts, sets `PAPAIA_MODE=suite` for add-ons and creates the clients of the names the papaia-kit 0.1.1 register adds (`papaia-flow-use`, `papaia-flow-me`) | — |
 | 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
 | 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
+| 23 | Event signing secrets: `events.send` and `events.receive`; the core keeps one secret per provider entry and receiver (`security/events/<entry>/<consumer>/`) and renders it with the receiver's address into both bundles | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
