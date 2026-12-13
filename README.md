@@ -601,10 +601,10 @@ tools/papaia-ctl setup [OPTIONS]
 | `--approve-pairings=SHA256` | _(prompted)_ | Confirm the pairings of the signed bill of materials whose list has this sha256 (as `setup` and `papaia-ctl pairing list` show it); the one way to confirm them without the question |
 | `--env-only` | — | Re-write the `.env` files only; skip reconfiguration |
 | `--topology=single\|distributed` | `single` (prompted for a new installation) | One machine, or several machines (see [Distributed installations](#distributed-installations)) |
-| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on |
+| `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,npm_admin_host=URL]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on. `npm_admin_host` is the admin URL of a second proxy on that node |
 | `--controller=NAME` | _(the node without `ssh=`)_ | Which node is the controller |
 | `--preset=dmz-split\|dmz-edge` | — | Placement for two nodes: `dmz-split` puts Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM on the other node, `dmz-edge` only Nginx Proxy Manager and LiteLLM |
-| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager` |
+| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager`. `nginx` alone takes several nodes (`--place=nginx=edge,internal`, the first the default proxy; see [docs/distributed.md](docs/distributed.md#several-proxies)) |
 | `--link-port=PORT` | `7443` | The port the nodes connect to each other on |
 | `--topology-file=PATH` | — | The `topology` block from a file instead of the flags above; keeps the choice reviewable |
 
@@ -1384,8 +1384,12 @@ the service behind its personal-area entry (`exposes` kind `me`). They find it a
 (tmpfs); run them as that account. The override is
 `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<name>-erasure-journal.override.yml`, applied
 by `addon start` like the other add-on overrides. No add-on sees the journal of another one,
-`epoch` or the journals of the core; only `papaia-lifecycle` mounts the folder read-write. An
-add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
+`epoch` or the journals of the core; only `papaia-lifecycle` mounts the folder read-write.
+`papaia-manager` mounts the backup target read-write for its restore points; while the
+`lifecycle` profile is on, `render` mounts the journal folder read-only over it
+(`$PAPAIA_CONFIG_DIR/overrides/docker-compose.manager-erasure-journal.override.yml`). An add-on
+with a new journal installed from the manager therefore needs one `papaia-ctl addon start
+<name>` on the host, which creates its empty journal. An add-on whose own compose file mounts `PAPAIA_BACKUP_DIR` or anything under `erasure-journal` is
 refused by the compatibility gate, even with `--force`. A link, a second name, a file of another
 account or one that others can write in place of a journal stops `render` (and with it `setup`
 and `start`). `doctor erasure_journal` reports a container that can write the folder, the
@@ -2255,7 +2259,12 @@ Structured files (YAML / JSON) are deep-merged, with lists appended and de-dupli
 other file type is taken wholesale from the highest layer that provides it. The overlay always
 wins. A layer that does not parse stops the render with one `ERROR:` line that names the file
 and the position (`overlay/ai/librechat/librechat.yaml: invalid YAML at line 7, column 3: ...`),
-and a structured layer must have a mapping at the top level.
+and a structured layer must have a mapping at the top level. In `ai/librechat/librechat.yaml`,
+every name a model spec binds (`modelSpecs.list[].mcpServers`) must be a key of `mcpServers`
+in the merged file: LibreChat would show the spec and let it answer without those tools, so
+a spec that names another server (for example one renamed in the overlay) stops the render
+with the spec, the server and the servers that are defined. Rename the server in the spec
+too.
 
 To see what a draft overlay would render to without writing anything, papaia-manager calls the
 core's `render-preview` command (`python3 -m lib.cli --repo-root R --config-dir C render-preview
@@ -2790,6 +2799,14 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   to the host's address. A distributed installation is not covered by the override; with
   `no_proxy` or direct port access the services use `https://host.docker.internal:<port>`
   and need none of this.
+- Add-on services that sign in through the identity provider are named with the variables
+  for their local CA under `local_ca_env` in the add-on's manifest. For a registered add-on
+  `setup` and `render` write
+  `$PAPAIA_CONFIG_DIR/overrides/addons/docker-compose.<add-on>-edge-reach.override.yml`,
+  which `addon start` and `start --addons` apply with the add-on: the same name on the host
+  for these services and, where such a variable names `local-ca.crt` in the mounted `certs/`
+  directory of the configuration, `edge-trust.crt` beside it. A variable left empty or set to
+  another file keeps its value. The file of an add-on that is no longer registered is removed.
 - Check a name: `openssl s_client -connect 127.0.0.1:<edge port> -servername
   auth.<env>.papaia.localhost -CAfile "$PAPAIA_CONFIG_DIR/certs/edge-ca.crt"
   -verify_return_error`. `doctor certs` and `certs status` list the edge CA and its
@@ -4006,9 +4023,12 @@ post-restore step, the images of each restored add-on before it starts and, for 
 restore, the check of the `start` it ends with. Without the option, a candidate whose bill
 of materials has the scope `test` still stops the restore with exit code 3 before Keycloak
 starts. In `setup` the option reaches only
-the two steps that read the bill of materials: the pairing step (`pairing list --digest`,
-`pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the terminal,
-`pairing confirm`) and the module offer after it; every other step of setup is unchanged.
+the steps that read the bill of materials: the modules on offer in the question round
+(`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
+--digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
+terminal, `pairing confirm`) and the module offer after it; every other step of setup is
+unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
+bill of materials lists its gate).
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;

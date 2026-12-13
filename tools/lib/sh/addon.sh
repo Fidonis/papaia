@@ -72,6 +72,11 @@ cmd_addon_install() {
     [ -n "$addon_version" ] && extra+=(--version="$addon_version")
     [ "$force" -eq 1 ]      && extra+=(--force)
     [ -n "$node" ]          && extra+=(--node="$node")
+    # The offer check (Paperless only with its gate in the bill of materials) reads the
+    # bill of materials of scope `test` with the same anchor as the image check above.
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        extra+=(--test-trust-anchor="$TEST_TRUST_ANCHOR" --correlation-id="$IMAGES_CORRELATION_ID")
+    fi
     local rc=0
     py_cli addon-install --name="$addon_name" ${extra[@]+"${extra[@]}"} || rc=$?
     if [ "$rc" -ne 0 ]; then
