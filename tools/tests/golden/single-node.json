@@ -1,6 +1,6 @@
 {
   "connect": {
-    "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
+    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
     "compose": {
       "config": "ceed444459f626bbb1bfff41e4c62d912cfb0febfc70240e50d5cfcdbadf3702",
       "version": "5.6.0"
@@ -28,13 +28,13 @@
       "ai/localai/.env": "e9dd1090e485d9b7309761afa8da1c25f32b1775c964c140c55fc5bcac41135f",
       "ai/localai/.rendered-models": "109d2858ed6c0d194551bafda4606d1651e1665a1b59d1167d5d7a42ddb420c4",
       "ai/localai/models.txt": "8848146c0e7fceadc76f76149c159e2b737016df2b64d5799a39070cd70c1c8d",
-      "ai/localai/models/llama-3.1-8b-instruct.yaml": "09b12d9239f20c33d701861d72a475e8317cc7a617192649e9d26acc9e210184",
-      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "054fe6e0b70cde7bfc4d2e71198769ca7d1f2a1016655aae8fecc7d9ea7e8ee9",
+      "ai/localai/models/llama-3.1-8b-instruct.yaml": "83686d13c51a18502c6b1bbe735b3e5d68371019ca0d6ed86a06ceafdaf8eeff",
+      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "2a88807157e03250a4f356345f30aefa1de6cb1408bbdb7f5a24852281b2c110",
       "ai/localai/models/nomic-embed-text.yaml": "4257e455fc32191b17e7e53930b5d521e2ffbd6a507e56b647757c59299a6691",
-      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc3290970fdf12f6058168f0c82a4eb7733dad2c17fdf8137baf8e33dfbc4001",
-      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "3ab1e2fdef2ca3198ea34a23578bbbb20379a6853e283bd21ec0531b4d595cee",
-      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "cb1fdd2057a25ace927f7d5d8f4a111c909c36ecd90ea1603a849057821ef17f",
-      "ai/localai/models/qwen2.5-7b-instruct.yaml": "6b867071f7fa7ad4ea70383c5667c90dbe53237904dd1a444c7b363cf9f4e96d",
+      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc836589c7c46e8f7a33cbe643e726d45f201c24c9a292961ba2e7a9e18bd5e4",
+      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "f123cecd732603aa7d87f76b1dd69b7c49510b8b09c11d1b7b04a5cefa5c7ba2",
+      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "2a22646c0a6dd01c5848072a8612ea3891387ee8fd2eed467b8e77c66beda6c3",
+      "ai/localai/models/qwen2.5-7b-instruct.yaml": "9b4d21f15ee26e99c2dc7d9caa8d9868a5254d27809df762d40fdea704afc082",
       "ai/rag/.env": "cdbc29619e3a00fc7292c1fb4ca74b6a7f40f650cebc103b2c1b14a61e5497d0",
       "ai/voice/.env": "877cff79748599cbfcf727966baf3ec70ae81a7d606fc1b6b47aad52a76d6ff7",
       "ai/voice/chatterbox.yaml": "c873695af3151e62adba39c71231c015bd62c50cc25d69a9520d2861b141541c",
@@ -95,7 +95,7 @@
     }
   },
   "default": {
-    "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
+    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
     "compose": {
       "config": "4238e15aa48c1355308b5eafa8e4900e522f174f9221847f748f86a505cc0bdd",
       "version": "5.6.0"
@@ -121,13 +121,13 @@
       "ai/localai/.env": "e9dd1090e485d9b7309761afa8da1c25f32b1775c964c140c55fc5bcac41135f",
       "ai/localai/.rendered-models": "109d2858ed6c0d194551bafda4606d1651e1665a1b59d1167d5d7a42ddb420c4",
       "ai/localai/models.txt": "8848146c0e7fceadc76f76149c159e2b737016df2b64d5799a39070cd70c1c8d",
-      "ai/localai/models/llama-3.1-8b-instruct.yaml": "09b12d9239f20c33d701861d72a475e8317cc7a617192649e9d26acc9e210184",
-      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "054fe6e0b70cde7bfc4d2e71198769ca7d1f2a1016655aae8fecc7d9ea7e8ee9",
+      "ai/localai/models/llama-3.1-8b-instruct.yaml": "83686d13c51a18502c6b1bbe735b3e5d68371019ca0d6ed86a06ceafdaf8eeff",
+      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "2a88807157e03250a4f356345f30aefa1de6cb1408bbdb7f5a24852281b2c110",
       "ai/localai/models/nomic-embed-text.yaml": "4257e455fc32191b17e7e53930b5d521e2ffbd6a507e56b647757c59299a6691",
-      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc3290970fdf12f6058168f0c82a4eb7733dad2c17fdf8137baf8e33dfbc4001",
-      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "3ab1e2fdef2ca3198ea34a23578bbbb20379a6853e283bd21ec0531b4d595cee",
-      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "cb1fdd2057a25ace927f7d5d8f4a111c909c36ecd90ea1603a849057821ef17f",
-      "ai/localai/models/qwen2.5-7b-instruct.yaml": "6b867071f7fa7ad4ea70383c5667c90dbe53237904dd1a444c7b363cf9f4e96d",
+      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc836589c7c46e8f7a33cbe643e726d45f201c24c9a292961ba2e7a9e18bd5e4",
+      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "f123cecd732603aa7d87f76b1dd69b7c49510b8b09c11d1b7b04a5cefa5c7ba2",
+      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "2a22646c0a6dd01c5848072a8612ea3891387ee8fd2eed467b8e77c66beda6c3",
+      "ai/localai/models/qwen2.5-7b-instruct.yaml": "9b4d21f15ee26e99c2dc7d9caa8d9868a5254d27809df762d40fdea704afc082",
       "ai/rag/.env": "cdbc29619e3a00fc7292c1fb4ca74b6a7f40f650cebc103b2c1b14a61e5497d0",
       "ai/voice/.env": "877cff79748599cbfcf727966baf3ec70ae81a7d606fc1b6b47aad52a76d6ff7",
       "ai/voice/chatterbox.yaml": "c873695af3151e62adba39c71231c015bd62c50cc25d69a9520d2861b141541c",
@@ -187,7 +187,7 @@
     }
   },
   "external-oidc": {
-    "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
+    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
     "compose": {
       "config": "b78ac72f50c455b587941cdc0eab0629056a11324af420a813cb00af6b37b922",
       "version": "5.6.0"
@@ -213,13 +213,13 @@
       "ai/localai/.env": "a9f8000e418d65daf47d27ea85a7aa9e665d84318e1f1798becd4485eff0ddc3",
       "ai/localai/.rendered-models": "109d2858ed6c0d194551bafda4606d1651e1665a1b59d1167d5d7a42ddb420c4",
       "ai/localai/models.txt": "8848146c0e7fceadc76f76149c159e2b737016df2b64d5799a39070cd70c1c8d",
-      "ai/localai/models/llama-3.1-8b-instruct.yaml": "09b12d9239f20c33d701861d72a475e8317cc7a617192649e9d26acc9e210184",
-      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "054fe6e0b70cde7bfc4d2e71198769ca7d1f2a1016655aae8fecc7d9ea7e8ee9",
+      "ai/localai/models/llama-3.1-8b-instruct.yaml": "83686d13c51a18502c6b1bbe735b3e5d68371019ca0d6ed86a06ceafdaf8eeff",
+      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "2a88807157e03250a4f356345f30aefa1de6cb1408bbdb7f5a24852281b2c110",
       "ai/localai/models/nomic-embed-text.yaml": "4257e455fc32191b17e7e53930b5d521e2ffbd6a507e56b647757c59299a6691",
-      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc3290970fdf12f6058168f0c82a4eb7733dad2c17fdf8137baf8e33dfbc4001",
-      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "3ab1e2fdef2ca3198ea34a23578bbbb20379a6853e283bd21ec0531b4d595cee",
-      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "cb1fdd2057a25ace927f7d5d8f4a111c909c36ecd90ea1603a849057821ef17f",
-      "ai/localai/models/qwen2.5-7b-instruct.yaml": "6b867071f7fa7ad4ea70383c5667c90dbe53237904dd1a444c7b363cf9f4e96d",
+      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc836589c7c46e8f7a33cbe643e726d45f201c24c9a292961ba2e7a9e18bd5e4",
+      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "f123cecd732603aa7d87f76b1dd69b7c49510b8b09c11d1b7b04a5cefa5c7ba2",
+      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "2a22646c0a6dd01c5848072a8612ea3891387ee8fd2eed467b8e77c66beda6c3",
+      "ai/localai/models/qwen2.5-7b-instruct.yaml": "9b4d21f15ee26e99c2dc7d9caa8d9868a5254d27809df762d40fdea704afc082",
       "ai/rag/.env": "cdbc29619e3a00fc7292c1fb4ca74b6a7f40f650cebc103b2c1b14a61e5497d0",
       "ai/voice/.env": "877cff79748599cbfcf727966baf3ec70ae81a7d606fc1b6b47aad52a76d6ff7",
       "ai/voice/chatterbox.yaml": "c873695af3151e62adba39c71231c015bd62c50cc25d69a9520d2861b141541c",
@@ -279,9 +279,9 @@
     }
   },
   "full": {
-    "backup_manifest": "8161435ce7900263b9196d72892036b0b4d748a685474f21b89fd671974e027e",
+    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
     "compose": {
-      "config": "1efce76d37744be37133a244b79956644d11a2fdbf053fa703ad595b1150de83",
+      "config": "590a3e354d36fa7752c3952252feb1bea53a1efbd0c4548f846be86ee1c83ec8",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.12.0\nCONFIG_SEEDED=true\n",
@@ -307,13 +307,13 @@
       "ai/localai/.env": "e9dd1090e485d9b7309761afa8da1c25f32b1775c964c140c55fc5bcac41135f",
       "ai/localai/.rendered-models": "109d2858ed6c0d194551bafda4606d1651e1665a1b59d1167d5d7a42ddb420c4",
       "ai/localai/models.txt": "51b8abd71b04b4920666188ceb47c2b03c190038b2253b48463efb7e59d42817",
-      "ai/localai/models/llama-3.1-8b-instruct.yaml": "09b12d9239f20c33d701861d72a475e8317cc7a617192649e9d26acc9e210184",
-      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "054fe6e0b70cde7bfc4d2e71198769ca7d1f2a1016655aae8fecc7d9ea7e8ee9",
+      "ai/localai/models/llama-3.1-8b-instruct.yaml": "83686d13c51a18502c6b1bbe735b3e5d68371019ca0d6ed86a06ceafdaf8eeff",
+      "ai/localai/models/mistral-7b-instruct-v0.3.yaml": "2a88807157e03250a4f356345f30aefa1de6cb1408bbdb7f5a24852281b2c110",
       "ai/localai/models/nomic-embed-text.yaml": "4257e455fc32191b17e7e53930b5d521e2ffbd6a507e56b647757c59299a6691",
-      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc3290970fdf12f6058168f0c82a4eb7733dad2c17fdf8137baf8e33dfbc4001",
-      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "3ab1e2fdef2ca3198ea34a23578bbbb20379a6853e283bd21ec0531b4d595cee",
-      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "cb1fdd2057a25ace927f7d5d8f4a111c909c36ecd90ea1603a849057821ef17f",
-      "ai/localai/models/qwen2.5-7b-instruct.yaml": "6b867071f7fa7ad4ea70383c5667c90dbe53237904dd1a444c7b363cf9f4e96d",
+      "ai/localai/models/qwen2.5-1.5b-instruct.yaml": "bc836589c7c46e8f7a33cbe643e726d45f201c24c9a292961ba2e7a9e18bd5e4",
+      "ai/localai/models/qwen2.5-7b-instruct-q4.yaml": "f123cecd732603aa7d87f76b1dd69b7c49510b8b09c11d1b7b04a5cefa5c7ba2",
+      "ai/localai/models/qwen2.5-7b-instruct-q8.yaml": "2a22646c0a6dd01c5848072a8612ea3891387ee8fd2eed467b8e77c66beda6c3",
+      "ai/localai/models/qwen2.5-7b-instruct.yaml": "9b4d21f15ee26e99c2dc7d9caa8d9868a5254d27809df762d40fdea704afc082",
       "ai/rag/.env": "cdbc29619e3a00fc7292c1fb4ca74b6a7f40f650cebc103b2c1b14a61e5497d0",
       "ai/voice/.env": "877cff79748599cbfcf727966baf3ec70ae81a7d606fc1b6b47aad52a76d6ff7",
       "ai/voice/chatterbox.yaml": "c873695af3151e62adba39c71231c015bd62c50cc25d69a9520d2861b141541c",

@@ -124,9 +124,13 @@ Or set `PAPAIA_HOST` to the host's LAN IP instead and re-run `tools/papaia-ctl s
 ### Out-of-memory when running LocalAI
 
 `tools/papaia-ctl doctor` shows how much memory the host has and how much of it is still
-available (the `memory` check). Then run a smaller model — edit `ai/localai/models.txt` (or its
-`overlay/` copy) — or disable LocalAI altogether and route LibreChat to a hosted provider
-through LiteLLM:
+available (the `memory` check). A chat model whose backend process grows over hours of use
+holds prompt cache in host RAM: the shipped model YAMLs limit it to 2 GiB per model
+(`cache_ram:2048`), a model YAML of your own needs the same line under `options`, or it keeps
+LocalAI's default of 8 GiB (see [LocalAI models in LiteLLM](../README.md#localai-models-in-litellm)
+for the overlay). Then
+run a smaller model — edit `ai/localai/models.txt` (or its `overlay/` copy) — or disable LocalAI
+altogether and route LibreChat to a hosted provider through LiteLLM:
 
 ```bash
 tools/papaia-ctl setup --no-local-ai

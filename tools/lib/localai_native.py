@@ -336,7 +336,9 @@ def run_script(home: Path, binary: Path, config_dir: Path, listen_port: str) -> 
 
     From LocalAI 5 on, the add-on owner, the server-side chats and the collections stay off
     (the same three settings as the container's compose file): the process is the inference
-    engine behind LiteLLM, and the key protects only the API."""
+    engine behind LiteLLM, and the key protects only the API. The prompt cache stays in
+    memory, as in the container: without LOCALAI_PROMPT_CACHE_DISK=false LocalAI 5 also
+    writes the prompts it evicts to data/prompt-cache (see remove_prompt_cache_on_disk)."""
     q = shlex.quote
     env_file = config_dir / "ai" / "localai" / ".env"
     return (
@@ -358,10 +360,11 @@ def run_script(home: Path, binary: Path, config_dir: Path, listen_port: str) -> 
         "LOCALAI_ADDONS_ENABLED=false\n"
         "LOCALAI_DISABLE_CHATS=true\n"
         "LOCALAI_DISABLE_COLLECTIONS=true\n"
+        "LOCALAI_PROMPT_CACHE_DISK=false\n"
         f"DOCKER_CONFIG={q(str(home / 'docker'))}\n"
         "export LOCALAI_API_KEY LOCALAI_ADDRESS LOCALAI_MODELS_PATH LOCALAI_BACKENDS_PATH"
         " LOCALAI_EXTERNAL_BACKENDS LOCALAI_ADDONS_ENABLED LOCALAI_DISABLE_CHATS"
-        " LOCALAI_DISABLE_COLLECTIONS DOCKER_CONFIG\n"
+        " LOCALAI_DISABLE_COLLECTIONS LOCALAI_PROMPT_CACHE_DISK DOCKER_CONFIG\n"
         f"exec {q(str(binary))} run\n"
     )
 
@@ -374,6 +377,20 @@ def write_run_script(home: Path, binary: Path, config_dir: Path, listen_port: st
     common.atomic_write_private(path, content)
     os.chmod(path, 0o700)
     return changed
+
+
+def remove_prompt_cache_on_disk(home: Path) -> bool:
+    """Delete data/prompt-cache below the home, which LocalAI 5 wrote before the start
+    script switched the disk part of its prompt cache off; the rest of data/ stays. True
+    when something was removed."""
+    path = home / "data" / "prompt-cache"
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+        return True
+    if path.is_dir():
+        shutil.rmtree(path)
+        return True
+    return False
 
 
 def fingerprint_path(home: Path) -> Path:
@@ -451,6 +468,7 @@ def install_for(
     version = pinned_version(repo_root)
     for sub in ("models", "backends", "docker"):
         common.ensure_dir(home / sub)
+    remove_prompt_cache_on_disk(home)
     pending = restart_pending(home)
     binary, changed, replaced = install(home, version, opener=opener, announce=announce)
     script_changed = write_run_script(home, binary, config_dir, port(root))
