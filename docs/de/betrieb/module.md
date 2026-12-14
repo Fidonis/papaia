@@ -54,6 +54,26 @@ der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
 Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 
+Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
+dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
+Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
+Formulare in Fußzeile und Kontomenü schreiben und brauchen auch `w`, also ein zweites Konto des
+Hosts. Bis dahin antworten sie mit „nicht eingerichtet“. Hat die Installation die Kopplung mit
+`r` bestätigt und nennt eine spätere Stückliste sie mit `rw`, bleibt die bestätigte Kopplung, wie
+sie ist; `papaia-ctl pairing list` zeigt sie als `confirmed with r` und nennt die Befehle, mit
+denen Sie ihr die neue Wirkung geben:
+
+```sh
+papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
+papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
+# als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
+papaia-ctl start
+```
+
+Zwischen dem Entziehen und der zweiten Freigabe liest der Arbeitsplatz nichts aus `prefs` und
+zeigt die Werte, die er selbst hält.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
