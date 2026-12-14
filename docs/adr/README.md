@@ -59,6 +59,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0038](./0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md) | Open the identity provider's admin console at the edge only for a short, recorded window | Proposed | 2026-12-10 |
 | [0039](./0039-guide-upgrades-through-change-manifests-and-report-overlay-drift.md) | Guide every upgrade through change manifests and report how far the operator's overrides drift from the standard | Proposed | 2026-12-11 |
 | [0040](./0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md) | Let a pairing name the roles of the person that reach its audience in an exchanged token | Proposed | 2026-12-13 |
+| [0045](./0045-give-the-personal-area-of-a-module-an-audience-of-its-own.md) | Give the personal area of a module an audience of its own instead of sharing the audience of its tools | Proposed | 2026-12-14 |
 
 ## Reserved numbers
 
