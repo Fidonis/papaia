@@ -441,6 +441,44 @@ def _resolve_external_oidc_issuer(args: SetupArgs) -> str:
     )
 
 
+COOKIE_DOMAIN_KEY = "PAPAIA_COOKIE_DOMAIN"
+# The modules a person moves between: each sets the frame cookies pk_ui (language,
+# appearance, etag of prefs) and pk_sidebar for this domain (papaia-kit shell.md section 7).
+_COOKIE_HOSTS = ("MANAGER_PUBLIC_URL", "ME_PUBLIC_URL", "WORK_PUBLIC_URL")
+_COOKIE_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def cookie_domain(root: dict[str, str]) -> str:
+    """PAPAIA_COOKIE_DOMAIN: the common parent domain of the person-facing modules, so a
+    change of language, appearance or sidebar in one of them reaches the others at their
+    next page (Fidonis/papaia#716). Always derived, never asked.
+
+    Empty, and every module keeps a cookie for its own host, when fewer than two of the
+    modules have a host name, when their parents differ, when the parent is a single label
+    (`localhost`, a top-level domain) or an address, or when it is the app domain of Studio
+    (INGRESS_APP_DOMAIN) or lies inside it. The cookies carry no person and no secret."""
+    parents = set()
+    for key in _COOKIE_HOSTS:
+        value = root.get(key, "")
+        if not value or common.is_placeholder(value):
+            continue
+        host = (urlsplit(value).hostname or "").lower()
+        _, _, parent = host.partition(".")
+        parents.add(parent)
+    if len(parents) != 1 or sum(1 for k in _COOKIE_HOSTS if root.get(k)) < 2:
+        return ""
+    (parent,) = parents
+    labels = parent.split(".")
+    if len(labels) < 2 or not all(_COOKIE_LABEL.fullmatch(label) for label in labels):
+        return ""
+    if labels[-1].isdigit():
+        return ""
+    app_domain = root.get("INGRESS_APP_DOMAIN", "").strip().lower().rstrip(".")
+    if app_domain and (parent == app_domain or parent.endswith("." + app_domain)):
+        return ""
+    return parent
+
+
 def _me_public_url(
     root: dict[str, str],
     args: SetupArgs,
@@ -753,6 +791,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Workplace public URL (host name only, see _work_public_url) ---
     root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- Domain of the frame cookies pk_ui and pk_sidebar (see cookie_domain) ---
+    root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
 
     # --- NPM admin public URL ---
     # Always derived regardless of REVERSE_PROXY_PROVIDER: resolve_reverse_proxy
