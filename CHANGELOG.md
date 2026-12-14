@@ -175,6 +175,14 @@ paperless-mcp-rbac 0.2.2 ships python-jose 3.5.0, for which a critical advisory 
 fixed version yet; replacing the library is tracked in
 [Fidonis/paperless-mcp-rbac#38](https://github.com/Fidonis/paperless-mcp-rbac/issues/38).
 
+### Known issue: the manager image ships a Compose plugin with an advisory without a fix
+
+The image of papaia-manager 1.11.0 contains the Docker Compose plugin 5.8.1, which is built
+with the Go module `golang.org/x/net` 0.60.0; a high-severity advisory is fixed in 0.62.0, and
+no Compose release with the fixed module is published yet. The manager uses the plugin only to
+drive the core's Compose project through the core's Docker gate. A later manager release takes
+the fixed plugin once Docker publishes it.
+
 ### Fixed from the known issues of 1.12.0
 
 - The start gate shows no maintenance page behind a proxy on another node any more: the link
