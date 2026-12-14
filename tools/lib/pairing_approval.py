@@ -8,7 +8,10 @@ the confirmed ones. This module is the only writer of that file:
   `pairings`) with the sha256 of the list. Confirming exactly that list (interactively, or
   with `--approve-pairings=<sha256>`; `-y` never confirms) confirms the read pairings, and
   records every write pairing (effect `w` or `d`) as waiting for approval, requested by
-  the host account that confirmed. Pairings already in the file are left as they are.
+  the host account that confirmed. Pairings already in the file are left as they are, also
+  where the list gives the pair other effects (a later suite that adds a write to a pair
+  confirmed for reading): `pairing list` and `pairing confirm` name each such pair with the
+  `revoke` and `approve` that give it the listed effects.
 - `papaia-ctl pairing approve` confirms a read pairing, or records a new write pairing as
   waiting; a waiting write pairing is confirmed only by another host account than the one
   that requested it. The same person is refused, whatever the four-eyes setting says.
@@ -74,6 +77,9 @@ class ConfirmResult:
     digest: str
     confirmed: list[rs.Pairing] = field(default_factory=list)
     waiting: list[rs.Pairing] = field(default_factory=list)
+    # (pairing of the list, recorded pairing) where the file holds the pair with other
+    # effects; the recorded one is kept as it is.
+    kept: list[tuple[rs.Pairing, rs.Pairing]] = field(default_factory=list)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -388,7 +394,10 @@ def confirm_installation(
 ) -> ConfirmResult:
     """Confirm the list of the bill of materials the operator approved by its digest:
     read pairings are confirmed, write pairings wait for a second person. A pairing the
-    file already holds is not touched."""
+    file already holds is not touched, also where the list gives the pair other effects
+    (a bill that adds `w` to a pair confirmed for `r`): replacing it would take away what
+    is confirmed until a second person approves. Such pairs are returned in `kept`, so
+    the operator can revoke and approve them with the listed effects."""
     approved = _approved_digest(approved)
     digest = list_digest(entries)
     result = ConfirmResult(digest)
@@ -403,10 +412,13 @@ def confirm_installation(
     person = _named(person)
     with _locked(config_dir) as place:
         current = _load(config_dir, register, place)
-        known = {(p.client, p.audience) for p in current}
+        known = {(p.client, p.audience): p for p in current}
         added: list[rs.Pairing] = []
         for entry in entries:
-            if (entry.client, entry.audience) in known:
+            recorded = known.get((entry.client, entry.audience))
+            if recorded is not None:
+                if _sorted_effects(recorded.effects) != _sorted_effects(entry.effects):
+                    result.kept.append((entry, recorded))
                 continue
             if entry.writes:
                 pairing = rs.Pairing(entry.client, entry.audience, entry.effects, False,
@@ -612,6 +624,25 @@ def _state(pairing: rs.Pairing, recorded: dict[tuple[str, str], rs.Pairing]) -> 
     return "confirmed" if found.confirmed else "waiting for approval"
 
 
+def _recorded_effects(pairing: rs.Pairing, recorded: dict[tuple[str, str], rs.Pairing]
+                      ) -> str | None:
+    found = recorded.get((pairing.client, pairing.audience))
+    return _effects_text(found.effects) if found is not None else None
+
+
+def _change_hint(entry: rs.Pairing, recorded: rs.Pairing) -> str:
+    """How the operator gives a recorded pair the effects of the list: `confirm` never
+    replaces a recorded pairing, so it is revoked and approved again (a write by a second
+    person), with the roles it holds."""
+    names = f"--client={entry.client} --audience={entry.audience}"
+    roles = f" --roles={','.join(recorded.roles)}" if recorded.roles else ""
+    second = "; a second host account approves the write" if entry.writes else ""
+    return (f"{describe(recorded)} is recorded, the bill of materials lists "
+            f"{_effects_text(entry.effects)}: 'papaia-ctl pairing revoke {names}', then "
+            f"'papaia-ctl pairing approve {names} --effects={_effects_text(entry.effects)}"
+            f"{roles}'{second}")
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     try:
         doc = _anchored_bom(args, "pairing-list")
@@ -629,8 +660,14 @@ def cmd_list(args: argparse.Namespace) -> int:
     rows = [
         {"client": p.client, "audience": p.audience, "effects": _effects_text(p.effects),
          "kind": "write" if p.writes else "read", "state": _state(p, recorded),
+         "recorded_effects": _recorded_effects(p, recorded),
          "roles": list(_recorded_roles(p, recorded))}
         for p in entries
+    ]
+    # Pairs the file holds with other effects than the list: `confirm` keeps them.
+    differing = [
+        (p, recorded[(p.client, p.audience)]) for p, row in zip(entries, rows, strict=True)
+        if row["recorded_effects"] not in (None, row["effects"])
     ]
     listed = {(p.client, p.audience) for p in entries}
     others = [
@@ -665,6 +702,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     print(f"sha256 of the list: {digest}")
     print("Confirming this list confirms the read pairings; each write pairing then waits "
           "for a second person ('papaia-ctl pairing approve').")
+    if differing:
+        print("Recorded with other effects; confirming the list keeps them:")
+        for entry, found in differing:
+            print(f"  {_change_hint(entry, found)}")
     return 0
 
 
@@ -675,8 +716,11 @@ def _recorded_roles(pairing: rs.Pairing, recorded: dict[tuple[str, str], rs.Pair
 
 
 def _list_line(row: dict) -> str:
+    state = row["state"]
+    if row.get("recorded_effects") not in (None, row["effects"]):
+        state = f"{state} with {row['recorded_effects']}"
     line = (f"  {row['kind']:<5}  {row['client']} -> {row['audience']} ({row['effects']})"
-            f"  [{row['state']}]")
+            f"  [{state}]")
     return f"{line}  roles: {', '.join(row['roles'])}" if row["roles"] else line
 
 
@@ -699,13 +743,15 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         return 2
     if not result.confirmed and not result.waiting:
         print("Every pairing of the bill of materials is recorded already; nothing changed.")
-        return 0
     for pairing in result.confirmed:
         print(f"confirmed: {describe(pairing)}")
     for pairing in result.waiting:
         print(f"waiting for approval: {describe(pairing)} "
               "(a second person: 'papaia-ctl pairing approve')")
-    print("The realm sync assigns the confirmed pairings ('papaia-ctl start' runs it).")
+    for entry, recorded in result.kept:
+        print(f"kept: {_change_hint(entry, recorded)}")
+    if result.confirmed or result.waiting:
+        print("The realm sync assigns the confirmed pairings ('papaia-ctl start' runs it).")
     return 0
 
 

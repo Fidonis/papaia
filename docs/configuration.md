@@ -300,6 +300,15 @@ Set in the compose file, not in `.env`:
   of the audit source `papaia-work` (`infra/audit/clients/papaia-work`, [audit](audit.md)).
 - Its module API for Mein Bereich (audience `papaia-work-me`) reads the azp allow-list in
   `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed.
+- It takes a person's language, appearance and time zone from `prefs` at
+  `http://prefs:8080` (`WORK_PREFS_URL`, the address `me-web` uses; papaia-work 0.3.0 and
+  later read it), with the person's token exchanged for `papaia-prefs`. Reading needs the
+  pairing `papaia-work` -> `papaia-prefs`; the language and appearance forms of its footer
+  and account menu need its effect `w` as well, approved by a second host account
+  ([README](../README.md#workplace-work)). While `prefs` cannot be read, the values in
+  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. No cookie domain is set
+  (`WORK_PREFS_COOKIE_DOMAIN`, Fidonis/papaia#716): the workplace names its changes to the
+  other modules with a cookie of its own host and reads `prefs` again after a minute.
 - With an external identity provider, the override of the local CA clears
   `WORK_OIDC_CA_FILE`, so the sign-in trusts the system's roots.
 

@@ -792,7 +792,13 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
 - `-y` never confirms: `setup -y` without `--approve-pairings` completes, assigns nothing
   of the list and prints the command with the digest.
 - A pairing the file already holds is left as it is, in whatever state; a second
-  confirmation of the same list changes nothing. The realm sync assigns only confirmed
+  confirmation of the same list changes nothing. That holds as well where the list gives
+  the pair other effects than the file (a later suite that adds `w` to a pair confirmed
+  for `r`): replacing the pairing would take away what is confirmed until a second person
+  approves. `pairing list` shows such a pair with its recorded effects (`confirmed with r`,
+  `recorded_effects` in `--json`), and `pairing list` and `pairing confirm` name the
+  `pairing revoke` and `pairing approve --effects=...` that give it the listed ones. The
+  realm sync assigns only confirmed
   pairings, so a write pairing of the bill of materials reaches no client until
   `papaia-ctl pairing approve` is run by another host account than the one that
   requested it. The same person is refused, whatever `approvals.four_eyes` says.
@@ -897,6 +903,15 @@ the manager's write of its footer and account menu is a `w` pairing that waits f
 host account like any other write. `prefs` lists the manager with the union of both. Service
 accounts that declare the audience `papaia-prefs` while it is installed are listed with the
 effect `read` and no other, whatever effects they declare; they never write preferences.
+
+The workplace (profile `work`, papaia-work 0.3.0 and later) reads and writes a person's
+language, appearance and time zone at `prefs` as well, at `http://prefs:8080`. It has no
+platform pairing: `papaia-work` -> `papaia-prefs` is a pairing of the bill of materials. Suite
+1.12.0 lists it with `r`, so the workplace only reads; its footer and account menu write,
+which is the effect `w` and waits for a second host account. A bill of materials that lists
+the pair with `r` and `w` records it as waiting on a new installation, so the workplace reads
+nothing at `prefs` until the second person approves; an installation that confirmed `r`
+keeps that pairing until the operator revokes it and approves `rw` (see "Pairing approval").
 
 What the sync manages:
 
@@ -1474,7 +1489,7 @@ No Core changes required.
 | `papaia-ctl person status\|run\|handover REQUEST`, `papaia-ctl person sweep` | The state of a request; the run of a confirmed request (`person-export` of every module into one archive in `state/person-export/` encrypted to the passphrase of the confirmation, or `transfer-ownership` then `person-erase` with the check of the erasure journal), with one audit row per module call and the request id as correlation id, exit 1 partial, 2 refused; the deletion of an archive after its hand-over or after 14 days |
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
-| `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml`, their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
+| `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Exit 2 when refused (same person, other effects or roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |

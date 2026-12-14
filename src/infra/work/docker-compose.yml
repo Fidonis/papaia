@@ -107,6 +107,15 @@ services:
       WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}
       WORK_TIME_ZONE: ${WORK_TIME_ZONE:-Europe/Berlin}
       WORK_ME_URL: ${ME_PUBLIC_URL}
+      # The preference store of Mein Bereich (profile me, mandatory and on the controller
+      # like this profile): language, appearance and time zone of the person, read and
+      # written with the person's token exchanged for the audience papaia-prefs. Reading
+      # needs the pairing papaia-work -> papaia-prefs, the forms of the footer and the
+      # account menu its effect w, which a second host account approves; until then they
+      # answer "not set up". The values in work-db fill in while prefs cannot be read.
+      # pk_ui stays a host-only cookie of the workplace, like every cookie of the core
+      # (Fidonis/papaia#716), so the workplace reads prefs again after a minute.
+      WORK_PREFS_URL: http://prefs:8080
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}
