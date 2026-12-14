@@ -41,6 +41,10 @@ What it manages:
 - `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
   assistant declare `delegation` with purposes of their own; it is removed from every other
   client and from the realm's default scopes;
+- `person_id` (the Keycloak user id, claim of one client mapper, access token and
+  introspection only) in every token of a managed client that issues tokens for persons,
+  so a token exchanged for a module audience names the person; Flow's console gets it from
+  `papaia-person`; no other managed client maps it (bearer-only clients, service accounts);
 - the scopes every managed client shares (Keycloak's default scopes and `offline_access`)
   map no role, except `offline_access` its own role, which is no composite, and carry no
   mapper that adds a role or an audience (Keycloak's audience resolve mapper of `roles`
@@ -315,6 +319,33 @@ PERSON_SCOPE_CLIENTS = frozenset({"flow-console"})
 # audience resolve mapper add nothing, because no client role reaches a managed client's
 # token scope.
 PERSON_CLIENT_SCOPES = frozenset({PERSON_SCOPE, "roles"})
+# Modules name the person of a token by `person_id`, the Keycloak user id (ADR 0069 of Flow;
+# Flow answers 403 without it). A standard token exchange maps the claims of the exchanging
+# client, its own mappers and default scopes, not those of the subject token: a token
+# exchanged for a module audience carries `person_id` only if the client that exchanges
+# maps it. So every managed client that issues tokens for persons (a sign-in, public or
+# exchange-only client) carries this one client mapper; the clients of PERSON_SCOPE_CLIENTS
+# get the claim from `papaia-person`. Not a further default scope: `papaia-person` would
+# add `roles` and `groups` to every person token, and a scope of its own needs a name the
+# naming register holds. Access token and introspection only. No other managed client
+# carries a mapper that writes the claim: bearer-only clients issue no token, and a
+# service account's token would name the account's own user, so it would carry
+# `person_id` and `client_id` and be refused as both person and service.
+PERSON_ID_CLAIM = "person_id"
+PERSON_ID_MAPPER = {
+    "name": PERSON_ID_CLAIM,
+    "protocol": "openid-connect",
+    "protocolMapper": "oidc-usermodel-property-mapper",
+    "config": {
+        "user.attribute": "id",
+        "claim.name": PERSON_ID_CLAIM,
+        "jsonType.label": "String",
+        "access.token.claim": "true",
+        "introspection.token.claim": "true",
+        "id.token.claim": "false",
+        "userinfo.token.claim": "false",
+    },
+}
 # The assistant's API signs persons in itself and is its own audience: its session check
 # accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
@@ -1039,6 +1070,8 @@ class ClientSpec:
     key_file: str | None = None
     jwks: list[dict] = field(default_factory=list)
     key_missing: bool = False
+    # Issues tokens for persons and maps `person_id` itself (PERSON_ID_MAPPER).
+    person_id: bool = False
 
     @property
     def service_account(self) -> bool:
@@ -1823,6 +1856,7 @@ def build_plan(
                 if spec.client_id in PERSON_SCOPE_CLIENTS
                 else set(DEFAULT_SCOPES)
             )
+            spec.person_id = spec.client_id not in PERSON_SCOPE_CLIENTS
             spec.role_scope = (
                 own_roles.get(spec.owner, set()) | visible | set(MODULE_PLATFORM_ROLES)
             )
@@ -2765,6 +2799,10 @@ def _person_mappers() -> list[dict]:
     ]
 
 
+def _person_id_mapper() -> dict:
+    return {**PERSON_ID_MAPPER, "config": dict(PERSON_ID_MAPPER["config"])}
+
+
 def _same_mapper(mapper: dict, wanted: dict) -> bool:
     """Exactly the wanted mapper: name, type and the whole configuration."""
     return (
@@ -3533,6 +3571,8 @@ class _Reconciler(_Actions):
         if current is None:
             rep["defaultClientScopes"] = sorted(spec.default_scopes)
             rep["optionalClientScopes"] = sorted(spec.optional_scopes)
+            if spec.person_id:
+                rep["protocolMappers"] = [_person_id_mapper()]
             event = "exchange_right_changed" if spec.optional_scopes else "config_changed"
             self.do(
                 Change("client", spec.client_id, "created", "create_client", event),
@@ -3594,6 +3634,7 @@ class _Reconciler(_Actions):
                 "DELETE",
                 f"/clients/{uid}/protocol-mappers/models/{mapper['id']}",
             )
+        self.person_id_mapper(spec, current, uid)
         for kind, wanted in (("default", spec.default_scopes), ("optional", spec.optional_scopes)):
             have = set(current.get(f"{kind}ClientScopes") or [])
             base = f"/clients/{uid}/{kind}-client-scopes"
@@ -3634,6 +3675,51 @@ class _Reconciler(_Actions):
             # The settings drift above already covers the authenticator and attributes.
             settled = {k: v for k, v in rep.items() if k not in ("attributes", "clientId")}
             self.client_key(spec, dict(current, **settled, attributes=attributes))
+
+    def person_id_mapper(self, spec: ClientSpec, current: dict, uid: str) -> None:
+        """A client that issues tokens for persons carries exactly PERSON_ID_MAPPER; on
+        every other managed client no mapper writes `person_id`. A mapper of that name or
+        claim that differs is removed (and the wanted one added again)."""
+        wanted = _person_id_mapper() if spec.person_id else None
+        base = f"/clients/{uid}/protocol-mappers/models"
+        kept = False
+        for mapper in current.get("protocolMappers") or []:
+            claim = (mapper.get("config") or {}).get("claim.name")
+            if PERSON_ID_CLAIM not in (mapper.get("name"), claim):
+                continue
+            if wanted is not None and not kept and _same_mapper(mapper, wanted):
+                kept = True
+                continue
+            why = (
+                "differs from the person id mapper"
+                if wanted is not None
+                else "the client issues no token for persons"
+            )
+            self.do(
+                Change(
+                    "client",
+                    spec.client_id,
+                    f"mapper {mapper.get('name')} removed ({why})",
+                    "remove_client_mapper",
+                    "config_changed",
+                    "delete",
+                ),
+                "DELETE",
+                f"{base}/{mapper['id']}",
+            )
+        if wanted is not None and not kept:
+            self.do(
+                Change(
+                    "client",
+                    spec.client_id,
+                    f"mapper {PERSON_ID_CLAIM} added (the person in its tokens)",
+                    "add_mapper",
+                    "config_changed",
+                ),
+                "POST",
+                base,
+                wanted,
+            )
 
     # client keys ----------------------------------------------------------
     def client_key(self, spec: ClientSpec, current: dict) -> None:

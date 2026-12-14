@@ -234,17 +234,22 @@ def test_me_exchanges_for_the_assistant_api_and_the_token_names_the_assist_roles
     *_, password = synced
     subject = _sign_in(ME, password, "openid")
     assert "roles" not in subject
+    assert subject["person_id"] == subject["sub"]
     status, result = _exchange(ME, subject["_token"], SCOPE, API)
     assert status == 200, result["error"]
     claims = result["claims"]
     assert _audiences(claims) == [API]
     assert claims["azp"] == ME
     assert claims["sub"] == subject["sub"]
+    # the person, from papaia-me's own mapper, and never a service as well
+    assert claims["person_id"] == subject["sub"]
+    assert "client_id" not in claims
     roles = set(claims.get("roles") or [])
     # assist-member reaches papaia-me's token scope through the assistant's visible_for_roles
     assert "assist-member" in roles
     assert "papaia-admin" not in roles
     assert roles == _realm_access(claims)
+    assert len(claims["roles"]) == len(roles)
 
 
 def test_the_person_policies_of_the_assistant_api_are_strict(synced):

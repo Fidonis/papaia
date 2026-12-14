@@ -959,12 +959,15 @@ def test_a_fixed_audience_mapper_on_a_managed_client_is_reported_and_removed(tmp
     )
     plan = _full_plan()
     drift = _run(realm, plan, apply=False)
-    removed = [c for c in drift if c.name == "flow-engine" and "mapper" in c.action]
+    removed = [
+        c for c in drift if c.name == "flow-engine" and c.operation == "remove_client_mapper"
+    ]
     assert len(removed) == 3
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
     mappers = realm.by_client_id("flow-engine")["protocolMappers"]
-    assert [m["name"] for m in mappers] == ["locale"]
+    # the harmless mapper stays; the sync adds the person id of a person client
+    assert [m["name"] for m in mappers] == ["locale", rs.PERSON_ID_CLAIM]
     rows = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
     mapper_rows = [r for r in rows if r["operation"] == "realm_sync.remove_client_mapper"]
     assert len(mapper_rows) == 3
@@ -1570,7 +1573,10 @@ def test_role_adding_mappers_on_a_managed_client_are_reported_and_removed(tmp_pa
     assert len([c for c in drift if c.name == "flow-cli"]) == len(ROLE_MAPPERS)
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
-    assert [m["name"] for m in realm.by_client_id("flow-cli")["protocolMappers"]] == ["realm roles"]
+    assert [m["name"] for m in realm.by_client_id("flow-cli")["protocolMappers"]] == [
+        rs.PERSON_ID_CLAIM,
+        "realm roles",
+    ]
     rows = [r for r in _rows(tmp_path / "audit.jsonl") if r["object_ref"]["id"] == "flow-cli"]
     assert len(rows) == len(ROLE_MAPPERS)
     assert _run(realm, plan, apply=False) == []

@@ -323,7 +323,9 @@ def test_a_fixed_audience_mapper_on_a_managed_client_fails_the_check(realm):
     drift = rs.reconcile(api.call, _plan(), apply=False)
     assert [(c.kind, c.name) for c in drift] == [("client", "flow-engine")]
     rs.reconcile(api.call, _plan(), apply=True)
-    assert not _client("flow-engine").get("protocolMappers")
+    # only the person id mapper of a client that issues tokens for persons stays
+    left = _client("flow-engine").get("protocolMappers") or []
+    assert [m["name"] for m in left] == [rs.PERSON_ID_CLAIM]
     assert rs.reconcile(api.call, _plan(), apply=False) == []
 
 
