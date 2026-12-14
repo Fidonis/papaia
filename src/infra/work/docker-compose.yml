@@ -42,7 +42,7 @@ services:
 
   work-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-web:0.2.0@sha256:a863074554c3a28084325325b7c21314123a756a1d09015f2ca868d58fdc3286
+    image: ghcr.io/fidonis/papaia-work-web:0.3.0@sha256:4d93226fc4f418321084ca3b0d159f38a7db749a48124a4f5e97c309ec11f905
     restart: unless-stopped
     depends_on:
       papaia-work-bff:
@@ -67,7 +67,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-bff:0.2.0@sha256:53e9d0e40c55f611be84f7961c57a3efeddd3c60b9f5e9bad4adf173aebfc6b3
+    image: ghcr.io/fidonis/papaia-work-bff:0.3.0@sha256:dd4791019526623b48d23077df36d61ad4858d64bd14cbfa8bdf8af8dd3b6972
     restart: unless-stopped
     depends_on:
       work-db:
