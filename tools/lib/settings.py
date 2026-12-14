@@ -17,6 +17,7 @@ approval needs a second person, `off` lets the submitter approve with the audit 
 and switching it off is refused. The setting decides approvals of the modules only; it
 never applies to the resolution of pseudonyms, the deletion lock or write pairings of
 data class `vertraulich`, which always need a second person.
+Write pairings of the host follow it as well (ADR 0042).
 
 Every value is checked before anything is written. A change is written atomically,
 leaves one `papaia.audit/1` row and renders the catalog at once; setting a value that is

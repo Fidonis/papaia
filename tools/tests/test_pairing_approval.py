@@ -68,9 +68,12 @@ def _modules() -> list[rs.Module]:
 
 
 def _assigned(config_dir: Path) -> dict[str, set[str]]:
-    plan = rs.build_plan(
-        REGISTER, _modules(), rs.load_pairings(rs.pairings_path(config_dir), REGISTER)
+    # As the realm sync reads the file: a self-approval counts only while allowed.
+    pairings, _ = rs.honour_four_eyes(
+        rs.load_pairings(rs.pairings_path(config_dir), REGISTER),
+        rs.self_approval_allowed(config_dir),
     )
+    plan = rs.build_plan(REGISTER, _modules(), pairings)
     return {
         name: {s for s in spec.optional_scopes if s.startswith("aud-")}
         for name, spec in plan.clients.items()
@@ -86,8 +89,13 @@ def _rows(config_dir: Path) -> list[dict]:
 
 
 def _config(tmp_path: Path) -> Path:
+    """A configuration directory with approvals.four_eyes on, so the tests of the second
+    person hold; the tests of self-approval (ADR 0042) switch it off or remove it."""
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
+    overlay = config / "overlay" / "platform"
+    overlay.mkdir(parents=True)
+    (overlay / "approvals.yaml").write_text('four_eyes: "on"\n', encoding="utf-8")
     return config
 
 
@@ -442,16 +450,27 @@ def test_the_acting_person_trusts_sudo_user_only_under_root(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "extra",
-    [{}, {"requested_by": "host:anna"}, {"confirmed_by": "host:anna"},
-     {"requested_by": "host:anna", "confirmed_by": "host:anna"}],
+    "extra", [{}, {"requested_by": "host:anna"}, {"confirmed_by": "host:anna"}]
 )
-def test_a_confirmed_write_pairing_needs_two_different_persons(extra):
+def test_a_confirmed_write_pairing_names_who_asked_and_who_confirmed(extra):
     doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
         {**WRITE_FLOW, "state": "confirmed", **extra}]}
 
-    with pytest.raises(rs.RealmSyncError, match="second person"):
+    with pytest.raises(rs.RealmSyncError, match="who asked and who confirmed"):
         rs.parse_pairings(doc, REGISTER)
+
+
+def test_a_write_pairing_confirmed_by_its_requester_counts_only_with_self_approval():
+    doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
+        {**WRITE_FLOW, "state": "confirmed", "requested_by": "host:anna",
+         "confirmed_by": "host:anna"}]}
+    (pairing,) = rs.parse_pairings(doc, REGISTER)
+    assert pairing.self_approved
+
+    (kept,), notes = rs.honour_four_eyes([pairing], self_approval=False)
+    assert not kept.confirmed and "second person" in notes[0]
+    (kept,), notes = rs.honour_four_eyes([pairing], self_approval=True)
+    assert kept.confirmed and notes == []
 
 
 def test_a_confirmed_read_pairing_needs_no_second_person():
@@ -667,3 +686,76 @@ def test_setup_passes_the_approval_flag_on_and_validates_it():
 
     assert "--approve-pairings=*)" in text
     assert '_setup_pairings "$pairing_interactive" "$approve_pairings"' in text
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# self-approval where the operator set approvals.four_eyes off (ADR 0042)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _four_eyes(config: Path, value: str | None, profile: str = "") -> None:
+    """Store approvals.four_eyes, or remove it (None: the default off)."""
+    path = config / "overlay" / "platform" / "approvals.yaml"
+    if value is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'four_eyes: "{value}"\n', encoding="utf-8")
+    if profile:
+        (config / ".env").write_text(f"PAPAIA_SECURITY_PROFILE={profile}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", [None, "off"])
+def test_with_four_eyes_off_the_requester_approves_and_the_row_says_so(tmp_path, value):
+    config = _installed(tmp_path)
+    _four_eyes(config, value)
+
+    outcome = pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None,
+                         person="host:anna")
+
+    assert outcome == "confirmed"
+    assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+    row = _rows(config)[-1]
+    assert (row["operation"], row["result"], row["sub"], row["detail"]) == (
+        "pairing.approve", "allowed", "host:anna", {"selbstfreigabe": True}
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+
+
+def test_with_four_eyes_set_off_a_new_write_pairing_is_confirmed_at_once(tmp_path):
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+
+    outcome = pa.approve(config, REGISTER, "papaia-studio-gateway", "mcp-paperless",
+                         ["r", "w"], person="host:anna")
+
+    assert outcome == "confirmed"
+    (pairing,) = rs.load_pairings(rs.pairings_path(config), REGISTER)
+    assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", "host:anna")
+
+
+@pytest.mark.parametrize(("value", "profile"), [("on", ""), ("off", "kritis")])
+def test_with_four_eyes_on_the_requester_is_refused(tmp_path, value, profile):
+    # Profile kritis keeps the second person even with an off stored from before.
+    config = _installed(tmp_path)
+    _four_eyes(config, value, profile)
+
+    with pytest.raises(pa.PairingError, match="second person"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+    assert _assigned(config)["flow-engine"] == set()
+
+
+def test_a_self_approval_waits_again_once_four_eyes_is_switched_on(tmp_path):
+    config = _installed(tmp_path)
+    _four_eyes(config, "off")
+    pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+
+    _four_eyes(config, "on")
+
+    assert _assigned(config)["flow-engine"] == set()
+    with pytest.raises(pa.PairingError, match="second person"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+    second = pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None,
+                        person="host:bert")
+    assert second == "confirmed"
+    assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}

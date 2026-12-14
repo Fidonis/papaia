@@ -11,7 +11,10 @@ the confirmed ones. This module is the only writer of that file:
   the host account that confirmed. Pairings already in the file are left as they are.
 - `papaia-ctl pairing approve` confirms a read pairing, or records a new write pairing as
   waiting; a waiting write pairing is confirmed only by another host account than the one
-  that requested it. The same person is refused, whatever the four-eyes setting says.
+  that requested it, and the same person is refused while `approvals.four_eyes` is on
+  (always in profile kritis). While it is off (the default) the person who asked confirms
+  it, flagged `selbstfreigabe` in the audit row; the realm sync honours such a
+  self-approval only while the setting is off (ADR 0042).
 - `papaia-ctl pairing revoke` removes a pairing.
 - `papaia-ctl pairing approve --roles=<role>,...` records the realm roles of the person
   that may reach the audience in a token the client exchanges (ADR 0040). They are part
@@ -474,7 +477,8 @@ def approve(
     roles: list[str] | None = None,
 ) -> str:
     """Approve one pairing; returns "confirmed" or "waiting" (a write pairing that now
-    needs a second person). `effects` is needed for a pairing the file does not hold yet
+    needs a second person; with approvals.four_eyes off the person who asked confirms it,
+    ADR 0042). `effects` is needed for a pairing the file does not hold yet
     and must match a recorded one; so must `roles` where given (ADR 0040: the roles are
     approved with the pairing, a recorded pairing keeps its own)."""
     _names(client, audience, "allow")
@@ -499,9 +503,23 @@ def approve(
                 raise PairingError(
                     f"{describe(existing)} is recorded with other roles; revoke it first"
                 )
-        if existing.confirmed:
+        allowed_alone = rs.self_approval_allowed(config_dir)
+        # A self-approval made while approvals.four_eyes was off waits for a second person
+        # again once it is on (the realm sync no longer assigns it).
+        if existing.confirmed and not (existing.self_approved and not allowed_alone):
             return "confirmed"
-        if not existing.writes:
+        # approvals.four_eyes off (default; never in profile kritis, ADR 0042): the
+        # person who asked may approve a write pairing, flagged `selbstfreigabe`.
+        alone = existing.writes and allowed_alone
+        detail = None
+        if alone and rs._PAIRING_PERSON_RE.match(person) and existing.requested_by in (
+            None,
+            person,
+        ):
+            updated = replace(existing, confirmed=True, requested_by=person, confirmed_by=person)
+            operation, outcome = "approve", "confirmed"
+            detail = {"selbstfreigabe": True}
+        elif not existing.writes:
             updated = replace(existing, confirmed=True, confirmed_by=_named(person))
             operation, outcome = "approve", "confirmed"
         elif existing.requested_by is None:
@@ -525,7 +543,7 @@ def approve(
             pairings[index] = updated
         with _audit(config_dir, person, place) as audit:
             _store(config_dir, register, pairings, place)
-            audit.write(_change(pid, operation), "allowed", host=True)
+            audit.write(_change(pid, operation), "allowed", host=True, detail=detail)
             # One row per role it carries: the roles are part of what was decided.
             for role in updated.roles:
                 audit.write(_change(f"{pid}/{role}", operation, "pairing-role"), "allowed",
@@ -621,7 +639,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     register = rs.load_register()
     try:
         entries = bom_pairings(doc, register) if doc else []
-        recorded = {(p.client, p.audience): p for p in _load(Path(args.config_dir), register)}
+        config_dir = Path(args.config_dir)
+        # As the realm sync counts them: a self-approval waits again while not allowed.
+        counted, _ = rs.honour_four_eyes(
+            _load(config_dir, register), rs.self_approval_allowed(config_dir)
+        )
+        recorded = {(p.client, p.audience): p for p in counted}
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -663,8 +686,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     for row in rows:
         print(_list_line(row))
     print(f"sha256 of the list: {digest}")
-    print("Confirming this list confirms the read pairings; each write pairing then waits "
-          "for a second person ('papaia-ctl pairing approve').")
+    if rs.self_approval_allowed(Path(args.config_dir)):
+        print("Confirming this list confirms the read pairings; approvals.four_eyes is off, so "
+              "you approve each write pairing yourself ('papaia-ctl pairing approve').")
+    else:
+        print("Confirming this list confirms the read pairings; each write pairing then waits "
+              "for a second person ('papaia-ctl pairing approve').")
     return 0
 
 

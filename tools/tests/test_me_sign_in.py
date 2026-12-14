@@ -290,10 +290,14 @@ def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
     plan = _plan(config_dir, pairings, tree)
     doc = me_area.allowlist(plan, _with_platform(pairings, tree))
     assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", "write"]}
-    # pairings.yaml cannot confirm the write without two accounts.
+    # One account confirming its own request counts only while four eyes is off (ADR 0042).
     same = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:anna")
-    with pytest.raises(rs.RealmSyncError, match="without a second person"):
-        _pairings(same)
+    for allowed, write in ((False, []), (True, ["write"])):
+        pairings, notes = rs.honour_four_eyes(_pairings(same), allowed)
+        assert bool(notes) is not allowed
+        plan = _plan(config_dir, pairings, tree)
+        doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+        assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", *write]}
 
 
 def _flow_with_notify(effects: list[str], audiences: list[str]) -> rs.Module:

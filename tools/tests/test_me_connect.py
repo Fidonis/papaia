@@ -425,18 +425,28 @@ def _modules(*profiles: str) -> list[rs.Module]:
 
 
 def _exchange_scopes(config: Path, *profiles: str) -> dict[str, set[str]]:
-    plan = rs.build_plan(
-        REGISTER, _modules(*profiles), rs.load_pairings(rs.pairings_path(config), REGISTER)
+    # As the realm sync reads the file: a self-approval counts only while four eyes is off.
+    pairings, _ = rs.honour_four_eyes(
+        rs.load_pairings(rs.pairings_path(config), REGISTER), rs.self_approval_allowed(config)
     )
+    plan = rs.build_plan(REGISTER, _modules(*profiles), pairings)
     return {
         name: {s for s in spec.optional_scopes if s.startswith("aud-")}
         for name, spec in plan.clients.items()
     }
 
 
+def _four_eyes_on(config: Path) -> None:
+    """approvals.four_eyes on: the second person is needed (ADR 0042)."""
+    overlay = config / "overlay" / "platform"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "approvals.yaml").write_text('four_eyes: "on"\n', encoding="utf-8")
+
+
 def _bom_config(tmp_path: Path) -> tuple[Path, list[rs.Pairing]]:
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
+    _four_eyes_on(config)
     doc = _bom()
     doc["pairings"] = [ME_PAIRING]
     return config, pa.bom_pairings(doc, REGISTER)
@@ -535,6 +545,7 @@ def test_one_person_never_assigns_the_registry_scope(tmp_path, effects):
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
     (config / "security").mkdir(mode=0o700)
+    _four_eyes_on(config)
 
     # approve on the host: refused before anything is written
     with pytest.raises(pa.PairingError, match="effects rd only"):
@@ -557,5 +568,4 @@ def test_one_person_never_assigns_the_registry_scope(tmp_path, effects):
         "pairings": [{**ME_PAIRING, "state": "confirmed", "requested_by": "host:anna",
                       "confirmed_by": "host:anna"}],
     }), encoding="utf-8")  # fmt: skip
-    with pytest.raises(rs.RealmSyncError, match="second person"):
-        _exchange_scopes(config, "me", "connect")
+    assert SCOPE not in _exchange_scopes(config, "me", "connect")["papaia-me"]

@@ -11,7 +11,8 @@ sources and reconciles the live `papaia` realm with them, idempotently:
 - `$PAPAIA_CONFIG_DIR/security/pairings.yaml`: which client may exchange tokens for which
   audience. Only confirmed pairings count; a pairing waiting for approval assigns nothing,
   and a confirmed write pairing (effect `w` or `d`) names two different host accounts
-  (`requested_by`, `confirmed_by`; `pairing_approval` writes the file). A pairing may name
+  (`requested_by`, `confirmed_by`; `pairing_approval` writes the file), or the same one
+  while `approvals.four_eyes` is off (ADR 0042). A pairing may name
   `roles`: realm roles of the person that may reach the audience in a token the client
   exchanges (ADR 0040).
 
@@ -182,7 +183,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -609,6 +610,56 @@ class Pairing:
         """Effect `w` or `d`: such a pairing needs a second person (security 1.4)."""
         return any(e in WRITE_EFFECTS for e in self.effects)
 
+    @property
+    def self_approved(self) -> bool:
+        """A write pairing confirmed by the host account that asked for it; it counts only
+        while approvals.four_eyes is off (`honour_four_eyes`)."""
+        return (
+            self.confirmed
+            and self.writes
+            and self.requested_by is not None
+            and self.requested_by == self.confirmed_by
+        )
+
+
+def self_approval_allowed(config_dir: Path) -> bool:
+    """Whether the host account that asked for a write pairing may approve it itself: while
+    approvals.four_eyes is off in effect (`catalog.four_eyes_in_effect`: the stored value,
+    by default off, always on in security profile kritis; ADR 0042). A setting or profile
+    that cannot be read keeps the second person."""
+    from . import catalog  # it imports the render path
+
+    try:
+        env = common.parse_env_file(config_dir / ".env")
+        profile = catalog.profile_name(env)
+        stored = catalog.stored_four_eyes(config_dir)
+    except (catalog.CatalogError, OSError):
+        return False
+    return catalog.four_eyes_in_effect(profile, stored) == "off"
+
+
+def honour_four_eyes(
+    pairings: list[Pairing], self_approval: bool
+) -> tuple[list[Pairing], list[str]]:
+    """The pairings that count: unless self-approval is allowed (`self_approval_allowed`),
+    a self-approved write pairing waits for a second person again (not confirmed, so the
+    realm sync removes its scope). Returns the pairings and one note per pairing set back."""
+    if self_approval:
+        return pairings, []
+    kept: list[Pairing] = []
+    notes: list[str] = []
+    for pairing in pairings:
+        if pairing.self_approved:
+            kept.append(replace(pairing, confirmed=False))
+            notes.append(
+                f"pairing {pairing.client} -> {pairing.audience} was approved by "
+                f"{pairing.confirmed_by} alone; approvals.four_eyes is on, so it "
+                "waits for a second person (papaia-ctl pairing approve)"
+            )
+        else:
+            kept.append(pairing)
+    return kept, notes
+
 
 def pairings_path(config_dir: Path) -> Path:
     return config_dir / "security" / "pairings.yaml"
@@ -736,14 +787,15 @@ def parse_pairings(doc: object, register: Register) -> list[Pairing]:
             client, audience, tuple(effects), row["state"] == "confirmed",
             persons["requested_by"], persons["confirmed_by"], roles,
         )
+        # A write pairing names who asked and who confirmed it. The same host account in
+        # both is a self-approval: it counts only while approvals.four_eyes is off
+        # (`honour_four_eyes`), else it waits for a second person again.
         if pairing.confirmed and pairing.writes and (
-            pairing.requested_by is None
-            or pairing.confirmed_by is None
-            or pairing.requested_by == pairing.confirmed_by
+            pairing.requested_by is None or pairing.confirmed_by is None
         ):
             raise RealmSyncError(
                 f"{label}: {client} -> {audience} writes or deletes and is confirmed without "
-                "a second person (requested_by and confirmed_by must name two host accounts; "
+                "naming who asked and who confirmed it (requested_by and confirmed_by; "
                 "papaia-ctl pairing approve)"
             )
         pairings.append(pairing)
@@ -4556,7 +4608,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             people_account,
         )
 
-        pairings = load_pairings(pairings_path(config_dir), register)
+        pairings, four_eyes_notes = honour_four_eyes(
+            load_pairings(pairings_path(config_dir), register), self_approval_allowed(config_dir)
+        )
         from . import paperless_gate_services  # it imports this module
 
         # Read before the first write: a refused file of admissions changes nothing.
@@ -4575,6 +4629,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
+        plan.notes.extend(four_eyes_notes)
         from . import topology  # through render_core it imports this module
 
         admin_hosts = topology.admin_hosts_value(config_dir, root)
@@ -4783,7 +4838,9 @@ def sync_external_allowlist(
     root = tree.get("", {})
     try:
         register = load_register()
-        pairings = load_pairings(pairings_path(config_dir), register)
+        pairings, four_eyes_notes = honour_four_eyes(
+            load_pairings(pairings_path(config_dir), register), self_approval_allowed(config_dir)
+        )
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
         plan = build_plan(
             register,
@@ -4798,6 +4855,7 @@ def sync_external_allowlist(
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         )
+        plan.notes.extend(four_eyes_notes)
         # Checked before the first write: a refused operator list changes nothing.
         paperless_gate_users.names(config_dir)
         audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())

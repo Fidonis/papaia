@@ -1720,6 +1720,9 @@ profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFI
 `Kritis`) stops `settings`, the catalog render and `doctor approvals` instead of reading as
 `standard`. The setting never applies to the resolution of pseudonyms, the deletion lock or write pairings of data
 class `vertraulich`: they always need a second person.
+Write pairings of the host (`papaia-ctl pairing approve`) follow the setting as well: while it
+is `off` the person who asked approves them alone, flagged `selbstfreigabe`; set it `on` to
+keep the second person ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
 
 Every value is checked before anything is written (lengths, no control characters, mail and phone
 format, raster images only, since an SVG served from a module's origin could carry script).
