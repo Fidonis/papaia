@@ -2070,6 +2070,19 @@ def cmd_addon_core_joins(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_me_module_ca_due(args: argparse.Namespace) -> int:
+    """Exit 0 when a `me-web` that started at --started-at (`State.StartedAt` of `docker
+    inspect`) has to start again to trust the module CAs as they are now, 1 when not, 2
+    when the time cannot be read (lib/me_area.py)."""
+    from . import me_area  # it imports realm_sync, which imports the render path
+
+    due = me_area.reload_due(Path(args.config_dir), args.started_at)
+    if due is None:
+        print(f"ERROR: not a start time of a container: {args.started_at!r}", file=sys.stderr)
+        return 2
+    return 0 if due else 1
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -4999,6 +5012,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_core_joins = sub.add_parser("addon-core-joins")
     p_addon_core_joins.set_defaults(func=cmd_addon_core_joins)
+
+    p_me_module_ca_due = sub.add_parser("me-module-ca-due")
+    p_me_module_ca_due.add_argument("--started-at", required=True)
+    p_me_module_ca_due.set_defaults(func=cmd_me_module_ca_due)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)

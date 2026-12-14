@@ -194,10 +194,11 @@ the other keys there.
 A leaf never outlives its CA: in the CA's last 90 days new leaves end with it, and once less
 than a day is left papaia-ctl refuses to issue until a new CA is active.
 
-`papaia-ctl setup`, `papaia-ctl start` and `papaia-ctl addon start` issue what is
-missing, renew what is due and remove the directory of a service that is no longer
-requested. A run with nothing to do changes nothing. Every issue, renewal, removal, new CA
-and import is one `papaia.audit/1` row in the audit outbox
+`papaia-ctl setup`, `papaia-ctl start`, `papaia-ctl addon start` and, for the version
+they switch to, `addon upgrade` and `addon rollback` issue what is missing, renew what is
+due and remove the directory of a service that is no longer requested. A run with nothing
+to do changes nothing. Every issue, renewal, removal, new CA and import is one
+`papaia.audit/1` row in the audit outbox
 (`<config>/audit/outbox/papaia-ctl.jsonl`) with one correlation id per run; no key or
 certificate content is written there.
 
@@ -236,7 +237,10 @@ Run it as the account that runs papaia-ctl otherwise (the owner of the configura
 directory, in the `docker` group), or as root when the services run under other users
 (papaia-ctl then hands each service's files to its user). A running service reads the new
 files when it watches `generation`, otherwise at its next start: restart such services
-within the 30 days between the renewal and the end of their old certificate.
+within the 30 days between the renewal and the end of their old certificate. Mein Bereich
+trusts an add-on's endpoint by a copy of its `ca.crt` (`personal-settings/module-ca/`), which
+every run of the PKI writes again; on one host, the run restarts a running `me-web` whose
+copy changed.
 
 ## A new CA
 

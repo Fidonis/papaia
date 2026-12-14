@@ -68,11 +68,16 @@ py_cli() {
             ;;
         npm-provision) log py_cli "$1"; return @NPM_RC@ ;;
         keycloak-role-sync) log py_cli "$1"; return @SYNC_RC@ ;;
+        me-module-ca-due) log py_cli "$@"; return 1 ;;
     esac
     return 0
 }
 docker() {
     log "$@"
+    if [ "$1" = inspect ]; then
+        echo "2026-12-14T19:00:00.123456789Z"
+        return 0
+    fi
     if [ "$1" = network ] && [ "$2" = inspect ]; then
         case " @EXISTING@ " in *" $3 "*) return 0 ;; esac
         return 1
@@ -90,6 +95,7 @@ docker() {
                 ;;
             *" config --images "*) echo "ghcr.io/example/core@sha256:00"; return 0 ;;
             *" up "*) return @UP_RC@ ;;
+            *" restart "*) return 0 ;;
         esac
     fi
     return 0

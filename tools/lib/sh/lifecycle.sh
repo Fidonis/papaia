@@ -252,6 +252,36 @@ _core_compose_args() {
     CORE_COMPOSE_ARGS+=(--env-file "$REPO_ROOT/src/.env")
 }
 
+# `me-web` reads the CA of a module (`personal-settings/module-ca/<module>.pem`, which
+# `pki-issue` copies after it issued, lib/me_area.py) once, when it first calls the module,
+# and keeps it while it runs. On one host, a running me-web that started before
+# `module-ca/` last changed is restarted, so the CA of a module started, upgraded or renewed
+# since is trusted without a manual restart (Fidonis/papaia#746). The same container starts
+# again: its image and definition are unchanged and need no check. Idempotent (a restarted
+# me-web started after the change), never fatal: a failure names the restart by hand.
+_me_web_reload_module_ca() {
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    local container started rc=0
+    container="$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+        --quiet me-web 2>/dev/null)" || return 0
+    container="${container%%$'\n'*}"
+    [ -n "$container" ] || return 0
+    started="$(docker inspect --format '{{.State.StartedAt}}' "$container" 2>/dev/null)" \
+        || return 0
+    py_cli me-module-ca-due --started-at="$started" || rc=$?
+    [ "$rc" -eq 0 ] || return 0
+    info "Restarting me-web: the CA of a module in Mein Bereich changed"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} restart me-web; then
+        warn "me-web did not restart; it trusts the changed module CA once it is restarted"
+        warn "('papaia-ctl start')."
+    fi
+}
+
 # ── post-restore before the first module ────────────────────────────────
 # The step is `papaia-ctl post-restore` (backup.sh, lib/post_restore.py). A restore that
 # wrote something leaves $CONFIG_DIR/post-restore.pending with the second it began, until
@@ -565,6 +595,10 @@ cmd_start() {
     # finished: LocalAI reads a model's `<name>.yaml` on the first request for it.
     _localai_native_start
 
+    # `up` leaves a running me-web as it is; the module CAs `pki-issue` copied above reach
+    # it with a restart.
+    _me_web_reload_module_ca
+
     # In a container (papaia-manager and its runners) the provisioning steps reach the stack
     # over its network, which `up` has just created; on the host this does nothing.
     py_cli join-stack-network || true
@@ -833,12 +867,14 @@ _localai_native_stop() {
 cmd_npm_provision() { _provisioning_step npm-provision "$@"; }
 
 # The realm sync as a command also brings the core services onto the networks of the
-# add-ons their confirmed pairings reach (_core_rejoin_addon_networks, addon.sh), whether
-# the sync succeeded or not; its status stays the command's.
+# add-ons their confirmed pairings reach (_core_rejoin_addon_networks, addon.sh) and
+# restarts a me-web that started before a module CA changed (_me_web_reload_module_ca),
+# whether the sync succeeded or not; its status stays the command's.
 cmd_keycloak_role_sync() {
     local rc=0
     _provisioning_step keycloak-role-sync "$@" || rc=$?
     _core_rejoin_addon_networks
+    _me_web_reload_module_ca
     return "$rc"
 }
 
@@ -893,7 +929,10 @@ cmd_realm_sync() {
     [ "$check" -eq 1 ] && flags+=(--check)
     local rc=0
     py_cli realm-sync ${flags[@]+"${flags[@]}"} || rc=$?
-    [ "$check" -eq 1 ] || _core_rejoin_addon_networks
+    if [ "$check" -eq 0 ]; then
+        _core_rejoin_addon_networks
+        _me_web_reload_module_ca
+    fi
     return "$rc"
 }
 

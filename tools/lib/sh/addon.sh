@@ -735,7 +735,8 @@ cmd_addon_start() {
     # render. Gates on compatibility -- a non-zero exit (set -e) must
     # abort here, before _addon_compose_up brings containers up.
     py_cli addon-start --name="$addon_name" ${extra[@]+"${extra[@]}"}
-    # The add-on's certificates from its `pki:` request, before it starts.
+    # The add-on's certificates from its `pki:` request, before it starts; the module CA
+    # of Mein Bereich follows them.
     py_cli pki-issue || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
@@ -745,6 +746,7 @@ cmd_addon_start() {
     _egress_attach "$addon_name"
     _docker_gate_refresh "$addon_name" start "$insecure_images"
     _addon_connect_core "$addon_name" "$insecure_images"
+    _me_web_reload_module_ca
     success "addon start complete: $addon_name"
 }
 
@@ -982,12 +984,27 @@ _addon_recreate() {
     ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
     ADDON_RECREATE_STEP=up
+    _addon_switch_certificates "$addon_name"
     info "Recreating addon $addon_name from $addon_path..."
     local up_flags=(-d --remove-orphans)
     if _pull_quietly; then
         up_flags+=(--quiet-pull)
     fi
     _addon_compose up "$addon_name" "$addon_path" ${up_flags[@]+"${up_flags[@]}"}
+}
+
+# After `addon upgrade` or `addon rollback` switched add-on $1 to another version and its
+# images passed the check: the certificates of the `pki:` request of that version, before
+# its containers start again, as `addon start` issues them; the module CA of Mein Bereich
+# follows (lib/cli_pki.py). Not after a refused check, which moves the registration back:
+# the containers of the old version still run with their certificates. Not fatal: the
+# switch is done, and `addon start` or `pki renew` issues them later. An add-on that was
+# not running gets them at its `addon start`.
+_addon_switch_certificates() {
+    if ! py_cli pki-issue; then
+        warn "The platform PKI could not issue the certificates of $1 (see above); run"
+        warn "'papaia-ctl pki renew' once the cause is fixed."
+    fi
 }
 
 # Move an installed add-on to another version of itself (a directory of its
@@ -1119,6 +1136,7 @@ cmd_addon_upgrade() {
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
+    _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
 }
 
@@ -1250,7 +1268,8 @@ cmd_addon_rollback() {
 
     if [ "$restore_data" -eq 1 ]; then
         # Brings the add-on down, restores its volumes and starts it again from
-        # the directory it is registered at now.
+        # the directory it is registered at now, with the certificates of that version.
+        _addon_switch_certificates "$addon_name"
         local -a restore_flags=(--only="addon:$addon_name" --restore-point="$restore_point"
             --config-dir="$CONFIG_DIR" -y)
         [ "$insecure_images" -eq 1 ] && restore_flags+=(--insecure-images)
@@ -1263,6 +1282,7 @@ cmd_addon_rollback() {
             exit 3
         fi
     fi
+    _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
 }
 

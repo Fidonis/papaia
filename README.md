@@ -3559,7 +3559,12 @@ own, so a per-client operation limit at the registry is still open.
 section of every active add-on whose section names the add-on itself; an inactive add-on has no
 entry, and `me-web` checks every entry again against the contract. For a module served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
-issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
+issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
+`addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
+place after its first `addon start`. `me-web` reads a module's CA when it first calls the
+module; on one host these commands, `keycloak-role-sync` and `realm sync` restart a running
+`me-web` that started before a module CA changed. Only `me-web` mounts the folder, read-only;
+it holds no secret.
 
 ### Workplace (`work`)
 
