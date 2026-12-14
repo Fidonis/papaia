@@ -106,6 +106,32 @@ def test_the_gateway_logs_without_payload():
     assert template.get("LITELLM_LOG", "INFO").upper() != "DEBUG"
 
 
+@pytest.mark.parametrize("auth_provider", ["internal_keycloak", "external_oidc"])
+def test_the_gateway_builds_its_sign_in_callback_from_the_public_url(repo_root, auth_provider):
+    """LiteLLM builds the callback of its UI sign-in from PROXY_BASE_URL, otherwise from the
+    request, which behind the edge arrives as plain http, and the identity provider refuses
+    an http callback. The gateway gets the public URL, whose callback setup registers."""
+    compose = yaml.safe_load((REAL_REPO / "src/ai/litellm/docker-compose.yml").read_text("utf-8"))
+    assert compose["services"]["litellm"]["environment"]["PROXY_BASE_URL"] == (
+        "${LITELLM_PUBLIC_URL}"
+    )
+    # Compose takes ${...} from the root .env.
+    assert "LITELLM_PUBLIC_URL" in common.parse_env_file(REAL_REPO / "src/.env.example")
+
+    external = auth_provider == "external_oidc"
+    args = resolve.SetupArgs(
+        config_dir=repo_root,
+        app_host="https://papaia.example.com",
+        auth_provider=auth_provider,
+        oidc_issuer="https://idp.example.com/realms/papaia" if external else None,
+        non_interactive=True,
+    )
+    tree = resolve.resolve_hostnames(envtree.load_seed_tree(repo_root), args)
+    public = tree[""]["LITELLM_PUBLIC_URL"]
+    assert public == "https://litellm.papaia.example.com"
+    assert tree["ai/litellm"]["GENERIC_REDIRECT_URI"] == f"{public}/sso/callback"
+
+
 @pytest.mark.parametrize("level", ["DEBUG", "debug"])
 def test_a_log_level_that_prints_bodies_is_refused(repo_root, config_dir, level):
     _setup(repo_root, config_dir)
