@@ -832,7 +832,15 @@ _localai_native_stop() {
 # --config-dir itself like every other command, or py_cli expands an unset CONFIG_DIR.
 cmd_npm_provision() { _provisioning_step npm-provision "$@"; }
 
-cmd_keycloak_role_sync() { _provisioning_step keycloak-role-sync "$@"; }
+# The realm sync as a command also brings the core services onto the networks of the
+# add-ons their confirmed pairings reach (_core_rejoin_addon_networks, addon.sh), whether
+# the sync succeeded or not; its status stays the command's.
+cmd_keycloak_role_sync() {
+    local rc=0
+    _provisioning_step keycloak-role-sync "$@" || rc=$?
+    _core_rejoin_addon_networks
+    return "$rc"
+}
 
 # papaia-ctl proxy list [--json]: host name -> internal target of every web interface of
 # the core and the active add-ons (lib/ingress.py), the forwards an external proxy needs.
@@ -883,7 +891,10 @@ cmd_realm_sync() {
     py_cli join-stack-network || true
     local -a flags=()
     [ "$check" -eq 1 ] && flags+=(--check)
-    py_cli realm-sync ${flags[@]+"${flags[@]}"}
+    local rc=0
+    py_cli realm-sync ${flags[@]+"${flags[@]}"} || rc=$?
+    [ "$check" -eq 1 ] || _core_rejoin_addon_networks
+    return "$rc"
 }
 
 # papaia-ctl realm keys apply <module>: register the public keys the module wrote to the

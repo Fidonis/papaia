@@ -588,8 +588,10 @@ _addon_connect_core() {
     fi
     _addon_attach_core "$addon_name" "$insecure" ${core_args[@]+"${core_args[@]}"}
     local step
+    # The steps themselves, not their commands: step 1 has just brought the core services
+    # onto the add-on's networks, which `keycloak-role-sync` as a command would do again.
     for step in npm-provision keycloak-role-sync; do
-        if ! ( cmd_"${step//-/_}" --config-dir="$CONFIG_DIR" ); then
+        if ! ( _provisioning_step "$step" --config-dir="$CONFIG_DIR" ); then
             case "$step" in
                 npm-provision) warn "npm-provision did not finish: the proxy may not serve the host names of $addon_name yet." ;;
                 *) warn "keycloak-role-sync did not finish: the realm may lack the clients, scopes and pairings of $addon_name." ;;
@@ -646,6 +648,63 @@ _addon_attach_core() {
     if ! docker compose ${core_args[@]+"${core_args[@]}"} \
             up -d --no-deps ${services[@]+"${services[@]}"}; then
         warn "${services[*]} did not join the networks of $addon_name; run 'papaia-ctl start'"
+        warn "to complete it."
+    fi
+}
+
+# After the realm sync as a command (`keycloak-role-sync`, `realm-sync`) on one host with
+# the core running: the core override of every active add-on is written again with the
+# services of the pairings as they stand now (lib/gen_override.py, `paired_services`),
+# and the running core services named in one of them, before or after, are brought up
+# with the core's override files after the image check `start` runs. Compose recreates
+# only a service whose definition differs from its container: a service paired since the
+# last render (me-web for `papaia-me -> mcp-paperless`) joins the add-on's network, one
+# whose pairing was revoked leaves it, and one recreated without the override files gets
+# its networks back. A core service that does not run stays off. Never fatal: the message
+# names `papaia-ctl start`, which does the same.
+_core_rejoin_addon_networks() {
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    local listed
+    if ! listed="$(py_cli addon-core-joins)"; then
+        warn "The add-on networks of the core services could not be written again;"
+        warn "'papaia-ctl start' does it."
+        return 0
+    fi
+    [ -n "$listed" ] || return 0
+    _core_compose_args 0
+    local -a core_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+    local service
+    local -a services=()
+    while IFS= read -r service; do
+        service="${service//$'\r'/}"
+        [ -z "$service" ] && continue
+        # Naming a service to `up` would start it even with its profile off.
+        if [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+                --quiet "$service" 2>/dev/null)" ]; then
+            services+=("$service")
+        fi
+    done <<< "$listed"
+    [ "${#services[@]}" -gt 0 ] || return 0
+    info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            config --images ${services[@]+"${services[@]}"} > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 0 ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The images of ${services[*]} did not pass the check; they keep their networks"
+        warn "until the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            up -d --no-deps ${services[@]+"${services[@]}"}; then
+        warn "${services[*]} did not take the networks of the add-ons; run 'papaia-ctl start'"
         warn "to complete it."
     fi
 }

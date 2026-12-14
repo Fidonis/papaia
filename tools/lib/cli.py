@@ -2054,6 +2054,22 @@ def cmd_override_services(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_addon_core_joins(args: argparse.Namespace) -> int:
+    """Write the core override of every active add-on again, with the services of the
+    confirmed pairings, and print the core services named in one before or after (one per
+    line), for the realm sync's commands to bring the running ones onto their networks."""
+    try:
+        services = gen_override.refresh_addon_joins(
+            Path(args.config_dir), Path(args.repo_root)
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for service in services:
+        print(service)
+    return 0
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
@@ -4980,6 +4996,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_services = sub.add_parser("override-services")
     p_override_services.add_argument("--file", required=True)
     p_override_services.set_defaults(func=cmd_override_services)
+
+    p_addon_core_joins = sub.add_parser("addon-core-joins")
+    p_addon_core_joins.set_defaults(func=cmd_addon_core_joins)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)

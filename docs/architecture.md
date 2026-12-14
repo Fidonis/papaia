@@ -674,6 +674,38 @@ An override whose network does not exist yet — the add-on has never been start
 is skipped rather than failing the Core start. `papaia-ctl start --addons` brings
 the add-ons up first, so the networks exist by the time the overrides are applied.
 
+**Services of confirmed pairings.** A pairing lets a core client exchange a person's token
+for an add-on's audience, so the client's own service has to reach the add-on's server.
+The same override therefore also lists, next to `attach:`, the service of every pairing the
+realm sync counts (confirmed; a self-approved write pairing only while four eyes are off)
+whose client is a sign-in client of a core profile that is on — `papaia-me` → `me-web`,
+`papaia-work` → `papaia-work-bff` — and whose audience an active add-on declares in
+`exposes`. Such a service joins like an attached one: the add-on's `app_network`, or the
+front network of Paperless. The chat relay is not among them; it follows the chat opt-in
+(`docker-compose.chat-relay-<addon>.override.yml`). A pairings file the realm sync would
+refuse adds no service (the render warns; the realm sync fails on it).
+
+**Joins are declarative.** The core never connects a container to an add-on network by
+hand: the networks are part of the service definitions `docker compose` gets, so every
+`up` that recreates a core service with the core's override files (`start`, `addon start`,
+`upgrade`, a restore) puts the service back on them. The override is written again at
+every render (`setup`, `start`, `addon install`/`start`/`upgrade`) and removed by
+`addon stop`/`remove`, and the realm sync's commands write it again from the pairings as
+they stand:
+
+- `addon start` recreates the running core services its override names, then runs
+  `npm-provision` and the role and realm sync.
+- `keycloak-role-sync` and `realm sync` (not `--check`) write the overrides of the active
+  add-ons again and bring the running core services named in one of them, before or after,
+  up with every usable core override (after the image check `start` runs). Compose
+  recreates only a service whose networks differ from its container's: one paired since the
+  last render joins, one whose pairing was revoked leaves, one recreated without the
+  override files gets its networks back. On one host only; a distributed installation
+  does it at the next `start`.
+- A core service recreated by a plain `docker compose up` without the override files
+  loses the add-on networks until one of these commands runs; recreate core services with
+  `papaia-ctl start` (or run `papaia-ctl keycloak-role-sync` afterwards).
+
 The optional mail relay is attachable like any other core service. An add-on that lists
 `smtp-relay` under `attach:` can send mail to `smtp-relay:587` — plain SMTP, no login, no
 TLS, from an address in the configured sender domain — and needs no credentials of its own.
@@ -1472,7 +1504,7 @@ No Core changes required.
 | `papaia-ctl restore [--restore-point=ID] [--list] [--only=SEL[,SEL]]` | Restore a catalogued restore point. Containers are removed and recreated around the restore, not merely stopped. `--only` (`module:`, `addon:` or `volume:` selectors) scopes both the teardown and the restart to the selected units, leaving everything else running; it reads the `version: 2` manifest and is refused with `--restart-clean`, a config-directory selection, or the `manager` profile. |
 | `papaia-ctl uninstall [--clean-up] [--addons]` | Core `down` → permanently delete `$PAPAIA_CONFIG_DIR`. With `--clean-up`: also delete volumes. With `--addons`: also stop active add-on containers. Warning + confirmation required. |
 | `papaia-ctl npm-provision` | Provision the bundled Nginx Proxy Manager's proxy hosts from the rendered configuration |
-| `papaia-ctl keycloak-role-sync` | Reconcile the bundled Keycloak's realm roles, composites and protocol mappers against the rendered realm template, and grant `papaia-admin` to every holder of the legacy `admin` role, then run the realm sync. Runs on every `start`; no-op with an external OIDC provider |
+| `papaia-ctl keycloak-role-sync` | Reconcile the bundled Keycloak's realm roles, composites and protocol mappers against the rendered realm template, and grant `papaia-admin` to every holder of the legacy `admin` role, then run the realm sync. Runs on every `start`; no-op with an external OIDC provider. As a command on one host, it then writes the core overrides of the active add-ons again and recreates the running core services whose add-on networks changed (Seam 1) |
 | `papaia-ctl catalog render` | Write `platform/services.json` from the `exposes` declarations of the installed add-ons and the active core profiles (see "Platform catalog"). Every render does it as well. Exit 3 when the catalog cannot be rendered; the previous file stays |
 | `papaia-ctl settings show\|set\|unset` | Contact point, brand and the four-eyes rule `approvals.four_eyes` in `overlay/platform/` (README, `settings`). Each change is audited (`four_eyes_changed` with old and new value for the rule) and renders the catalog. Exit 1 when profile `kritis` refuses switching four eyes off |
 | `papaia-ctl privacy-pack [--out=DIR] [--check]` | Write the records of processing `docs/de/datenschutz/vvt/<module>.md` from the `storage` declarations of the core profiles; only the part between the `privacy-pack` markers is generated, text around it is kept. `--check` writes nothing and exits 1 when a generated part differs from the declarations, a module file is missing or stale, a generated table has an empty cell, or a claim of a technical lock in the package names no acceptance criterion (a test runs it in CI). An entry without a `storage` declaration is listed as such and warned about |
@@ -1494,7 +1526,7 @@ No Core changes required.
 | `papaia-ctl addon install <name> --path=` | Seed config bundle → register in `deployment.yaml` → generate override → render Core → print Keycloak checklist. **Starts nothing.** |
 | `papaia-ctl addon components [<name>] [--json]` | Read-only. List the software each registered add-on bundles (the manifest's `components`: name, version, role, image variable), with the tag the add-on's `.env` pins instead of the catalog's marked as overridden. |
 | `papaia-ctl addon check [--target-core=PATH]` | Evaluate all active add-ons against the current — or a candidate — Core and print OK / INCOMPATIBLE / UNKNOWN. Exit 2 if any are incompatible. |
-| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` → on one host with the core running: recreate the running core services the add-on attaches (after the image check) → `npm-provision` → `keycloak-role-sync` (each failure a warning) |
+| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` → on one host with the core running: recreate the running core services the add-on attaches and those of confirmed pairings with its audiences (after the image check) → `npm-provision` → `keycloak-role-sync` (each failure a warning) |
 | `papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]]` | Move the add-on to the version in `DIR`: preconditions → compatibility gate → plan (`--dry-run` stops here) → values for new `CHANGE_ME` keys → add-on scoped restore point → seed the new keys, repoint `path`/`version`, keep the old ones as `previous` → render → `docker compose up -d --remove-orphans` if it was running. Nothing changes before the restore point; a failed start is not rolled back. |
 | `papaia-ctl addon rollback <name> [--restore-data]` | Repoint to `previous` (the gate runs against the current core), forget it, recreate the add-on. With `--restore-data`: also restore the restore point the upgrade took (`restore-scoped`). |
 | `papaia-ctl addon list [--json]` | Read-only. Every registered add-on with path, version, components, compatibility verdict and `previous`. |
