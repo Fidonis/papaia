@@ -1384,7 +1384,10 @@ read-only; the core is their only writer.
   with `state` (`running` or `stopped`), `trust` (`platform` for core profiles and
   for add-ons of the suite matrix, otherwise `addon`), the resolved internal address,
   the public URL of each user interface (`<HOST_KEY>_HOST`, https only; without the
-  key the address the core gives the add-on's `integration.nginx` entry) and a
+  key the address the core gives the add-on's `integration.nginx` entry, else the
+  add-on's own https `<NAME>_PUBLIC_URL` from its `.env`, such as Paperless'
+  `PAPERLESS_PUBLIC_URL`; an entry whose interface has none of them is left out with a
+  warning, and the render goes on) and a
   `content_hash` (sha256 over the RFC 8785 form of the entry). Branding comes from
   the overlay file `platform/branding.yaml` (`name`, `suffix`, `contact`; logo
   `platform/brand-logo`, a PNG, JPEG or WebP image that each module serves under

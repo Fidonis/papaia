@@ -426,7 +426,36 @@ def addon_host_env(manifest: dict, root: dict[str, str], bundle: dict[str, str])
         derived = {}
     root_set = {k: v for k, v in root.items() if _set(v)}
     bundle_set = {k: v for k, v in bundle.items() if _set(v)}
-    return {**derived, **root_set, **bundle_set}
+    host_env = {**derived, **root_set, **bundle_set}
+    # Last: the add-on's own public URL (`<NAME>_PUBLIC_URL` in its `.env`, https only) for
+    # the one host key of its user interfaces nothing else gives an https address.
+    own = bundle_set.get(_own_public_url_key(manifest), "")
+    if _https_address(own):
+        missing = {
+            _host_variable(key)
+            for key in _ui_host_keys(manifest)
+            if not _https_address(host_env.get(_host_variable(key), ""))
+        }
+        if len(missing) == 1:
+            host_env[missing.pop()] = own
+    return host_env
+
+
+def _own_public_url_key(manifest: dict) -> str:
+    """`<NAME>_PUBLIC_URL`: the add-on's own public URL by the manifest's `name`."""
+    return str(manifest.get("name") or "").upper().replace("-", "_") + "_PUBLIC_URL"
+
+
+def _ui_host_keys(manifest: dict) -> set[str]:
+    """The host keys of the add-on's `ui` items (the section is checked later)."""
+    keys: set[str] = set()
+    section = manifest.get("exposes")
+    for entry in section if isinstance(section, list) else []:
+        items = entry.get("ui") if isinstance(entry, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("host_key"), str):
+                keys.add(item["host_key"])
+    return keys
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -511,24 +540,47 @@ def module_service_address(
     raise CatalogError(f"{where}: '{provider}' declares no exposes entry in the catalog")
 
 
+def _host_variable(host_key: str) -> str:
+    return host_key.upper().replace("-", "_") + "_HOST"
+
+
+def _https_address(value: str) -> bool:
+    """A public https address: scheme https, a host name, no credentials, query or fragment."""
+    parts = urllib.parse.urlsplit(value)
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
-    variable = host_key.upper().replace("-", "_") + "_HOST"
+    variable = _host_variable(host_key)
     base = host_env.get(variable, "")
-    parts = urllib.parse.urlsplit(base)
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.query
-        or parts.fragment
-    ):
+    if not _https_address(base):
         raise CatalogError(
             f"{where}/host_key: no public https address for host key '{host_key}' "
-            f"(set {variable} in the root .env or the add-on's .env; the core names it "
-            "itself only for an integration.nginx entry served by https host name)"
+            f"(set {variable} in the root .env or the add-on's .env, or the add-on's own "
+            "https <NAME>_PUBLIC_URL in its .env; the core names it itself only for an "
+            "integration.nginx entry served by https host name)"
         )
+    parts = urllib.parse.urlsplit(base)
     return f"https://{parts.netloc}{parts.path.rstrip('/')}{path}"
+
+
+def _unserved(source: Source, index: int, declared: dict) -> str | None:
+    """Why the checked entry `declared` cannot be listed: a `ui` item without a public
+    https address; None when every item has one."""
+    for number, item in enumerate(declared.get("ui") or []):
+        where = f"{source.provider}: exposes/{index}/ui/{number}"
+        try:
+            _public_url(item["host_key"], item["path"], source.host_env, where)
+        except CatalogError as exc:
+            return str(exc)
+    return None
 
 
 def _operation(operation: dict) -> dict:
@@ -792,6 +844,12 @@ def build(
                     f"catalog id '{declared['id']}' is declared by "
                     f"{entries[declared['id']]['provider']} and {source.provider}"
                 )
+            # A user interface without a public address leaves its entry out, with a
+            # note: one add-on's missing host never stops the render (#721).
+            reason = _unserved(source, index, declared)
+            if reason is not None:
+                logger.warning("%s: left out of the catalog: %s", source.provider, reason)
+                continue
             entries[declared["id"]] = _entry(source, index, declared, services, tls)
     for page in _core_pages(repo_root, env, core.platform_version or "unversioned"):
         if page["id"] in entries:
@@ -951,9 +1009,9 @@ def _audit_log(config_dir: Path):
 def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:
     """Raise CatalogError if the installation `deployed` describes would have no valid
     catalog; write nothing. Some declarations are only wrong next to the others (an id
-    another module declares, a UI surface whose public host is not set, an address
-    service missing from compose), so an add-on verb checks the whole prospective
-    installation before it saves deployment.yaml: once saved, every render would fail."""
+    another module declares, an address service missing from compose), so an add-on verb
+    checks the whole prospective installation before it saves deployment.yaml: once saved,
+    every render would fail. A UI surface without a public host is left out, not refused."""
     doc = build(config_dir, repo_root, deployed=deployed)
     if doc is not None:
         _check_document(doc)

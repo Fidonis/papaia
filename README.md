@@ -1963,6 +1963,12 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   2 and the conflict named, for example `service name 'qdrant' is used by the core and
   qdrant` for a Qdrant add-on next to the profile `rag`. Nothing is written; `--force` does
   not lift it. The check runs also before the installation has a catalog.
+- **A tile without an address is left out, not refused.** A `ui` entry whose host key
+  (`<HOST_KEY>_HOST`) has no https address in the add-on's `.env` or the root `.env`, and
+  that the core does not name itself (`integration.nginx` list form), takes the add-on's
+  own https public URL `<NAME>_PUBLIC_URL` from its `.env` (Paperless:
+  `PAPERLESS_PUBLIC_URL`). Without one the entry stays out of the module switcher with a
+  warning naming the key to set; `start` and the add-on commands go on.
 - **Soft dependencies.** An entry of `requires.addons` names an add-on by `name` (or `id`)
   and may carry `optional: true`: the add-on runs without it and only loses what the other
   one adds (Studio declares `{id: papaia-data, optional: true}` for the handover to Data).

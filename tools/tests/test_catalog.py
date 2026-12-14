@@ -265,7 +265,12 @@ def test_addon_install_with_a_colliding_id_changes_nothing(tmp_path, capsys):
     catalog.render(config_dir, REPO, now=NOW)  # the installation still renders
 
 
-def test_addon_install_of_a_ui_addon_without_its_public_host_changes_nothing(tmp_path, capsys):
+def test_addon_install_of_a_ui_addon_without_its_public_host_leaves_its_tile_out(
+    tmp_path, caplog
+):
+    """A missing host of one add-on's interface never stops an add-on command (#721): the
+    check an install runs before it saves deployment.yaml passes, and the interface stays
+    out of the catalog with a note."""
     config_dir = _install(tmp_path, "rag", [])
     _write_env(config_dir / ".env", {
         **{k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}, "COMPOSE_PROFILES": "rag"
@@ -273,21 +278,23 @@ def test_addon_install_of_a_ui_addon_without_its_public_host_changes_nothing(tmp
     catalog.render(config_dir, REPO, now=NOW)
     console = tmp_path / "addons" / "addon-console"
     shutil.copytree(FIXTURES / "addon-console", console)
+    entry = {"name": "papaia-flow", "path": str(console), "active": True, "state": "running"}
+    deployed = {"addons": [entry]}
 
-    def run() -> None:
-        assert cli_addon.cmd_addon_install(_install_args(config_dir, "papaia-flow", console)) == 2
-
-    _unchanged_after(config_dir, run)
-    assert "FLOW_HOST" in capsys.readouterr().err
+    catalog.check(config_dir, REPO, deployed)
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed))
     catalog.render(config_dir, REPO, now=NOW)
+    entries = {e["id"] for e in _services(config_dir)["services"]}
+    assert "flow.console" not in entries and "flow.api" in entries
+    assert "papaia-flow: left out of the catalog" in caplog.text
+    assert "FLOW_HOST" in caplog.text
 
 
 def test_addon_start_refused_by_the_catalog_keeps_the_recorded_state(tmp_path, capsys):
     config_dir = _install(tmp_path, "rag", [("addon-console", "papaia-flow", "stopped")])
     catalog.render(config_dir, REPO, now=NOW)
-    _write_env(config_dir / ".env", {
-        **{k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}, "COMPOSE_PROFILES": "rag"
-    })
+    compose = tmp_path / "addons" / "addon-console" / "docker-compose.yml"
+    compose.write_text("services:\n  other: {image: x}\n")  # flow.api names console-web
     args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(REPO),
                               name="papaia-flow", force=False, no_keycloak=True)
 
@@ -295,7 +302,7 @@ def test_addon_start_refused_by_the_catalog_keeps_the_recorded_state(tmp_path, c
         assert cli_addon.cmd_addon_start(args) == 2
 
     _unchanged_after(config_dir, run)
-    assert "FLOW_HOST" in capsys.readouterr().err
+    assert "address/service" in capsys.readouterr().err
 
 
 def _probe_copy(target: Path, name: str, catalog_id: str, version: str) -> Path:
@@ -562,12 +569,91 @@ def test_an_address_service_must_exist_in_the_compose_file(tmp_path):
         catalog.render(config_dir, REPO, now=NOW)
 
 
-def test_a_ui_surface_without_a_public_host_is_refused(tmp_path):
-    config_dir = _install(tmp_path, "", [("addon-console", "papaia-flow", "running")])
+def _ids(config_dir: Path) -> set[str]:
+    return {e["id"] for e in _services(config_dir)["services"]}
+
+
+def test_a_ui_surface_without_a_public_host_is_left_out_and_the_rest_renders(tmp_path, caplog):
+    config_dir = _install(tmp_path, "rag", [
+        ("addon-console", "papaia-flow", "running"), ("addon-probe", "probe", "running")
+    ])
     env = {k: v for k, v in ROOT_ENV.items() if k != "FLOW_HOST"}
-    _write_env(config_dir / ".env", env)
-    with pytest.raises(catalog.CatalogError, match="exposes/0/ui/0/host_key.*FLOW_HOST"):
-        catalog.render(config_dir, REPO, now=NOW)
+    _write_env(config_dir / ".env", {**env, "COMPOSE_PROFILES": "rag"})
+    catalog.render(config_dir, REPO, now=NOW)
+    ids = _ids(config_dir)
+    assert "flow.console" not in ids
+    assert {"flow.api", "probe.echo"} <= ids
+    assert "core:rag" in {e["provider"] for e in _services(config_dir)["services"]}
+    assert "papaia-flow: left out of the catalog" in caplog.text
+    assert "exposes/0/ui/0/host_key" in caplog.text and "FLOW_HOST" in caplog.text
+
+
+# An add-on that sets up its own proxy host (`integration.nginx` as a file, like
+# Paperless): the core names no host for its interface `documents`.
+def _archive(tmp_path: Path, bundle: dict[str, str]) -> Path:
+    config_dir = _install(tmp_path, "", [("addon-console", "paperless", "running")])
+    manifest_path = tmp_path / "addons" / "addon-console" / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["name"] = "paperless"
+    manifest["exposes"][0]["ui"][0]["host_key"] = "documents"
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    _write_env(config_dir / "addons" / "paperless" / ".env", bundle)
+    return config_dir
+
+
+@pytest.mark.parametrize("documents_host", [None, "http://docs.papaia.example"])
+def test_an_interface_without_an_https_host_takes_the_addons_own_public_url(
+    tmp_path, documents_host
+):
+    bundle = {"PAPERLESS_PUBLIC_URL": "https://docs.papaia.example/"}
+    if documents_host is not None:
+        bundle["DOCUMENTS_HOST"] = documents_host
+    config_dir = _archive(tmp_path, bundle)
+    catalog.render(config_dir, REPO, now=NOW)
+    entries = {e["id"]: e for e in _services(config_dir)["services"]}
+    assert entries["flow.console"]["ui"][0]["public_url"] == "https://docs.papaia.example/"
+
+
+@pytest.mark.parametrize("bundle", [
+    {},
+    {"DOCUMENTS_HOST": "CHANGE_ME"},
+    {"DOCUMENTS_HOST": "http://docs.papaia.example"},
+    {"DOCUMENTS_HOST": "http://docs.papaia.example",
+     "PAPERLESS_PUBLIC_URL": "http://docs.papaia.example"},
+])
+def test_an_interface_without_any_https_address_is_left_out_with_a_note(
+    tmp_path, caplog, bundle
+):
+    config_dir = _archive(tmp_path, bundle)
+    catalog.render(config_dir, REPO, now=NOW)
+    ids = _ids(config_dir)
+    assert "flow.console" not in ids and "flow.api" in ids
+    assert "paperless: left out of the catalog" in caplog.text
+    assert "DOCUMENTS_HOST" in caplog.text
+
+
+def test_an_https_host_key_wins_over_the_addons_own_public_url(tmp_path):
+    config_dir = _archive(tmp_path, {
+        "DOCUMENTS_HOST": "https://archive.papaia.example",
+        "PAPERLESS_PUBLIC_URL": "https://docs.papaia.example",
+    })
+    catalog.render(config_dir, REPO, now=NOW)
+    entries = {e["id"]: e for e in _services(config_dir)["services"]}
+    assert entries["flow.console"]["ui"][0]["public_url"] == "https://archive.papaia.example/"
+
+
+def test_the_own_public_url_names_no_two_interfaces(tmp_path, caplog):
+    """With two host keys left without an address, the own public URL fills neither: it
+    cannot tell which of the two it is."""
+    config_dir = _archive(tmp_path, {"PAPERLESS_PUBLIC_URL": "https://docs.papaia.example"})
+    manifest_path = tmp_path / "addons" / "addon-console" / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    second = dict(manifest["exposes"][0]["ui"][0], id="mail", host_key="mail", order=31)
+    manifest["exposes"][0]["ui"].append(second)
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    catalog.render(config_dir, REPO, now=NOW)
+    assert "flow.console" not in _ids(config_dir)
+    assert "paperless: left out of the catalog" in caplog.text
 
 
 # A local installation behind the bundled proxy: the core names the interfaces
@@ -627,12 +713,13 @@ def test_a_placeholder_host_counts_as_unset_and_a_set_one_wins(tmp_path):
     assert _console_url(config_dir) == "https://flow.other.example/"
 
 
-def test_without_a_proxy_the_core_names_no_host_and_the_surface_is_refused(tmp_path):
+def test_without_a_proxy_the_core_names_no_host_and_the_surface_is_left_out(tmp_path, caplog):
     config_dir = _console_behind_the_proxy(
         tmp_path, {**LOCAL_EDGE, "REVERSE_PROXY_PROVIDER": "no_proxy"}
     )
-    with pytest.raises(catalog.CatalogError, match="exposes/0/ui/0/host_key.*FLOW_HOST"):
-        catalog.render(config_dir, REPO, now=NOW)
+    catalog.render(config_dir, REPO, now=NOW)
+    assert "flow.console" not in _ids(config_dir) and "flow.api" in _ids(config_dir)
+    assert "exposes/0/ui/0/host_key" in caplog.text and "FLOW_HOST" in caplog.text
 
 
 def test_without_an_identity_provider_no_catalog_is_rendered(tmp_path):
