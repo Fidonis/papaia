@@ -697,7 +697,8 @@ cmd_backup_delete() {
 RESTORE_TRIGGER="restore"
 
 # Is there a setup in $CONFIG_DIR? Asks _require_setup_done itself, in a subshell so its
-# exit only ends that.
+# exit only ends that. Also false for a configuration this account cannot read: cmd_restore
+# tells the two apart (_setup_unreadable_path).
 _restore_setup_present() {
     ( _require_setup_done ) >/dev/null 2>&1
 }
@@ -749,6 +750,11 @@ cmd_restore() {
     # After the loss of the host there is no setup, only the target and the key: the
     # restore point brings the configuration back (BE-18a).
     if ! _restore_setup_present; then
+        # A configuration this account cannot read is no lost host: the gate stops with
+        # the reason, before a restore point is written over a setup that is there.
+        if _setup_unreadable_path >/dev/null; then
+            _require_setup_done
+        fi
         if [ -z "$backup_dir" ]; then
             error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first, or restore"
             error "after the loss of the host with 'papaia-ctl restore --from=<target>"
@@ -1088,6 +1094,9 @@ cmd_restore() {
     # the point is gone (RE-88).
     if [ "$post_restore" = "ok" ] && [ "$no_restart" -eq 0 ]; then
         _restore_probe "$backup_dir" "$restore_id" "$only" "$sel_addons" || exit 3
+        # Independent of the journals' own replay: are erased accounts or add-on data
+        # back (lib/erasure_verify.py)? Findings hold the start gate closed.
+        _erasure_verify_after "${RESTORE_TRIGGER:-restore}" "$restore_id"
     elif [ "$result" != "failed" ]; then
         warn "The erasure probe did not run: the modules were not started again."
     fi
@@ -1364,6 +1373,8 @@ cmd_recover_snapshot() {
         || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
     _backup_log "$backup_dir" recover "$_RECOVER_ID" ok \
         "duration=$((SECONDS - _RECOVER_STARTED))s rollback_keys=$_RECOVER_KEYS mirror=$MIRROR_ADDED"
+    # The time of a snapshot is not known: deletions are compared over the whole journal.
+    _erasure_verify_after recover-snapshot ""
 
     info "Running doctor..."
     local doctor_rc=0

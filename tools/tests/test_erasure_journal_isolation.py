@@ -9,9 +9,11 @@ shared mount, a file another module could write and a line planted in another jo
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,7 +30,7 @@ from papaia_kit.erasure import (
 from stack_helpers import FakeDocker, build_stack, healthy_addon, healthy_core, ps_line
 from test_doctor import probes
 
-from lib import compat, doctor, erasure_journal, gen_override
+from lib import compat, doctor, erasure_journal, gen_override, startgate
 from lib.status import CommandResult
 
 REPO = Path(__file__).resolve().parents[2]
@@ -746,6 +748,179 @@ def test_doctor_fails_when_another_core_service_writes_the_folder(tmp_path):
     stack = _doctor_stack(tmp_path)
     result = _check(stack, {"papaia-keycloak-1": [_bind(stack["folder"], "/j")]})
     assert result.status == doctor.FAIL
+
+
+def _manager_mounts(tmp_path: Path, folder: Path, *, overlay: bool) -> list[dict]:
+    """papaia-manager's view: workspace and backup target read-write at their host paths,
+    the journal folder read-only over them when the override is in place."""
+    mounts = [
+        _bind(tmp_path, str(tmp_path)),
+        _bind(folder.parent, str(folder.parent)),
+        _bind(tmp_path / "config" / "certs", "/certs", rw=False),
+    ]
+    if overlay:
+        mounts.append(_bind(folder, str(folder), rw=False))
+    return mounts
+
+
+def test_doctor_passes_with_the_manager_reading_the_folder_over_its_target_mount(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    folder = stack["folder"]
+    result = _check(stack, {
+        "papaia-keycloak-1": _manager_mounts(tmp_path, folder, overlay=True),
+        "papaia-lifecycle-1": [_bind(folder, CONTAINER_DIR)],
+    })
+    assert result.status == doctor.PASS, result.summary
+
+
+def test_doctor_fails_on_the_manager_target_mount_without_the_read_only_folder(tmp_path):
+    stack = _doctor_stack(tmp_path)
+    result = _check(stack, {
+        "papaia-keycloak-1": _manager_mounts(tmp_path, stack["folder"], overlay=False),
+    })
+    assert result.status == doctor.FAIL
+    assert "shared read-write mount" in result.summary
+
+
+@pytest.mark.parametrize("role", ["core", "module"])
+def test_a_deeper_mount_covers_the_folder_only_at_its_place(tmp_path, role):
+    folder = tmp_path / "backup" / "erasure-journal"
+    folder.mkdir(parents=True)
+    target = _bind(folder.parent, "/srv/backup")
+    # Covering the folder's place in the container (a tmpfs or another folder) hides it.
+    for cover in ({"Type": "tmpfs", "Destination": "/srv/backup/erasure-journal"},
+                  {"Type": "volume", "Source": "/var/lib/docker/volumes/v/_data",
+                   "Destination": "/srv/backup", "RW": True},
+                  _bind(tmp_path / "other", "/srv/backup/erasure-journal/sub")):
+        findings = erasure_journal.inspect_mounts("c", [target, cover], folder, role=role)
+        masked = cover["Destination"] == "/srv/backup/erasure-journal"
+        assert (findings == []) is masked, (cover, findings)
+    # A read-only mount of the folder in place: the core reads it, a module is warned.
+    findings = erasure_journal.inspect_mounts(
+        "c", [target, _bind(folder, "/srv/backup/erasure-journal", rw=False)], folder,
+        role=role)
+    assert [f.status for f in findings] == ([] if role == "core" else ["warn"])
+
+
+def test_a_read_write_mount_of_the_folder_in_place_still_fails(tmp_path):
+    folder = tmp_path / "backup" / "erasure-journal"
+    folder.mkdir(parents=True)
+    findings = erasure_journal.inspect_mounts(
+        "c", [_bind(folder.parent, "/b"), _bind(folder, "/b/erasure-journal")], folder,
+        role="core")
+    assert [f.status for f in findings] == ["fail"]
+
+
+def test_a_journal_the_read_only_folder_cannot_take_stops_with_the_way_out(setup,
+                                                                           monkeypatch):
+    real_open = os.open
+
+    def read_only(path, flags, *args):
+        if str(path).endswith("gamma.jsonl") and flags & os.O_CREAT:
+            raise OSError(errno.EROFS, "Read-only file system", str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", read_only)
+    with pytest.raises(erasure_journal.ErasureJournalError) as exc:
+        erasure_journal.ensure_journal_file(setup["folder"], "gamma", os.getuid())
+    assert "papaia-ctl addon start gamma" in str(exc.value)
+    assert not (setup["folder"] / "gamma.jsonl").exists()
+    # papaia-lifecycle not running: the reason and the same way out.
+    with pytest.raises(erasure_journal.ErasureJournalError) as exc:
+        erasure_journal.ensure_journal_file(setup["folder"], "gamma", os.getuid(),
+                                            create=lambda _m: "papaia-lifecycle does not run")
+    assert "papaia-lifecycle does not run" in str(exc.value)
+    assert "papaia-ctl addon start gamma" in str(exc.value)
+    # A journal that is there already is handed over as before.
+    (setup["folder"] / "delta.jsonl").write_text("", "utf-8")
+    os.chmod(setup["folder"] / "delta.jsonl", 0o600)
+    erasure_journal.ensure_journal_file(setup["folder"], "delta", os.getuid())
+
+
+def test_papaia_lifecycle_creates_the_journal_the_read_only_folder_cannot_take(setup,
+                                                                               monkeypatch):
+    """papaia-manager: the folder is read-only, papaia-lifecycle makes the empty file."""
+    real_open = os.open
+    made: list[str] = []
+
+    def read_only(path, flags, *args):
+        if str(path).endswith("gamma.jsonl") and flags & os.O_CREAT:
+            raise OSError(errno.EROFS, "Read-only file system", str(path))
+        return real_open(path, flags, *args)
+
+    def lifecycle(module: str) -> None:
+        made.append(module)
+        fd = real_open(setup["folder"] / f"{module}.jsonl",
+                       os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+
+    monkeypatch.setattr(os, "open", read_only)
+    erasure_journal.ensure_journal_file(setup["folder"], "gamma", os.getuid(), create=lifecycle)
+    assert made == ["gamma"]
+    assert (setup["folder"] / "gamma.jsonl").read_bytes() == b""
+    # What papaia-lifecycle left must still be a file only its writer can change.
+    os.unlink(setup["folder"] / "gamma.jsonl")
+
+    def loose(module: str) -> None:
+        (setup["folder"] / f"{module}.jsonl").write_text("", "utf-8")
+        os.chmod(setup["folder"] / f"{module}.jsonl", 0o666)
+
+    with pytest.raises(erasure_journal.ErasureJournalError) as exc:
+        erasure_journal.ensure_journal_file(setup["folder"], "gamma", os.getuid(), create=loose)
+    assert "can be written by other accounts" in str(exc.value)
+
+
+def test_the_lifecycle_creator_asks_the_running_service_with_a_fixed_command(tmp_path):
+    config = tmp_path / "papaia-config"
+    config.mkdir()
+    (config / ".env").write_text("COMPOSE_PROJECT_NAME=acme\n", "utf-8")
+    calls: list[list[str]] = []
+    answer = [0, '{"created": true}\n', ""]
+
+    def run(args: list[str]) -> subprocess.CompletedProcess:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, *answer)
+
+    create = erasure_journal.lifecycle_creator(config, run=run)
+    assert create("gamma") is None
+    assert calls == [["journal-create", "--module=gamma"]]
+    # What papaia-lifecycle reads on stdin; the name is never on its command line.
+    assert json.loads(startgate._exec_request(calls[0])) == {"module": "gamma"}
+    # Not running, an older image, a refusal: a reason each, no exception.
+    answer[:] = [1, "", "papaia-lifecycle does not run"]
+    assert create("gamma") == "papaia-lifecycle does not run"
+    answer[:] = [2, "", "lifecycle.py: error: argument command: invalid choice"]
+    assert "older than this papaia-ctl" in create("gamma")
+    answer[:] = [2, "", "refused: journal create: the epoch records entries"]
+    assert create("gamma") == "papaia-lifecycle refused to create it"
+    with pytest.raises(erasure_journal.ErasureJournalError):
+        create("../epoch")
+
+
+def test_the_journal_request_takes_an_add_on_name_only():
+    for bad in ([], ["--module=Gamma"], ["--module=../epoch"], ["--module=a", "--x=1"],
+                ["--name=gamma"]):
+        with pytest.raises(startgate.StartgateError):
+            startgate._exec_request(["journal-create", *bad])
+
+
+def test_the_runner_runs_the_fixed_create_command_in_the_service(monkeypatch):
+    seen: list[tuple[list[str], str | None]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((argv, kwargs.get("input")))
+        out = "c0ffee\n" if argv[1] == "ps" else '{"created": true}\n'
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(startgate.subprocess, "run", fake_run)
+    run = startgate.lifecycle_runner("acme")
+    assert run(["journal-create", "--module=gamma"]).returncode == 0
+    ps, (exec_argv, stdin) = seen[0][0], seen[1]
+    assert "label=com.docker.compose.project=acme" in ps
+    assert exec_argv[:4] == ["docker", "exec", "-i", "c0ffee"]
+    assert exec_argv[4:] == ["python3", "-I", "/opt/papaia-lifecycle/lifecycle.py",
+                             "journal-create", "--key-dir=/var/lib/papaia-lifecycle"]
+    assert json.loads(stdin) == {"module": "gamma"}
 
 
 def test_doctor_warns_when_a_module_reads_every_journal(tmp_path):

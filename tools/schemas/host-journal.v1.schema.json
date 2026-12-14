@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "papaia-host-journal.v1.schema.json",
+  "title": "papaia-ctl host audit journal, one line of $PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl",
+  "description": "The host's own record of what papaia-ctl decided and changed on this host. It stays on the host and is never delivered to papaia-audit, so it is not papaia.audit/1: the fields keep the names of that format where they mean the same, and the values describe the host (role operator or papaia-admin, identity_kind host). Lines written before this format carry \"format\": \"papaia.audit/1\" with the same fields; readers accept both. A breaking change increments the version in the format.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "time",
+    "correlation_id",
+    "writer",
+    "role",
+    "sub",
+    "identity_kind",
+    "azp",
+    "catalog_id",
+    "operation",
+    "effect",
+    "result",
+    "error_code",
+    "event",
+    "detail"
+  ],
+  "properties": {
+    "format": { "const": "papaia.host-journal/1" },
+    "time": {
+      "type": "string",
+      "description": "UTC, millisecond precision.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "description": "One id per command run: every line of that run carries it.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "writer": { "const": "papaia-ctl" },
+    "role": {
+      "description": "operator: papaia-ctl on the host, on its own or for the account that runs it. papaia-admin: a step a named person asked for (sub).",
+      "enum": ["operator", "papaia-admin"]
+    },
+    "sub": {
+      "description": "The person who asked for the step, for role papaia-admin; null for operator.",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "identity_kind": { "const": "host" },
+    "azp": { "const": null },
+    "catalog_id": { "const": null },
+    "operation": {
+      "type": "string",
+      "description": "The command or step, for example addon-install, backup-key-check or keycloak-console.open.",
+      "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+    },
+    "effect": { "enum": ["configure", "write", "delete", "check"] },
+    "result": { "enum": ["allowed", "denied", "error", "failed"] },
+    "error_code": {
+      "description": "null when result is allowed; otherwise the writer's code, or null where it has none (a failed upgrade stage).",
+      "type": ["string", "null"],
+      "pattern": "^[a-z][a-z0-9_.]{0,127}$"
+    },
+    "event": {
+      "type": "string",
+      "description": "What happened: a name (image_verification_skipped) or a short phrase of the upgrade stages (write lock on).",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "detail": {
+      "type": "object",
+      "description": "Counts, names and references of the step; never a secret, a key or content."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "result": { "const": "allowed" } } },
+      "then": { "properties": { "error_code": { "const": null } } }
+    },
+    {
+      "if": { "properties": { "role": { "const": "papaia-admin" } } },
+      "then": { "properties": { "sub": { "type": "string" } } },
+      "else": { "properties": { "sub": { "const": null } } }
+    }
+  ]
+}

@@ -944,6 +944,56 @@ cmd_catalog_render() {
     py_cli catalog-render
 }
 
+# papaia-ctl catalog ceiling list|request|approve|revoke: the operator's ceilings for the
+# data class of a catalog entry (lib/class_ceiling.py). A ceiling only lowers a declared
+# class; another host account than the one that requested it confirms it, and the next
+# catalog render applies it.
+cmd_catalog_ceiling() {
+    local action="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" json=0
+    local -a args=()
+    shift || true
+    case "$action" in
+        list|request|approve|revoke) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'catalog ceiling' subcommand: '${action:-<none>}'. Valid: list, request, approve, revoke."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --json) json=1 ;;
+            --entry=*|--operation=*) args+=("$1") ;;
+            --class=*|--justification=*)
+                if [ "$action" != "request" ]; then
+                    error "${1%%=*} is an option of 'catalog ceiling request' only."; exit 2
+                fi
+                args+=("$1")
+                ;;
+            -y|--yes)
+                error "catalog ceiling $action takes no -y: a ceiling is decided explicitly."
+                exit 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for catalog ceiling $action: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    if [ "$json" -eq 1 ] && [ "$action" != "list" ]; then
+        error "--json is an option of 'catalog ceiling list' only."; exit 2
+    fi
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    if [ "$action" = "list" ]; then
+        if [ "$json" -eq 1 ]; then
+            py_cli catalog-ceiling-list --json
+        else
+            py_cli catalog-ceiling-list
+        fi
+        return
+    fi
+    py_cli "catalog-ceiling-$action" ${args[@]+"${args[@]}"}
+}
+
 # papaia-ctl privacy-pack: the data protection package. Without --installation it writes
 # (or with --check compares) docs/de/datenschutz/ of this checkout and needs no setup;
 # with --installation it writes the package of the installation in --config-dir.
@@ -975,8 +1025,9 @@ cmd_person() {
     shift || true
     case "$sub" in
         find|export|erase|status|run|handover|sweep) ;;
+        verify-erasures) _person_verify_cli "$@"; return ;;
         *)
-            error "Unknown 'person' subcommand: '${sub:-<none>}'. Valid: find, export, erase, status, run, handover, sweep."
+            error "Unknown 'person' subcommand: '${sub:-<none>}'. Valid: find, export, erase, status, run, handover, sweep, verify-erasures."
             exit 2 ;;
     esac
     local -a flags=() ids=()
@@ -1064,6 +1115,104 @@ _person_run() {
     done
     py_cli person-finish --work="$work" || rc=$?
     exit "$rc"
+}
+
+# papaia-ctl person verify-erasures [--json] [--since=TIME] | --ack --reason=TEXT
+# Whether data of erased persons is back (lib/erasure_verify.py): reads the journals at
+# the backup target, Keycloak and the add-ons' `erasure-verify` checks. Exit 0 nothing
+# back, 1 findings, 2 not every part could be checked.
+_person_verify_cli() {
+    local config_dir="$DEFAULT_CONFIG_DIR" ack=0 reason="" reason_set=0
+    local -a flags=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            --json) flags+=(--json) ;;
+            --since=*) flags+=("$1") ;;
+            --ack) ack=1 ;;
+            --reason=*) reason="${1#*=}"; reason_set=1 ;;
+            *) error "Unknown option for person verify-erasures: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    if [ "$ack" -eq 1 ]; then
+        if [ "$reason_set" -eq 0 ] || [ "${#flags[@]}" -ne 0 ]; then
+            error "person verify-erasures --ack takes --reason=TEXT and nothing else."
+            exit 2
+        fi
+        py_cli erasure-verify-ack --reason="$reason"
+        return
+    fi
+    if [ "$reason_set" -eq 1 ]; then
+        error "--reason belongs to --ack."
+        exit 2
+    fi
+    local rc=0
+    ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
+    exit "$rc"
+}
+
+# One run in a subshell of its own (its EXIT trap removes the run folder and leaves the
+# caller's trap alone): py_cli plans the add-on checks, this loop runs each as `docker
+# compose run --rm -T` of the declared service with standard input closed, and py_cli
+# compares and records. Flags: --json, --since=TIME, --trigger=T, --restore-point=ID.
+_person_verify() {
+    local work
+    work="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/papaia-verify.XXXXXX")"
+    # shellcheck disable=SC2064  # the folder is fixed now, on purpose
+    trap "rm -rf '$work'" EXIT
+    local -a plan_flags=() finish_flags=() parts=()
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --json) finish_flags+=(--json) ;;
+            *) plan_flags+=("$arg") ;;
+        esac
+    done
+    local steps line name path status
+    local plan_rc=0
+    steps="$(py_cli erasure-verify-plan --work="$work" ${plan_flags[@]+"${plan_flags[@]}"})" \
+        || plan_rc=$?
+    # 3: a run after a restore on an installation without the erasure journal.
+    [ "$plan_rc" -eq 0 ] || exit "$plan_rc"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        IFS=$'\t' read -r -a parts <<< "$line"
+        name="${parts[0]}"
+        status=0
+        if path="$(_addon_path "$name")"; then
+            [ "${#finish_flags[@]}" -eq 0 ] && info "  add-on $name: erasure-verify"
+            (umask 077 && _addon_compose run "$name" "$path" --rm -T "${parts[@]:1}" \
+                < /dev/null > "$work/$name.out") || status=$?
+        else
+            status=125
+        fi
+        printf '%s\n' "$status" > "$work/$name.rc"
+    done <<< "$steps"
+    py_cli erasure-verify-finish --work="$work" ${finish_flags[@]+"${finish_flags[@]}"}
+}
+
+# After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
+# $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
+# (lib/erasure_verify.py); the command that ran it still succeeds and names the next
+# step. Only with the lifecycle profile, which keeps the erasure journal.
+_erasure_verify_after() {
+    local trigger="$1" point="${2:-}"
+    local -a flags=(--trigger="$trigger")
+    [ -n "$point" ] && flags+=(--restore-point="$point")
+    local rc=0
+    ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
+    case "$rc" in
+        0|3) ;;
+        1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"
+           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
+        *) warn "The erasure check could not check every part (see above); run"
+           warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+    esac
+    return 0
 }
 
 # papaia-ctl service-account list [--json] | rotate <id> [--grace=SECONDS]
@@ -1184,6 +1333,16 @@ _start_distributed() {
     [ -n "$profiles" ] && extra+=(--profiles="$profiles")
     [ "$addons" -eq 1 ] && extra+=(--addons)
     py_cli cluster-start ${extra[@]+"${extra[@]}"} || exit $?
+    # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
+    # controller, where papaia-audit runs, from the realm's public address: the controller
+    # does not reach Keycloak's admin port on another node. Only when this start took in
+    # the controller or Keycloak's node; without the keys the read API answers 503.
+    local -a key_flags=(--when-audit)
+    [ -n "$node" ] && key_flags+=(--node="$node")
+    if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
+        error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
     success "start complete."
 }
 
@@ -1218,19 +1377,22 @@ _provisioning_step() {
     local mode
     mode="$(_topology_mode)" || exit 3
     if [ "$mode" = "distributed" ]; then
-        # The step runs where its service runs: the proxy's node, Keycloak's node.
-        local service="nginx" owner
+        # The step runs where its service runs: the node of every proxy, Keycloak's node.
+        local service="nginx" owners owner rc=0
         [ "$step" = "keycloak-role-sync" ] && service="keycloak"
-        owner="$(py_cli topology-node-of --service="$service")"
-        owner="${owner%$'\r'}"
-        if [ -z "$owner" ]; then
+        owners="$(py_cli topology-node-of --service="$service")"
+        owners="${owners//$'\r'/}"
+        if [ -z "$owners" ]; then
             # As on one host: nothing to provision for a service the installation does not
             # run (an external proxy, an external identity provider).
             info "$step skipped: this installation does not run $service."
             return 0
         fi
-        py_cli node-exec --name="$owner" hook "$step"
-        return
+        while IFS= read -r owner; do
+            [ -z "$owner" ] && continue
+            py_cli node-exec --name="$owner" hook "$step" || rc=$?
+        done <<< "$owners"
+        return "$rc"
     fi
     # The step's own exit status is the command's, so a retry that fails is visible.
     py_cli "$step"
@@ -1334,6 +1496,14 @@ cmd_stop() {
             COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
         else
             docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+        fi
+        # As in uninstall: the core is attached to networks of its add-ons, so their `down`
+        # above left those networks in place ("Resource is still in use"). With the core's
+        # containers gone, a second `down` of every active add-on removes them; one that a
+        # core service outside --profiles still uses stays, and Compose says so.
+        if [ "$addons" -eq 1 ]; then
+            info "Removing the addon networks the core was attached to..."
+            _addon_compose_all down
         fi
     else
         if [ -n "$profiles" ]; then
@@ -1620,9 +1790,56 @@ _physical_path() {
     printf '%s' "$path"
 }
 
+# The setup gate of every command that needs one. A configuration this host account cannot
+# read is not a missing setup: the gate then names the path and the account, so nobody is
+# sent to run setup over an installation that is there. $1 (optional) replaces the hint
+# for that case, for a command with a more specific way in (pairing: sudo).
 _require_setup_done() {
+    local unreadable
+    if unreadable="$(_setup_unreadable_path)"; then
+        error "Cannot read $unreadable as $(_host_account): permission denied."
+        error "${1:-This command reads the configuration of the installation: run it as the host account that ran 'papaia-ctl setup', or through sudo.}"
+        exit 2
+    fi
     if [ ! -f "$CONFIG_DIR/.env" ] || [ ! -f "$CONFIG_DIR/deployment.yaml" ]; then
         error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first."
         exit 2
     fi
+}
+
+# Prints what keeps this host account from reading the setup in $CONFIG_DIR and succeeds:
+# the configuration directory or a directory above it that it cannot search, or a `.env`
+# or `deployment.yaml` it cannot read. Fails and prints nothing when all of that can be
+# read, also when there is no setup. `[ -f ]` alone is false in both cases.
+_setup_unreadable_path() {
+    local dir="$CONFIG_DIR" parent name
+    if [ -d "$dir" ]; then
+        if [ ! -x "$dir" ] || [ ! -r "$dir" ]; then
+            printf '%s' "$dir"
+            return 0
+        fi
+        for name in .env deployment.yaml; do
+            if [ -e "$dir/$name" ] && [ ! -r "$dir/$name" ]; then
+                printf '%s' "$dir/$name"
+                return 0
+            fi
+        done
+        return 1
+    fi
+    # Not to be seen as a directory: it is missing, or a directory above it cannot be
+    # searched. The nearest directory above it that can be seen decides.
+    while parent="$(dirname "$dir")" && [ "$parent" != "$dir" ]; do
+        if [ -d "$parent" ]; then
+            [ -x "$parent" ] && return 1
+            printf '%s' "$parent"
+            return 0
+        fi
+        dir="$parent"
+    done
+    return 1
+}
+
+# The host account this command runs as, for messages.
+_host_account() {
+    id -un 2>/dev/null || id -u
 }

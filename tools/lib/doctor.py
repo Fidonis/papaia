@@ -57,6 +57,7 @@ from . import (
     audit_outbox,
     backup,
     catalog,
+    change_manifest,
     cli_addon,
     common,
     compat,
@@ -81,12 +82,14 @@ from . import (
     model_gateway,
     module_health,
     pki,
+    render_core,
     semver,
     setup_answers,
     smtp,
     sql_uplink,
     status,
     subnet_pool,
+    topology,
 )
 from .status import Runner
 
@@ -1787,9 +1790,13 @@ def check_dns(ctx: Context) -> CheckResult:
     keys = [key for profile, key in _HOST_KEYS if profile is None or profile in active]
     if env.get("AUTH_PROVIDER") == "external_oidc":
         keys.append("OIDC_ISSUER")
+    urls = [env.get(key, "") for key in keys]
+    if "nginx" in active:
+        # The admin UI of every further proxy of a distributed installation.
+        urls += topology.admin_hosts_value(ctx.config_dir, env).split(",")
     hosts: list[str] = []
-    for key in keys:
-        hostname = _public_hostname(env.get(key, ""))
+    for url in urls:
+        hostname = _public_hostname(url.strip())
         if hostname and hostname not in hosts:
             hosts.append(hostname)
     if not hosts:
@@ -2077,7 +2084,9 @@ def check_addon_compat(ctx: Context) -> CheckResult:
 def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, str]]:
     """The joins of offered networks (addon_api 17) that `addon start` leaves out because
     the network does not exist: one {addon, target, network} per network named in an
-    active add-on's offer override (gen_override.usable_addon_override_files)."""
+    active add-on's offer override (gen_override.usable_addon_override_files). An optional
+    docking (addon_api 22) is not listed: the add-on is built to run without the module,
+    and a stopped module shows up in container_health."""
     missing: list[dict[str, str]] = []
     for addon in deployment.active_addons(deployed):
         consumer = addon.get("name")
@@ -2085,7 +2094,7 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
             continue
         for path in deployment.addon_override_files(ctx.config_dir, consumer, deployed):
             target = gen_override.offer_target(path, consumer)
-            if target is None:
+            if target is None or gen_override.is_optional_docking(path):
                 continue
             for network in gen_override.external_networks(path):
                 found = ctx.run(
@@ -2995,12 +3004,26 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                 f"confirmed {confirmed if confirmed is not None else 'none'}): a returned "
                 "snapshot is not finished; run 'papaia-ctl recover-snapshot' (Handbuch §S-10)"
             )
+    # The last `person verify-erasures`, which restore, rollback and recover-snapshot run.
+    from . import erasure_verify
+
+    verified = erasure_verify.doctor_line(ctx.config_dir)
+    passed = ""
+    if verified is not None:
+        level, text = verified
+        details["erasure_verify"] = level
+        if level == "fail":
+            fails.append(text)
+        elif level == "warn":
+            warns.append(text)
+        else:
+            passed = f"; {text}"
     if fails:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:
         return CheckResult(name, WARN, "; ".join(warns), details)
     return CheckResult(name, PASS, "no add-on and no core service is behind the erasure "
-                                   "journal", details)
+                                   f"journal{passed}", details)
 
 
 def check_identity(ctx: Context) -> CheckResult:
@@ -3160,10 +3183,15 @@ class _ModuleScan:
     probes: dict[str, module_health.Probe]  # origin -> answer
     failures: dict[str, tuple[str, str]]  # network -> (status, text) of a probe that failed
     refused: dict[str, str]  # origin -> why it is not probed (a host outside the stack)
+    # origin -> (status, text, why) of a core entry whose container is not on the network
+    # the probe runs on: Docker's health of the container stands in for the probe.
+    off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
     """(status, text) when a running *origin* has no probe answer, else None."""
+    if origin in scan.off_network:
+        return scan.off_network[origin][:2]
     if origin in scan.refused:
         return WARN, scan.refused[origin]
     if network is None:
@@ -3180,6 +3208,72 @@ def _provider_network(ctx: Context, provider: str, addons: dict[str, module_heal
         return module_health.core_network(ctx.config_dir)
     addon = addons.get(provider)
     return addon.network if addon is not None else None
+
+
+def _core_service_container(ctx: Context, origin: str) -> status.Container | None:
+    """The container of the core service an *origin* of a core entry names (the catalog
+    addresses a core module by its compose service); None when Docker does not answer or
+    this host's stack has no container of it (another node of a distributed installation,
+    a service that was never created)."""
+    report = ctx.status_report()
+    if not report.docker.reachable:
+        return None
+    service = urlsplit(origin).hostname
+    for module in report.modules:
+        if module.kind != "core":
+            continue
+        for container in module.containers:
+            if container.service == service and container.name:
+                return container
+    return None
+
+
+def _container_verdict(container: status.Container) -> tuple[str, str]:
+    """(status, text) of a core module's container as Docker reports it, judged as
+    `container_health` judges it."""
+    verdict = _HEALTH_VERDICT.get(container.health, WARN)
+    return verdict, f"its container {container.name} is {container.health.value}"
+
+
+def _off_the_probe_network(
+    ctx: Context, origin: str, network: str
+) -> tuple[str, str, str] | None:
+    """(status, text, why) for a core entry whose container is not on *network*, the core
+    network the probe of core entries runs on; None when the probe can ask it or Docker
+    does not say. The connection registry (profile `connect`) sits on networks of its own
+    and serves TLS of the platform PKI with client certificates, which the probe container
+    has neither of, so Docker's health of the container is reported instead of an answer
+    the probe cannot get."""
+    container = _core_service_container(ctx, origin)
+    if container is None:
+        return None
+    members = _network_members(ctx, network)
+    if members is None or container.name in members:
+        return None
+    why = f"{container.name} is not on network {network}"
+    verdict, state = _container_verdict(container)
+    return verdict, f"{origin} not probed: {why}; {state}", why
+
+
+def _without_kit_endpoints(
+    ctx: Context, provider: str, probe: module_health.Probe
+) -> tuple[str, str] | None:
+    """(status, text) for a core entry that answers neither `/healthz` nor `/metrics`
+    (HTTP 404 on both): a tool server of a core profile, such as the web search
+    (`mcp-firecrawl`) or the knowledge base (`qdrant-mcp`), not a kit module. Its
+    container's health stands in for `/healthz`. None for every other answer, for an
+    add-on and when Docker does not know the container."""
+    if (
+        not provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+        or probe.healthz_code != 404
+        or probe.metrics_code != 404
+    ):
+        return None
+    container = _core_service_container(ctx, probe.origin)
+    if container is None:
+        return None
+    verdict, state = _container_verdict(container)
+    return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
 
 def _module_scan(ctx: Context) -> _ModuleScan:
@@ -3201,6 +3295,11 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             continue
         if network is None:
             continue
+        if entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX):
+            off = _off_the_probe_network(ctx, entry.origin, network)
+            if off is not None:
+                scan.off_network[entry.origin] = off
+                continue
         origins = by_network.setdefault(network, [])
         if entry.origin not in origins:
             origins.append(entry.origin)
@@ -3337,11 +3436,16 @@ def check_modules(ctx: Context) -> CheckResult:
             missing = _unprobed(scan, origin, network)
             if missing is not None:
                 item.update(status=missing[0], text=missing[1])
+                if origin in scan.off_network:
+                    item["judged_by"] = "container"
             else:
                 probe = scan.probes[origin]
-                verdict, text = module_health.health_verdict(probe, network)
+                by_container = _without_kit_endpoints(ctx, provider, probe)
+                verdict, text = by_container or module_health.health_verdict(probe, network)
                 item.update(status=verdict, text=text, health=probe.health,
                             http_status=probe.healthz_code)
+                if by_container is not None:
+                    item["judged_by"] = "container"
             row["health"].append(item)
         row["status"] = _worst(
             [i["status"] for i in row["health"] + row["neighbours"]] or [PASS]
@@ -3362,6 +3466,13 @@ def check_modules(ctx: Context) -> CheckResult:
             f"{r['module']} {r['version'] or '?'} ({r['state'] or 'not in the catalog'})"
             for r in rows
         )
+    # Core entries the probe cannot ask are judged by their container (#667, #609): say so
+    # in the line itself, not only in the details.
+    by_container = [
+        r["module"] for r in rows if any(i.get("judged_by") == "container" for i in r["health"])
+    ]
+    if by_container:
+        summary += "; judged by container health, not by the probe: " + ", ".join(by_container)
     return CheckResult(name, overall, summary, {"modules": rows})
 
 
@@ -3387,24 +3498,50 @@ def check_revocations_age(ctx: Context) -> CheckResult:
         seen.add(entry.origin)
         # A running module without a probe answer has an unknown revocation age: warn
         # with the reason (probe did not start, answer unreadable, host outside the stack).
+        # A core module the probe cannot reach from the core network, and a tool server of
+        # a core profile that serves no kit endpoint, have no age to read: skip.
         missing = _unprobed(scan, entry.origin, scan.networks.get(entry.provider))
-        if missing is not None:
+        probe = scan.probes.get(entry.origin)
+        by_container = False
+        if entry.origin in scan.off_network:
+            why = scan.off_network[entry.origin][2]
+            verdict, text, age = SKIP, f"{entry.origin}: not probed ({why})", None
+            by_container = True
+        elif missing is not None:
             verdict, text, age = missing[0], missing[1], None
+        elif (
+            probe is not None
+            and entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+            and probe.healthz_code == 404
+            and probe.metrics_code == 404
+        ):
+            verdict, text, age = SKIP, f"{entry.origin}: serves no kit /metrics", None
+            by_container = True
         else:
             verdict, text, age = module_health.revocations_verdict(scan.probes[entry.origin])
-        items.append({"module": entry.provider, "origin": entry.origin,
-                      "revocations_age_seconds": age, "status": verdict, "text": text})
+        item = {"module": entry.provider, "origin": entry.origin,
+                "revocations_age_seconds": age, "status": verdict, "text": text}
+        if by_container:
+            item["judged_by"] = "container"
+        items.append(item)
+    # The core entries `modules` judges by their container have no age to read: named in
+    # the line, so the skip is visible.
+    unread = "".join(
+        f"; {i['module']}: {i['text']}, judged by container health under 'modules'"
+        for i in items if i.get("judged_by") == "container"
+    )
     counted = [i for i in items if i["status"] != SKIP]
     if not counted:
-        return CheckResult(name, SKIP, "no running module reported revocations_age_seconds",
+        return CheckResult(name, SKIP,
+                           "no running module reported revocations_age_seconds" + unread,
                            {"modules": items})
     overall = _worst(i["status"] for i in counted)
     problems = [f"{i['module']}: {i['text']}" for i in counted if i["status"] != PASS]
     if problems:
-        return CheckResult(name, overall, "; ".join(problems), {"modules": items})
+        return CheckResult(name, overall, "; ".join(problems) + unread, {"modules": items})
     oldest = max(i["revocations_age_seconds"] for i in counted)
     return CheckResult(
-        name, PASS, f"{len(counted)} module(s), oldest revocation list {oldest:.0f} s",
+        name, PASS, f"{len(counted)} module(s), oldest revocation list {oldest:.0f} s" + unread,
         {"modules": items},
     )
 
@@ -4057,9 +4194,10 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     """The data class of every model route (`doctor model_gateway_classes`, ADR 0031):
     `fail` when the route file the gateway reads is missing, malformed or differs from the
     rendered configuration, or a module declares a class outside the scale; the modules
-    are the active add-ons and the core modules of a profile that is on (the workplace);
-    `warn` for a module need above the class of its route, an alias a module needs without a
-    route and a need without a declared class (module, alias, both classes)."""
+    are the active add-ons and the core modules of a profile that is on (the workplace,
+    judged by the class its settings make a request name, a setting off the scale is a
+    `fail`); `warn` for a module need above the class of its route, an alias a module needs
+    without a route and a need without a declared class (module, alias, both classes)."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -4106,10 +4244,13 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
     # The core modules of a profile that is on (the workplace) call the gateway with a key
-    # of their own, judged like the key of an add-on.
+    # of their own, judged like the key of an add-on; the workplace by the class its
+    # settings make each request name (WORK_INPUT_DATA_CLASS, WORK_MAIL_DATA_CLASS).
     for module in model_gateway.active_core_modules(config_dir):
         try:
-            aliases, classes = model_gateway.core_module_needs(repo_root, module)
+            aliases, classes, _settings = model_gateway.core_module_judged(
+                config_dir, repo_root, module
+            )
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
             continue
@@ -4253,6 +4394,99 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     )
 
 
+# ─── upgrade_changes ─────────────────────────────────────────────────────
+
+
+def check_upgrade_changes(ctx: Context) -> CheckResult:
+    """The change manifests of the installed versions (`doctor upgrade_changes`, ADR 0039,
+    lib/change_manifest.py): `fail` while a required action an upgrade recorded is open
+    (`papaia-ctl upgrade --verify-changes` runs its verify) or a manifest or the record
+    cannot be read; `warn` for every known gap of the installed versions that applies,
+    naming its check; `skip` without manifests and recorded answers."""
+    name = "upgrade_changes"
+    if not ctx.configured:
+        return _not_set_up(name)
+    try:
+        entries = change_manifest.installed_entries(ctx.config_dir, ctx.repo_root)
+        open_keys = change_manifest.open_actions(ctx.config_dir)
+    except change_manifest.ManifestError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    if not entries and not open_keys:
+        return CheckResult(name, SKIP, "no change manifests and no recorded answers")
+    if open_keys:
+        return CheckResult(
+            name, FAIL,
+            f"{len(open_keys)} required action(s) of the last upgrade open: "
+            f"{', '.join(open_keys)}; do the steps 'papaia-ctl upgrade --dry-run' showed, "
+            "then run 'papaia-ctl upgrade --verify-changes'",
+            {"open": open_keys},
+        )
+    ctx_installed = change_manifest.installation_context(ctx.config_dir)
+    versions = {change_manifest.CORE: change_manifest.installed_core_version(
+        ctx.config_dir, ctx.repo_root)}
+    gaps: list[change_manifest.Entry] = []
+    for component in sorted({e.component for e in entries.values()}):
+        if component not in versions:
+            try:
+                versions[component], _ = change_manifest.registered_addon(
+                    ctx.config_dir, ctx.repo_root, component)
+            except change_manifest.ManifestError:
+                continue
+        own = [e for e in entries.values() if e.component == component]
+        try:
+            gaps += change_manifest.known_gaps(own, versions[component], ctx_installed)
+        except ValueError:
+            continue  # an add-on version that is not SemVer has no window
+    if gaps:
+        return CheckResult(
+            name, WARN,
+            "; ".join(f"known gap {g.key}: {g.title} (check: "
+                      f"{change_manifest.command_text(g, g.check or {})})" for g in gaps),
+            {"known_gaps": [g.key for g in gaps]},
+        )
+    return CheckResult(name, PASS, "no open required action and no known gap",
+                       {"open": [], "known_gaps": []})
+
+
+# ─── rendered_files ──────────────────────────────────────────────────────
+
+# Paths shown in the summary of rendered_files; all of them are in the details.
+RENDERED_SHOWN = 3
+
+
+def check_rendered_files(ctx: Context) -> CheckResult:
+    """The rendered files the containers mount (`doctor rendered_files`,
+    render_core.CONTAINER_READ_PATHS): `fail` for a file not everyone may read or a folder
+    not everyone may list, which Keycloak and every other container that runs as an account
+    of its own cannot open (a render under `umask 077` before 1.13.0 left them 0600 and
+    0700). The next render writes them with 644 and 755."""
+    name = "rendered_files"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if os.name == "nt":
+        return CheckResult(name, SKIP, "file modes are not checked on Windows")
+    if not any(
+        (ctx.config_dir / rel).exists() or (ctx.config_dir / rel).is_symlink()
+        for rel in render_core.CONTAINER_READ_PATHS
+    ):
+        return CheckResult(name, SKIP, "nothing rendered yet ('papaia-ctl start' renders)")
+    try:
+        found = render_core.unreadable_paths(ctx.config_dir)
+    except OSError as exc:
+        return CheckResult(name, FAIL, f"the rendered files cannot be checked: {exc}")
+    if not found:
+        return CheckResult(name, PASS, "the containers can read every rendered file they mount",
+                           {"unreadable": []})
+    shown = ", ".join(found[:RENDERED_SHOWN])
+    more = f" (+{len(found) - RENDERED_SHOWN} more)" if len(found) > RENDERED_SHOWN else ""
+    return CheckResult(
+        name, FAIL,
+        f"{len(found)} rendered path(s) a container that does not run as root cannot read: "
+        f"{shown}{more}; 'papaia-ctl start' renders them again with mode 644 (folders 755)",
+        {"unreadable": found},
+    )
+
+
 # ─── realm ───────────────────────────────────────────────────────────────
 
 # Lines `realm sync --check` prints for a deviation; more are cut off in the details.
@@ -4315,6 +4549,26 @@ def check_realm(ctx: Context) -> CheckResult:
                        details)
 
 
+def check_paperless_gate(ctx: Context) -> CheckResult:
+    """The name list of the Paperless gate (Fidonis/papaia#615) while an active add-on
+    serves mcp-paperless: it exists and is in the gate's format, and with an external
+    identity provider it matches the operator's names (lib/paperless_gate_users.py).
+    `fail` for a missing, unreadable or stale list, `warn` for an empty one; skipped
+    without such an add-on and inside a container."""
+    name = "paperless_gate"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if ctx.probes.in_container():
+        return CheckResult(name, SKIP, "the name list is only checked on the host")
+    from . import paperless_gate_users
+
+    level, message, details = paperless_gate_users.health(
+        ctx.config_dir, ctx.repo_root, ctx.tree.get("", {})
+    )
+    status_of = {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}
+    return CheckResult(name, status_of[level], message, details)
+
+
 CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("docker_version", check_docker_version),
     ("disk_space", check_disk_space),
@@ -4354,12 +4608,15 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("source_protection", check_source_protection),
     ("identity", check_identity),
     ("realm", check_realm),
+    ("paperless_gate", check_paperless_gate),
     ("rollback_window", check_rollback_window),
+    ("upgrade_changes", check_upgrade_changes),
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),
     ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
+    ("rendered_files", check_rendered_files),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

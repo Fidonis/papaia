@@ -16,7 +16,9 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   `approvals` (the four-eyes rule), `platform_notices`, the model aliases with the data
   class of their route (lib/model_routes.py) and
   `delegations`, the delegation lifetime in effect (delegation_lifetime; holders compute
-  expiry dates from it).
+  expiry dates from it). An operation carries the lower of its declared `data_class_max`
+  and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
+  that way has a platform notice `class-ceiling.<id>`.
 - `groups.json` (`papaia.platform-groups/1`): the realm's groups with `id`, `path`,
   `display_name` and `technical` only, written by `realm sync` from the identity
   provider; no member lists, no personal data.
@@ -490,6 +492,23 @@ def _address(declared: dict, services: dict, where: str, tls: dict | None = None
     return f"{scheme}://{host}:{declared['port']}{path}"
 
 
+def module_service_address(
+    config_dir: Path, repo_root: Path, provider: str, declared: dict, where: str
+) -> str:
+    """The internal address of a service of a module in the catalog, written as for an
+    `exposes` entry (`declared`: service, port, scheme, path): its container name, and
+    under module TLS https with a name its certificate covers. CatalogError when the
+    module is not in the catalog or has no such service."""
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    module_tls_on = security_profile.PROFILES[profile_name(env)].module_tls
+    for source in installation_sources(config_dir, repo_root):
+        if source.provider == provider:
+            services = _compose_services(source.compose, provider)
+            tls = _tls_names(source) if module_tls_on else None
+            return _address(declared, services, where, tls)
+    raise CatalogError(f"{where}: '{provider}' declares no exposes entry in the catalog")
+
+
 def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
     variable = host_key.upper().replace("-", "_") + "_HOST"
     base = host_env.get(variable, "")
@@ -776,6 +795,8 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
+    notices += _apply_ceilings(config_dir, entries)
 
     assert core.addon_api is not None  # skip_reason
     branding, _ = _branding(config_dir)
@@ -804,9 +825,25 @@ def build(
         "models": models,
         "branding": branding,
         "approvals": {"four_eyes": four_eyes},
-        "platform_notices": [TEST_MODE_NOTICE] if hosted_model.enabled(env) else [],
+        "platform_notices": notices,
         "delegations": delegations,
     }
+
+
+def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
+    """Lower the classes of `entries` to the operator's confirmed ceilings (never raise
+    one) and return the notices of the entries lowered."""
+    from . import class_ceiling
+
+    try:
+        ceilings = class_ceiling.load(config_dir)
+    except class_ceiling.CeilingError as exc:
+        raise CatalogError(f"data class ceilings: {exc}") from None
+    notices = []
+    for entry_id in class_ceiling.apply(entries, ceilings):
+        entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
+        notices.append(class_ceiling.notice(entry_id))
+    return notices
 
 
 def _tls_names(source: Source) -> dict | None:

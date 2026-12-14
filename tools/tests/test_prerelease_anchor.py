@@ -42,7 +42,7 @@ from test_images_trust import _UPGRADE as _UPGRADE_HARNESS
 from test_images_trust import _shell as _addon_shell
 from test_pairing_approval import BOM_PAIRINGS
 
-from lib import cli, images, suite
+from lib import cli, images, module_offer, suite
 from lib import prerelease_anchor as pre
 
 PRE = "1.10.0-rc.1"
@@ -170,7 +170,7 @@ def test_start_accepts_a_test_bill_signed_with_the_given_key(
 
     (row,) = _anchor_rows(config)
     bom = root / "compat" / "suite-1.10.0.yaml"
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["operation"] == "start"
     assert row["result"] == "allowed"
     assert row["correlation_id"]
@@ -818,6 +818,104 @@ def test_module_offer_refuses_a_delivery_bill_and_another_key_under_the_anchor(
     rows = _anchor_rows(config)
     assert [(row["operation"], row["result"]) for row in rows] == [
         ("module-offer", "denied"), ("module-offer", "denied")]
+
+
+# ── the question round of setup and the offer check of addon install (amendment 4) ──
+
+CID = "0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11"
+
+
+def _round(root: Path, config: Path, tmp_path: Path, *extra: str) -> int:
+    """`setup-round` with an answer file that names nothing: the offer is read first, so an
+    error after it is the round's own (a missing answer), never the bill of materials."""
+    answers = tmp_path / "answers.yaml"
+    answers.write_text("format: papaia.setup-answers/1\n", encoding="utf-8")
+    return cli.main(["--repo-root", str(root), "--config-dir", str(config), "setup-round",
+                     f"--record-out={tmp_path / 'record.yaml'}", f"--answers={answers}",
+                     *extra])
+
+
+def test_the_question_round_reads_a_test_bill_with_the_anchor(tmp_path, test_key, capsys):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+
+    _round(root, config, tmp_path, f"--test-trust-anchor={key}", f"--correlation-id={CID}")
+
+    err = capsys.readouterr().err
+    assert "TEST TRUST ANCHOR" in err and "accepted for 'module-offer'" in err
+    assert "signature" not in err and "verification failed" not in err
+    rows = _anchor_rows(config)
+    assert [(row["operation"], row["result"]) for row in rows] == [("module-offer", "allowed")]
+    assert rows[0]["correlation_id"] == CID
+
+
+def test_the_question_round_refuses_a_test_bill_without_the_anchor(tmp_path, test_key, capsys):
+    root = _test_core(tmp_path, test_key, with_release_key=test_key)
+    config = _config(tmp_path)
+
+    assert _round(root, config, tmp_path) == 2
+
+    err = capsys.readouterr().err
+    assert "scope" in err and "Nothing was changed" in err
+    assert _audit_rows(config) == []
+    assert not (tmp_path / "record.yaml").exists()
+
+
+def test_the_question_round_on_a_release_core_refuses_the_anchor(tmp_path, test_key, capsys):
+    root, config = _test_core(tmp_path, test_key, version="1.10.0"), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+
+    assert _round(root, config, tmp_path, f"--test-trust-anchor={key}") == 2
+
+    assert "pre-release" in capsys.readouterr().err
+    assert _anchor_rows(config) == []
+    assert not (tmp_path / "record.yaml").exists()
+
+
+def test_the_offer_check_of_addon_install_reads_a_test_bill_with_the_anchor(tmp_path, test_key):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+
+    # Read with the anchor: the bill of materials is trusted, Paperless lacks its gate.
+    assert module_offer.install_refusal("paperless", root, config, str(key), CID) == (
+        "the bill of materials of suite 1.10.0 does not list its gate 'paperless-gate'"
+    )
+    rows = _anchor_rows(config)
+    assert [(row["operation"], row["result"]) for row in rows] == [("module-offer", "allowed")]
+    # Without it the same file cannot be trusted, as before.
+    assert module_offer.install_refusal("paperless", root).startswith(
+        "the bill of materials of this checkout cannot be trusted"
+    )
+
+
+def test_addon_install_hands_the_anchor_to_its_offer_check(tmp_path):
+    path = (tmp_path / "addons" / "wiki").as_posix()
+    done = _addon_shell(tmp_path, 'TEST_TRUST_ANCHOR="/keys/test.pub"\n'
+                        f"cmd_addon_install wiki --path={path}")
+    assert done.returncode == 0, done.stderr
+    (install,) = [c for c in done.stdout.splitlines() if c.startswith("py_cli addon-install")]
+    assert "--test-trust-anchor=/keys/test.pub" in install
+    assert "--correlation-id=" in install
+
+    plain = _addon_shell(tmp_path, f"cmd_addon_install wiki --path={path}")
+    assert plain.returncode == 0, plain.stderr
+    (install,) = [c for c in plain.stdout.splitlines() if c.startswith("py_cli addon-install")]
+    assert "--test-trust-anchor" not in install and "--correlation-id" not in install
+
+
+def test_the_documents_name_the_question_round_and_the_offer_check_of_addon_install():
+    adr = next((REPO / "docs" / "adr").glob("*-accept-a-test-trust-anchor-*.md"))
+    text = adr.read_text("utf-8")
+    assert "## Amendment 4" in text
+    amendment = text[text.index("## Amendment 4"):]
+    assert "question round" in amendment and "`addon install`" in amendment
+    assert "`module-offer`" in amendment
+    help_text = (REPO / "tools" / "papaia-ctl").read_text("utf-8")
+    header = help_text[:help_text.index("set -euo pipefail")]
+    words = " ".join(line.lstrip("#").strip() for line in header.splitlines())
+    assert "question round of setup and in the offer check of addon install" in words
+    readme = (REPO / "README.md").read_text("utf-8")
+    assert "the modules on offer in the question round" in readme
 
 
 def test_the_entrypoint_dispatches_through_the_anchor_gate():

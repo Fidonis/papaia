@@ -1040,6 +1040,107 @@ def test_accepted_images_file_is_validated(tmp_path):
         images.load_accepted(tmp_path, "probe")
 
 
+# ── upgrade --accept-unlisted-images=NAME ───────────────────────────────────
+
+
+def _upgrade_verify(root, config, refs_file, *extra):
+    return cli.main(["--repo-root", str(root), "--config-dir", str(config), "image-verify",
+                     f"--addon-images=probe={refs_file}", "--command=upgrade", *extra])
+
+
+def test_upgrade_refuses_an_unlisted_add_on_and_names_the_option(tmp_path, keypair,
+                                                                 monkeypatch, capsys):
+    root, config = _core(tmp_path, keypair), _config(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}"])
+    assert _upgrade_verify(root, config, refs) == 2
+    assert "--accept-unlisted-images=probe" in capsys.readouterr().err
+    assert _audit_rows(config) == []
+
+
+def test_upgrade_hands_the_named_add_on_over_and_accepts_nothing_itself(tmp_path, keypair,
+                                                                         monkeypatch, capsys):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}"])
+    pending = tmp_path / "accept-probe"
+    assert _upgrade_verify(root, config, refs,
+                           f"--accept-unlisted=probe={pending}={addon}") == 0
+    out = capsys.readouterr().out
+    for text in ("ghcr.io/example/wiki", D3, "papaia-addon-probe", "delete_item (delete)",
+                 "papaia-probe-net", "--accept-unlisted-images=probe"):
+        assert text in out, text
+    assert pending.read_text("utf-8").split() == [f"{WIKI}:1.0.0@{D3}"]
+    # Accepted only once stage 0 has passed and R0 is taken (upgrade.sh, image-accept).
+    assert _audit_rows(config) == []
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_upgrade_acceptance_covers_only_the_named_add_on(tmp_path, keypair, monkeypatch):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}"])
+    pending = tmp_path / "accept-other"
+    assert _upgrade_verify(root, config, refs,
+                           f"--accept-unlisted=other={pending}={addon}") == 2
+    assert not pending.exists()
+
+
+def test_upgrade_acceptance_does_not_cover_a_listed_image_with_another_digest(
+        tmp_path, keypair, monkeypatch):
+    root = _core(tmp_path, keypair, bom=_addon_bom(keypair[1], [_image(WIKI, "1.0.0", D1)]))
+    config, addon = _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}"])
+    pending = tmp_path / "accept-probe"
+    assert _upgrade_verify(root, config, refs,
+                           f"--accept-unlisted=probe={pending}={addon}") == 2
+    assert not pending.exists()
+
+
+def test_the_acceptance_belongs_to_the_checked_image_list_of_an_upgrade(tmp_path, keypair,
+                                                                        monkeypatch):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}"])
+    spec = f"--accept-unlisted=probe={tmp_path / 'accept-probe'}={addon}"
+    base = ["--repo-root", str(root), "--config-dir", str(config), "image-verify",
+            f"--addon-images=probe={refs}"]
+    assert cli.main([*base, "--command=start", spec]) == 2
+    assert cli.main([*base, "--command=upgrade", "--insecure-images", spec]) == 2
+    assert cli.main([*base, "--command=upgrade", "--accept-unlisted=probe"]) == 2
+    assert _audit_rows(config) == []
+    assert not (tmp_path / "accept-probe").exists()
+
+
+def _accepted(config):
+    return json.loads((config / images.ACCEPTED_PATH).read_text("utf-8"))["images"]["probe"]
+
+
+def test_an_upgrade_acceptance_adds_to_the_earlier_one_and_names_the_target(tmp_path,
+                                                                           keypair):
+    root, config = _core(tmp_path, keypair), _config(tmp_path)
+    earlier, new = f"{WIKI}:0.9.0@{D2}", f"{WIKI}:1.0.0@{D3}"
+    images.accept_images(config, "probe", [earlier], images.load_trusted_bom(root))
+    pending = tmp_path / "accept-probe"
+    pending.write_text(f"{new}\n", "utf-8")
+    accept = ["--repo-root", str(root), "--config-dir", str(config), "image-accept",
+              "--addon=probe", f"--pending-file={pending}"]
+    assert cli.main([*accept, "--command=upgrade", "--target-version=1.11.0"]) == 0
+    assert _accepted(config) == sorted([earlier, new])
+    rows = _audit_rows(config)
+    assert len(rows) == 1
+    assert rows[0]["event"] == "addon_images_accepted"
+    assert rows[0]["operation"] == "upgrade"
+    assert rows[0]["detail"]["command"] == "upgrade"
+    assert rows[0]["detail"]["target_version"] == "1.11.0"
+    assert rows[0]["detail"]["images"] == [new]
+    # addon install still replaces what the add-on was accepted with.
+    assert cli.main(accept) == 0
+    assert _accepted(config) == [new]
+    assert "command" not in _audit_rows(config)[-1]["detail"]
+
+
 def test_readme_does_not_claim_a_check_that_does_not_exist():
     text = (REPO / "README.md").read_text("utf-8")
     assert "checked by their own install and start path" not in text

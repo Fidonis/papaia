@@ -1426,13 +1426,20 @@ def test_role_mappings_on_an_exchange_scope_are_reported_and_removed(tmp_path):
     )
     _map_into_scope(realm, "aud-mcp-paperless", realm_role="flow-admin")
     drift = _run(realm, plan, apply=False)
-    text = " ".join(c.action for c in drift if c.name == "aud-mcp-paperless")
+    text = " ".join(c.action for c in drift if c.name.startswith("aud-mcp-paperless/"))
     assert "papaia-admin" in text and "flow-admin" in text and "realm-admin" in text
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
     assert _scope_roles(realm, "aud-mcp-paperless") == (set(), set())
+    # One row per role, named <scope>/<role> (<scope>/<client>:<role> for a client role).
     rows = [
-        r for r in _rows(tmp_path / "audit.jsonl") if r["object_ref"]["id"] == "aud-mcp-paperless"
+        r for r in _rows(tmp_path / "audit.jsonl")
+        if r["object_ref"]["id"].startswith("aud-mcp-paperless/")
+    ]
+    assert sorted(r["object_ref"]["id"] for r in rows) == [
+        "aud-mcp-paperless/flow-admin",
+        "aud-mcp-paperless/papaia-admin",
+        "aud-mcp-paperless/realm-management:realm-admin",
     ]
     assert len(rows) == 3
     assert {r["event"] for r in rows} == {"exchange_right_changed"}
@@ -1466,7 +1473,7 @@ def test_an_adopted_exchange_scope_is_stripped_of_its_role_mappings(tmp_path):
     ops = [
         r["operation"]
         for r in _rows(tmp_path / "audit.jsonl")
-        if r["object_ref"]["id"] == "aud-flow"
+        if r["object_ref"]["id"].split("/")[0] == "aud-flow"
     ]
     assert ops.count("realm_sync.remove_scope_role") == 2
     assert _run(realm, plan, apply=False) == []
@@ -1480,7 +1487,9 @@ def test_role_mappings_on_the_shared_default_scopes_are_reported_and_removed(tmp
     _map_into_scope(realm, "profile", client_role=("realm-management", "manage-users"))
     _map_into_scope(realm, "offline_access", realm_role="papaia-admin")
     drift = _run(realm, plan, apply=False)
-    assert {c.name for c in drift} == {"roles", "profile", "offline_access"}
+    assert {c.name for c in drift} == {
+        "roles/papaia-admin", "profile/realm-management:manage-users", "offline_access/papaia-admin"
+    }
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
     assert _scope_roles(realm, "roles") == (set(), set())

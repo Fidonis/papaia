@@ -23,8 +23,8 @@ Modules reach models through LiteLLM alone and name aliases, never a model or a 
   so a restored database cannot bring the key back unnoticed. A revocation LiteLLM
   cannot take at that moment is kept and done at the next `start`.
 
-Every key that is made or revoked is one `papaia.audit/1` row in the host's audit
-journal, with the key id and never the key.
+Every key that is made or revoked is one row in the host's audit journal, with the
+key id and never the key.
 """
 
 from __future__ import annotations
@@ -677,8 +677,7 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
-    common.atomic_write(path, text)
-    os.chmod(path, 0o600)
+    common.atomic_write(path, text, mode=0o600)
 
 
 def _listed(admin, module: str) -> list[dict]:
@@ -824,8 +823,7 @@ def _save_pending(config_dir: Path, items: list[dict[str, str]]) -> None:
     unique = {(i["key_id"], i["module"]) for i in items}
     doc = {"tokens": [{"key_id": t, "module": m} for t, m in sorted(unique)]}
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    common.atomic_write(path, json.dumps(doc) + "\n")
-    os.chmod(path, 0o600)
+    common.atomic_write(path, json.dumps(doc) + "\n", mode=0o600)
 
 
 def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, reason: str,
@@ -954,6 +952,58 @@ def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str
     ModelGatewayError when its exposes.yaml cannot be read or declares a malformed need."""
     manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
     return module_aliases(manifest), module_need_classes(manifest)
+
+
+# The settings of a core module that make each of its model requests name a class in
+# `x-papaia-data-class` (papaia-work 0.2.0, Fidonis/papaia-work#5): module -> the variables
+# of its .env. Its compose file gives each the highest class of the scale as the default. A
+# request names the highest of the settings that apply to it, the classes of its tool
+# results and the class its conversation already holds, so the settings are the least a
+# request names.
+CORE_REQUEST_CLASSES: dict[str, tuple[str, ...]] = {
+    "papaia-work": ("WORK_INPUT_DATA_CLASS", "WORK_MAIL_DATA_CLASS"),
+}
+
+
+def core_request_classes(config_dir: Path, module: str) -> dict[str, str]:
+    """The settings of a core module that name the class of its requests
+    (CORE_REQUEST_CLASSES), variable -> class, as its compose file passes them: a missing or
+    empty value is the default, the highest class of the scale. Empty for a module without
+    such settings. Raises ModelGatewayError for a value off the scale, which stops the
+    module's start."""
+    names = CORE_REQUEST_CLASSES.get(module, ())
+    if not names:
+        return {}
+    default = model_routes.scale()[-1]
+    path = _env_path(config_dir, module)
+    env = common.parse_env_file(path)
+    found: dict[str, str] = {}
+    for var in names:
+        value = env.get(var) or default
+        if value not in model_routes.scale():
+            raise ModelGatewayError(
+                f"{var}={value!r} in {path} is not a data class of the scale "
+                f"({', '.join(model_routes.scale())})"
+            )
+        found[var] = value
+    return found
+
+
+def core_module_judged(config_dir: Path, repo_root: Path, module: str
+                       ) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """The aliases a core module needs, the class each is judged by against its route, and
+    the module's request settings (core_request_classes). A module that names a class per
+    request is judged by the highest class its settings make a request name, never above
+    the declared class: a route below it refuses those requests before a tool result or a
+    conversation raises them. Without such settings the declared class applies, as for an
+    add-on. Raises ModelGatewayError like core_module_needs and core_request_classes."""
+    aliases, declared = core_module_needs(repo_root, module)
+    settings = core_request_classes(config_dir, module)
+    if not settings:
+        return aliases, declared, settings
+    named = model_routes.highest(settings.values())
+    judged = {alias: model_routes.lowest((cls, named)) for alias, cls in declared.items()}
+    return aliases, judged, settings
 
 
 def core_services(module: str) -> tuple[str, ...]:

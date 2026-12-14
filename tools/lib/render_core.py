@@ -80,6 +80,14 @@ BASE_RENDER_TARGETS: list[str] = [
     "infra/keycloak/themes/papaia",
 ]
 
+# The realm Keycloak imports on its first start (bake_realm_secrets), a folder it mounts.
+REALM_IMPORT_DIR = "infra/keycloak/realm-import"
+# What containers mount from the rendered configuration: Keycloak (its configuration, the
+# realm import and the login theme), LibreChat, LiteLLM, SearXNG and the others. A container
+# that runs as an account of its own reads a file only when everyone may read it and lists a
+# folder only when everyone may search it (doctor rendered_files).
+CONTAINER_READ_PATHS: tuple[str, ...] = (*BASE_RENDER_TARGETS, REALM_IMPORT_DIR)
+
 _STRUCTURED_SUFFIXES = {".yaml", ".yml", ".json"}
 
 # Core modules that ship integration fragments of their own (same layout as an
@@ -268,6 +276,32 @@ def _active_layers(config_dir: Path) -> list[dict]:
     return _profile_layers(config_dir) + deployment.active_addons(deployment.load(config_dir))
 
 
+def unreadable_paths(config_dir: Path) -> list[str]:
+    """The rendered paths of CONTAINER_READ_PATHS a container that runs as an account of its
+    own cannot read: a file not everyone may read, a folder not everyone may list and search.
+    Relative to `config_dir`, with the mode, in order; a path not rendered yet is no finding.
+    Symbolic links are not followed (the overlay is never linked into the rendered tree)."""
+    found: list[str] = []
+    for rel_path in CONTAINER_READ_PATHS:
+        top = config_dir / rel_path
+        if top.is_symlink() or not top.exists():
+            continue
+        walked = [top]
+        if top.is_dir():
+            for folder, dirs, files in os.walk(top, followlinks=False):
+                dirs.sort()
+                walked += [Path(folder) / name for name in sorted(dirs + files)]
+        for path in walked:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            needed = 0o005 if stat.S_ISDIR(info.st_mode) else 0o004
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & needed != needed:
+                found.append(f"{path.relative_to(config_dir).as_posix()} ({mode:o})")
+    return found
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -278,6 +312,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         base_path = repo_root / "src" / target
         if base_path.is_dir():
             _render_dir(target, repo_root, config_dir, active_addons)
+            common.share_tree(config_dir / target)
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
@@ -322,6 +357,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
 
     ensure_lifecycle_key(config_dir)
     ensure_lifecycle_journal(config_dir, repo_root)
+    render_manager_journal_mount(config_dir)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -719,6 +755,48 @@ def _write_journal_target(marker: Path, backup_dir: Path) -> None:
     common.atomic_write_private(marker, f"{backup_dir}\n")
 
 
+# papaia-manager mounts the backup target read-write at its host path, for the catalogue
+# of restore points and `papaia-ctl backup|restore --backup-dir` (src/manager). The journal
+# folder in it is papaia-lifecycle's alone (lib/erasure_journal.py): this override mounts
+# the folder read-only over the manager's view of the target, and of the workspace when
+# the target lies in it. Written only while the folder exists, since Compose must not
+# create it.
+MANAGER_JOURNAL_OVERRIDE = "overrides/docker-compose.manager-erasure-journal.override.yml"
+MANAGER_SERVICE = "papaia-manager"
+
+
+def render_manager_journal_mount(config_dir: Path) -> None:
+    """Write the manager's read-only mount of the journal folder while the `lifecycle` and
+    `manager` profiles are on and the folder exists; remove it otherwise."""
+    override_path = config_dir / MANAGER_JOURNAL_OVERRIDE
+    profiles = _active_profiles(config_dir)
+    backup_dir = common.parse_env_file(config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    folder = Path(backup_dir) / JOURNAL_FOLDER if backup_dir else None
+    if (
+        not {"lifecycle", "manager"} <= profiles
+        or folder is None
+        or not folder.is_absolute()
+        or not folder.is_dir()
+    ):
+        override_path.unlink(missing_ok=True)
+        return
+    override = {
+        "services": {
+            MANAGER_SERVICE: {
+                "volumes": [{
+                    "type": "bind",
+                    "source": str(folder),
+                    "target": str(folder),
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }]
+            }
+        }
+    }
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
 def _check_erasure_key(key: Path) -> None:
     st = os.lstat(key)
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
@@ -999,6 +1077,38 @@ def _deep_merge(base, overlay):
 _ON_DISK = object()
 
 
+def _model_spec_problems(merged: object) -> list[str]:
+    """The model specs of the merged librechat.yaml that bind an MCP server it does not
+    define: every name in `modelSpecs.list[].mcpServers` must be a key of `mcpServers`.
+    LibreChat drops such a name without a word, and the spec keeps answering without the
+    tools (a server renamed in the overlay, a spec that kept the old name)."""
+    if not isinstance(merged, dict):
+        return []
+    specs = merged.get("modelSpecs")
+    items = specs.get("list") if isinstance(specs, dict) else None
+    if not isinstance(items, list):
+        return []
+    servers = merged.get("mcpServers")
+    defined = sorted(servers) if isinstance(servers, dict) else []
+    problems: list[str] = []
+    for index, spec in enumerate(items):
+        if not isinstance(spec, dict) or spec.get("mcpServers") is None:
+            continue
+        name = spec.get("name")
+        label = f"'{name}'" if isinstance(name, str) and name else f"#{index + 1}"
+        names = spec["mcpServers"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            problems.append(f"model spec {label}: mcpServers is not a list of server names")
+            continue
+        unknown = [n for n in names if n not in defined]
+        if unknown:
+            problems.append(
+                f"model spec {label} names the MCP server(s) {', '.join(unknown)}, which "
+                "mcpServers does not define (defined: " + (", ".join(defined) or "none") + ")"
+            )
+    return problems
+
+
 def _merge_layer(merged, layer, label: str):
     """Merge one parsed layer onto what is below it. A mapping below takes only a mapping:
     anything else would replace the whole configuration with it."""
@@ -1058,6 +1168,11 @@ def _effective_text(
                 logger.warning("%s", report)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
+        if rel_path == LIBRECHAT_CONFIG:
+            # Every layer is in: a model spec may bind only the MCP servers they define.
+            problems = _model_spec_problems(merged)
+            if problems:
+                raise RenderError(f"{rel_path}: " + "; ".join(problems))
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.
@@ -1130,6 +1245,7 @@ def _render_binary(
     common.ensure_dir(target.parent)
     tmp_path = target.with_suffix(target.suffix + ".tmp")
     tmp_path.write_bytes(content_path.read_bytes())
+    os.chmod(tmp_path, common.SHARED_FILE_MODE)
     os.replace(tmp_path, target)
 
 
@@ -1283,6 +1399,11 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     env: dict[str, str] = {}
     env.update(common.parse_env_file(config_dir / ".env"))
     env.update(common.parse_env_file(config_dir / "infra/keycloak/.env"))
+    from . import topology  # it imports this module
+
+    admin_hosts = topology.admin_hosts_value(config_dir, env)
+    if admin_hosts:
+        env[topology.ADMIN_HOSTS_KEY] = admin_hosts
 
     def replace(match: re.Match) -> str:
         var = match.group(1)
@@ -1336,6 +1457,7 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     resolved = json.dumps(realm, indent=2, ensure_ascii=False) + "\n"
 
-    out_dir = config_dir / "infra/keycloak/realm-import"
+    out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
+    common.share_tree(out_dir)

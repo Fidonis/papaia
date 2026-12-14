@@ -274,7 +274,7 @@ def test_restore_passes_the_image_check_with_the_anchor(tmp_path, candidate, com
     assert rows[0]["correlation_id"] in done.stderr
     fingerprint = suite.key_fingerprint(stack["test_key"][1])
     for row in rows:
-        assert row["format"] == "papaia.audit/1"
+        assert row["format"] == "papaia.host-journal/1"
         assert row["detail"]["fingerprint"] == fingerprint
         assert row["detail"]["scope"] == "test"
         assert row["detail"]["core_version"] == PRE

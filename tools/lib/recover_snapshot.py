@@ -84,7 +84,7 @@ def record(config_dir: Path, *, result: str, rollback_keys: int, mirror_added: i
     }
     now = time.time()
     images.append_audit(Path(config_dir), {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         + f".{int(now % 1 * 1000):03d}Z",
         "correlation_id": correlation_id,

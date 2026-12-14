@@ -396,11 +396,18 @@ _py_cli_at() {
     echo "py_cli_at $*"
     case "$2" in
         image-verify)
-            local a
+            local a spec
             for a in "$@"; do
-                case "$a" in --addon-images=*) sed 's/^/addon-listed /' "${a#*=*=}" ;; esac
+                case "$a" in
+                    --addon-images=*) sed 's/^/addon-listed /' "${a#*=*=}" ;;
+                    # NAME=PENDING_FILE=ADDON_PATH: stage 0 hands the unlisted images over.
+                    --accept-unlisted=*)
+                        spec="${a#*=}"; spec="${spec#*=}"
+                        echo "@REF@" > "${spec%%=*}" ;;
+                esac
             done
             return @VERIFY@ ;;
+        image-accept) return @ACCEPT@ ;;
     esac
     return 0
 }
@@ -408,7 +415,7 @@ _py_cli_at() {
 """
 
 
-def _upgrade_addons(tmp_path: Path, call: str, *, verify: int = 0,
+def _upgrade_addons(tmp_path: Path, call: str, *, verify: int = 0, accept: int = 0,
                     cmd_start: str = 'cmd_start() { echo "cmd_start $*"; }',
                     trusted: str = _ANCHOR):
     if BASH is None:
@@ -429,6 +436,7 @@ def _upgrade_addons(tmp_path: Path, call: str, *, verify: int = 0,
         .replace("@UPGRADE@", UPGRADE.as_posix())
         .replace("@REF@", f"{WIKI}:1.0.0@{D3}")
         .replace("@VERIFY@", str(verify))
+        .replace("@ACCEPT@", str(accept))
         .replace("@TRUSTED@", trusted)
         .replace("@CORRELATION@", _CORRELATION)
         .replace("@COMMIT@", _COMMIT)
@@ -563,6 +571,91 @@ def test_upgrade_stage_0_checks_the_add_on_image_of_the_bundle_env(tmp_path):
     assert listed == [f"addon-listed {_BUNDLE_IMAGE}"]
 
 
+# ── upgrade --accept-unlisted-images=NAME ───────────────────────────────────
+
+
+def _first(calls: list[str], prefix: str) -> int:
+    return next(i for i, c in enumerate(calls) if c.startswith(prefix))
+
+
+def test_upgrade_accepts_the_named_add_on_once_r0_is_taken(tmp_path):
+    done = _upgrade_addons(tmp_path, "cmd_upgrade -y --accept-unlisted-images=wiki")
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    verify = next(i for i, c in enumerate(calls) if "image-verify" in c)
+    addon = (tmp_path / "addons" / "wiki").as_posix()
+    assert "--accept-unlisted=wiki=" in calls[verify]
+    assert f"/accept-wiki={addon}" in calls[verify]
+    accepts = [i for i, c in enumerate(calls) if " image-accept " in c]
+    assert len(accepts) == 1
+    accept = calls[accepts[0]]
+    # The target's own checks, under the installed release key.
+    assert accept.startswith("py_cli_at ")
+    for flag in ("--addon=wiki", "--command=upgrade", "--target-version=1.10.0",
+                 f"--correlation-id={_CORRELATION}", f"--anchor-fingerprint={_ANCHOR}"):
+        assert flag in accept, flag
+    begin = _first(calls, "py_cli upgrade-stage begin")
+    assert verify < calls.index("backup") < begin < accepts[0]
+    assert accepts[0] < _first(calls, "stop") < _first(calls, "phase2")
+
+
+def test_upgrade_without_the_option_accepts_nothing(tmp_path):
+    done = _upgrade_addons(tmp_path, "cmd_upgrade -y")
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    assert not any("--accept-unlisted" in c for c in calls)
+    assert not any(" image-accept " in c for c in calls)
+
+
+def test_a_dry_run_shows_the_images_but_accepts_nothing(tmp_path):
+    done = _upgrade_addons(tmp_path, "cmd_upgrade --dry-run --accept-unlisted-images=wiki")
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    assert any("--accept-unlisted=wiki=" in c for c in calls if "image-verify" in c)
+    assert not any(" image-accept " in c for c in calls)
+    assert "backup" not in calls
+
+
+def test_a_refused_check_accepts_nothing(tmp_path):
+    done = _upgrade_addons(tmp_path, "cmd_upgrade -y --accept-unlisted-images=wiki",
+                           verify=2)
+    assert done.returncode == 2
+    calls = done.stdout.splitlines()
+    assert not any(" image-accept " in c for c in calls)
+    assert "backup" not in calls
+
+
+@pytest.mark.parametrize(("flags", "message"), [
+    ("--accept-unlisted-images=paperless", "paperless is not an active add-on"),
+    ("--accept-unlisted-images=", "is not an active add-on"),
+    ("--accept-unlisted-images=wiki --accept-unlisted-images=wiki", "is given twice"),
+    ("--accept-unlisted-images=wiki --insecure-images", "--insecure-images skips it"),
+    ("--release-lock --accept-unlisted-images=wiki", "not to --release-lock"),
+    ("--finalize --accept-unlisted-images=wiki", "not to --release-lock"),
+    ("--resume-from=1.9.0 --resume-target=1.10.0 --accept-unlisted-images=wiki",
+     "not to --release-lock"),
+])
+def test_the_option_is_refused_before_anything_is_checked(tmp_path, flags, message):
+    done = _upgrade_addons(tmp_path, f"cmd_upgrade -y {flags}")
+    assert done.returncode == 2
+    assert message in done.stderr
+    calls = done.stdout.splitlines()
+    assert not any("image-verify" in c or " image-accept " in c for c in calls)
+    assert "backup" not in calls
+
+
+def test_a_failed_acceptance_stops_before_the_stack_is_stopped(tmp_path):
+    done = _upgrade_addons(tmp_path, "cmd_upgrade -y --accept-unlisted-images=wiki",
+                           accept=2)
+    assert done.returncode == 3
+    calls = done.stdout.splitlines()
+    assert not any(c.startswith(("stop", "phase2", "cmd_start")) for c in calls)
+    assert any(c.startswith("log 1.9.0 1.10.0 failed") and "stage=accept-images" in c
+               for c in calls)
+    assert "--release-lock" in done.stderr
+    assert "checkout --detach" not in (tmp_path / "git.log").read_text("utf-8")
+
+
 # ── addon uninstall with a damaged acceptance file ──────────────────────────
 
 
@@ -610,18 +703,19 @@ def _insecure(call: str) -> str:
 
 def test_addon_upgrade_passes_insecure_images_to_the_check(tmp_path):
     done, calls = addon_cli._run(
-        tmp_path, "cmd_addon_upgrade paperless --path=/v2/paperless -y --insecure-images")
+        tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y --insecure-images")
     assert done.returncode == 0, done.stderr
     checks = _image_calls(calls)
-    assert len(checks) == 1
-    assert checks[0].startswith("image-verify addon-upgrade ")
-    assert _insecure(checks[0]) == "1"
+    # Before the switch to the new version, and again before its containers start.
+    assert len(checks) == 2
+    assert all(check.startswith("image-verify addon-upgrade ") for check in checks)
+    assert [_insecure(check) for check in checks] == ["1", "1"]
 
 
 def test_addon_upgrade_without_the_flag_checks(tmp_path):
-    done, calls = addon_cli._run(tmp_path, "cmd_addon_upgrade paperless --path=/v2/paperless -y")
+    done, calls = addon_cli._run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y")
     assert done.returncode == 0, done.stderr
-    assert _insecure(_image_calls(calls)[0]) == "0"
+    assert [_insecure(check) for check in _image_calls(calls)] == ["0", "0"]
 
 
 def test_addon_rollback_passes_insecure_images_to_the_check(tmp_path):

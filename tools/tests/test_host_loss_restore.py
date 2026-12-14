@@ -12,6 +12,7 @@ backup target, as a module's `erasure-replay` does.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,20 +20,21 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import backup, host_restore, images
+from lib import backup, host_restore, images, module_actions
 from tests.test_restore_journal_cli import _actions, _audit, _no_key_anywhere, _run, _stack
 
 REPO = Path(__file__).resolve().parents[2]
 
-# The real gate of lib/sh/lifecycle.sh; the harness replaces it with a no-op.
-_SETUP_GATE = """
-_require_setup_done() {
-    if [ ! -f "$CONFIG_DIR/.env" ] || [ ! -f "$CONFIG_DIR/deployment.yaml" ]; then
-        error "No setup found at $CONFIG_DIR. Run 'papaia-ctl setup' first."
-        exit 2
-    fi
-}
-"""
+
+def _real_functions(*names: str) -> str:
+    text = (REPO / "tools" / "lib" / "sh" / "lifecycle.sh").read_text(encoding="utf-8")
+    found = [re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S) for name in names]
+    assert all(found), names
+    return "\n" + "".join(m.group(0) for m in found if m)
+
+
+# The real gate of lib/sh/lifecycle.sh, read from there; the harness replaces it with a no-op.
+_SETUP_GATE = _real_functions("_require_setup_done", "_setup_unreadable_path", "_host_account")
 
 
 def _start_stub(tmp_path: Path, stack: dict) -> str:
@@ -340,12 +342,19 @@ CID = "0c8f3f3e-2b8a-4d5e-9a51-6f2b1c3d4e5f"
 
 
 def _replay_row(config: Path, *, result: str = "allowed", point: str = "P1",
-                cid: str = CID) -> None:
-    images.append_audit(config, {
-        "format": "papaia.audit/1", "correlation_id": cid, "event": "module_action_run",
-        "result": result, "detail": {"addon": "flow", "action": "erasure-replay",
-                                     "restore_point": point, "exit_code": 0},
-    })
+                cid: str = CID, old: bool = False) -> None:
+    """The journal row of an `erasure-replay` run as module_actions writes it; `old` as a
+    core before papaia.host-journal/1 wrote it."""
+    row = module_actions._row(
+        "restore", "module_action_run", "delete", result,
+        None if result == "allowed" else "module_action_failed",
+        {"addon": "flow", "action": "erasure-replay", "trigger": "restore",
+         "restore_point": point, "exit_code": 0},
+        cid,
+    )  # fmt: skip
+    if old:
+        row["format"] = "papaia.audit/1"
+    images.append_audit(config, row)
 
 
 def _write(target: Path, module: str, lines: list[dict]) -> None:
@@ -407,6 +416,17 @@ def test_probe_passes_with_the_replay_of_this_restore(tmp_path):
     assert [(m.module, m.journaled, m.reason) for m in result.modules] == [
         ("flow", 2, "replayed")
     ]
+
+
+@pytest.mark.old_journal_lines
+def test_probe_takes_the_replay_row_of_an_earlier_core(tmp_path):
+    # A core before papaia.host-journal/1 wrote the same row as papaia.audit/1.
+    repo, config, target = _probe_setup(tmp_path)
+    _write(target, "flow", [_line("flow", 1, "2026-11-22T10:00:05.000Z")])
+    _replay_row(config, old=True)
+    result = _probe(repo, config, target)
+    assert result.passed
+    assert [(m.module, m.reason) for m in result.modules] == [("flow", "replayed")]
 
 
 def test_probe_fails_for_a_line_of_another_module(tmp_path):

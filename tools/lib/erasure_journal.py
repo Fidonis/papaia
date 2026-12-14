@@ -33,6 +33,10 @@ data of that module at the next replay. So a module sees one file there, its own
 * `epoch` and the journals of the core (`identity`, `core-chat`, `model-gateway`) stay with
   the core: papaia-lifecycle alone mounts the folder read-write (it writes `identity` and
   `epoch` and compares every journal); a module checks its own journal at start.
+  papaia-manager mounts the backup target read-write for its restore points, and a
+  generated override (lib/render_core.py, `render_manager_journal_mount`) mounts the
+  journal folder read-only over it; the journal of an add-on installed there is made by
+  papaia-lifecycle (`lifecycle_creator`).
 * The add-on's own compose file may not mount the backup target or anything in it
   (`compose_problems`, an error of the compatibility gate that `--force` does not pass).
 * `doctor erasure_journal` (`inspect_folder`, `inspect_mounts`) reports a shared mount, a
@@ -46,10 +50,13 @@ mirror outside the house, the audit trail and the mail to the operations address
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import stat
+import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -227,12 +234,45 @@ def missing_journal(folder: Path, module: str) -> str | None:
     )
 
 
-def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
+Creator = Callable[[str], "str | None"]
+
+
+def lifecycle_creator(config_dir: Path, *, run=None) -> Creator:
+    """Where the journal folder is read-only (papaia-manager), papaia-lifecycle, the one
+    core service that mounts it read-write, creates an add-on's empty journal: `docker
+    exec` of the fixed `lifecycle.py journal-create` into the running service of this
+    installation, the name as JSON on stdin (`startgate.lifecycle_runner`). The callable
+    returns None once papaia-lifecycle made the file or found one, otherwise why not."""
+    from . import startgate
+
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    call = run or startgate.lifecycle_runner(root.get("COMPOSE_PROJECT_NAME") or "papaia")
+
+    def create(module: str) -> str | None:
+        name = check_module_name(module)
+        try:
+            done = call(["journal-create", f"--module={name}"])
+        except (OSError, subprocess.SubprocessError, startgate.StartgateError) as exc:
+            return f"papaia-lifecycle could not be asked ({exc.__class__.__name__})"
+        if done.returncode == 0:
+            return None
+        if (done.stderr or "").strip() == "papaia-lifecycle does not run":
+            return "papaia-lifecycle does not run"
+        if "invalid choice" in (done.stderr or ""):
+            return "papaia-lifecycle is older than this papaia-ctl and cannot create it"
+        return "papaia-lifecycle refused to create it"
+
+    return create
+
+
+def ensure_journal_file(folder: Path, module: str, owner: int, *,
+                        create: Creator | None = None) -> None:
     """Create `<folder>/<module>.jsonl` empty with mode 0600, or check the one there. A
     missing folder (an unmounted target) is left alone: the mount then refuses to start
     the module, which is the safe outcome. A missing journal that existed is never
     created again (`missing_journal`): the module's mount then has no file, and Compose
-    refuses to start it, while the render goes on for everything else."""
+    refuses to start it, while the render goes on for everything else. Where the folder
+    is read-only, `create` (lifecycle_creator) has papaia-lifecycle make the file."""
     if not folder.is_dir():
         return
     path = folder / f"{check_module_name(module)}.jsonl"
@@ -250,6 +290,30 @@ def ensure_journal_file(folder: Path, module: str, owner: int) -> None:
                 "render again."
             ) from None
         return
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+        # papaia-manager mounts the journal folder read-only: papaia-lifecycle makes the
+        # file. Without it the journal stays missing, and Compose would refuse the module
+        # with a bare "path does not exist".
+        reason = "the journal folder is mounted read-only (as in papaia-manager)"
+        if create is not None:
+            reason = create(module) or ""
+            if not reason:
+                problem = file_problem(path, owner)
+                if problem is None:
+                    return
+                raise ErasureJournalError(
+                    f"the erasure journal {path} {problem} after papaia-lifecycle created "
+                    "it; it is not handed to the module. Check who changed it, and render "
+                    "again."
+                ) from None
+        raise ErasureJournalError(
+            f"the erasure journal {path} of the new add-on '{module}' cannot be created "
+            f"here: {reason}. Start the stack, or run 'papaia-ctl addon start {module}' on "
+            "the host once; that creates the empty journal, and the add-on starts from here "
+            "afterwards."
+        ) from None
     os.close(fd)
 
 
@@ -421,6 +485,7 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     folder = journal_folder(config_dir)
     deployed = deployment.load(config_dir) or {}
     owner = os.stat(config_dir).st_uid
+    create = lifecycle_creator(config_dir)
     written: list[Path] = []
     for addon in deployed.get("addons") or []:
         name = addon.get("name") if isinstance(addon, dict) else None
@@ -434,7 +499,7 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             out.unlink(missing_ok=True)
             continue
         check_module_name(name)
-        ensure_journal_file(folder, name, owner)
+        ensure_journal_file(folder, name, owner, create=create)
         out.parent.mkdir(parents=True, exist_ok=True)
         common.atomic_write(
             out,
@@ -570,16 +635,50 @@ def _forms(path: Path | str) -> set[PurePosixPath]:
             PurePosixPath(os.path.realpath(str(path)))}
 
 
+def _destination(mount: object) -> PurePosixPath | None:
+    target = mount.get("Destination") if isinstance(mount, dict) else None
+    if not isinstance(target, str) or not target.startswith("/"):
+        return None
+    return PurePosixPath(os.path.normpath(target))
+
+
+def _masked(mount: dict, sources: set[PurePosixPath], folders: set[PurePosixPath],
+            mounts: list) -> bool:
+    """Whether the folder, reached through the parent mount `mount`, is covered in the
+    container by a deeper mount: papaia-manager mounts the backup target read-write and the
+    journal folder read-only over it (overrides/docker-compose.manager-erasure-journal
+    .override.yml), so through the parent it reaches the read-only mount, never the folder.
+    The deeper mount is judged on its own."""
+    destination = _destination(mount)
+    if destination is None:
+        return False
+    views = {destination / f.relative_to(s) for s in sources for f in folders
+             if f != s and f.is_relative_to(s)}
+    for other in mounts:
+        if other is mount:
+            continue
+        covering = _destination(other)
+        if covering is None or covering == destination:
+            continue
+        if covering.is_relative_to(destination) and any(
+                view.is_relative_to(covering) for view in views):
+            return True
+    return False
+
+
 def inspect_mounts(
     container: str, mounts: object, folder: Path, *, role: str, own: str | None = None
 ) -> list[Finding]:
     """The bind mounts of one container that reach the journal folder.
 
     `role` is `lifecycle` (papaia-lifecycle, may write the folder), `core` (may read it)
-    or `module` (may mount `own`, its journal file, and nothing else there)."""
+    or `module` (may mount `own`, its journal file, and nothing else there). A mount of a
+    parent of the folder does not reach it when a deeper mount of the same container
+    covers the folder's place in it (`_masked`)."""
     findings: list[Finding] = []
     folders = _forms(folder)
-    for mount in mounts if isinstance(mounts, list) else ():
+    every = mounts if isinstance(mounts, list) else []
+    for mount in every:
         if not isinstance(mount, dict) or mount.get("Type") != "bind":
             continue
         source = mount.get("Source")
@@ -590,6 +689,8 @@ def inspect_mounts(
         whole = any(s == f or f.is_relative_to(s) for s in sources for f in folders)
         inside = not whole and any(s.is_relative_to(f) for s in sources for f in folders)
         if not whole and not inside or role == "lifecycle":
+            continue
+        if whole and _masked(mount, sources, folders, every):
             continue
         if inside and own is not None and any(s.name == own and s.parent in folders
                                               for s in sources):

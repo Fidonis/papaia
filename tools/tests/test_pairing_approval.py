@@ -289,6 +289,40 @@ def test_pairings_already_recorded_by_hand_are_kept(tmp_path):
     assert ("flow-engine", "mcp-qdrant") in stored and len(stored) == 4
 
 
+# A later suite adds the write to a pair an earlier one listed for reading only.
+WORK_PREFS_RW = {"client": "papaia-work", "audience": "papaia-prefs", "effects": ["r", "w"]}
+
+
+def test_a_pair_recorded_with_other_effects_is_kept_and_named(tmp_path):
+    config = _config(tmp_path)
+    pa.approve(config, REGISTER, "papaia-work", "papaia-prefs", ["r"], person="host:anna")
+    before = rs.pairings_path(config).read_bytes()
+    rows = len(_rows(config))
+    entries = pa.bom_pairings(_bom_with([WORK_PREFS_RW]), REGISTER)
+
+    result = pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries),
+                                     person="host:bert")
+
+    # The confirmed read stays; replacing it would stop the read until a second person
+    # approves the write.
+    assert result.confirmed == [] and result.waiting == []
+    assert [(e.effects, r.effects, r.confirmed) for e, r in result.kept] == [
+        (("r", "w"), ("r",), True)
+    ]
+    assert rs.pairings_path(config).read_bytes() == before
+    assert len(_rows(config)) == rows
+
+
+def test_the_hint_for_a_kept_pair_keeps_its_roles_and_names_the_second_person():
+    entry = pa.bom_pairings(_bom_with([WORK_PREFS_RW]), REGISTER)[0]
+    recorded = rs.Pairing("papaia-work", "papaia-prefs", ("r",), True, roles=("work-user",))
+    hint = pa._change_hint(entry, recorded)
+    assert "'papaia-ctl pairing revoke --client=papaia-work --audience=papaia-prefs'" in hint
+    assert ("'papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs "
+            "--effects=rw --roles=work-user'") in hint
+    assert hint.endswith("a second host account approves the write")
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # approval by a second person
 # ─────────────────────────────────────────────────────────────────────────
@@ -547,6 +581,51 @@ def test_install_with_the_approval_answer_then_approval_by_the_same_person_is_re
     assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
 
 
+def test_list_and_confirm_name_a_pair_recorded_with_other_effects(
+    tmp_path, keypair, capsys, monkeypatch  # noqa: F811
+):
+    root = _checkout(tmp_path, keypair, [WORK_PREFS_RW])
+    config = _config(tmp_path)
+    # Confirmed for reading by the bill of materials of an earlier suite.
+    pa.approve(config, REGISTER, "papaia-work", "papaia-prefs", ["r"], person="host:anna")
+
+    listing = _listing(root, config, capsys)
+    assert [(p["effects"], p["kind"], p["state"], p["recorded_effects"])
+            for p in listing["pairings"]] == [("rw", "write", "confirmed", "r")]
+    # Confirming the list changes nothing, so there is no decision to ask for.
+    assert listing["pending_decision"] is False
+    assert _cli(root, config, "pairing-list") == 0
+    out = capsys.readouterr().out
+    assert "write  papaia-work -> papaia-prefs (rw)  [confirmed with r]" in out
+    assert "Recorded with other effects; confirming the list keeps them:" in out
+    assert "--effects=rw'" in out
+
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:anna")
+    before = rs.pairings_path(config).read_bytes()
+    assert _cli(root, config, "pairing-confirm", f"--approve-pairings={listing['digest']}") == 0
+    out = capsys.readouterr().out
+    assert "nothing changed" in out
+    assert ("kept: papaia-work -> papaia-prefs (r) is recorded, the bill of materials "
+            "lists rw") in out
+    assert rs.pairings_path(config).read_bytes() == before
+
+    # What the hint says: revoke, request the write, a second account approves it.
+    assert _cli(root, config, "pairing-revoke", "--client=papaia-work",
+                "--audience=papaia-prefs") == 0
+    assert _cli(root, config, "pairing-approve", "--client=papaia-work",
+                "--audience=papaia-prefs", "--effects=rw") == 0
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:bert")
+    assert _cli(root, config, "pairing-approve", "--client=papaia-work",
+                "--audience=papaia-prefs") == 0
+    listing = _listing(root, config, capsys)
+    assert [(p["state"], p["recorded_effects"]) for p in listing["pairings"]] == [
+        ("confirmed", "rw")
+    ]
+    assert _cli(root, config, "pairing-list") == 0
+    out = capsys.readouterr().out
+    assert "[confirmed]" in out and "Recorded with other effects" not in out
+
+
 def test_confirm_refuses_a_digest_of_another_list(tmp_path, keypair, capsys):  # noqa: F811
     root = _checkout(tmp_path, keypair, BOM_PAIRINGS)
     config = _config(tmp_path)
@@ -576,7 +655,7 @@ def test_a_checkout_without_a_bill_of_materials_has_nothing_to_confirm(tmp_path,
     assert _cli(root, config, "pairing-list", "--json") == 0
     listing = json.loads(capsys.readouterr().out)
     assert listing == {"bom": False, "pairings": [], "digest": None, "suite": None,
-                       "pending_decision": False}
+                       "pending_decision": False, "recorded": []}
 
 
 # ─────────────────────────────────────────────────────────────────────────
