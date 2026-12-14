@@ -3182,7 +3182,8 @@ class _ModuleScan:
     networks: dict[str, str | None]  # provider -> network it is probed from
     probes: dict[str, module_health.Probe]  # origin -> answer
     failures: dict[str, tuple[str, str]]  # network -> (status, text) of a probe that failed
-    refused: dict[str, str]  # origin -> why it is not probed (a host outside the stack)
+    # origin -> why it is not probed (a host outside the stack, https without a trust bundle)
+    refused: dict[str, str]
     # origin -> (status, text, why) of a core entry whose container is not on the network
     # the probe runs on: Docker's health of the container stands in for the probe.
     off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
@@ -3300,6 +3301,10 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             if off is not None:
                 scan.off_network[entry.origin] = off
                 continue
+        untrusted = module_health.without_trust(ctx.config_dir, entry.origin)
+        if untrusted is not None:
+            scan.refused[entry.origin] = untrusted
+            continue
         origins = by_network.setdefault(network, [])
         if entry.origin not in origins:
             origins.append(entry.origin)
@@ -3307,7 +3312,9 @@ def _module_scan(ctx: Context) -> _ModuleScan:
         for start in range(0, len(origins), module_health.MAX_ORIGINS_PER_PROBE):
             batch = origins[start:start + module_health.MAX_ORIGINS_PER_PROBE]
             try:
-                argv = module_health.probe_argv(ctx.repo_root, network, batch)
+                argv = module_health.probe_argv(
+                    ctx.repo_root, network, batch, module_health.trust_bundle(ctx.config_dir)
+                )
             except module_health.ModuleHealthError as exc:
                 scan.failures[network] = (WARN, f"cannot probe from network {network}: {exc}")
                 break
