@@ -1388,7 +1388,9 @@ read-only; the core is their only writer.
   `content_hash` (sha256 over the RFC 8785 form of the entry). Branding comes from
   the overlay file `platform/branding.yaml` (`name`, `suffix`, `contact`; logo
   `platform/brand-logo`, a PNG, JPEG or WebP image that each module serves under
-  `/_kit/brand/logo`), `approvals.four_eyes` from `platform/approvals.yaml` (default
+  `/_kit/brand/logo`); without a `name` there the catalog carries the product name
+  `papAIa` with the suffix `by Fidonis GmbH`, unless the overlay sets a suffix.
+  `approvals.four_eyes` from `platform/approvals.yaml` (default
   `off`, always `on` in security profile `kritis`); `papaia-ctl settings` writes both
   and renders the catalog. `platform_notices` carries the test-mode notice. A
   stopped add-on stays listed with `state: stopped`; its hash changes, and the

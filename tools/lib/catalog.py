@@ -94,6 +94,8 @@ CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL", "ME_HOST": "ME
 BRANDING_OVERLAY = "overlay/platform/branding.yaml"
 LOGO_OVERLAY = "overlay/platform/brand-logo"
 DEFAULT_BRAND_NAME = "papAIa"
+# The line under the product name while the operator names no installation of their own.
+DEFAULT_BRAND_SUFFIX = "by Fidonis GmbH"
 # The four-eyes rule of the installation (E-18): `four_eyes: "on"|"off"`, written by
 # `papaia-ctl settings`. Without the file `off`; in profile kritis always `on`.
 APPROVALS_OVERLAY = "overlay/platform/approvals.yaml"
@@ -689,9 +691,12 @@ def installation_name(config_dir: Path) -> str:
 def _branding(config_dir: Path) -> tuple[dict, bytes | None]:
     """The brand from the operator overlay (`overlay/platform/branding.yaml`, fields
     `name`, `suffix`, `contact`) and the logo file next to it; the core sets
-    `logo_sha256`. Without a name the product name."""
-    branding: dict = {"name": DEFAULT_BRAND_NAME}
+    `logo_sha256`. Without a name the product name, and under it the maker's line
+    unless the overlay sets a suffix of its own."""
     overlay = branding_overlay(config_dir)
+    branding: dict = {"name": DEFAULT_BRAND_NAME}
+    if not (overlay or {}).get("name"):
+        branding["suffix"] = DEFAULT_BRAND_SUFFIX
     if overlay:
         branding = {**branding, **overlay}
         try:

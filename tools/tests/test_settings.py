@@ -299,7 +299,7 @@ def test_a_malformed_approvals_overlay_stops_the_render(tmp_path, text):
 def test_a_branding_change_is_visible_in_the_catalog_at_once(tmp_path):
     config_dir = _config(tmp_path)
     catalog.render(config_dir, REPO, now=NOW)
-    assert _services(config_dir)["branding"] == {"name": "papAIa"}
+    assert _services(config_dir)["branding"] == {"name": "papAIa", "suffix": "by Fidonis GmbH"}
 
     assert _set(config_dir, "branding.name", "Beispiel GmbH").catalog_written is True
     _set(config_dir, "branding.suffix", "Arbeitsplattform")
@@ -342,7 +342,7 @@ def test_unsetting_falls_back_to_the_product_name_and_removes_the_contact(tmp_pa
     settings.unset(config_dir, REPO, "branding.suffix")
     settings.unset(config_dir, REPO, "branding.name")
 
-    assert _services(config_dir)["branding"] == {"name": "papAIa"}
+    assert _services(config_dir)["branding"] == {"name": "papAIa", "suffix": "by Fidonis GmbH"}
     assert settings.unset(config_dir, REPO, "branding.suffix").changed is False
     deletes = [r for r in _settings_rows(config_dir) if r["effect"] == "delete"]
     assert [r["object_ref"]["id"] for r in deletes] == [
