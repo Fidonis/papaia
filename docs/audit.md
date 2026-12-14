@@ -339,7 +339,7 @@ answers only these clients, recognised by their client certificate:
 |---|---|
 | `papaia-manager`, `papaia-ctl` | `/v1/events`, `/v1/exports`, `/v1/person-queries…`, `/v1/access-reports…`, `/v1/legal-holds…` |
 | `papaia-manager` | `/v1/person-requests`, `/v1/person-requests/<id>/confirm\|reject` (requests for information and erasure, see [person-requests.md](person-requests.md#requests-and-confirmation)) |
-| `papaia-me` (page "Aktivität") | `/v1/me/reads` |
+| `papaia-me` (page "Aktivität") | `/v1/me/reads`, `/v1/me/operations` |
 
 The table says which routes a client certificate reaches, not which routes a release
 calls. papaia-manager calls these:
@@ -509,6 +509,42 @@ client `papaia-ctl`; no other route is reachable that way.
 `GET /v1/me/reads` (through `papaia-me`, the person's own token, no role) lists each read
 or export with a ticket about that person: time, the role `papaia-auditor` (never the name
 of the auditor) and the period read. "Mein Bereich → Aktivität" shows it.
+
+`GET /v1/me/operations` (the same client, token and rule) lists the person's own
+`operation` rows: every row of the event `operation` whose `sub` is the person's, from
+every source (Work, the tool servers of add-ons, the core), newest first:
+
+    GET /v1/me/operations?limit=&page_token=
+
+```json
+{
+  "operations": [
+    {
+      "time": "2026-12-14T09:30:12.418Z",
+      "source": "papaia-work",
+      "azp": "papaia-work",
+      "catalog_id": "espocrm.contacts",
+      "operation": "list_contacts",
+      "effect": "read",
+      "result": "allowed",
+      "error_code": null,
+      "correlation_id": "0193c2a4-5f1e-7c3a-9b2d-4e6f8a1b3c5d"
+    }
+  ],
+  "next_page_token": null
+}
+```
+
+Each entry holds only these fields, with the names and values of the stored
+`papaia.audit/1` row (`source` is the writing source, `time` the time at the source); a
+field the row leaves out is `null`. The row's object (`object_ref`), its values (`detail`,
+`context`), the address (`client_ip`), the person's `sub` and the hash chain are never
+answered. `limit` is 1 to 500 (default 100); `next_page_token` continues the list with the
+older rows and is `null` on the last page. Every other parameter, a filter by person or
+source too, answers `400`; grouping answers `403` as on `/v1/events`. One step through two
+writers (a module as `caller` and the tool server as `server`) gives two rows with the same
+`correlation_id`; both are listed. Reading one's own rows writes no event: it is no read
+about the person, and it reveals nothing the person did not do.
 
 ## Retention
 

@@ -24,6 +24,10 @@ Rules:
 - Requests, decisions, reads with a ticket, resolutions and exports are events of the
   source `papaia-audit`, written before the answer; the affected person reads the reads
   about them at `/v1/me/reads` (through `papaia-me`).
+- The person reads their own `operation` rows of every source at `/v1/me/operations`
+  (through `papaia-me`), newest first and paged: only the identifiers of what was done
+  (source, client, catalog entry, operation, effect, result, error code, correlation id),
+  never the object, `detail`, `context` or address.
 
 Answers carry no reason text, token or row in any log; error bodies follow the platform's
 error envelope (class, code, message, hint, correlation id).
@@ -77,6 +81,18 @@ REASON_MIN, REASON_MAX = 20, 1000
 PAGE_DEFAULT, PAGE_MAX = 100, 500
 EXPORT_MAX = 100_000
 ME_READS_MAX = 500
+# The fields of a person's own operation row (`/v1/me/operations`): what was done and how
+# it ended, never on what (`object_ref`), with which values (`detail`, `context`) or from
+# where (`client_ip`).
+ME_OPERATION_FIELDS = (
+    "azp",
+    "catalog_id",
+    "operation",
+    "effect",
+    "result",
+    "error_code",
+    "correlation_id",
+)
 
 SEARCH_FIELDS = frozenset(
     {
@@ -112,6 +128,8 @@ _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(
 _JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 _QUERY_PATH_RE = re.compile(r"^/v1/person-queries/([0-9a-f-]{36})/(confirm|reject)$")
 _RESULTS = frozenset({"allowed", "denied", "error"})
+# Whole milliseconds since the epoch for a page token, without a float in between.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # DigestInfo of SHA-256 (RFC 8017, section 9.2, note 1).
 _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
@@ -565,6 +583,13 @@ class ReadStore(Protocol):
         first."""
         ...
 
+    def operations_of(
+        self, sub: str, before: tuple[datetime, str, int] | None, limit: int
+    ) -> list[Row]:
+        """Rows of the event `operation` whose `sub` is `sub`, from every source, ordered
+        by time, source and seq descending, before `before`."""
+        ...
+
     def identity(self, sub: str) -> PersonIdentity | None: ...
 
     def sub_by_upstream(self, tid: str, oid: str) -> str | None: ...
@@ -647,6 +672,10 @@ class ReadApi:
             if request.caller not in ME_CALLERS:
                 raise _not_found()
             return self._me_reads(self._identity(request), request)
+        if (method, path) == ("GET", "/v1/me/operations"):
+            if request.caller not in ME_CALLERS:
+                raise _not_found()
+            return self._me_operations(self._identity(request), request)
         if (method, path) == ("POST", IDENTITIES_PATH):
             # A service, proven by its client certificate; no person token.
             if request.caller not in IDENTITY_CALLERS:
@@ -1091,5 +1120,30 @@ class ReadApi:
                     }
                     for moment, query in reads
                 ]
+            },
+        )
+
+    def _me_operations(self, identity: Identity, request: Request) -> Response:
+        search = parse_search(_query_values(request.query), PAGE_FIELDS)
+        rows = self.store.operations_of(identity.sub, search.after, search.limit + 1)
+        more, rows = len(rows) > search.limit, rows[: search.limit]
+        last = rows[-1] if rows else None
+        token = (
+            f"{(last.time - _EPOCH) // timedelta(milliseconds=1)}.{last.source}.{last.seq}"
+            if more and last
+            else None
+        )
+        return _json(
+            200,
+            {
+                "operations": [
+                    {
+                        "time": time_text(row.time),
+                        "source": row.source,
+                        **{name: row.body.get(name) for name in ME_OPERATION_FIELDS},
+                    }
+                    for row in rows
+                ],
+                "next_page_token": token,
             },
         )

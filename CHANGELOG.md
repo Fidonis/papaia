@@ -12,6 +12,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
+  the person's own `operation` rows of every source, newest first and paged, with time,
+  source, `azp`, `catalog_id`, `operation`, `effect`, `result`, `error_code` and
+  `correlation_id` only, never the object, values or address of a row (docs/audit.md,
+  #717).
+
 ## [1.12.0] - 2026-12-13
 
 Release of suite 1.12.0: the workplace papaia-work 0.2.0 joins the suite as a module,

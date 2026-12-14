@@ -33,13 +33,14 @@ folders (read-only). None of them holds a secret. Every write and every removal 
 `papaia.audit/1` row without content.
 
 The realm sync pairs `papaia-me` with `papaia-audit` itself (effect x, the person's own
-read tickets at `GET /v1/me/reads`) while the profiles `me` and `audit` are both on, like
-the manager's pairing (lib/audit_report_account.py): `pairings.yaml` cannot name the
-audit service. It also pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r)
-while `me` is on: the manager reads the language and appearance of the signed-in account
-and shows them in its pages. Writing them from its footer and account menu is a write
-pairing like that of `papaia-me`: confirmed in `pairings.yaml` and approved by a second
-person (`pairing approve`), the effects joining the read.
+read tickets at `GET /v1/me/reads` and own operations at `GET /v1/me/operations`) while
+the profiles `me` and `audit` are both on, like the manager's pairing
+(lib/audit_report_account.py): `pairings.yaml` cannot name the audit service. It also
+pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r) while `me` is on: the
+manager reads the language and appearance of the signed-in account and shows them in its
+pages. Writing them from its footer and account menu is a write pairing like that of
+`papaia-me`: confirmed in `pairings.yaml` and approved by a second person (`pairing
+approve`), the effects joining the read.
 """
 
 from __future__ import annotations

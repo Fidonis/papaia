@@ -243,6 +243,16 @@ class FakeStore:
                 found.append((row.time, query))
         return sorted(found, key=lambda item: item[0], reverse=True)[:limit]
 
+    def operations_of(self, sub: str, before, limit: int) -> list[read.Row]:
+        found = [
+            r
+            for r in self.rows
+            if r.body["event"] == "operation"
+            and r.body.get("sub") == sub
+            and (before is None or (r.time, r.source, r.seq) < before)
+        ]
+        return sorted(found, key=lambda r: (r.time, r.source, r.seq), reverse=True)[:limit]
+
     def own(self, event: str | None = None) -> list[dict[str, Any]]:
         return [
             r.body
@@ -432,6 +442,8 @@ def test_only_the_reading_clients_reach_the_audit_routes(api):
     assert status == 404 and problem["class"] == "forbidden_or_not_found"
     assert api.call("GET", "/v1/events", caller="papaia-ctl")[0] == 200
     assert api.call("GET", "/v1/me/reads", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-ctl")[0] == 404
     assert api.call("GET", "/v1/unknown")[0] == 404
     assert api.call("DELETE", "/v1/events")[0] == 404
 
@@ -780,6 +792,151 @@ def test_the_affected_person_sees_each_read_but_not_who_read(api):
     text = json.dumps(mine)
     assert DANA not in text and EMIL not in text and REASON not in text
     assert api.call("GET", "/v1/me/reads", BERT, roles=(), caller="papaia-me")[1] == {"reads": []}
+
+
+def _me_operations(api: Api, sub: str = ANNA, query: str = "") -> tuple[int, Any]:
+    return api.call("GET", "/v1/me/operations", sub, roles=(), query=query, caller="papaia-me")
+
+
+def test_the_person_reads_their_own_operations_of_every_source_newest_first(api):
+    api.store.add(
+        "papaia-work",
+        _event(
+            1,
+            ANNA,
+            "2026-11-03T08:00:00.000Z",
+            writer="papaia-work",
+            azp="papaia-work",
+            catalog_id="espocrm.contacts",
+            operation="list_contacts",
+            effect="read",
+            result="error",
+            error_code="UPSTREAM-503",
+            correlation_id="c-work-1",
+            client_ip="192.0.2.20",
+            object_ref={"type": "contact", "id": "c-4711"},
+            detail={"count": 3},
+        ),
+    )
+
+    status, page = _me_operations(api)
+
+    assert status == 200
+    assert page == {
+        "operations": [
+            {
+                "time": "2026-12-30T08:00:00.000Z",
+                "source": "papaia-flow",
+                "azp": "flow-engine",
+                "catalog_id": "paperless.documents",
+                "operation": "add_note",
+                "effect": "write",
+                "result": "allowed",
+                "error_code": None,
+                "correlation_id": "c-4",
+            },
+            {
+                "time": "2026-11-03T08:00:00.000Z",
+                "source": "papaia-work",
+                "azp": "papaia-work",
+                "catalog_id": "espocrm.contacts",
+                "operation": "list_contacts",
+                "effect": "read",
+                "result": "error",
+                "error_code": "UPSTREAM-503",
+                "correlation_id": "c-work-1",
+            },
+            {
+                "time": "2026-11-03T08:00:00.000Z",
+                "source": "papaia-flow",
+                "azp": "flow-engine",
+                "catalog_id": "paperless.documents",
+                "operation": "add_note",
+                "effect": "write",
+                "result": "allowed",
+                "error_code": None,
+                "correlation_id": "c-3",
+            },
+        ],
+        "next_page_token": None,
+    }
+    # Not the failed sign-in (no operation), not Bert's row; no object, value or address.
+    text = json.dumps(page)
+    for absent in ("c-1", "c-2", BERT, "192.0.2", "c-4711", "count", ANNA, '"sub"', "hash"):
+        assert absent not in text
+    # Reading the own rows is no read about the person: nothing is written.
+    assert api.store.own() == []
+
+
+def test_the_own_operations_are_paged_across_rows_of_the_same_time(api):
+    for seq in range(1, 4):
+        api.store.add(
+            "papaia-work",
+            _event(
+                seq,
+                ANNA,
+                "2026-11-03T08:00:00.291Z",
+                writer="papaia-work",
+                correlation_id=f"w-{seq}",
+            ),
+        )
+
+    seen: list[str] = []
+    query = "limit=2"
+    while True:
+        status, page = _me_operations(api, query=query)
+        assert status == 200 and len(page["operations"]) <= 2
+        seen.extend(op["correlation_id"] for op in page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit=2&page_token={page['next_page_token']}"
+
+    assert seen == ["c-4", "w-3", "w-2", "w-1", "c-3"]
+    assert _me_operations(api, BERT)[1] == {
+        "operations": [
+            {
+                "time": "2026-11-02T08:00:00.000Z",
+                "source": "papaia-flow",
+                "azp": "flow-engine",
+                "catalog_id": "paperless.documents",
+                "operation": "add_note",
+                "effect": "write",
+                "result": "allowed",
+                "error_code": None,
+                "correlation_id": "c-2",
+            }
+        ],
+        "next_page_token": None,
+    }
+    assert _me_operations(api, DORA)[1] == {"operations": [], "next_page_token": None}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"sub={BERT}",
+        "pseud=P-AAAAAAAA",
+        "source=papaia-flow",
+        "limit=0",
+        "limit=501",
+        "page_token=nope",
+        "limit=1&limit=2",
+    ],
+)
+def test_the_own_operations_take_no_filter_but_the_page(api, query):
+    status, problem = _me_operations(api, query=query)
+    assert status == 400 and BERT not in json.dumps(problem)
+
+
+def test_the_own_operations_offer_no_grouping(api):
+    assert _me_operations(api, query="group_by=source")[0] == 403
+
+
+def test_the_own_operations_need_the_persons_token_through_papaia_me(api):
+    assert api.call("GET", "/v1/me/operations", None, caller="papaia-me")[0] == 401
+    token = api.signer(_claims(ANNA, (), sid=None))
+    assert api.call("GET", "/v1/me/operations", token=token, caller="papaia-me")[0] == 401
+    assert api.call("POST", "/v1/me/operations", ANNA, roles=(), caller="papaia-me")[0] == 404
 
 
 LIFECYCLE = "papaia-lifecycle"
