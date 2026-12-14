@@ -511,8 +511,12 @@ or export with a ticket about that person: time, the role `papaia-auditor` (neve
 of the auditor) and the period read. "Mein Bereich → Aktivität" shows it.
 
 `GET /v1/me/operations` (the same client, token and rule) lists the person's own
-`operation` rows: every row of the event `operation` whose `sub` is the person's, from
-every source (Work, the tool servers of add-ons, the core), newest first:
+operations, as the kit's contract for the activity of Mein Bereich describes them
+(papaia-kit#103): the rows of the event `operation` whose `sub` is the person's, from
+every source, written by the server that carried the operation out (`role` `server`) for a
+person (`identity_kind` `person`), with the effect `write`, `send` or `delete`. Reads and
+checks, the calling module's own row (`role` `caller`) and the rows of service accounts
+are left out. Newest first:
 
     GET /v1/me/operations?limit=&page_token=
 
@@ -521,30 +525,30 @@ every source (Work, the tool servers of add-ons, the core), newest first:
   "operations": [
     {
       "time": "2026-12-14T09:30:12.418Z",
-      "source": "papaia-work",
-      "azp": "papaia-work",
       "catalog_id": "espocrm.contacts",
-      "operation": "list_contacts",
-      "effect": "read",
+      "operation": "update_contact",
+      "effect": "write",
       "result": "allowed",
-      "error_code": null,
-      "correlation_id": "0193c2a4-5f1e-7c3a-9b2d-4e6f8a1b3c5d"
+      "correlation_id": "0193c2a4-5f1e-7c3a-9b2d-4e6f8a1b3c5d",
+      "object_type": "contact",
+      "data_class": "partner_contact"
     }
   ],
   "next_page_token": null
 }
 ```
 
-Each entry holds only these fields, with the names and values of the stored
-`papaia.audit/1` row (`source` is the writing source, `time` the time at the source); a
-field the row leaves out is `null`. The row's object (`object_ref`), its values (`detail`,
-`context`), the address (`client_ip`), the person's `sub` and the hash chain are never
-answered. `limit` is 1 to 500 (default 100); `next_page_token` continues the list with the
-older rows and is `null` on the last page. Every other parameter, a filter by person or
-source too, answers `400`; grouping answers `403` as on `/v1/events`. One step through two
-writers (a module as `caller` and the tool server as `server`) gives two rows with the same
-`correlation_id`; both are listed. Reading one's own rows writes no event: it is no read
-about the person, and it reveals nothing the person did not do.
+Each entry holds `time` (the time at the source), `catalog_id`, `operation`, `effect`,
+`result` and `correlation_id` with the values of the stored `papaia.audit/1` row (a field
+the row leaves out is `null`), and, where the row has them, `object_type` (the `type` of
+its `object_ref`, never the `id`) and `data_class`. The writing source, the calling client
+(`azp`), the error code, the object's id, the row's values (`detail`, `context`), the
+address (`client_ip`), the person's `sub` and the hash chain are never answered. `limit`
+is 1 to 100 (default 50); `next_page_token` (opaque) continues the list with the older rows
+and is `null` on the last page. Every other parameter, a filter by person, source or
+effect too, answers `400`; grouping answers `403` as on `/v1/events`. Reading one's own
+rows writes no event: it is no read about the person, and it reveals nothing the person
+did not do.
 
 ## Retention
 

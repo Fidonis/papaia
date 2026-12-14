@@ -39,7 +39,7 @@ Einträge hat ([Der Audit-Speicher](../../audit.md#rows-papaia-audit-refuses)).
 | Person mit der Rolle `papaia-auditor` (Audit-Prüfung) | Ereignisse aller Quellen, Personen nur als Pseudonym (`P-` und acht Zeichen) | im Manager ab 1.9.0 je Modul (Seite `/audit/modules/<id>`); die Lese-Schnittstelle von `papaia-audit` nehmen nur Manager und `papaia-ctl` mit ihrem Client-Zertifikat an |
 | dieselbe Person mit bestätigtem Personenfilter | Ereignisse einer Person mit Namen, für höchstens 93 Tage Zeitraum, 60 Minuten lang | Antrag mit Begründung, Bestätigung durch eine zweite Person mit derselben Rolle (PLT-64-A2) |
 | die betroffene Person | wann ihre Ereignisse mit Personenfilter gelesen wurden, mit Zeit und Rolle, ohne Namen der prüfenden Person | „Mein Bereich → Aktivität“ |
-| die betroffene Person | ihre eigenen Vorgänge (Ereignis `operation`) aller Quellen: Zeit, Quelle, Client, Katalogeintrag, Vorgang, Wirkung, Ergebnis, Fehlercode, Korrelations-ID; nie Objekt, Werte oder Adresse | „Mein Bereich → Aktivität“ |
+| die betroffene Person | ihre eigenen ändernden Vorgänge (Ereignis `operation`, Zeile des ausführenden Servers, Wirkung Schreiben, Senden oder Löschen) aller Quellen: Zeit, Katalogeintrag, Vorgang, Wirkung, Ergebnis, Korrelations-ID, Objekttyp und Datenklasse; nie Objekt-ID, Werte, Adresse, Quelle, aufrufender Client oder Fehlercode | „Mein Bereich → Aktivität“ |
 | Betreiber des SIEM, wenn ein Ziel eingetragen ist | die ausgeleiteten Ereignisse | im SIEM des Betreibers, nach dessen Regeln |
 | Personen mit Zugriff auf Host, Datenbank oder Sicherung | technisch alles, was gespeichert ist | siehe [Restwege](keine-leistungskontrolle.md#restwege) |
 

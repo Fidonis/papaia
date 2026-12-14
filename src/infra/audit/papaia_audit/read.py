@@ -24,10 +24,12 @@ Rules:
 - Requests, decisions, reads with a ticket, resolutions and exports are events of the
   source `papaia-audit`, written before the answer; the affected person reads the reads
   about them at `/v1/me/reads` (through `papaia-me`).
-- The person reads their own `operation` rows of every source at `/v1/me/operations`
-  (through `papaia-me`), newest first and paged: only the identifiers of what was done
-  (source, client, catalog entry, operation, effect, result, error code, correlation id),
-  never the object, `detail`, `context` or address.
+- The person reads their own operations at `/v1/me/operations` (through `papaia-me`):
+  the server's `operation` rows of every source that act for the person and change
+  something (effect write, send or delete), newest first and paged. Only what was done
+  (time, catalog entry, operation, effect, result, correlation id, the type of the object
+  and the data class) is answered, never the object's id, `detail`, `context`, address,
+  source or calling client.
 
 Answers carry no reason text, token or row in any log; error bodies follow the platform's
 error envelope (class, code, message, hint, correlation id).
@@ -81,18 +83,13 @@ REASON_MIN, REASON_MAX = 20, 1000
 PAGE_DEFAULT, PAGE_MAX = 100, 500
 EXPORT_MAX = 100_000
 ME_READS_MAX = 500
-# The fields of a person's own operation row (`/v1/me/operations`): what was done and how
-# it ended, never on what (`object_ref`), with which values (`detail`, `context`) or from
-# where (`client_ip`).
-ME_OPERATION_FIELDS = (
-    "azp",
-    "catalog_id",
-    "operation",
-    "effect",
-    "result",
-    "error_code",
-    "correlation_id",
-)
+# A person's own operations (`/v1/me/operations`, papaia-kit#103): the row the server
+# wrote (`role` server) for a person (`identity_kind` person) that changed something.
+# Each answers what was done and how it ended, the type of the object but never its id
+# (`object_ref`), never values (`detail`, `context`), address, source or calling client.
+ME_OPERATION_EFFECTS = ("write", "send", "delete")
+ME_OPERATION_FIELDS = ("catalog_id", "operation", "effect", "result", "correlation_id")
+ME_OPERATIONS_DEFAULT, ME_OPERATIONS_MAX = 50, 100
 
 SEARCH_FIELDS = frozenset(
     {
@@ -586,8 +583,10 @@ class ReadStore(Protocol):
     def operations_of(
         self, sub: str, before: tuple[datetime, str, int] | None, limit: int
     ) -> list[Row]:
-        """Rows of the event `operation` whose `sub` is `sub`, from every source, ordered
-        by time, source and seq descending, before `before`."""
+        """Rows of the event `operation` whose `sub` is `sub`, written by the server
+        (`role` server) for a person (`identity_kind` person) with an effect of
+        ME_OPERATION_EFFECTS, from every source, ordered by time, source and seq
+        descending, before `before`."""
         ...
 
     def identity(self, sub: str) -> PersonIdentity | None: ...
@@ -1124,9 +1123,16 @@ class ReadApi:
         )
 
     def _me_operations(self, identity: Identity, request: Request) -> Response:
-        search = parse_search(_query_values(request.query), PAGE_FIELDS)
-        rows = self.store.operations_of(identity.sub, search.after, search.limit + 1)
-        more, rows = len(rows) > search.limit, rows[: search.limit]
+        values = _query_values(request.query)
+        limit_text = values.pop("limit", None)
+        search = parse_search(values, PAGE_FIELDS - {"limit"})
+        limit = ME_OPERATIONS_DEFAULT
+        if limit_text is not None:
+            if not limit_text.isdigit() or not 1 <= int(limit_text) <= ME_OPERATIONS_MAX:
+                raise _invalid("die Seitengröße (1 bis 100)")
+            limit = int(limit_text)
+        rows = self.store.operations_of(identity.sub, search.after, limit + 1)
+        more, rows = len(rows) > limit, rows[:limit]
         last = rows[-1] if rows else None
         token = (
             f"{(last.time - _EPOCH) // timedelta(milliseconds=1)}.{last.source}.{last.seq}"
@@ -1136,14 +1142,18 @@ class ReadApi:
         return _json(
             200,
             {
-                "operations": [
-                    {
-                        "time": time_text(row.time),
-                        "source": row.source,
-                        **{name: row.body.get(name) for name in ME_OPERATION_FIELDS},
-                    }
-                    for row in rows
-                ],
+                "operations": [self._own_operation(row) for row in rows],
                 "next_page_token": token,
             },
         )
+
+    @staticmethod
+    def _own_operation(row: Row) -> dict[str, Any]:
+        entry: dict[str, Any] = {"time": time_text(row.time)}
+        entry.update((name, row.body.get(name)) for name in ME_OPERATION_FIELDS)
+        ref = row.body.get("object_ref")
+        if isinstance(ref, dict) and isinstance(ref.get("type"), str):
+            entry["object_type"] = ref["type"]
+        if isinstance(row.body.get("data_class"), str):
+            entry["data_class"] = row.body["data_class"]
+        return entry

@@ -584,8 +584,14 @@ class PgReadStore:
     def operations_of(
         self, sub: str, before: tuple[datetime, str, int] | None, limit: int
     ) -> list[read.Row]:
-        where = [sql.SQL("event = 'operation'"), sql.SQL("sub = %s")]
-        params: list[Any] = [sub]
+        where = [
+            sql.SQL("event = 'operation'"),
+            sql.SQL("sub = %s"),
+            sql.SQL("body ->> 'role' = 'server'"),
+            sql.SQL("body ->> 'identity_kind' = 'person'"),
+            sql.SQL("body ->> 'effect' = ANY(%s)"),
+        ]
+        params: list[Any] = [sub, list(read.ME_OPERATION_EFFECTS)]
         if before is not None:
             where.append(sql.SQL("(time, source, seq) < (%s, %s, %s)"))
             params.extend(before)

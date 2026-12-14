@@ -15,10 +15,11 @@ based on merged pull requests; this file mirrors the published releases.
 ### Added
 
 - papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
-  the person's own `operation` rows of every source, newest first and paged, with time,
-  source, `azp`, `catalog_id`, `operation`, `effect`, `result`, `error_code` and
-  `correlation_id` only, never the object, values or address of a row (docs/audit.md,
-  #717).
+  the person's own changes (the server's `operation` rows for the person with effect
+  `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
+  50), with time, `catalog_id`, `operation`, `effect`, `result`, `correlation_id` and,
+  where present, `object_type` and `data_class` only, never the object's id, values,
+  address, source or calling client (docs/audit.md, papaia-kit#103, #717).
 
 ## [1.12.0] - 2026-12-13
 

@@ -249,6 +249,9 @@ class FakeStore:
             for r in self.rows
             if r.body["event"] == "operation"
             and r.body.get("sub") == sub
+            and r.body.get("role") == "server"
+            and r.body.get("identity_kind") == "person"
+            and r.body.get("effect") in read.ME_OPERATION_EFFECTS
             and (before is None or (r.time, r.source, r.seq) < before)
         ]
         return sorted(found, key=lambda r: (r.time, r.source, r.seq), reverse=True)[:limit]
@@ -798,26 +801,49 @@ def _me_operations(api: Api, sub: str = ANNA, query: str = "") -> tuple[int, Any
     return api.call("GET", "/v1/me/operations", sub, roles=(), query=query, caller="papaia-me")
 
 
-def test_the_person_reads_their_own_operations_of_every_source_newest_first(api):
-    api.store.add(
-        "papaia-work",
-        _event(
+def _server_row(seq: int, sub: str | None, time: str, **changes: Any) -> dict[str, Any]:
+    """The tool server's row of an operation a person started through Work."""
+    fields: dict[str, Any] = {
+        "writer": "papaia-work",
+        "role": "server",
+        "azp": "papaia-work",
+        "correlation_id": f"w-{seq}",
+    }
+    return _event(seq, sub, time, **{**fields, **changes})
+
+
+def test_the_person_reads_the_servers_rows_of_their_own_changes_newest_first(api):
+    rows = [
+        _server_row(
             1,
             ANNA,
             "2026-11-03T08:00:00.000Z",
-            writer="papaia-work",
-            azp="papaia-work",
             catalog_id="espocrm.contacts",
-            operation="list_contacts",
-            effect="read",
+            operation="update_contact",
             result="error",
             error_code="UPSTREAM-503",
-            correlation_id="c-work-1",
             client_ip="192.0.2.20",
             object_ref={"type": "contact", "id": "c-4711"},
+            data_class="partner_contact",
             detail={"count": 3},
         ),
-    )
+        _server_row(2, ANNA, "2026-11-04T08:00:00.000Z", effect="send", operation="send_mail"),
+        # Left out: a read, a check, the caller's row, a service's row, another person.
+        _server_row(3, ANNA, "2026-11-05T08:00:00.000Z", effect="read"),
+        _server_row(4, ANNA, "2026-11-05T09:00:00.000Z", effect="check"),
+        _server_row(5, ANNA, "2026-11-05T10:00:00.000Z", role="caller"),
+        _server_row(
+            6,
+            ANNA,
+            "2026-11-05T11:00:00.000Z",
+            identity_kind="service",
+            service_account="svc-work-sync",
+        ),
+        _server_row(7, BERT, "2026-11-05T12:00:00.000Z"),
+        _server_row(8, ANNA, "2026-11-06T08:00:00.000Z", effect="delete", operation="delete_note"),
+    ]
+    for row in rows:
+        api.store.add("papaia-work", row)
 
     status, page = _me_operations(api)
 
@@ -825,61 +851,50 @@ def test_the_person_reads_their_own_operations_of_every_source_newest_first(api)
     assert page == {
         "operations": [
             {
-                "time": "2026-12-30T08:00:00.000Z",
-                "source": "papaia-flow",
-                "azp": "flow-engine",
+                "time": "2026-11-06T08:00:00.000Z",
                 "catalog_id": "paperless.documents",
-                "operation": "add_note",
-                "effect": "write",
+                "operation": "delete_note",
+                "effect": "delete",
                 "result": "allowed",
-                "error_code": None,
-                "correlation_id": "c-4",
+                "correlation_id": "w-8",
+            },
+            {
+                "time": "2026-11-04T08:00:00.000Z",
+                "catalog_id": "paperless.documents",
+                "operation": "send_mail",
+                "effect": "send",
+                "result": "allowed",
+                "correlation_id": "w-2",
             },
             {
                 "time": "2026-11-03T08:00:00.000Z",
-                "source": "papaia-work",
-                "azp": "papaia-work",
                 "catalog_id": "espocrm.contacts",
-                "operation": "list_contacts",
-                "effect": "read",
-                "result": "error",
-                "error_code": "UPSTREAM-503",
-                "correlation_id": "c-work-1",
-            },
-            {
-                "time": "2026-11-03T08:00:00.000Z",
-                "source": "papaia-flow",
-                "azp": "flow-engine",
-                "catalog_id": "paperless.documents",
-                "operation": "add_note",
+                "operation": "update_contact",
                 "effect": "write",
-                "result": "allowed",
-                "error_code": None,
-                "correlation_id": "c-3",
+                "result": "error",
+                "correlation_id": "w-1",
+                "object_type": "contact",
+                "data_class": "partner_contact",
             },
         ],
         "next_page_token": None,
     }
-    # Not the failed sign-in (no operation), not Bert's row; no object, value or address.
+    # The rows of the fixture are the caller's (Flow); no source, client, error code,
+    # object id, value, address or person is answered.
     text = json.dumps(page)
-    for absent in ("c-1", "c-2", BERT, "192.0.2", "c-4711", "count", ANNA, '"sub"', "hash"):
+    for absent in (
+        "c-1", "c-3", "c-4", "papaia-work", "flow-engine", "UPSTREAM", "c-4711", "192.0.2",
+        "count", ANNA, BERT, '"sub"', "hash", "source", "azp", "error_code",
+    ):
         assert absent not in text
     # Reading the own rows is no read about the person: nothing is written.
     assert api.store.own() == []
 
 
-def test_the_own_operations_are_paged_across_rows_of_the_same_time(api):
+def test_the_own_operations_are_paged_by_50_and_across_rows_of_the_same_time(api):
     for seq in range(1, 4):
-        api.store.add(
-            "papaia-work",
-            _event(
-                seq,
-                ANNA,
-                "2026-11-03T08:00:00.291Z",
-                writer="papaia-work",
-                correlation_id=f"w-{seq}",
-            ),
-        )
+        api.store.add("papaia-work", _server_row(seq, ANNA, "2026-11-03T08:00:00.291Z"))
+    api.store.add("papaia-work", _server_row(4, ANNA, "2026-11-04T08:00:00.000Z"))
 
     seen: list[str] = []
     query = "limit=2"
@@ -891,24 +906,14 @@ def test_the_own_operations_are_paged_across_rows_of_the_same_time(api):
             break
         query = f"limit=2&page_token={page['next_page_token']}"
 
-    assert seen == ["c-4", "w-3", "w-2", "w-1", "c-3"]
-    assert _me_operations(api, BERT)[1] == {
-        "operations": [
-            {
-                "time": "2026-11-02T08:00:00.000Z",
-                "source": "papaia-flow",
-                "azp": "flow-engine",
-                "catalog_id": "paperless.documents",
-                "operation": "add_note",
-                "effect": "write",
-                "result": "allowed",
-                "error_code": None,
-                "correlation_id": "c-2",
-            }
-        ],
-        "next_page_token": None,
-    }
+    assert seen == ["w-4", "w-3", "w-2", "w-1"]
     assert _me_operations(api, DORA)[1] == {"operations": [], "next_page_token": None}
+
+    for seq in range(5, 56):
+        api.store.add("papaia-work", _server_row(seq, ANNA, f"2026-11-05T08:00:{seq:02d}.000Z"))
+    status, page = _me_operations(api)
+    assert len(page["operations"]) == 50 and page["next_page_token"] is not None
+    assert len(_me_operations(api, query="limit=100")[1]["operations"]) == 55
 
 
 @pytest.mark.parametrize(
@@ -917,8 +922,9 @@ def test_the_own_operations_are_paged_across_rows_of_the_same_time(api):
         f"sub={BERT}",
         "pseud=P-AAAAAAAA",
         "source=papaia-flow",
+        "effect=read",
         "limit=0",
-        "limit=501",
+        "limit=101",
         "page_token=nope",
         "limit=1&limit=2",
     ],
