@@ -120,6 +120,7 @@ _CATALOG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$")
 _CORRELATION_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _UPSTREAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_LIMIT_RE = re.compile(r"[0-9]{1,3}")
 _PAGE_TOKEN_RE = re.compile(r"^([0-9]{1,15})\.([a-z][a-z0-9-]{0,62})\.([0-9]{1,18})$")
 _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z)?$")
 _JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
@@ -423,6 +424,14 @@ _FIELD_RULES: dict[str, Callable[[str], bool]] = {
 }
 
 
+def _limit(value: str, maximum: int) -> int:
+    """The page size: 1 to `maximum`, plain digits only (`str.isdigit` also takes signs
+    such as a superscript two, which `int` refuses)."""
+    if not _LIMIT_RE.fullmatch(value) or not 1 <= int(value) <= maximum:
+        raise _invalid(f"die Seitengröße (1 bis {maximum})")
+    return int(value)
+
+
 def parse_search(values: Mapping[str, str], allowed: frozenset[str]) -> Search:
     """Filters from query parameters or an export body; unknown names are refused."""
     if set(values) & GROUPING_FIELDS:
@@ -436,14 +445,15 @@ def parse_search(values: Mapping[str, str], allowed: frozenset[str]) -> Search:
         if name in ("from", "to"):
             setattr(search, "start" if name == "from" else "end", _parse_time(value))
         elif name == "limit":
-            if not value.isdigit() or not 1 <= int(value) <= PAGE_MAX:
-                raise _invalid("die Seitengröße (1 bis 500)")
-            search.limit = int(value)
+            search.limit = _limit(value, PAGE_MAX)
         elif name == "page_token":
             match = _PAGE_TOKEN_RE.match(value)
             if not match:
                 raise _invalid()
-            moment = datetime.fromtimestamp(int(match[1]) / 1000, tz=timezone.utc)
+            try:
+                moment = _EPOCH + timedelta(milliseconds=int(match[1]))
+            except OverflowError:  # a time after the year 9999, never issued here
+                raise _invalid() from None
             search.after = (moment, match[2], int(match[3]))
         elif _FIELD_RULES[name](value):
             setattr(search, name, value)
@@ -531,6 +541,12 @@ class Row:
     hash: bytes
     time: datetime
     body: dict[str, Any]
+
+
+def _page_token(row: Row) -> str:
+    """The position after `row`: its time in whole milliseconds, its source and its seq.
+    The route's own selection stays in force, so a token leads to no other row."""
+    return f"{(row.time - _EPOCH) // timedelta(milliseconds=1)}.{row.source}.{row.seq}"
 
 
 class StoreError(Exception):
@@ -837,12 +853,7 @@ class ReadApi:
             self._emit(
                 "audit_read", identity, cid, query_id=ticket.id, effect="read", rows=len(rows)
             )
-        last = rows[-1] if rows else None
-        token = (
-            f"{int(last.time.timestamp() * 1000)}.{last.source}.{last.seq}"
-            if more and last
-            else None
-        )
+        token = _page_token(rows[-1]) if more and rows else None
         return _json(
             200,
             {
@@ -1128,17 +1139,10 @@ class ReadApi:
         search = parse_search(values, PAGE_FIELDS - {"limit"})
         limit = ME_OPERATIONS_DEFAULT
         if limit_text is not None:
-            if not limit_text.isdigit() or not 1 <= int(limit_text) <= ME_OPERATIONS_MAX:
-                raise _invalid("die Seitengröße (1 bis 100)")
-            limit = int(limit_text)
+            limit = _limit(limit_text, ME_OPERATIONS_MAX)
         rows = self.store.operations_of(identity.sub, search.after, limit + 1)
         more, rows = len(rows) > limit, rows[:limit]
-        last = rows[-1] if rows else None
-        token = (
-            f"{(last.time - _EPOCH) // timedelta(milliseconds=1)}.{last.source}.{last.seq}"
-            if more and last
-            else None
-        )
+        token = _page_token(rows[-1]) if more and rows else None
         return _json(
             200,
             {

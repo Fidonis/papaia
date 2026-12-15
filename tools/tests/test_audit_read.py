@@ -526,6 +526,8 @@ def test_grouping_or_counting_by_person_is_not_offered(api, query):
         "source=papaia-flow&source=papaia-data",
         "limit=501",
         "limit=0",
+        "limit=%C2%B2",
+        "page_token=999999999999999.papaia-flow.1",
         "from=2026-13-01",
         "from=2026-11-02&to=2026-11-01",
         "result=maybe",
@@ -925,7 +927,9 @@ def test_the_own_operations_are_paged_by_50_and_across_rows_of_the_same_time(api
         "effect=read",
         "limit=0",
         "limit=101",
+        "limit=%C2%B2",
         "page_token=nope",
+        "page_token=999999999999999.papaia-work.1",
         "limit=1&limit=2",
     ],
 )
