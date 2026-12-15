@@ -12,6 +12,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- The vector database of the chat's file search moves to pgvector 1.0.0 (PostgreSQL 15 as
+  before). It opens the existing database as it is: no re-index, no `ALTER EXTENSION`, and the
+  same documents are found. The extension of an existing database keeps its version `0.8.7`,
+  so the image of the release before can open it again. Do not run
+  `ALTER EXTENSION vector UPDATE` by hand as long as that way back may be needed: after it,
+  only a restore point leads back.
+
 ## [1.13.0] - 2026-12-14
 
 Release of suite 1.13.0: upgrades walk through the change manifests of the core and the
