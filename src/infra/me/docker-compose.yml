@@ -85,7 +85,8 @@ services:
       # papaia.audit/1 rows with the key of the source certificate of papaia-me
       # (`papaia-ctl audit cert papaia-me`, the one prefs delivers with) and hands them
       # to prefs before each answer; prefs delivers them to papaia-audit. With the same
-      # certificate, page "Aktivität" reads about the person (GET /v1/me/reads) from
+      # certificate, page "Aktivität" reads about the person (GET /v1/me/reads) and the
+      # person's own operations (GET /v1/me/operations) from
       # papaia-audit over mutual TLS. me-web refuses to start when the key does not
       # load or does not match the certificate.
       ME_AUDIT_URL: https://papaia-audit:8443

@@ -11,7 +11,7 @@
 # here: `papaia-me` -> `papaia-prefs` comes from the bill of materials and is confirmed with
 # `papaia-ctl pairing confirm` and, as a write pairing, approved by a second person
 # (`papaia-ctl pairing approve`); `papaia-me` -> `papaia-audit` (effect x,
-# `GET /v1/me/reads`) is set by the realm sync itself while the `audit` profile is on, like
+# `GET /v1/me/reads` and `GET /v1/me/operations`) is set by the realm sync itself while the `audit` profile is on, like
 # the manager's pairing. The manager reads a person's language and
 # appearance through a platform pairing `papaia-manager` -> `papaia-prefs` (effect r); its write
 # is a pairing like that of `papaia-me`. A service account that declares the audience

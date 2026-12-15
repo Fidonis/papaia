@@ -98,7 +98,10 @@ def test_the_core_copies_of_kit_files_are_those_of_the_vendored_kit_release():
         **{KIT_SCHEMAS / name: data / "schemas" / name for name in snapshot["files"]},
         REPO / "src/infra/audit/papaia_audit/audit.v1.schema.json":
             data / "schemas" / "audit.v1.schema.json",
-        Path(__file__).parent / "fixtures/audit/audit.v1.json": data / "vectors" / "audit.v1.json",
+        **{
+            Path(__file__).parent / "fixtures/audit" / name: data / "vectors" / name
+            for name in ("audit.v1.json", "audit-person-operations.v1.json")
+        },
     }
     for copy, original in copies.items():
         assert copy.read_bytes() == original.read_bytes(), copy.name
