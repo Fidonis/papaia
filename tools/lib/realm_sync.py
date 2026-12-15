@@ -1066,11 +1066,12 @@ class Module:
 def load_modules(
     config_dir: Path, repo_root: Path, root: dict[str, str] | None = None
 ) -> list[Module]:
-    """The active add-ons that declare `exposes:`, `client_keys:` or `client_addresses:`,
-    with their install input (the add-on's `.env` in the configuration directory), and the
-    core profiles of CORE_PROFILE_MODULES that are on. `root` is the root `.env` (read from
-    the configuration directory when not given): it names the host of each interface of
-    an add-on that declares `client_addresses`.
+    """The active add-ons that declare `exposes:`, `client_keys:` or `client_addresses:`
+    and that `start` starts (an add-on whose `.env` still holds CHANGE_ME is left out with
+    a warning naming the keys), with their install input (the add-on's `.env` in the
+    configuration directory), and the core profiles of CORE_PROFILE_MODULES that are on.
+    `root` is the root `.env` (read from the configuration directory when not given): it
+    names the host of each interface of an add-on that declares `client_addresses`.
 
     The module identity decides which clients a module owns, whether it may hold a
     delegation and which roles join papaia-admin. It is the deployment entry's name, and
@@ -1087,6 +1088,19 @@ def load_modules(
         if manifest is None:
             raise RealmSyncError(f"add-on {name}: {reason}")
         if not {"exposes", "client_keys", ca.KEY} & set(manifest):
+            continue
+        unset = _unset_values(config_dir, name, manifest)
+        if unset:
+            # `start` leaves such an add-on down (cli_addon._refuse_placeholders); the rest
+            # of the realm is synced without it.
+            print(
+                f"WARNING: add-on {name} is left out of the realm sync: {len(unset)} key(s) "
+                f"of its .env still hold CHANGE_ME ({', '.join(unset)}); set them in "
+                f"{config_dir / 'addons' / name / '.env'} and run 'papaia-ctl addon start "
+                f"{name}'",
+                file=sys.stderr,
+                flush=True,
+            )
             continue
         declared = manifest.get("name")
         if not isinstance(declared, str) or not declared:
@@ -1129,6 +1143,22 @@ def load_modules(
             )
         )
     return modules + core_profile_modules(config_dir, repo_root)
+
+
+def _unset_values(config_dir: Path, name: str, manifest: dict) -> list[str]:
+    """The keys of the add-on's `.env` that still hold CHANGE_ME once `start` filled what
+    it fills itself (lib/addons.py): a value only the operator supplies, so `start` does
+    not start the add-on. A REPLACE_WITH_ secret of a Keycloak client is left to the
+    realm sync, which creates that client. An `.env` that cannot be read names nothing
+    here; the declarations decide."""
+    from . import addons  # it reaches the render path
+
+    try:
+        keys = addons.unset_placeholders(config_dir, name, manifest)
+        values = common.parse_env_text(addons.materialized_env_text(config_dir, name, manifest))
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    return [k for k in keys if values.get(k, "").startswith("CHANGE_ME")]
 
 
 def core_profile_modules(config_dir: Path, repo_root: Path) -> list[Module]:

@@ -1338,6 +1338,42 @@ def test_a_manifest_with_exposes_but_no_name_is_refused(tmp_path):
         rs.load_modules(config_dir, repo_root)
 
 
+def _with_env(config_dir, name: str, text: str) -> None:
+    (config_dir / "addons" / name).mkdir(parents=True, exist_ok=True)
+    (config_dir / "addons" / name / ".env").write_text(text)
+
+
+def test_an_add_on_that_start_leaves_down_for_change_me_is_left_out_with_a_warning(
+    tmp_path, capsys
+):
+    # Flow's notify account names its owner from the install input; while that is still
+    # CHANGE_ME `start` does not start Flow, and the rest of the realm is synced.
+    exposes = [_flow(delegation=DELEGATION).exposes[0]]
+    config_dir, repo_root = _deployment(
+        tmp_path, "papaia-flow", {"name": "papaia-flow", "exposes": exposes}
+    )
+    _with_env(config_dir, "papaia-flow", "PAPAIA_FLOW_NOTIFY_OWNER=CHANGE_ME\nOTHER=1\n")
+
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == []
+    err = capsys.readouterr().err
+    assert "add-on papaia-flow is left out of the realm sync" in err
+    assert "PAPAIA_FLOW_NOTIFY_OWNER" in err and "OTHER" not in err
+
+    _with_env(config_dir, "papaia-flow", "PAPAIA_FLOW_NOTIFY_OWNER=anna\n")
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == ["papaia-flow"]
+
+
+def test_a_client_secret_still_to_copy_keeps_the_add_on_in_the_realm_sync(tmp_path):
+    # REPLACE_WITH_: the secret of a client the realm sync itself creates.
+    exposes = [_flow(delegation=DELEGATION).exposes[0]]
+    config_dir, repo_root = _deployment(
+        tmp_path, "papaia-flow", {"name": "papaia-flow", "exposes": exposes}
+    )
+    _with_env(config_dir, "papaia-flow", "FLOW_CLIENT_SECRET=REPLACE_WITH_SECRET\n")
+
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == ["papaia-flow"]
+
+
 def test_a_foreign_module_name_stops_the_sync_before_keycloak(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rs.kcs, "_wait_for_keycloak", lambda *a, **k: pytest.fail("contacted"))
     exposes = [_flow(delegation=DELEGATION).exposes[0]]
