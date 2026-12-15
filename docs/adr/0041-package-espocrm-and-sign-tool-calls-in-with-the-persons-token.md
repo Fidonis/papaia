@@ -124,6 +124,10 @@ admins unless `oidcBearerAllowAdmin` is set (default off, like EspoCRM's
 `oidcAllowAdminUser`), skips EspoCRM's second factor (the identity provider has handled
 it) and creates no session token.
 
+At the browser sign-in the same module lets the user type and the add-on's two teams
+follow the module roles: `espocrm-admin` makes a person an EspoCRM administrator and its
+withdrawal a regular user again. A tool call never changes a user.
+
 Because the allow list, the revocations and the effects are checked only in the tool
 server, the header must not reach EspoCRM from anywhere else: the published port removes
 `X-Oidc-Token` from every request (Apache `RequestHeader unset`), so the method works only
@@ -160,9 +164,11 @@ offered are declared in `exposes` (for example `account.created`, `opportunity.w
 
 ### 6. Names, keys and licenses
 
-- The papaia-kit naming register gets the audience `mcp-espocrm`, the client `espocrm`,
-  the roles `espocrm-user` and `espocrm-admin`, and the service accounts of the bridges
-  (owner `papaia-addons`).
+- The papaia-kit naming register gets the audience and bearer-only client `mcp-espocrm`
+  with the exchange scope `aud-mcp-espocrm` (owner `espocrm-mcp-rbac`) and the roles
+  `espocrm-user` and `espocrm-admin` (owner `espocrm`). EspoCRM's own sign-in client
+  `espocrm` comes from the add-on's Keycloak client file. The service account of the mail
+  bridge is registered with that bridge.
 - `papaia-addons/license-exceptions.toml` gets a service-scope entry for the EspoCRM image
   with the module, with the reasoning of the mediawiki entry: a separately running
   service reached over HTTP, upstream code unmodified, every source named by tag and
@@ -191,8 +197,9 @@ offered are declared in `exposes` (for example `account.created`, `opportunity.w
   prefix in their own repositories.
 - **Negative**: The tool server takes module roles from the flat `roles` claim, as the
   kit's chain requires. A token that Me or the workplace exchanges for `mcp-espocrm`
-  carries that claim only once the realm sync maps it into every managed `aud-*` scope
-  (Fidonis/papaia#705); until then such calls are refused at the role step. The add-on's
+  carries that claim only on a core whose realm sync maps it into every managed `aud-*`
+  scope (Fidonis/papaia#705, since 1.14.0); an older core's tokens are refused at the role
+  step. The add-on's
   `ui` entry with `visible_for_roles` puts the module roles into the token scope of these
   clients; [ADR 0040](./0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md) is the
   way to name further roles per pairing.
