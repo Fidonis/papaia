@@ -74,6 +74,14 @@
     "operation": "add_composite"
    },
    {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "flow-admin",
+    "operation": "mark_admin_composite"
+   },
+   {
     "action": "created",
     "effect": "write",
     "event": "exchange_right_changed",
@@ -1952,12 +1960,28 @@
     "operation": "add_composite"
    },
    {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "flow-admin",
+    "operation": "mark_admin_composite"
+   },
+   {
     "action": "studio-admin added to the composite",
     "effect": "write",
     "event": "config_changed",
     "kind": "role",
     "name": "papaia-admin",
     "operation": "add_composite"
+   },
+   {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "studio-admin",
+    "operation": "mark_admin_composite"
    },
    {
     "action": "created",

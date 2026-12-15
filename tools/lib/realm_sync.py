@@ -52,8 +52,10 @@ What it manages:
   stays: no client role reaches a managed client's token scope);
 - the declared module roles and the platform roles `papaia-admin`, `papaia-auditor`,
   `papaia-confirm`, `papaia-legal-hold`; each declared `<module>-admin` role joins
-  `papaia-admin`, which never includes `papaia-auditor`, `papaia-operator` or
-  `papaia-legal-hold` (separation of duties);
+  `papaia-admin` once and is marked `papaia.admin-composite=added`; a marked role an
+  operator took out of the composite by hand stays out (a note names it); `papaia-admin`
+  never includes `papaia-auditor`, `papaia-operator` or `papaia-legal-hold` (separation of
+  duties);
 - the token scope of each sign-in client: its module's roles, the roles of every
   `visible_for_roles` that exist and `papaia-confirm`. `papaia-admin` never enters it, nor
   any role whose composite reaches beyond that set or into client roles: an admin's token
@@ -242,6 +244,10 @@ SYNC_RIGHTS = ("manage-clients", "manage-realm")
 
 MANAGED = "papaia.managed"
 OWNER = "papaia.owner"
+# On a module admin role: the sync added it to papaia-admin (or found it there). A marked
+# role missing from the composite was taken out by hand and stays out (#749).
+ADMIN_COMPOSITE = "papaia.admin-composite"
+ADMIN_COMPOSITE_ADDED = "added"
 TOKEN_EXCHANGE = "standard.token.exchange.enabled"
 MAX_EXCHANGE_SCOPES = 12
 # papaia-legal-hold: the two-person deletion lock of papaia-audit (docs/audit.md); a
@@ -3072,6 +3078,27 @@ def _is_managed(role: dict | None) -> bool:
     return value == "true" or value == ["true"]
 
 
+def _admin_marked(role: dict | None) -> bool:
+    value = ((role or {}).get("attributes") or {}).get(ADMIN_COMPOSITE)
+    return value == ADMIN_COMPOSITE_ADDED or value == [ADMIN_COMPOSITE_ADDED]
+
+
+def _with_admin_mark(role: dict, marked: bool) -> dict:
+    """The body of `PUT /roles/<name>`: Keycloak sets the description from it and replaces
+    the attribute map, so the role's own description and attributes go along."""
+    attributes = {
+        k: v if isinstance(v, list) else [v]
+        for k, v in (role.get("attributes") or {}).items()
+        if k != ADMIN_COMPOSITE
+    }
+    if marked:
+        attributes[ADMIN_COMPOSITE] = [ADMIN_COMPOSITE_ADDED]
+    body = {"name": role["name"], "attributes": attributes}
+    if role.get("description") is not None:
+        body["description"] = role["description"]
+    return body
+
+
 class _Reconciler(_Actions):
     def __init__(
         self,
@@ -3276,7 +3303,22 @@ class _Reconciler(_Actions):
             members = {
                 r["name"]: r for r in self.call("GET", f"/roles/{admin}/composites/realm") or []
             }
-        for name in sorted(self.plan.admin_members - set(members)):
+        for name in sorted(self.plan.admin_members):
+            # Read from the full role list: a composite's member list may come brief.
+            info = self.role_info.get(name)
+            if name in members:
+                if not _admin_marked(info):
+                    # Already a member (an installation from before the marker, or added
+                    # back by hand after a marker was cleared): recorded, kept.
+                    self._admin_mark(name, info, True)
+                    changed = True
+                continue
+            if _admin_marked(info):
+                self._note(
+                    f"{name} was taken out of {ADMIN_ROLE} by hand; the realm sync leaves "
+                    f"it out (add it back in Keycloak to make it a member again)"
+                )
+                continue
             rep = self.call("GET", f"/roles/{urllib.parse.quote(name)}") if self.apply else None
             self.do(
                 Change("role", ADMIN_ROLE, f"{name} added to the composite", "add_composite"),
@@ -3284,6 +3326,7 @@ class _Reconciler(_Actions):
                 f"/roles/{admin}/composites",
                 [rep],
             )
+            self._admin_mark(name, rep, True)
             changed = True
         for name in sorted(members):
             stale_admin = (
@@ -3304,9 +3347,28 @@ class _Reconciler(_Actions):
                     f"/roles/{admin}/composites",
                     [members[name]],
                 )
+                if _admin_marked(self.role_info.get(name)):
+                    # The sync took it out, not an operator: a module installed again
+                    # brings its admin role back into the composite.
+                    self._admin_mark(name, self.role_info.get(name), False)
                 changed = True
         if changed and self.apply:
             self.role_info = self._roles()
+
+    def _admin_mark(self, name: str, role: dict | None, marked: bool) -> None:
+        """Set or clear `papaia.admin-composite` on a module admin role (one audited
+        write; nothing is written without `apply`)."""
+        action = f"marked as a member of {ADMIN_ROLE}" if marked else f"{ADMIN_ROLE} mark removed"
+        body = _with_admin_mark(role, marked) if self.apply and role else None
+        if self.apply and body is None:
+            self.skip(Change("role", name, action, "mark_admin_composite"), "it does not exist")
+            return
+        self.do(
+            Change("role", name, action, "mark_admin_composite"),
+            "PUT",
+            f"/roles/{urllib.parse.quote(name)}",
+            body,
+        )
 
     def _expand(self, name: str, visiting: frozenset[str] = frozenset()) -> tuple[set, set]:
         """The realm roles and the client roles (`client:role`) a role brings into a

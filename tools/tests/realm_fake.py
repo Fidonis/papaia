@@ -496,6 +496,17 @@ class FakeRealm:
             if name not in self.roles:
                 raise NotFound(path)
             return self._role_rep(name)
+        if m and method == "PUT":
+            # Keycloak's update: name and description from the body; a body with
+            # attributes replaces the whole attribute map.
+            name = urllib.parse.unquote(m.group(1))
+            if name not in self.roles:
+                raise NotFound(path)
+            role = self.roles[name]
+            role["description"] = body.get("description")
+            if body.get("attributes") is not None:
+                role["attributes"] = copy.deepcopy(body["attributes"])
+            return None
         m = re.fullmatch(r"/roles/([^/]+)/composites/realm", route)
         if m and method == "GET":
             name = urllib.parse.unquote(m.group(1))

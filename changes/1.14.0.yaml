@@ -27,3 +27,14 @@ entries:
       materials with papaia-connect, papaia-work-me, mcp-paperless and mcp-qdrant. To keep
       the second person for every write pairing, run `papaia-ctl settings set
       approvals.four_eyes on`.
+  - id: core.admin-composite-by-hand
+    kind: info
+    title: A module admin role taken out of papaia-admin by hand stays out
+    explanation: >
+      From this release on, the realm sync adds the admin role of a module (add-ons such
+      as espocrm-admin and paperless-admin included) to papaia-admin once and marks it
+      with the role attribute papaia.admin-composite. A role removed from papaia-admin in
+      Keycloak is no longer added back on the next start; `papaia-ctl realm sync --check`
+      names it in a note, and adding it back in Keycloak makes it a member again. The
+      first sync after the update marks every admin role that is in papaia-admin at that
+      moment; until then `realm sync --check` reports one deviation per such role.

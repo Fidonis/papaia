@@ -92,7 +92,9 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 Per-service admin roles (`librechat-admin`, `litellm-admin`, `manager-admin`,
 `npm-admin`, ...) compose under one umbrella role, `papaia-admin` — grant that
 for "admin everywhere", or grant a single per-service role for narrower
-access. See `src/infra/keycloak/README.md` for the full role table.
+access. The admin roles of add-ons (`espocrm-admin`, `paperless-admin`, ...) join
+`papaia-admin` the same way; one taken out of `papaia-admin` by hand in Keycloak stays
+out. See `src/infra/keycloak/README.md` for the full role table.
 
 ---
 
