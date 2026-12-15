@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.12.0** release: the Lean Core is stable,
+This is the **1.13.0** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -3601,6 +3601,27 @@ changes, so the gateway's class guard judges every call
 API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
 pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
 azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
+
+**Language and appearance.** From papaia-work 0.3.0 the workplace takes a person's language,
+appearance and time zone from `prefs` of [Mein Bereich](#mein-bereich-me), like the manager,
+with the person's token exchanged for `papaia-prefs` (pairing `papaia-work` ->
+`papaia-prefs`). Reading needs the effect `r`; the forms of its footer and account menu
+write, which needs `w` as well and so a second host account. Without the write they answer
+"not set up", and while `prefs` cannot be read the workplace shows the values it keeps
+itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
+holds (for example `rw` after an installation that confirmed `r`) leaves the recorded
+pairing as it is; `pairing list` shows it as `confirmed with r`, and you give it the new
+effects yourself:
+
+```bash
+tools/papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
+tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
+# as another host account:
+tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
+tools/papaia-ctl start                                          # the realm sync assigns it
+```
+
+Between the revoke and the second approval the workplace reads nothing at `prefs`.
 
 **On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
 the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`
