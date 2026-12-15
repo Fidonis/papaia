@@ -39,7 +39,15 @@ DANA = "3b2c1d0e-9f8a-4b7c-8d6e-5f4a3b2c1d0e"  # papaia-auditor
 EMIL = "4c3d2e1f-0a9b-4c8d-9e7f-6a5b4c3d2e1f"  # papaia-auditor
 DORA = "5d4e3f2a-1b0c-4d9e-8f8a-7b6c5d4e3f2a"  # papaia-admin only
 CHECK = core.SubmissionCheck()
-STORED = Draft202012Validator(json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8")))
+SCHEMA = json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8"))
+STORED = Draft202012Validator(SCHEMA)
+# The answer of the person route and the kit's vectors for it (contract/audit.md).
+PERSON_PAGE = Draft202012Validator(
+    {"$ref": "#/$defs/person_operations_page", "$defs": SCHEMA["$defs"]}
+)
+PERSON_VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures/audit/audit-person-operations.v1.json").read_text("utf-8")
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -916,6 +924,33 @@ def test_the_own_operations_are_paged_by_50_and_across_rows_of_the_same_time(api
     status, page = _me_operations(api)
     assert len(page["operations"]) == 50 and page["next_page_token"] is not None
     assert len(_me_operations(api, query="limit=100")[1]["operations"]) == 55
+
+
+def test_the_own_operations_answer_the_vectors_of_the_kit_contract(api):
+    """contract/audit.md, Person route: the selection, its order, its pages and the shape
+    of every answer (`audit.v1` `person_operations_page`)."""
+    selection = PERSON_VECTORS["selection"]
+    api.store.rows = []
+    for item in selection["rows"]:
+        body = dict(item["row"])
+        source, seq, prev, own = (body.pop(k) for k in ("source", "seq", "prev_hash", "hash"))
+        moment = read._parse_time(body["time"])
+        api.store.rows.append(
+            read.Row(source, seq, *(bytes.fromhex(h.split(":")[1]) for h in (prev, own)),
+                     moment, body)
+        )  # fmt: skip
+
+    size, seen, query = selection["page_size"], [], f"limit={selection['page_size']}"
+    while True:
+        status, page = _me_operations(api, selection["sub"], query=query)
+        assert status == 200 and len(page["operations"]) <= size
+        assert not list(PERSON_PAGE.iter_errors(page)), page
+        seen.extend(page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit={size}&page_token={page['next_page_token']}"
+
+    assert seen == selection["operations"]
 
 
 @pytest.mark.parametrize(
