@@ -524,11 +524,12 @@ def test_optional_scopes_are_exactly_the_confirmed_pairings_of_installed_audienc
         assert not {n for n in realm.scope_names(client_id, "default") if n.startswith("aud-")}
 
 
-def test_each_exchange_scope_has_exactly_one_audience_mapper():
+def test_each_exchange_scope_has_exactly_one_audience_mapper_and_the_roles_mapper():
     realm = FakeRealm()
     _run(realm, _full_plan())
     scope = next(s for s in realm.scopes.values() if s["name"] == "aud-mcp-paperless")
-    (mapper,) = scope["protocolMappers"]
+    mapper, roles = scope["protocolMappers"]
+    assert rs._same_mapper(roles, rs._exchange_roles_mapper())
     assert mapper["protocolMapper"] == "oidc-audience-mapper"
     assert mapper["config"]["included.client.audience"] == "mcp-paperless"
     assert mapper["config"]["access.token.claim"] == "true"

@@ -967,6 +967,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -986,6 +999,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "mcp-paperless",
         "introspection.token.claim": "true"
@@ -1002,6 +1028,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -1640,6 +1679,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -1660,6 +1712,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -2702,6 +2767,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -2718,6 +2796,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -3418,6 +3509,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",

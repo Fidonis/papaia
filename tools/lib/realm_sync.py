@@ -33,12 +33,12 @@ What it manages:
   audience mapper and no role scope mapping (also when an existing scope is adopted) but
   the realm roles every client holding the scope declares in its pairing (ADR 0040; never
   `papaia-admin`, nor a role whose composite reaches beyond that set or into client
-  roles); the
-  scope of the assistant's API (ROLE_CLAIM_AUDIENCES) also carries the `roles` mapper of
-  `papaia-person`, which shows only the realm roles of the token scope; a
-  managed client's optional scopes are exactly its confirmed pairings (at most 12), never
-  a default scope; an `aud-*` scope is removed from the realm's default scopes and from
-  every unmanaged client that can obtain a token;
+  roles); every such scope (sign-in and service-account scopes included) also carries the
+  `roles` mapper of `papaia-person`, which shows only the realm roles of the token scope
+  (the ones `realm_access` names) as the flat claim `roles`; a managed client's optional
+  scopes are exactly its confirmed pairings (at most 12), never a default scope; an
+  `aud-*` scope is removed from the realm's default scopes and from every unmanaged
+  client that can obtain a token;
 - `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
   assistant declare `delegation` with purposes of their own; it is removed from every other
   client and from the realm's default scopes;
@@ -358,13 +358,13 @@ PERSON_ID_MAPPER = {
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
 # so this is its only `aud-*` scope and no pair policy applies to it.
 SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
-# The assistant's API takes a person's module roles only from the flat claim `roles` (the
-# kit's route check), and its tokens come from clients without the shared person scope: its
-# own sign-in and the exchange of `papaia-me`. So `aud-assist-api` also carries the `roles`
-# mapper of the shared person claims. It shows only the realm roles of the token scope, the
-# ones `realm_access` already names, and the scope still maps no role: no token gets a role
-# it would not have had.
-ROLE_CLAIM_AUDIENCES = frozenset({"assist-api"})
+# A server that runs the kit's check chain takes a person's module roles only from the flat
+# claim `roles` (papaia-kit contract/authz.md, step 6), and its tokens come from clients
+# without the shared person scope: a sign-in client asking for its `aud-*` scope, or a
+# module client (`papaia-me`, the workplace) exchanging for it. So every exchange scope also
+# carries the `roles` mapper of the shared person claims (`_exchange_mappers`). It shows only
+# the realm roles of the token scope, the ones `realm_access` already names, and the scope
+# still maps no role but its pairing roles: no token gets a role it would not have had.
 EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
@@ -3022,19 +3022,18 @@ def _mapper_matches(mapper: dict, audience: str) -> bool:
     )
 
 
-def _exchange_roles_mapper(audience: str) -> dict | None:
-    """The `roles` mapper of the shared person claims for the scope of an audience of
-    ROLE_CLAIM_AUDIENCES; None for every other audience."""
-    if audience not in ROLE_CLAIM_AUDIENCES:
-        return None
-    return _named(_person_mappers(), "roles")
+def _exchange_roles_mapper() -> dict:
+    """The `roles` mapper of the shared person claims, as every exchange scope carries it:
+    the realm roles of the token scope as the flat claim `roles`."""
+    roles = _named(_person_mappers(), "roles")
+    assert roles is not None
+    return roles
 
 
 def _exchange_mappers(audience: str) -> list[dict]:
-    """The mappers of the scope `aud-<audience>`: its audience mapper and, for an audience
-    of ROLE_CLAIM_AUDIENCES, the flat `roles` of the token scope."""
-    roles = _exchange_roles_mapper(audience)
-    return [_audience_mapper(audience)] + ([roles] if roles is not None else [])
+    """The mappers of the scope `aud-<audience>`: its audience mapper and the flat `roles`
+    of the token scope."""
+    return [_audience_mapper(audience), _exchange_roles_mapper()]
 
 
 def _adds_audience(mapper: dict) -> bool:
@@ -3493,18 +3492,19 @@ class _Reconciler(_Actions):
                 continue
             self.scope_settings(name, scope)
             # An exchange scope carries an audience and no role but its pairing roles
-            # (also when adopted; `exchange_scope_roles` maps those); the scope of an
-            # audience of ROLE_CLAIM_AUDIENCES also shows the token scope's realm roles as
-            # the flat claim `roles`.
+            # (also when adopted; `exchange_scope_roles` maps those), and shows the token
+            # scope's realm roles as the flat claim `roles`. A scope of an earlier core
+            # without that mapper gets it here; any other mapper, a changed `roles` mapper
+            # included, is removed.
             self.scope_roles(name, scope["id"], self._scope_mapping(name),
                              "exchange_right_changed")
-            roles = _exchange_roles_mapper(audience)
+            roles = _exchange_roles_mapper()
             has_audience = has_roles = False
             stale = []
             for mapper in scope.get("protocolMappers") or []:
                 if not has_audience and _mapper_matches(mapper, audience):
                     has_audience = True
-                elif roles is not None and not has_roles and _same_mapper(mapper, roles):
+                elif not has_roles and _same_mapper(mapper, roles):
                     has_roles = True
                 else:
                     stale.append(mapper)
@@ -3535,7 +3535,7 @@ class _Reconciler(_Actions):
                     base,
                     _audience_mapper(audience),
                 )
-            if roles is not None and not has_roles:
+            if not has_roles:
                 self.do(
                     Change(
                         "client-scope",

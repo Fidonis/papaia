@@ -3,7 +3,9 @@ version: the scope `aud-assist-api` carries the `roles` mapper of `papaia-person
 person's token for `assist-api` names the person's assistant roles flat, after the API's own
 sign-in and in a token `papaia-me` exchanged for it. The claim shows only the roles of the
 asking client's token scope, the same ones `realm_access` names: never `papaia-admin`, which
-the person holds as well. Without the scope no token gets the flat claim.
+the person holds as well. Without the scope no token gets the flat claim. Every other exchange
+scope carries the same mapper: a token `papaia-me` exchanges for an add-on's audience
+(`mcp-paperless`, with a pairing role) names that role flat as well, for a kit-based server.
 
 The person policies of `assist-api` have mode STRICT: a code-flow sign-in with the scope, as
 a browser walks it (PKCE S256), and the refresh of its token pass, while `client_credentials`
@@ -37,7 +39,7 @@ import urllib.request
 import pytest
 
 from lib import realm_sync as rs
-from tests.test_realm_sync import REGISTER, _pairings
+from tests.test_realm_sync import REGISTER, _pairings, _paperless
 from tests.test_realm_sync_live import (  # noqa: F401
     URL,
     _admin,
@@ -58,6 +60,10 @@ from tests.test_realm_sync_policies_live import (
 from tests.test_realm_sync_sign_in_audiences import API, SCOPE, _assist_with_roles, _me
 
 USER = "anna-roles-live"
+ADDON = "mcp-paperless"
+ADDON_SCOPE = "aud-mcp-paperless"
+# A realm role the pairing papaia-me -> mcp-paperless names (ADR 0040).
+ADDON_ROLE = "paperless-team-live"
 ME = "papaia-me"
 PROBE = "svc-roles-live-probe"
 # The browser never follows the redirect to it; nothing listens there.
@@ -66,7 +72,12 @@ CALLBACK = "http://127.0.0.1:9/signin/callback"
 
 def _plan() -> rs.Plan:
     return rs.build_plan(
-        REGISTER, [_assist_with_roles(), _me()], _pairings((ME, API, ["r"], "confirmed"))
+        REGISTER,
+        [_assist_with_roles(), _me(), _paperless()],
+        _pairings(
+            (ME, API, ["r"], "confirmed"),
+            (ME, ADDON, ["r"], "confirmed", {"roles": [ADDON_ROLE]}),
+        ),
     )
 
 
@@ -169,6 +180,11 @@ def _realm_access(claims: dict) -> set[str]:
 def synced(realm):  # noqa: F811
     api, _ = realm
     plan = _plan()
+    try:
+        _admin("POST", "/papaia/roles", {"name": ADDON_ROLE})
+    except urllib.error.HTTPError as exc:
+        if exc.code != 409:
+            raise
     rs.reconcile(api.call, plan, apply=True)
     second = rs.reconcile(api.call, plan, apply=True)
     check = rs.reconcile(api.call, plan, apply=False)
@@ -199,7 +215,7 @@ def synced(realm):  # noqa: F811
     _admin(
         "POST",
         f"/papaia/users/{user['id']}/role-mappings/realm",
-        [_role("assist-member"), _role("papaia-admin")],
+        [_role("assist-member"), _role("papaia-admin"), _role(ADDON_ROLE)],
     )
     return second, check, password
 
@@ -250,6 +266,25 @@ def test_me_exchanges_for_the_assistant_api_and_the_token_names_the_assist_roles
     assert "papaia-admin" not in roles
     assert roles == _realm_access(claims)
     assert len(claims["roles"]) == len(roles)
+
+
+def test_me_exchanges_for_an_add_on_audience_and_the_token_names_the_pairing_role_flat(synced):
+    *_, password = synced
+    (scope,) = [s for s in _admin("GET", "/papaia/client-scopes") if s["name"] == ADDON_SCOPE]
+    assert {m["name"] for m in scope.get("protocolMappers") or []} == {"audience", "roles"}
+    mapped = _admin("GET", f"/papaia/client-scopes/{scope['id']}/scope-mappings/realm")
+    assert {r["name"] for r in mapped} == {ADDON_ROLE}
+    subject = _sign_in(ME, password, "openid")
+    status, result = _exchange(ME, subject["_token"], ADDON_SCOPE, ADDON)
+    assert status == 200, result["error"]
+    claims = result["claims"]
+    assert _audiences(claims) == [ADDON]
+    assert claims["azp"] == ME
+    roles = set(claims.get("roles") or [])
+    assert ADDON_ROLE in roles
+    assert "papaia-admin" not in roles
+    # the flat claim adds no role: the same roles as realm_access
+    assert roles == _realm_access(claims)
 
 
 def test_the_person_policies_of_the_assistant_api_are_strict(synced):

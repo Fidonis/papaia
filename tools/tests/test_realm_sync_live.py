@@ -419,7 +419,13 @@ def test_roles_mapped_into_client_scopes_fail_the_check_and_are_removed(realm):
     assert "papaia-admin" in leaked["realm_access"]["roles"]
 
     drift = rs.reconcile(api.call, _plan(), apply=False)
-    assert {c.name for c in drift} == {"roles", "aud-mcp-paperless", "offline_access"}
+    # One row per mapped role: `<scope>/<role>`, `<scope>/<client>:<role>` for a client role.
+    assert {c.name for c in drift} == {
+        "roles/papaia-admin",
+        "aud-mcp-paperless/papaia-admin",
+        "aud-mcp-paperless/realm-management:realm-admin",
+        "offline_access/papaia-admin",
+    }
     rs.reconcile(api.call, _plan(), apply=True)
     assert rs.reconcile(api.call, _plan(), apply=False) == []
     offline = _admin("GET", f"/papaia/client-scopes/{_scope_id('offline_access')}/scope-mappings")
