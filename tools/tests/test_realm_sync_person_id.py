@@ -127,9 +127,13 @@ def test_the_exchanging_client_of_mein_bereich_maps_person_id():
     _run(realm, _person_plan())
     assert len(_claim_mappers(realm, "papaia-me")) == 1
     assert realm.scope_names("papaia-me", "optional") == {"aud-papaia-flow-me"}
-    # the audience scope adds the audience only
-    (audience,) = realm.scope_by_name("aud-papaia-flow-me")["protocolMappers"]
-    assert audience["protocolMapper"] == "oidc-audience-mapper"
+    # The audience scope adds the audience and, where the realm sync maps the roles of
+    # the exchanged token into it (Fidonis/papaia#710), the realm roles; never person_id.
+    mappers = {m["name"]: m for m in realm.scope_by_name("aud-papaia-flow-me")["protocolMappers"]}
+    assert mappers["audience"]["protocolMapper"] == "oidc-audience-mapper"
+    assert set(mappers) <= {"audience", "roles"}
+    if "roles" in mappers:
+        assert mappers["roles"]["protocolMapper"] == "oidc-usermodel-realm-role-mapper"
 
 
 def test_bearer_clients_never_map_person_id_and_no_managed_client_has_a_service_account():
