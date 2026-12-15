@@ -446,6 +446,36 @@ COOKIE_DOMAIN_KEY = "PAPAIA_COOKIE_DOMAIN"
 # appearance, etag of prefs) and pk_sidebar for this domain (papaia-kit shell.md section 7).
 _COOKIE_HOSTS = ("MANAGER_PUBLIC_URL", "ME_PUBLIC_URL", "WORK_PUBLIC_URL")
 _COOKIE_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# Parents under which unrelated parties register names. A browser drops a cookie whose
+# domain is on its public suffix list, also for the host that sets it, so a change of the
+# language would be lost everywhere. The core ships no copy of that list: these are the
+# second-level registries of country domains (`co.uk`, `or.at`) and common dynamic DNS
+# zones. A shared zone that is missing here costs the same, never more: no secret is in
+# the cookies.
+_REGISTRY_LABELS = frozenset(
+    "ac co com edu gob gouv gov govt gv mil ne net nom or org sch".split()
+)
+_SHARED_ZONES = frozenset(
+    "ddns.net dedyn.io duckdns.org dyndns.org myfritz.net nip.io no-ip.org sslip.io "
+    "synology.me traefik.me".split()
+)
+
+
+def _registry_suffix(domain: str) -> bool:
+    """Whether names directly below `domain` belong to unrelated parties."""
+    labels = domain.split(".")
+    return domain in _SHARED_ZONES or (
+        len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _REGISTRY_LABELS
+    )
+
+
+def _apps_share_the_site(root: dict[str, str]) -> bool:
+    """Whether Studio's app host is `apps.<domain>` on the platform's own site. Host values
+    the edge refuses count as such: no cookie domain until they are corrected."""
+    try:
+        return ingress.host_scheme(root).single_site
+    except ingress.IngressError:
+        return True
 
 
 def cookie_domain(root: dict[str, str]) -> str:
@@ -453,28 +483,33 @@ def cookie_domain(root: dict[str, str]) -> str:
     change of language, appearance or sidebar in one of them reaches the others at their
     next page (Fidonis/papaia#716). Always derived, never asked.
 
-    Empty, and every module keeps a cookie for its own host, when fewer than two of the
-    modules have a host name, when their parents differ, when the parent is a single label
-    (`localhost`, a top-level domain) or an address, or when it is the app domain of Studio
-    (INGRESS_APP_DOMAIN) or lies inside it. The cookies carry no person and no secret."""
-    parents = set()
+    Empty, and every module keeps a cookie for its own host, when fewer than two different
+    host names serve the modules, when their parents differ, when the parent is a single
+    label (`localhost`, a top-level domain), an address or a registry suffix
+    (`_registry_suffix`), or when Studio's app hosts would receive the cookies: the parent
+    is the app domain (INGRESS_APP_DOMAIN) or lies inside it, or the apps share the
+    platform's site (INGRESS_APP_SINGLE_SITE without an app domain, `apps.<domain>`), where
+    every platform cookie stays host-only (lib/edge_guard.py). The cookies carry no person
+    and no secret."""
+    hosts = set()
     for key in _COOKIE_HOSTS:
         value = root.get(key, "")
         if not value or common.is_placeholder(value):
             continue
-        host = (urlsplit(value).hostname or "").lower()
-        _, _, parent = host.partition(".")
-        parents.add(parent)
-    if len(parents) != 1 or sum(1 for k in _COOKIE_HOSTS if root.get(k)) < 2:
+        hosts.add((urlsplit(value).hostname or "").lower())
+    parents = {host.partition(".")[2] for host in hosts}
+    if len(hosts) < 2 or len(parents) != 1:
         return ""
     (parent,) = parents
     labels = parent.split(".")
     if len(labels) < 2 or not all(_COOKIE_LABEL.fullmatch(label) for label in labels):
         return ""
-    if labels[-1].isdigit():
+    if labels[-1].isdigit() or _registry_suffix(parent):
         return ""
-    app_domain = root.get("INGRESS_APP_DOMAIN", "").strip().lower().rstrip(".")
+    app_domain = root.get(ingress.APP_DOMAIN_KEY, "").strip().lower().rstrip(".")
     if app_domain and (parent == app_domain or parent.endswith("." + app_domain)):
+        return ""
+    if _apps_share_the_site(root):
         return ""
     return parent
 
@@ -543,7 +578,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
         # Already sticky from a prior run -- advanced user manages their own
         # IdP config by hand. Never clobber it, regardless of what
         # args.auth_provider says this run (re-passing the same value is a
-        # no-op; nothing to prompt for).
+        # no-op; nothing to prompt for). The cookie domain is none of it: it follows the
+        # stored addresses, also for an installation from before the key existed.
+        root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
         return tree
 
     root["AUTH_PROVIDER"] = auth_provider
