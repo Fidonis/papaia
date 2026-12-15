@@ -223,3 +223,24 @@ def test_a_person_id_mapper_on_a_bearer_client_is_removed():
     _run(realm, plan)
     assert _claim_mappers(realm, "papaia-flow-me") == []
     assert _run(realm, plan, apply=False) == []
+
+
+@pytest.mark.parametrize("kind", ["script-person.js", "oidc-audience-mapper"])
+@pytest.mark.parametrize("client_id", ["papaia-me", "papaia-flow-me"])
+def test_a_mapper_removed_for_another_reason_is_removed_once(kind, client_id):
+    """A mapper named `person_id` that adds a role or an audience is removed for that; the
+    check of the person id does not remove it a second time (Keycloak answers 404)."""
+    plan = _person_plan()
+    realm = FakeRealm()
+    _run(realm, plan)
+    client = realm.by_client_id(client_id)
+    client["protocolMappers"] = [m for m in client["protocolMappers"] if m["name"] != CLAIM]
+    config = {"claim.name": CLAIM, "included.custom.audience": "papaia-data"}
+    realm.call(
+        "POST",
+        f"/clients/{client['id']}/protocol-mappers/models",
+        {"name": CLAIM, "protocolMapper": kind, "config": config},
+    )
+    _run(realm, plan)
+    assert len(_claim_mappers(realm, client_id)) == (1 if client_id == "papaia-me" else 0)
+    assert _run(realm, plan, apply=False) == []

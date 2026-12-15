@@ -649,9 +649,10 @@ class FakeRealm:
         m = re.fullmatch(r"/clients/([^/]+)/protocol-mappers/models/([^/]+)", route)
         if m and method == "DELETE":
             client = self.clients[m.group(1)]
-            client["protocolMappers"] = [
-                x for x in client["protocolMappers"] if x["id"] != m.group(2)
-            ]
+            kept = [x for x in client["protocolMappers"] if x["id"] != m.group(2)]
+            if len(kept) == len(client["protocolMappers"]):
+                raise AssertionError(f"{client['clientId']} has no mapper {m.group(2)} (404)")
+            client["protocolMappers"] = kept
             return None
         m = re.fullmatch(r"/clients/([^/]+)/roles", route)
         if m and method == "GET":

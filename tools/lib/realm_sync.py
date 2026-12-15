@@ -3827,6 +3827,7 @@ class _Reconciler(_Actions):
                 f"/clients/{uid}",
                 body,
             )
+        kept_mappers = []
         for mapper in current.get("protocolMappers") or []:
             if mapper.get("protocolMapper") == CLAIMS_PARAM_MAPPER:
                 why, event = "takes claims from the request", "exchange_right_changed"
@@ -3835,6 +3836,7 @@ class _Reconciler(_Actions):
             elif _adds_role(mapper):
                 why, event = "adds roles", "config_changed"
             else:
+                kept_mappers.append(mapper)
                 continue
             self.do(
                 Change(
@@ -3848,7 +3850,7 @@ class _Reconciler(_Actions):
                 "DELETE",
                 f"/clients/{uid}/protocol-mappers/models/{mapper['id']}",
             )
-        self.person_id_mapper(spec, current, uid)
+        self.person_id_mapper(spec, kept_mappers, uid)
         for kind, wanted in (("default", spec.default_scopes), ("optional", spec.optional_scopes)):
             have = set(current.get(f"{kind}ClientScopes") or [])
             base = f"/clients/{uid}/{kind}-client-scopes"
@@ -3890,14 +3892,15 @@ class _Reconciler(_Actions):
             settled = {k: v for k, v in rep.items() if k not in ("attributes", "clientId")}
             self.client_key(spec, dict(current, **settled, attributes=attributes))
 
-    def person_id_mapper(self, spec: ClientSpec, current: dict, uid: str) -> None:
+    def person_id_mapper(self, spec: ClientSpec, mappers: list[dict], uid: str) -> None:
         """A client that issues tokens for persons carries exactly PERSON_ID_MAPPER; on
         every other managed client no mapper writes `person_id`. A mapper of that name or
-        claim that differs is removed (and the wanted one added again)."""
+        claim that differs is removed (and the wanted one added again). `mappers`: the
+        client's mappers without those this run has removed already."""
         wanted = _person_id_mapper() if spec.person_id else None
         base = f"/clients/{uid}/protocol-mappers/models"
         kept = False
-        for mapper in current.get("protocolMappers") or []:
+        for mapper in mappers:
             claim = (mapper.get("config") or {}).get("claim.name")
             if PERSON_ID_CLAIM not in (mapper.get("name"), claim):
                 continue
