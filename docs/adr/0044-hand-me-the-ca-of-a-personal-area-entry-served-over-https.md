@@ -63,8 +63,11 @@ the security profile `kritis` (papaia-kit `contract/platform-services.md`).
    Me never falls back to the system trust store or to an unchecked connection.
 
 4. **Removal and rotation.** The file is removed when the entry is no longer https, the
-   declaration names no `kind: me` entry, or the add-on is inactive. A CA rotation of the
-   platform PKI rewrites `ca.crt`, and the next render rewrites the file.
+   declaration names no `kind: me` entry, or the add-on is inactive. A renewal or a CA
+   rotation of the platform PKI rewrites `ca.crt`, and the same command copies it into the
+   file (`start`, `addon start`, `addon upgrade`, `addon rollback`, `pki renew`,
+   `pki rotate-ca`). A running `me-web` reads a CA once, so those commands restart it on
+   one host when the file changed.
 
 5. **Gated by a generation.** An older core writes no CA for a version 2 entry. The change
    is part of the next additive contract generation of `ADDON_API` (the number is assigned
