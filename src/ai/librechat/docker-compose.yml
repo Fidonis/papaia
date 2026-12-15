@@ -111,7 +111,7 @@ services:
   librechat-mongodb:
     logging: *papaia-logging
     restart: unless-stopped
-    image: mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa
+    image: mongo:8.3.18@sha256:cfdf8c0faa29e1c50bc05925ce0851a5f358c43fe0ae352f605e6c17b1969b7b
     volumes:
       - librechat-mongodb:/data/db
     command: mongod --noauth
@@ -148,7 +148,7 @@ services:
 
   librechat-vectordb:
     logging: *papaia-logging
-    image: pgvector/pgvector:0.8.7-pg15-trixie@sha256:becac1db6f17dc1570335730f92a0c7670cf5b039722527c5850b8cae7670a3d
+    image: pgvector/pgvector:1.0.0-pg15-trixie@sha256:a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${VECTORDB_NAME}
@@ -171,7 +171,7 @@ services:
 
   librechat-ragapi:
     logging: *papaia-logging
-    image: ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.1@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4
+    image: ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.2@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141
     restart: unless-stopped
     environment:
       DB_HOST: librechat-vectordb

@@ -58,6 +58,8 @@ services:
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_JWT_SECRET}
       QDRANT__SERVICE__JWT_RBAC: "true"
+      # Usage statistics to the vendor are on by default.
+      QDRANT__TELEMETRY_DISABLED: "true"
     volumes:
       - qdrant-storage:/qdrant/storage
     healthcheck:
