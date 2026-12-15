@@ -621,6 +621,7 @@ def test_an_interface_without_an_https_host_takes_the_addons_own_public_url(
 @pytest.mark.parametrize("bundle", [
     {},
     {"DOCUMENTS_HOST": "CHANGE_ME"},
+    {"DOCUMENTS_HOST": "https://[docs.papaia.example"},
     {"DOCUMENTS_HOST": "http://docs.papaia.example"},
     {"DOCUMENTS_HOST": "http://docs.papaia.example",
      "PAPERLESS_PUBLIC_URL": "http://docs.papaia.example"},

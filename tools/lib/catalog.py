@@ -546,7 +546,10 @@ def _host_variable(host_key: str) -> str:
 
 def _https_address(value: str) -> bool:
     """A public https address: scheme https, a host name, no credentials, query or fragment."""
-    parts = urllib.parse.urlsplit(value)
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:  # such as an unclosed bracket: no address, like a missing one
+        return False
     return (
         parts.scheme == "https"
         and bool(parts.hostname)
