@@ -820,7 +820,12 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
 - Confirming the list (the question, or `setup --approve-pairings=<sha256>`, also
   `papaia-ctl pairing confirm --approve-pairings=<sha256>`) confirms every read pairing
   (no `w`, no `d`) and records every write pairing as `pending`, with the confirming host
-  account as `requested_by`. A digest of another list confirms nothing.
+  account as `requested_by`. While `approvals.four_eyes` is `off` it approves instead, as
+  that account (`requested_by` and `confirmed_by`, audit `detail.selbstfreigabe`), each
+  write pairing of the list whose audience serves no data class from `confidential` up,
+  also one it requested before that still waits; the others wait, and `setup` and
+  `pairing confirm` print the `pairing approve` command of each for the second person.
+  A digest of another list confirms nothing.
 - `-y` never confirms: `setup -y` without `--approve-pairings` completes, assigns nothing
   of the list and prints the command with the digest.
 - A pairing the file already holds is left as it is, in whatever state; a second
@@ -1537,7 +1542,7 @@ No Core changes required.
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
 | `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
-| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval. Exit 2 for another list; nothing is changed then |
+| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves those below data class `confidential` as the confirming account (ADR 0042) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Exit 2 when refused (same person, other effects or roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
 | `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |

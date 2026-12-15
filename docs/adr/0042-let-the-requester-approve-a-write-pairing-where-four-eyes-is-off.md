@@ -40,7 +40,9 @@ person for the modules' approvals, `off` lets the submitter approve with the aud
 1. While `approvals.four_eyes` is `off` in effect (the stored value or the default `off`;
    never in security profile `kritis`), the host account that asked for a write pairing
    may approve it: `pairing approve` confirms it with `requested_by` and `confirmed_by` naming that
-   account. A write pairing not yet recorded is confirmed at once.
+   account. A write pairing not yet recorded is confirmed at once. Confirming the list of
+   the bill of materials (`setup`, `pairing confirm`) approves its write pairings the same
+   way, also one that account requested before and that still waits.
 2. The audit row of such an approval carries `detail.selbstfreigabe: true` (papaia.audit/1
    revision 1.4.0), like a self-approval in a module.
 3. Pairings confirmed before stay as they are; the rule changes only who may approve from

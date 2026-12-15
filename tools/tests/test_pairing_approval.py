@@ -996,3 +996,96 @@ def test_a_self_approval_waits_again_once_its_audience_serves_confidential_data(
     assert not waiting.confirmed and "serves data class special" in notes[0]
     with pytest.raises(pa.PairingError, match="second person"):
         pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# confirming the list approves its write pairings while four eyes is off (ADR 0042)
+# ─────────────────────────────────────────────────────────────────────────
+
+CORE_WRITES = [
+    {"client": "papaia-me", "audience": "papaia-prefs", "effects": ["r", "w"]},
+    {"client": "papaia-me", "audience": "papaia-connect", "effects": ["r", "d"]},
+    {"client": "papaia-me", "audience": "papaia-work-me", "effects": ["r", "w", "d"]},
+]
+
+
+def _confirm(config: Path, pairings: list[dict], person: str = "host:anna") -> pa.ConfirmResult:
+    entries = pa.bom_pairings(_bom_with(pairings), REGISTER)
+    return pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries),
+                                   person=person, repo_root=REPO)
+
+
+def test_with_four_eyes_off_the_list_approves_its_write_pairings_below_confidential(
+    tmp_path, capsys
+):
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+    _profiles(config, "me,connect,work")
+
+    result = _confirm(config, CORE_WRITES)
+
+    assert [(p.client, p.audience) for p in result.alone] == [("papaia-me", "papaia-prefs")]
+    assert set(result.why) == {("papaia-me", "papaia-connect"), ("papaia-me", "papaia-work-me")}
+    counted, _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert {(p.audience, p.confirmed) for p in counted} == {
+        ("papaia-prefs", True), ("papaia-connect", False), ("papaia-work-me", False)
+    }
+    rows = {r["object_ref"]["id"]: r for r in _rows(config)}
+    prefs = rows["papaia-me/papaia-prefs"]
+    assert prefs["operation"] == "pairing.approve"
+    assert prefs["detail"]["selbstfreigabe"] is True and "statement_hash" in prefs["detail"]
+    assert list(SUBMISSION.iter_errors(prefs)) == []
+    assert rows["papaia-me/papaia-connect"]["operation"] == "pairing.request"
+
+    pa.print_confirmation(result)
+    out = capsys.readouterr().out
+    assert "papaia-me -> papaia-prefs" in out and "approved alone" in out
+    assert "papaia-connect serves data class confidential" in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect "
+            "--effects=rd") in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-work-me "
+            "--effects=rwd") in out
+
+
+def test_with_four_eyes_on_the_list_names_the_commands_of_the_second_person(tmp_path, capsys):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+
+    result = _confirm(config, CORE_WRITES[:1])
+
+    assert result.alone == [] and [p.confirmed for p in result.waiting] == [False]
+    pa.print_confirmation(result)
+    out = capsys.readouterr().out
+    assert "(approvals.four_eyes is on)" in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-prefs "
+            "--effects=rw") in out
+
+
+def test_a_write_pairing_still_waiting_is_approved_by_its_requester_once_four_eyes_is_off(
+    tmp_path
+):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+    _confirm(config, CORE_WRITES[:1])  # four eyes on: it waits
+    _four_eyes(config, "off")
+
+    again = _confirm(config, CORE_WRITES[:1])
+    other = _confirm(config, CORE_WRITES[:1], person="host:bert")
+
+    assert [(p.requested_by, p.confirmed_by) for p in again.alone] == [("host:anna",) * 2]
+    assert other.confirmed == [] and other.why == {}
+    (pairing,), _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert pairing.confirmed and pairing.self_approved
+
+
+def test_a_write_pairing_another_account_requested_is_not_approved_by_the_list(tmp_path):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+    _confirm(config, CORE_WRITES[:1], person="host:bert")
+    _four_eyes(config, "off")
+
+    result = _confirm(config, CORE_WRITES[:1])
+
+    assert result.alone == [] and result.confirmed == []
+    (pairing,), _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert not pairing.confirmed and pairing.requested_by == "host:bert"

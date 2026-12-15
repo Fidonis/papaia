@@ -241,6 +241,18 @@ tools/papaia-ctl doctor                                                    # 7  
 tools/papaia-ctl backup                                                    # 8  first restore point
 ```
 
+At its end, command 4 shows the exchange-right pairings of the signed bill of materials with
+the sha256 of the list and asks to confirm it (`setup -y` confirms only with
+`--approve-pairings=<sha256>`; `-y` alone confirms nothing). Confirming it confirms the read
+pairings and, while `approvals.four_eyes` is `off` (the default), also approves the write
+pairings by the same host account, audited as `selbstfreigabe`, so Mein Bereich and the
+workplace can store language and appearance right after `start`. A write pairing whose
+audience serves data class `vertraulich` (`confidential`) or above, or whose class cannot be
+determined, waits for a second host account whatever the setting (for example
+`papaia-me -> papaia-connect`); with `approvals.four_eyes on` every write pairing waits.
+`setup` and `pairing confirm` print the exact `papaia-ctl pairing approve` command the second
+person runs for each of them ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+
 Row 6 of the question round checks the module list against this release's offer and records
 it in `setup-answers.yaml`; it installs nothing yet. Each chosen module is installed with
 command 5, from the directory its README names (see [`addon`](#addon)), so a server with
@@ -1751,10 +1763,15 @@ Exchange rights: which module client may exchange a person's token for which aud
 with which effects (`r` read, `w` write, `d` delete, `x` module interface). `list` shows
 the pairings of the signed bill of materials, whether each reads or writes, its state and
 the sha256 of the list. `confirm` is the confirmation step of `setup`: it confirms the read
-pairings of exactly the list with that digest and records each write pairing as waiting for
-approval. `approve` confirms a pairing; one that writes or deletes is confirmed only when a
-second person approves it — another host account than the one that asked for it (as root,
-the login that called `sudo`). The same person is refused. `revoke` removes a pairing. None
+pairings of exactly the list with that digest; while `approvals.four_eyes` is `off` it also
+approves each write pairing of the list as the confirming host account (`selbstfreigabe`),
+except one whose audience serves data class `confidential` or above or whose class cannot be
+determined, and records the others as waiting for approval with the command the second
+person runs. `approve` confirms a pairing; one that writes or deletes is confirmed only when
+a second person approves it — another host account than the one that asked for it (as root,
+the login that called `sudo`) — or, while `approvals.four_eyes` is `off` and below data class
+`confidential`, by the person who asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+Otherwise the same person is refused. `revoke` removes a pairing. None
 of them takes `-y`. Each decision and each refusal is a `papaia.audit/1` row with the host
 account and the time; a decision takes effect with the next realm sync (`start` runs it).
 A confirmed pairing of Mein Bereich (`papaia-me`) or the workplace (`papaia-work`) with the
@@ -3496,12 +3513,14 @@ client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external ident
 manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
 secret there; the token exchange of each client on the allow-list to `papaia-prefs` is set up
 there as well. Mein Bereich may write to `prefs` only
-after its pairing is confirmed and, as a write pairing, approved by a second host account:
+after its pairing is confirmed and, as a write pairing, approved. While `approvals.four_eyes` is
+`off` (the default) confirming the list approves it as well (`prefs` serves data class
+`personal`); with `approvals.four_eyes on` a second host account approves it:
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-prefs waits
-# as another host account than the one that confirmed:
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # four eyes off: approved alone
+# four eyes on: papaia-me -> papaia-prefs waits; as another host account than the one that confirmed:
 tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-prefs --effects=rw
 tools/papaia-ctl start                                          # the realm sync assigns it
 ```
@@ -3526,9 +3545,9 @@ manager with `papaia-prefs` itself (effect `r`; `pairings.yaml` may still name t
 client `papaia-manager` gets the optional scope `aud-papaia-prefs` and `prefs` releases it with
 the effect read, so the manager renders its pages in the language and appearance a person chose
 in Mein Bereich. The manager's footer and account menu change them through the same exchange,
-which is a write: that effect is a pairing like Mein Bereich's, confirmed and approved by a
-second host account (`pairing approve --client=papaia-manager --audience=papaia-prefs
---effects=rw`), and joins the read on the list. Until then the manager only reads, and a
+which is a write: that effect is a pairing like Mein Bereich's, approved with the list while
+`approvals.four_eyes` is `off` and otherwise by a second host account (`pairing approve
+--client=papaia-manager --audience=papaia-prefs --effects=rw`), and joins the read on the list. Until then the manager only reads, and a
 change from its menus is refused.
 
 **Connection registry.** With the profile [`connect`](#connection-registry-connect)
@@ -3547,7 +3566,8 @@ while both are on:
   when `me` is off);
 - Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connect`
   with the effects `r` (list accounts, mandates and uses) and `d` (end a mandate). It is part of
-  the bill of materials and, because it ends mandates, needs a second host account:
+  the bill of materials and needs a second host account whatever `approvals.four_eyes` says:
+  it deletes, and the registry serves data class `confidential` (ADR 0042):
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256

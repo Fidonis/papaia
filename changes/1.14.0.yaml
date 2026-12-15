@@ -19,7 +19,9 @@ entries:
     explanation: >
       From this release on, the host account that asked for a write pairing approves it
       itself while `approvals.four_eyes` is off (the default; never in profile kritis),
-      flagged `selbstfreigabe` in the audit row (ADR 0042). A write pairing whose audience
+      flagged `selbstfreigabe` in the audit row (ADR 0042); confirming the list of the bill of
+      materials in `setup` or `pairing confirm` approves them the same way, also those that
+      waited since an earlier confirmation by the same account. A write pairing whose audience
       serves data class vertraulich (confidential) or above, or whose class cannot be
       determined, still needs a second host account; so do the pairings of the bill of
       materials with papaia-connect, papaia-work-me, mcp-paperless and mcp-qdrant. To keep
