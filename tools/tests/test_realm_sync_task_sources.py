@@ -212,8 +212,9 @@ def test_aud_flow_is_an_optional_sign_in_scope_of_flow_console_without_a_pairing
     plan = _plan([_flow()])
     _run(realm, plan)
     assert realm.scope_names(CONSOLE, "optional") == {"aud-flow"}
-    (mapper,) = realm.scope_by_name("aud-flow")["protocolMappers"]
+    mapper, roles = realm.scope_by_name("aud-flow")["protocolMappers"]
     assert mapper["config"]["included.client.audience"] == "flow"
+    assert rs._same_mapper(roles, rs._exchange_roles_mapper())
     assert not {n for n in realm.scope_names(CONSOLE, "default") if n.startswith("aud-")}
 
 
