@@ -310,6 +310,47 @@ def test_invalid_rows_are_refused_and_only_the_valid_prefix_is_stored(stack: Sta
     assert foreign_writer["status"] == 422
 
 
+# Runs in the service's container: every page of a person's own operations, two rows each,
+# with the page token the route would hand out. argv: the `sub`.
+_OWN_OPERATIONS = r"""
+import json, sys
+from papaia_audit import read
+from papaia_audit.__main__ import PgReadStore
+store, seen, before = PgReadStore(), [], None
+while rows := store.operations_of(sys.argv[1], before, 2):
+    seen += [[row.source, row.seq] for row in rows]
+    token = read._page_token(rows[-1])
+    before = read.parse_search({"page_token": token}, read.PAGE_FIELDS).after
+print(json.dumps(seen))
+"""
+
+
+def test_the_store_pages_a_persons_own_changes_newest_first(stack: Stack):
+    """The statement behind `/v1/me/operations`, against the real table: the server's rows
+    of the person's own changes over every source, also across rows of the same time."""
+    sub = json.loads(_event(1))["sub"]
+    (delivered,) = stack.deliver(
+        ("flow", _batch(
+            _event(5, effect="read"),
+            _event(6, role="caller"),
+            _event(7, sub="7d1e2f3a-4b5c-4d6e-8f70-112233445566"),
+            _event(8, effect="send", time="2026-11-22T08:00:00.000Z"),
+        )),
+    )  # fmt: skip
+    assert delivered["status"] == 200
+
+    result = stack.compose(
+        "exec", "-T", "papaia-audit", "python3", "-I", "-c", _OWN_OPERATIONS, sub, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        ["papaia-flow", 8],
+        *(["papaia-flow", seq] for seq in (4, 3, 2, 1)),
+        ["papaia-data", 1],
+    ]
+
+
 def test_an_unknown_source_is_refused(stack: Stack):
     unlisted, foreign_ca, without_certificate = stack.deliver(
         ("me", _batch(_event(1, writer="papaia-me"))),
@@ -366,8 +407,8 @@ def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack)
     assert reports["papaia-flow"] == {
         "source": "papaia-flow",
         "valid": True,
-        "count": 4,
-        "head_seq": 4,
+        "count": 8,
+        "head_seq": 8,
         "broken_at": None,
         "reason": None,
         "anchor_seq": 0,
@@ -403,7 +444,7 @@ def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack)
         ).stdout
     )
 
-    forged = heads.replace('"seq":4', '"seq":5')
+    forged = heads.replace('"seq":8', '"seq":9')
     rejected = stack.service("verify", "--against", "-", stdin=forged)
     assert rejected.returncode != 0
     assert "not signed by this installation" in rejected.stderr
