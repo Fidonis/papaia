@@ -152,7 +152,14 @@ _SURFACE_CHANGED = (
 # (consumer: an own exposes entry with an address, a path and a key prefix). The core keeps
 # one secret per provider entry and receiver under security/events/<entry>/<consumer>/
 # and renders it into both bundles; lib/events.py.
-ADDON_API_WINDOW = (1, 23)
+#
+# Gen 24 (additive, no manifest key): the names papaia-kit 0.4.0 registers for add-ons
+# (`espocrm-user`, `espocrm-admin`, `paperless-user`, `paperless-admin`, `mcp-espocrm`,
+# `aud-mcp-espocrm`), the flat `roles` claim in every exchange scope and an audit source
+# for every `mcp-*` audience of the register. The realm sync of an older core stops at a
+# role its register does not name, so an add-on that declares one of them declares
+# addon_api 24 and an older core refuses it at the gate.
+ADDON_API_WINDOW = (1, 24)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -233,6 +240,15 @@ ADDON_API_GENERATIONS = {
         "event signing secrets: `events.send` and `events.receive`; the core keeps one"
         " secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)"
         " and renders it with the receiver's address into both bundles"
+    ),
+    24: (
+        "module roles of the papaia-kit 0.4.0 register: an add-on may declare"
+        " `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in"
+        " `exposes[].roles`, and the realm sync creates them; the tool server client"
+        " `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same"
+        " register; every exchange scope carries the flat `roles` claim, so a tool server"
+        " can check the module role of an exchanged token; every `mcp-*` audience of the"
+        " register is an audit source"
     ),
 }
 

@@ -233,7 +233,7 @@ account adds to the same folder. Keep the archive as long as the audit rows of t
 period: its hash is the one in the marker.
 
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
-`papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite
+`papaia.audit/1` schema of the platform kit, schema version 1.5.0 (kit 0.4.0); the test suite
 runs the kit's submission vectors against the ingest. Revision 1.1.0 adds the optional token
 time fields `token_iat`, `token_auth_time` and `token_remaining_s` (integers from 0, or
 `null`); a value other than `null` is accepted only in the server's row of an operation
@@ -248,7 +248,10 @@ change whose file could not be written is followed by a row of the same correlat
 `detail.four_eyes_old` and `detail.four_eyes_new` (`on`/`off`; a stored change carries both
 and they differ) and the self-approval flag `detail.selbstfreigabe` (only `true`, only in an
 allowed row); the core writes it for every change of `approvals.four_eyes` (README,
-`settings`). Rows of earlier revisions stay valid.
+`settings`). Revision 1.5.0 adds the optional `detail` fields `class_old`, `class_new` (a
+pair, only in `config_changed`, and different when the change was allowed) and
+`operation_name` for a lowered or restored data class of a catalog entry, and the answer of
+the person route (`$defs/person_operations_page`). Rows of earlier revisions stay valid.
 
 ## Hash chain and database
 
@@ -794,7 +797,8 @@ issues a client certificate (P-256, 825 days, `clientAuth`) for one source and l
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
 `papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
-`papaia-audit`, `litellm`, `mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, `papaia-ctl`. The
+`papaia-audit`, `litellm`, `papaia-ctl` and every `mcp-*` audience of an add-on in the
+naming register (`mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, ...; see below). The
 files land in `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`,
 `client.key` with mode 0600, `ca.crt` to check the server).
 
@@ -904,10 +908,13 @@ Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the s
 `papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
 only an add-on installed under one of these names whose manifest carries the same name).
 
-MCP servers of add-ons. The sources `mcp-paperless`, `mcp-qdrant` and `mcp-mssql`
-(`audit.AUDIENCE_SOURCES`) are named like the audience the MCP server serves. An add-on
-becomes such a source by serving that audience: the one active add-on whose `exposes`
-declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
+MCP servers of add-ons. The sources of MCP servers (`audit.AUDIENCE_SOURCES`) are named
+like the audience the MCP server serves: every audience of the naming register snapshot
+(`tools/lib/names_register.json`) whose name starts with `mcp-` and whose owner is no part
+of the core, such as `mcp-paperless`, `mcp-qdrant` or `mcp-mssql`. A tool server the
+platform kit registers is a source once the core vendors that register; the list needs no
+change of its own. An add-on becomes such a source by serving that audience: the one
+active add-on whose `exposes` declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
 whatever the add-on is called (`paperless`, or an alternative add-on for the same archive).
 The add-on's name plays no part, so an add-on that does not serve the audience never gets
 its certificate, and neither does any add-on while two active add-ons declare the audience

@@ -343,6 +343,12 @@ names them and, when they run, the `docker restart` that loads the new roots. On
 node they get the file with their node bundle. The mail sender still uses its own
 defaults, so a company root does not reach it in this release.
 
+`papaia-ctl doctor` checks an https address of the platform catalog (check `modules`)
+against this file alone, with the host name checked: its probe container gets the file
+mounted read-only, and only for a batch with an https address. A module with a leaf of the
+platform PKI (security profile `kritis`) passes; without the file, an https address is
+not probed and the check names the missing file.
+
 Give the roots to setup, as a PEM file with one or more certificates:
 
 ```bash
