@@ -1971,6 +1971,14 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   2 and the conflict named, for example `service name 'qdrant' is used by the core and
   qdrant` for a Qdrant add-on next to the profile `rag`. Nothing is written; `--force` does
   not lift it. The check runs also before the installation has a catalog.
+- **An add-on serves only audiences of its own.** An `exposes` entry whose `audience` the
+  naming register gives the core (`papaia-prefs`, `papaia-audit`, `papaia-people`, ...)
+  or another module (for example `flow` of papaia-flow) ends `addon install` and `addon
+  start` with exit 2 and stops the catalog render, for example `claim: audience
+  'papaia-prefs' belongs to the core (papaia-me), not to claim`; no core service joins an
+  add-on network for a pairing with such an audience. An audience owned by a component
+  repository that is no module (`mcp-paperless` of `paperless-mcp-rbac`) stays open to
+  the add-ons that ship it until the register names their modules.
 - **A tile without an address is left out, not refused.** A `ui` entry whose host key
   (`<HOST_KEY>_HOST`) has no https address in the add-on's `.env` or the root `.env`, and
   that the core does not name itself (`integration.nginx` list form), takes the add-on's

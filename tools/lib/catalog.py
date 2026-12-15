@@ -831,11 +831,21 @@ def build(
     module_tls_on = security_profile.PROFILES[profile].module_tls
 
     entries: dict[str, dict] = {}
+    modules = module_names(
+        repo_root, deployment.load(config_dir) if deployed is None else deployed
+    )
     for source in sources:
         try:
             exposes.check(source.section, source.provider)
         except exposes.ExposesError as exc:
             raise CatalogError(str(exc)) from None
+        # An add-on serves only audiences of its own (naming register owner).
+        refused = (
+            [] if source.provider.startswith("core:")
+            else audience_refusals(source.provider, source.section, modules)
+        )
+        if refused:
+            raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
         services = _compose_services(source.compose, source.provider)
         tls = _tls_names(source) if module_tls_on else None
         for index, declared in enumerate(source.section):
@@ -1052,9 +1062,47 @@ def _addon_compose_names(path: Path, where: str) -> set[str]:
     return names
 
 
+def module_names(repo_root: Path, deployed: dict | None) -> set[str]:
+    """The names that stand for modules: the active add-ons of `deployed` and the
+    components of the suite matrix of the checkout (lib/suite.py)."""
+    names = {
+        str(e["name"]) for e in deployment.active_addons(deployed or {}) if e.get("name")
+    }
+    try:
+        matrix = suite.load_matrix(repo_root)
+    except suite.SuiteError:
+        matrix = None
+    if matrix:
+        names.update(str(c) for c in matrix["components"])
+    return names
+
+
+def audience_refusals(
+    provider: str, section: object, modules: set[str], register=None
+) -> list[str]:
+    """Why add-on `provider` may not serve the audiences its `exposes` names
+    (`realm_sync.audience_claim_refusal`): an audience the core owns or another module
+    owns in the naming register. Empty when every audience is its own."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if register is None:
+        register = rs.load_register()
+    found = []
+    for declared in section if isinstance(section, list) else ():
+        if not isinstance(declared, dict):
+            continue
+        reason = rs.audience_claim_refusal(
+            register, provider, declared.get("audience"), modules - {provider}
+        )
+        if reason is not None and reason not in found:
+            found.append(reason)
+    return found
+
+
 def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> list[str]:
     """What add-on `name` would duplicate in the installation `deployed` describes: a
-    catalog `id` another provider declares, an audience another service serves, a
+    catalog `id` another provider declares, an audience another service serves or that
+    the naming register gives the core or another module (`audience_refusals`), a
     service or container name another provider (core profile or add-on) already uses.
     Two servers under one address are never valid (PLT-54), so `addon install|start`
     refuse them whatever the catalog's other preconditions (identity provider, contract
@@ -1117,6 +1165,12 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
         if not provider or manifest is None:
             continue
         claim_exposes(provider, manifest.get("exposes"))
+        if provider == name:
+            found.extend(
+                f"{provider}: {reason}" for reason in audience_refusals(
+                    provider, manifest.get("exposes"), module_names(repo_root, deployed)
+                )
+            )
         for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
             other = owners.setdefault(service, provider)
             if other != provider and name in (other, provider):

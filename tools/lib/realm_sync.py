@@ -557,6 +557,10 @@ class Register:
             return None
         return removed["successor"]
 
+    def audience(self, name: str) -> Name | None:
+        """The register entry of the audience `name`, None when it is not registered."""
+        return self._by_kind.get("audience", {}).get(name)
+
     def product_clients(self) -> dict[str, Name]:
         return {n: e for n, e in self.clients.items() if not e.test_profile_only}
 
@@ -599,6 +603,29 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 # Owners in the register that are the core: the core itself and the modules of its
 # profiles. Their clients' addresses come from the core's own settings (realm_hardening).
 CORE_OWNERS = frozenset({"papaia", *(name for name, _ in CORE_PROFILE_MODULES.values())})
+
+
+def audience_claim_refusal(
+    register: Register, addon: str, audience: object, modules: frozenset[str] | set[str]
+) -> str | None:
+    """Why the add-on `addon` may not serve `audience` in its `exposes`, None when it may.
+    An audience belongs to the module the naming register lets declare it: never one the
+    core owns (CORE_OWNERS: papaia-prefs, papaia-audit, papaia-people, ...), one whose
+    entry names other modules, or one owned by another module (`modules`: the active
+    add-ons and the components of the suite). An owner that is a component repository
+    and no module (`paperless-mcp-rbac` for the add-ons `paperless` and
+    `paperless-connect`) stays declarable until its register entry names its modules; an
+    audience the register does not list is left to the other checks."""
+    if not isinstance(audience, str):
+        return None
+    entry = register.audience(audience)
+    if entry is None or entry.declared_by(addon):
+        return None
+    if entry.owner in CORE_OWNERS:
+        return f"audience '{audience}' belongs to the core ({entry.owner}), not to {addon}"
+    if entry.modules or entry.owner in modules:
+        return f"audience '{audience}' {entry.refusal()}, not {addon}"
+    return None
 
 
 def load_register(path: Path = REGISTER_PATH) -> Register:

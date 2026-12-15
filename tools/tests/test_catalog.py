@@ -596,6 +596,10 @@ def _archive(tmp_path: Path, bundle: dict[str, str]) -> Path:
     manifest = yaml.safe_load(manifest_path.read_text())
     manifest["name"] = "paperless"
     manifest["exposes"][0]["ui"][0]["host_key"] = "documents"
+    # Paperless serves its own audience; `flow` belongs to papaia-flow.
+    for entry in manifest["exposes"]:
+        if entry.get("audience") == "flow":
+            entry["audience"] = "mcp-paperless"
     manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
     _write_env(config_dir / "addons" / "paperless" / ".env", bundle)
     return config_dir
