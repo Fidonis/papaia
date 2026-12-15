@@ -754,7 +754,8 @@ issues a client certificate (P-256, 825 days, `clientAuth`) for one source and l
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
 `papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
-`papaia-audit`, `litellm`, `mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, `papaia-ctl`. The
+`papaia-audit`, `litellm`, `papaia-ctl` and every `mcp-*` audience of an add-on in the
+naming register (`mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, ...; see below). The
 files land in `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`,
 `client.key` with mode 0600, `ca.crt` to check the server).
 
@@ -864,10 +865,13 @@ Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the s
 `papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
 only an add-on installed under one of these names whose manifest carries the same name).
 
-MCP servers of add-ons. The sources `mcp-paperless`, `mcp-qdrant` and `mcp-mssql`
-(`audit.AUDIENCE_SOURCES`) are named like the audience the MCP server serves. An add-on
-becomes such a source by serving that audience: the one active add-on whose `exposes`
-declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
+MCP servers of add-ons. The sources of MCP servers (`audit.AUDIENCE_SOURCES`) are named
+like the audience the MCP server serves: every audience of the naming register snapshot
+(`tools/lib/names_register.json`) whose name starts with `mcp-` and whose owner is no part
+of the core, such as `mcp-paperless`, `mcp-qdrant` or `mcp-mssql`. A tool server the
+platform kit registers is a source once the core vendors that register; the list needs no
+change of its own. An add-on becomes such a source by serving that audience: the one
+active add-on whose `exposes` declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
 whatever the add-on is called (`paperless`, or an alternative add-on for the same archive).
 The add-on's name plays no part, so an add-on that does not serve the audience never gets
 its certificate, and neither does any add-on while two active add-ons declare the audience
