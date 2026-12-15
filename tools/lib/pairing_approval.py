@@ -13,8 +13,9 @@ the confirmed ones. This module is the only writer of that file:
   waiting; a waiting write pairing is confirmed only by another host account than the one
   that requested it, and the same person is refused while `approvals.four_eyes` is on
   (always in profile kritis). While it is off (the default) the person who asked confirms
-  it, flagged `selbstfreigabe` in the audit row; the realm sync honours such a
-  self-approval only while the setting is off (ADR 0042).
+  it, flagged `selbstfreigabe` in the audit row, unless the audience serves data class
+  `confidential` (`vertraulich`) or above or its class cannot be determined; the realm
+  sync honours such a self-approval only while both hold (ADR 0042).
 - `papaia-ctl pairing revoke` removes a pairing.
 - `papaia-ctl pairing approve --roles=<role>,...` records the realm roles of the person
   that may reach the audience in a token the client exchanges (ADR 0040). They are part
@@ -61,6 +62,8 @@ WRITER = "papaia-ctl/pairing"
 EVENT = "exchange_right_changed"
 LIST_FORMAT = "papaia.pairing-list/1"
 LOCK_FILE = ".pairings.lock"
+# The checkout this module runs from: its declarations give an audience's data class.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _DIGEST_RE = re.compile(r"\A(?:sha256:)?([0-9a-f]{64})\Z")
 _REGISTER_NAME_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
@@ -475,12 +478,15 @@ def approve(
     *,
     person: str,
     roles: list[str] | None = None,
+    repo_root: Path | None = None,
 ) -> str:
     """Approve one pairing; returns "confirmed" or "waiting" (a write pairing that now
     needs a second person; with approvals.four_eyes off the person who asked confirms it,
-    ADR 0042). `effects` is needed for a pairing the file does not hold yet
+    unless the audience serves data class confidential or above or its class cannot be
+    determined, ADR 0042). `effects` is needed for a pairing the file does not hold yet
     and must match a recorded one; so must `roles` where given (ADR 0040: the roles are
-    approved with the pairing, a recorded pairing keeps its own)."""
+    approved with the pairing, a recorded pairing keeps its own). `repo_root`: the
+    checkout whose declarations give the audience's class (default: this one)."""
     _names(client, audience, "allow")
     wanted = _check_effects(effects)
     wanted_roles = _check_roles(roles)
@@ -504,8 +510,19 @@ def approve(
                     f"{describe(existing)} is recorded with other roles; revoke it first"
                 )
         allowed_alone = rs.self_approval_allowed(config_dir)
-        # A self-approval made while approvals.four_eyes was off waits for a second person
-        # again once it is on (the realm sync no longer assigns it).
+        # Data class confidential and above (or a class that cannot be determined) always
+        # needs a second person, whatever approvals.four_eyes says (ADR 0042).
+        class_note = ""
+        if allowed_alone and existing.writes:
+            data_class = rs.audience_classes(config_dir, repo_root or _REPO_ROOT).get(audience)
+            if rs.class_needs_second_person(data_class):
+                allowed_alone = False
+                class_note = (
+                    f"; {audience} serves data class {data_class}" if data_class
+                    else f"; no data class of {audience} can be determined"
+                ) + f" ({rs.SECOND_PERSON_CLASS} and above always need a second person)"
+        # A self-approval made while it was allowed waits for a second person again once
+        # it is not (the realm sync no longer assigns it).
         if existing.confirmed and not (existing.self_approved and not allowed_alone):
             return "confirmed"
         # approvals.four_eyes off (default; never in profile kritis, ADR 0042): the
@@ -531,7 +548,7 @@ def approve(
                 audit.write(_change(pid, "approve"), "denied", "same_person", host=True)
             raise PairingError(
                 f"{describe(existing)} writes or deletes and was requested by "
-                f"{existing.requested_by}: a second person must approve it"
+                f"{existing.requested_by}: a second person must approve it{class_note}"
             )
         else:
             updated = replace(existing, confirmed=True, confirmed_by=person)
@@ -641,8 +658,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         entries = bom_pairings(doc, register) if doc else []
         config_dir = Path(args.config_dir)
         # As the realm sync counts them: a self-approval waits again while not allowed.
-        counted, _ = rs.honour_four_eyes(
-            _load(config_dir, register), rs.self_approval_allowed(config_dir)
+        counted, _ = rs.counted_pairings(
+            config_dir, register, Path(args.repo_root), recorded=_load(config_dir, register)
         )
         recorded = {(p.client, p.audience): p for p in counted}
     except PairingError as exc:
@@ -688,7 +705,9 @@ def cmd_list(args: argparse.Namespace) -> int:
     print(f"sha256 of the list: {digest}")
     if rs.self_approval_allowed(Path(args.config_dir)):
         print("Confirming this list confirms the read pairings; approvals.four_eyes is off, so "
-              "you approve each write pairing yourself ('papaia-ctl pairing approve').")
+              "you approve each write pairing yourself ('papaia-ctl pairing approve'), "
+              "except one to data class confidential or above, or one whose class cannot "
+              "be determined: that waits for a second person.")
     else:
         print("Confirming this list confirms the read pairings; each write pairing then waits "
               "for a second person ('papaia-ctl pairing approve').")
@@ -756,7 +775,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
     try:
         outcome = approve(Path(args.config_dir), register, args.client, args.audience,
                           _effects_arg(args.effects), person=acting_person(),
-                          roles=_roles_arg(args.roles))
+                          roles=_roles_arg(args.roles), repo_root=Path(args.repo_root))
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

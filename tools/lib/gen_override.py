@@ -383,8 +383,9 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
 
 def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     """The core services each active add-on's network takes because of a pairing, by
-    add-on: for every pairing the realm sync counts (confirmed, and a self-approval only
-    while approvals.four_eyes is off; `realm_sync.honour_four_eyes`) whose client is one
+    add-on: for every pairing the realm sync counts (`realm_sync.counted_pairings`:
+    confirmed, a self-approval only while approvals.four_eyes is off and the audience's
+    data class is below confidential) whose client is one
     of `_paired_client_services` and whose audience an active add-on declares in
     `exposes`, the client's service. Mein Bereich (`papaia-me -> mcp-paperless`) thus
     reaches the add-on's server once the pairing is confirmed, and no longer after it is
@@ -400,10 +401,7 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
         return {}
     try:
         register = rs.load_register()
-        pairings, _ = rs.honour_four_eyes(
-            rs.load_pairings(rs.pairings_path(config_dir), register),
-            rs.self_approval_allowed(config_dir),
-        )
+        pairings, _ = rs.counted_pairings(config_dir, register, repo_root)
     except (rs.RealmSyncError, OSError, ValueError) as exc:
         print(
             f"WARNING: the pairings cannot be read ({exc}); no core service joins an add-on"

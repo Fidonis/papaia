@@ -680,7 +680,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if setup_args.enable_smtp and not smtp_was_enabled:
         reporting.print_smtp_next_steps(tree)
     if effective_auth_provider == "external_oidc":
-        reporting.print_external_oidc_checklist(config_dir, tree)
+        reporting.print_external_oidc_checklist(config_dir, tree, repo_root)
     return 0
 
 

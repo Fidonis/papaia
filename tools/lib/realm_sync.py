@@ -12,7 +12,8 @@ sources and reconciles the live `papaia` realm with them, idempotently:
   audience. Only confirmed pairings count; a pairing waiting for approval assigns nothing,
   and a confirmed write pairing (effect `w` or `d`) names two different host accounts
   (`requested_by`, `confirmed_by`; `pairing_approval` writes the file), or the same one
-  while `approvals.four_eyes` is off (ADR 0042). A pairing may name
+  while `approvals.four_eyes` is off and the audience serves no data class from
+  `confidential` up (ADR 0042; `counted_pairings`). A pairing may name
   `roles`: realm roles of the person that may reach the audience in a token the client
   exchanges (ADR 0040).
 
@@ -644,7 +645,8 @@ class Pairing:
     @property
     def self_approved(self) -> bool:
         """A write pairing confirmed by the host account that asked for it; it counts only
-        while approvals.four_eyes is off (`honour_four_eyes`)."""
+        while approvals.four_eyes is off and below data class confidential
+        (`honour_four_eyes`)."""
         return (
             self.confirmed
             and self.writes
@@ -669,27 +671,127 @@ def self_approval_allowed(config_dir: Path) -> bool:
     return catalog.four_eyes_in_effect(profile, stored) == "off"
 
 
+# The data class from which a write pairing always needs a second person, whatever
+# approvals.four_eyes says: `confidential` (`vertraulich`) and every class above it on the
+# kit's scale (`special`, `professional_secret`; ADR 0042).
+SECOND_PERSON_CLASS = "confidential"
+
+
+def audience_classes(
+    config_dir: Path, repo_root: Path, modules: list[Module] | None = None
+) -> dict[str, str | None]:
+    """The highest `data_class_max` the operations of each served audience declare,
+    audience -> class: over every entry of the active add-ons and core profile modules
+    (`load_modules`, or `modules` where the caller loaded them) and of the core profiles
+    of the platform catalog (catalog.CORE_PROFILES) that name it. The declared class
+    counts, not one lowered by an operator's ceiling. None where it cannot be determined:
+    an entry without operations, an operation without a class of the kit's scale. An
+    audience nobody declares is absent; modules that cannot be read give nothing."""
+    from . import catalog, model_routes  # they import the render path
+
+    scale = model_routes.scale()
+    if modules is None:
+        try:
+            modules = load_modules(config_dir, repo_root)
+        except (RealmSyncError, OSError):
+            return {}
+    sections = [m.exposes for m in modules]
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for profile, directory in catalog.CORE_PROFILES.items():
+        if profile in CORE_PROFILE_MODULES or profile not in active:
+            continue
+        try:
+            doc = yaml.safe_load((repo_root / directory / "exposes.yaml").read_text("utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(doc, dict):
+            sections.append(doc.get("exposes"))
+    found: dict[str, str | None] = {}
+    for section in sections:
+        for entry in section if isinstance(section, list) else ():
+            audience = entry.get("audience") if isinstance(entry, dict) else None
+            if not isinstance(audience, str):
+                continue
+            operations = entry.get("operations")
+            declared = [
+                op.get("data_class_max") if isinstance(op, dict) else None
+                for op in (operations if isinstance(operations, list) else ())
+            ]
+            if audience in found and found[audience] is None:
+                continue  # one undetermined entry leaves the audience undetermined
+            if not declared or any(c not in scale for c in declared):
+                found[audience] = None
+                continue
+            earlier = found.get(audience)
+            found[audience] = max([*declared, *([earlier] if earlier else [])], key=scale.index)
+    return found
+
+
+def class_needs_second_person(data_class: str | None) -> bool:
+    """Whether a write pairing to an audience of `data_class` always needs a second
+    person: `confidential` or above, or a class that cannot be determined (None)."""
+    from . import model_routes  # it reaches the render path
+
+    return data_class is None or model_routes.rank(data_class) >= model_routes.rank(
+        SECOND_PERSON_CLASS
+    )
+
+
 def honour_four_eyes(
-    pairings: list[Pairing], self_approval: bool
+    pairings: list[Pairing], self_approval: bool, classes: dict[str, str | None]
 ) -> tuple[list[Pairing], list[str]]:
-    """The pairings that count: unless self-approval is allowed (`self_approval_allowed`),
-    a self-approved write pairing waits for a second person again (not confirmed, so the
-    realm sync removes its scope). Returns the pairings and one note per pairing set back."""
-    if self_approval:
-        return pairings, []
+    """The pairings that count. A self-approved write pairing waits for a second person
+    again (not confirmed, so the realm sync removes its scope) unless self-approval is
+    allowed (`self_approval_allowed`) and the audience's class (`classes`, from
+    `audience_classes`) is below `confidential`. Returns the pairings and one note per
+    pairing set back. Readers take `counted_pairings`, which applies it."""
     kept: list[Pairing] = []
     notes: list[str] = []
     for pairing in pairings:
-        if pairing.self_approved:
-            kept.append(replace(pairing, confirmed=False))
-            notes.append(
-                f"pairing {pairing.client} -> {pairing.audience} was approved by "
-                f"{pairing.confirmed_by} alone; approvals.four_eyes is on, so it "
-                "waits for a second person (papaia-ctl pairing approve)"
-            )
+        if not pairing.self_approved:
+            kept.append(pairing)
+            continue
+        if not self_approval:
+            why = "approvals.four_eyes is on"
+        elif class_needs_second_person(data_class := classes.get(pairing.audience)):
+            why = (
+                f"{pairing.audience} serves data class {data_class}"
+                if data_class is not None
+                else f"no data class of {pairing.audience} can be determined"
+            ) + f" ({SECOND_PERSON_CLASS} and above always need a second person)"
         else:
             kept.append(pairing)
+            continue
+        kept.append(replace(pairing, confirmed=False))
+        notes.append(
+            f"pairing {pairing.client} -> {pairing.audience} was approved by "
+            f"{pairing.confirmed_by} alone; {why}, so it waits for a second person "
+            "(papaia-ctl pairing approve)"
+        )
     return kept, notes
+
+
+def counted_pairings(
+    config_dir: Path,
+    register: Register,
+    repo_root: Path,
+    *,
+    modules: list[Module] | None = None,
+    recorded: list[Pairing] | None = None,
+) -> tuple[list[Pairing], list[str]]:
+    """The pairings of the installation as they count, with the notes of those set back
+    (`honour_four_eyes`). Every reader takes this; only the writers of the file
+    (lib/pairing_approval.py and the modules that write through it) read it as recorded
+    with `load_pairings`. `modules`: those the caller already loaded; `recorded`: the
+    file as the caller read it (`pairing list`, which may run as root)."""
+    pairings = (
+        load_pairings(pairings_path(config_dir), register) if recorded is None else recorded
+    )
+    allowed = self_approval_allowed(config_dir)
+    classes: dict[str, str | None] = {}
+    if allowed and any(p.self_approved for p in pairings):
+        classes = audience_classes(config_dir, repo_root, modules)
+    return honour_four_eyes(pairings, allowed, classes)
 
 
 def pairings_path(config_dir: Path) -> Path:
@@ -819,8 +921,9 @@ def parse_pairings(doc: object, register: Register) -> list[Pairing]:
             persons["requested_by"], persons["confirmed_by"], roles,
         )
         # A write pairing names who asked and who confirmed it. The same host account in
-        # both is a self-approval: it counts only while approvals.four_eyes is off
-        # (`honour_four_eyes`), else it waits for a second person again.
+        # both is a self-approval: it counts only while approvals.four_eyes is off and
+        # below data class confidential (`counted_pairings`), else it waits for a second
+        # person again.
         if pairing.confirmed and pairing.writes and (
             pairing.requested_by is None or pairing.confirmed_by is None
         ):
@@ -828,6 +931,13 @@ def parse_pairings(doc: object, register: Register) -> list[Pairing]:
                 f"{label}: {client} -> {audience} writes or deletes and is confirmed without "
                 "naming who asked and who confirmed it (requested_by and confirmed_by; "
                 "papaia-ctl pairing approve)"
+            )
+        # The chat relay's opt-ins keep the second person (ADR 0042).
+        if pairing.self_approved and client == chat_relay.RELAY:
+            raise RealmSyncError(
+                f"{label}: {client} -> {audience} writes or deletes and is confirmed without "
+                "a second person (requested_by and confirmed_by must name two host accounts; "
+                "papaia-ctl addon chat allow)"
             )
         pairings.append(pairing)
     for client in sorted({p.client for p in pairings}):
@@ -4694,8 +4804,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             people_account,
         )
 
-        pairings, four_eyes_notes = honour_four_eyes(
-            load_pairings(pairings_path(config_dir), register), self_approval_allowed(config_dir)
+        modules = load_modules(config_dir, repo_root, root)
+        pairings, four_eyes_notes = counted_pairings(
+            config_dir, register, repo_root, modules=modules
         )
         from . import paperless_gate_services  # it imports this module
 
@@ -4704,7 +4815,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
         plan = build_plan(
             register,
-            load_modules(config_dir, repo_root, root),
+            modules,
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
@@ -4861,7 +4972,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             if not check and audit_report_account.enabled(tree):
                 # The inputs of the permission report papaia-audit builds (no secret).
                 write_report_inputs(
-                    MasterAdmin(base_url, ctx, admin_password).call, tree, config_dir
+                    MasterAdmin(base_url, ctx, admin_password).call, tree, config_dir, repo_root
                 )
     except (RealmSyncError, sak.KeyFileError) as exc:
         print(f"Realm sync stopped: {exc}", file=sys.stderr, flush=True)
@@ -4924,13 +5035,14 @@ def sync_external_allowlist(
     root = tree.get("", {})
     try:
         register = load_register()
-        pairings, four_eyes_notes = honour_four_eyes(
-            load_pairings(pairings_path(config_dir), register), self_approval_allowed(config_dir)
+        modules = load_modules(config_dir, repo_root, root)
+        pairings, four_eyes_notes = counted_pairings(
+            config_dir, register, repo_root, modules=modules
         )
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
         plan = build_plan(
             register,
-            load_modules(config_dir, repo_root, root),
+            modules,
             pairings,
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
@@ -4997,7 +5109,7 @@ def _chat_relay_inputs(
         raise RealmSyncError(f"chat relay: {exc}") from None
 
 
-def write_report_inputs(call, tree: dict, config_dir: Path) -> Path:
+def write_report_inputs(call, tree: dict, config_dir: Path, repo_root: Path) -> Path:
     """Write the inputs file of the permission report (lib/access_report.py) from the
     realm (master admin, GET only), the pairings, the emergency account's record, the
     delegation lifetime and the recertification period."""
@@ -5007,7 +5119,7 @@ def write_report_inputs(call, tree: dict, config_dir: Path) -> Path:
     try:
         document = access_report.build_inputs(
             call,
-            pairings=load_pairings(pairings_path(config_dir), register)
+            pairings=counted_pairings(config_dir, register, repo_root)[0]
             + audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree),
             delegations=delegation_lifetime.report(config_dir),
@@ -5038,10 +5150,11 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
         register = load_register()
+        modules = load_modules(config_dir, repo_root)
         plan = build_plan(
             register,
-            load_modules(config_dir, repo_root),
-            load_pairings(pairings_path(config_dir), register),
+            modules,
+            counted_pairings(config_dir, register, repo_root, modules=modules)[0],
         )
     except RealmSyncError as exc:
         print(f"Client keys refused: {exc}. Nothing was changed.", file=sys.stderr, flush=True)

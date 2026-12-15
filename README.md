@@ -1723,6 +1723,8 @@ class `vertraulich`: they always need a second person.
 Write pairings of the host (`papaia-ctl pairing approve`) follow the setting as well: while it
 is `off` the person who asked approves them alone, flagged `selbstfreigabe`; set it `on` to
 keep the second person ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+A write pairing whose audience serves data class `vertraulich` (`confidential`) or above, or
+whose class cannot be determined from the active declarations, always needs a second person.
 
 Every value is checked before anything is written (lengths, no control characters, mail and phone
 format, raster images only, since an SVG served from a module's origin could carry script).

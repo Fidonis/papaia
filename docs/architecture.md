@@ -829,8 +829,12 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   `papaia-ctl pairing approve` is run by another host account than the one that
   requested it. The same person is refused while `approvals.four_eyes` is `on` (always
   in profile `kritis`); while it is `off` (the default) the person who asked approves it, flagged `detail.selbstfreigabe` ([ADR 0042](adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
-  The realm sync honours such a self-approval only while that setting holds; otherwise
-  it waits for a second person again and `pairing list` shows it as waiting.
+  Never alone, whatever the setting: a write pairing whose audience serves data class
+  `confidential` (`vertraulich`) or above, or whose class cannot be determined from the
+  active declarations (the highest `data_class_max` of the audience's operations).
+  The realm sync honours such a self-approval only while both hold; otherwise
+  it waits for a second person again and `pairing list` shows it as waiting. Every reader
+  of `pairings.yaml` counts it the same way (`realm_sync.counted_pairings`).
 - `pairing approve --client --audience --effects` for a pairing outside the bill of
   materials: a read pairing is confirmed, a write pairing is recorded as `pending` with
   the caller as `requested_by` and needs a second person as well. `pairing revoke`
@@ -882,7 +886,8 @@ the account that owns the configuration directory ([ADR 0034](adr/0034-let-a-sec
   account than the one that requested it (as root, `SUDO_USER`, believed only then); the
   same person is refused and audited (`same_person`) while `approvals.four_eyes` is on
   (ADR 0042); the realm sync refuses a confirmed write pairing that does not name both
-  accounts and honours one naming the same account twice only while four eyes is off. The audit row of the approval names the
+  accounts and honours one naming the same account twice only while four eyes is off and
+  its audience serves no data class from `confidential` up. The audit row of the approval names the
   second account.
 
 The limit of the control: the account that owns the configuration directory holds the

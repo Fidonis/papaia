@@ -426,9 +426,7 @@ def _modules(*profiles: str) -> list[rs.Module]:
 
 def _exchange_scopes(config: Path, *profiles: str) -> dict[str, set[str]]:
     # As the realm sync reads the file: a self-approval counts only while four eyes is off.
-    pairings, _ = rs.honour_four_eyes(
-        rs.load_pairings(rs.pairings_path(config), REGISTER), rs.self_approval_allowed(config)
-    )
+    pairings, _ = rs.counted_pairings(config, REGISTER, REPO)
     plan = rs.build_plan(REGISTER, _modules(*profiles), pairings)
     return {
         name: {s for s in spec.optional_scopes if s.startswith("aud-")}

@@ -290,10 +290,13 @@ def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
     plan = _plan(config_dir, pairings, tree)
     doc = me_area.allowlist(plan, _with_platform(pairings, tree))
     assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", "write"]}
-    # One account confirming its own request counts only while four eyes is off (ADR 0042).
+    # One account confirming its own request counts only while four eyes is off, prefs
+    # declaring personal data (ADR 0042).
     same = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:anna")
     for allowed, write in ((False, []), (True, ["write"])):
-        pairings, notes = rs.honour_four_eyes(_pairings(same), allowed)
+        pairings, notes = rs.honour_four_eyes(
+            _pairings(same), allowed, {"papaia-prefs": "personal"}
+        )
         assert bool(notes) is not allowed
         plan = _plan(config_dir, pairings, tree)
         doc = me_area.allowlist(plan, _with_platform(pairings, tree))

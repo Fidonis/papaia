@@ -155,13 +155,31 @@ def test_a_self_approved_write_pairing_joins_only_while_self_approval_counts(
     config_dir, repo_root = _install(tmp_path)
     alone = {"requested_by": "host:anna", "confirmed_by": "host:anna"}
     _pair(config_dir, ("papaia-me", "mcp-paperless", ["r", "w"], "confirmed", alone))
+    classes = {"mcp-paperless": "personal"}
+    monkeypatch.setattr(rs, "audience_classes", lambda *_a, **_k: classes)
 
     _render(config_dir, repo_root)
     assert "me-web" in _override(config_dir, "paperless")["services"]
 
-    # Four eyes in effect: the realm sync sets the pairing back, and so does the network.
+    # Data class confidential and above: the realm sync sets the pairing back, and so
+    # does the network; so it does once four eyes is in effect.
+    classes["mcp-paperless"] = "confidential"
+    _render(config_dir, repo_root)
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+    classes["mcp-paperless"] = "personal"
     monkeypatch.setattr(rs, "self_approval_allowed", lambda config_dir: False)
     _render(config_dir, repo_root)
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+
+
+def test_a_self_approved_write_pairing_to_an_undeclared_class_joins_nothing(tmp_path):
+    # The synthetic Paperless declares no operations: its class cannot be determined.
+    config_dir, repo_root = _install(tmp_path)
+    alone = {"requested_by": "host:anna", "confirmed_by": "host:anna"}
+    _pair(config_dir, ("papaia-me", "mcp-paperless", ["r", "w"], "confirmed", alone))
+
+    _render(config_dir, repo_root)
+
     assert "me-web" not in _override(config_dir, "paperless")["services"]
 
 
