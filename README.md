@@ -1995,9 +1995,12 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   or another module (for example `flow` of papaia-flow) ends `addon install` and `addon
   start` with exit 2 and stops the catalog render, for example `claim: audience
   'papaia-prefs' belongs to the core (papaia-me), not to claim`; no core service joins an
-  add-on network for a pairing with such an audience. An audience owned by a component
-  repository that is no module (`mcp-paperless` of `paperless-mcp-rbac`) stays open to
-  the add-ons that ship it until the register names their modules.
+  add-on network for a pairing with such an audience. The audience of a tool server belongs
+  to the add-ons that ship it, installed or not: `mcp-paperless` to `paperless` and
+  `paperless-connect`, `mcp-qdrant` to `qdrant` and `qdrant-connect`, `mcp-qdrant-ingest` to
+  `qdrant-ingest`, `mcp-espocrm` to `espocrm`. `mcp-mssql`, `mcp-wiki` and audiences outside
+  the register have no fixed add-on; there the first one installed keeps the audience, and a
+  second one that serves it is refused.
 - **A tile without an address is left out, not refused.** A `ui` entry whose host key
   (`<HOST_KEY>_HOST`) has no https address in the add-on's `.env` or the root `.env`, and
   that the core does not name itself (`integration.nginx` list form), takes the add-on's

@@ -42,6 +42,16 @@ entries:
       npm-admin and the others, and the realm-management rights of the manager's Users
       page) are marked the same way by `papaia-ctl keycloak-role-sync` and stay out of
       papaia-admin once removed there by hand.
+  - id: core.addon-audiences
+    kind: info
+    title: An add-on serves only audiences of its own
+    explanation: >
+      From this release on, an add-on whose `exposes` names an audience of the core, of
+      another module or of a tool server that other add-ons ship (mcp-paperless, mcp-qdrant,
+      mcp-qdrant-ingest, mcp-espocrm) is refused by `addon install` and `addon start`, and
+      the platform catalog is not rendered while it is active. The add-ons of the catalog are
+      not affected. Before the upgrade, give an add-on of your own that names such an audience
+      one of its own, or deactivate it.
   - id: core.person-id-claim
     kind: info
     title: Exchanged tokens name the person

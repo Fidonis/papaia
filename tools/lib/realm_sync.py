@@ -611,6 +611,21 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 CORE_OWNERS = frozenset({"papaia", *(name for name, _ in CORE_PROFILE_MODULES.values())})
 
 
+# The add-ons that serve the audience of a tool server whose owner in the register is a
+# component repository (`paperless-mcp-rbac`), for an audience whose entry names no
+# `modules`: exactly these may declare it, whether or not one of them is installed. Without
+# the list any add-on could declare `mcp-paperless` and receive the tokens a confirmed
+# pairing exchanges for it. A core profile that serves one of them (`rag`, `knowledge-map`)
+# is no add-on and is not checked here.
+AUDIENCE_ADDONS: dict[str, tuple[str, ...]] = {
+    "mcp-espocrm": ("espocrm",),
+    "mcp-knowledge-map": ("papaia-knowledge-map",),
+    "mcp-paperless": ("paperless", "paperless-connect"),
+    "mcp-qdrant": ("qdrant", "qdrant-connect"),
+    "mcp-qdrant-ingest": ("qdrant-ingest",),
+}
+
+
 def audience_claim_refusal(
     register: Register, addon: str, audience: object, modules: frozenset[str] | set[str]
 ) -> str | None:
@@ -618,13 +633,21 @@ def audience_claim_refusal(
     An audience belongs to the module the naming register lets declare it: never one the
     core owns (CORE_OWNERS: papaia-prefs, papaia-audit, papaia-people, ...), one whose
     entry names other modules, or one owned by another module (`modules`: the active
-    add-ons and the components of the suite). An owner that is a component repository
-    and no module (`paperless-mcp-rbac` for the add-ons `paperless` and
-    `paperless-connect`) stays declarable until its register entry names its modules; an
-    audience the register does not list is left to the other checks."""
+    add-ons and the components of the suite). For an owner that is a component repository
+    and no module, the entry's `modules` or else AUDIENCE_ADDONS names the add-ons; with
+    neither (`mcp-mssql`, `mcp-wiki`) any add-on may declare it, and an audience the
+    register does not list is left to the other checks (`catalog.conflicts` refuses a
+    second add-on that serves it)."""
     if not isinstance(audience, str):
         return None
     entry = register.audience(audience)
+    if entry is None or not entry.modules:
+        addons = AUDIENCE_ADDONS.get(audience)
+        if addons is not None:
+            if addon in addons:
+                return None
+            return (f"audience '{audience}' may be declared only by {', '.join(addons)}, "
+                    f"not {addon}")
     if entry is None or entry.declared_by(addon):
         return None
     if entry.owner in CORE_OWNERS:

@@ -32,9 +32,23 @@ SUITE = frozenset({"papaia-flow", "papaia-studio", "paperless", "qdrant", "papai
         ("probe", "papaia-connect", "belongs to the core (papaia-connect)"),
         ("probe", "flow", "belongs to papaia-flow"),
         ("papaia-flow", "flow", None),
-        # A component repository owns it, no module: the Paperless add-ons declare it.
+        # A component repository owns it, no module: only the add-ons that ship the tool
+        # server declare it, whether or not they are installed.
         ("paperless", "mcp-paperless", None),
         ("paperless-connect", "mcp-paperless", None),
+        ("probe", "mcp-paperless", "declared only by paperless, paperless-connect"),
+        ("paperless-mcp-rbac", "mcp-paperless", "declared only by paperless"),
+        ("qdrant", "mcp-qdrant", None),
+        ("qdrant-connect", "mcp-qdrant", None),
+        ("probe", "mcp-qdrant", "declared only by qdrant, qdrant-connect"),
+        ("qdrant-ingest", "mcp-qdrant-ingest", None),
+        ("probe", "mcp-qdrant-ingest", "declared only by qdrant-ingest"),
+        ("probe", "mcp-knowledge-map", "declared only by papaia-knowledge-map"),
+        ("espocrm", "mcp-espocrm", None),
+        ("probe", "mcp-espocrm", "declared only by espocrm"),
+        # No add-on is fixed for these two: the first one installed keeps the audience.
+        ("probe", "mcp-mssql", None),
+        ("probe", "mcp-wiki", None),
         ("probe", "mcp-probe", None),  # not registered: left to the other checks
     ],
 )
@@ -57,6 +71,8 @@ def test_an_entry_that_names_its_modules_refuses_every_other():
     assert rs.audience_claim_refusal(register, "paperless", "mcp-paperless", set()) is None
     reason = rs.audience_claim_refusal(register, "probe", "mcp-paperless", set())
     assert reason is not None and "may be declared only by paperless" in reason
+    # The entry's modules are exact: they win over the list of the core.
+    assert rs.audience_claim_refusal(register, "paperless-connect", "mcp-paperless", set())
 
 
 def _claiming(tmp_path, audience: str):
@@ -79,6 +95,45 @@ def test_install_refuses_an_add_on_that_claims_a_core_audience(tmp_path, capsys,
 
     _unchanged_after(config_dir, run)
     assert f"claim: audience '{audience}' belongs to the core" in _err(capsys)
+
+
+@pytest.mark.parametrize("audience", ["mcp-paperless", "mcp-qdrant-ingest"])
+def test_install_refuses_the_audience_of_an_add_on_that_is_not_installed(
+    tmp_path, capsys, audience
+):
+    """A pairing with it may be confirmed already (the bill of materials names
+    `papaia-me -> mcp-paperless`): the foreign add-on would receive those tokens."""
+    config_dir = _install(tmp_path, "", [("addon-probe", "probe", "running")])
+    catalog.render(config_dir, REPO, now=NOW)
+    claim = _claiming(tmp_path, audience)
+
+    def run() -> None:
+        assert cli_addon.cmd_addon_install(_install_args(config_dir, "claim", claim)) == 2
+
+    _unchanged_after(config_dir, run)
+    assert f"claim: audience '{audience}' may be declared only by" in _err(capsys)
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text())
+    deployed["addons"].append({"name": "claim", "path": str(claim), "active": True})
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed))
+    with pytest.raises(catalog.CatalogError, match=f"audience '{audience}' may be declared"):
+        catalog.render(config_dir, REPO, now=NOW)
+    assert audience not in addon_azp.audiences(config_dir, REPO)
+
+
+def test_install_refuses_the_audience_of_another_installed_add_on(tmp_path, capsys):
+    """Also one the register does not list, like the probe's."""
+    config_dir = _install(tmp_path, "", [("addon-probe", "probe", "running")])
+    catalog.render(config_dir, REPO, now=NOW)
+    manifest = yaml.safe_load((FIXTURES / "addon-probe" / "papaia-app.yaml").read_text())
+    audience = manifest["exposes"][0]["audience"]
+    assert REGISTER.audience(audience) is None
+    claim = _claiming(tmp_path, audience)
+
+    def run() -> None:
+        assert cli_addon.cmd_addon_install(_install_args(config_dir, "claim", claim)) == 2
+
+    _unchanged_after(config_dir, run)
+    assert f"audience '{audience}' is served by probe" in _err(capsys)
 
 
 def test_the_render_refuses_an_installed_add_on_that_claims_a_core_audience(tmp_path):
