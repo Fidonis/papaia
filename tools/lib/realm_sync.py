@@ -246,8 +246,8 @@ MANAGED = "papaia.managed"
 OWNER = "papaia.owner"
 # On a module admin role: the sync added it to papaia-admin (or found it there). A marked
 # role missing from the composite was taken out by hand and stays out (#749).
-ADMIN_COMPOSITE = "papaia.admin-composite"
-ADMIN_COMPOSITE_ADDED = "added"
+ADMIN_COMPOSITE = kcs.ADMIN_COMPOSITE
+ADMIN_COMPOSITE_ADDED = kcs.ADMIN_COMPOSITE_ADDED
 TOKEN_EXCHANGE = "standard.token.exchange.enabled"
 MAX_EXCHANGE_SCOPES = 12
 # papaia-legal-hold: the two-person deletion lock of papaia-audit (docs/audit.md); a
@@ -3078,25 +3078,10 @@ def _is_managed(role: dict | None) -> bool:
     return value == "true" or value == ["true"]
 
 
-def _admin_marked(role: dict | None) -> bool:
-    value = ((role or {}).get("attributes") or {}).get(ADMIN_COMPOSITE)
-    return value == ADMIN_COMPOSITE_ADDED or value == [ADMIN_COMPOSITE_ADDED]
-
-
-def _with_admin_mark(role: dict, marked: bool) -> dict:
-    """The body of `PUT /roles/<name>`: Keycloak sets the description from it and replaces
-    the attribute map, so the role's own description and attributes go along."""
-    attributes = {
-        k: v if isinstance(v, list) else [v]
-        for k, v in (role.get("attributes") or {}).items()
-        if k != ADMIN_COMPOSITE
-    }
-    if marked:
-        attributes[ADMIN_COMPOSITE] = [ADMIN_COMPOSITE_ADDED]
-    body = {"name": role["name"], "attributes": attributes}
-    if role.get("description") is not None:
-        body["description"] = role["description"]
-    return body
+# Shared with the role sync, which marks the members of papaia-admin the realm template
+# names (the same attribute, so neither re-adds a role the other marked).
+_admin_marked = kcs.admin_marked
+_with_admin_mark = kcs.with_admin_mark
 
 
 class _Reconciler(_Actions):

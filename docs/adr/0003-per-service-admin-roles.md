@@ -136,6 +136,20 @@ the next `papaia-ctl start`.
 - Existing installations: the first sync after the update marks every module
   admin role that is in the composite at that moment. Until then
   `realm sync --check` reports one deviation per unmarked role.
+- The core's own members of `papaia-admin` follow the same rule. The Keycloak
+  role sync (`papaia-ctl keycloak-role-sync`, run on every start) used to add
+  every member the realm template names on every run. It now marks each
+  member of `papaia-admin` with the same attribute when it adds it or finds it
+  there: the realm roles (`librechat-admin`, `litellm-admin`, `manager-admin`,
+  `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`) and
+  the `realm-management` rights of the manager's Users page alike. A marked
+  member that is missing stays out and is named in a note. Both syncs read and
+  write the one attribute and neither adds back a marked role; only the realm
+  sync clears a mark, on a stale managed module admin role it removes itself,
+  which a template member never is. The other composites of the
+  template (`librechat-admin` with `librechat-user`) stay additive: the mark
+  records membership in `papaia-admin`, and a role may sit in several
+  composites, so one attribute cannot carry them.
 
 The permission report does not name such a role yet: papaia-audit builds it
 from direct role mappings and from an inputs file it reads strictly, so naming

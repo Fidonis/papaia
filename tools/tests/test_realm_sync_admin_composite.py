@@ -128,3 +128,21 @@ def test_check_writes_nothing_on_a_fresh_realm():
         "flow-admin",
         "studio-admin",
     }
+
+
+def test_a_core_role_the_role_sync_marked_is_left_to_it():
+    # A member of papaia-admin from the realm template (not a module role, not managed)
+    # that an operator took out: the realm sync neither adds it back nor clears its mark.
+    realm = FakeRealm()
+    _run(realm, _both())
+    realm.call("POST", "/roles", {"name": "litellm-admin", "attributes": {MARK: ["added"]}})
+    realm.writes.clear()
+    assert _run(realm, _both(), apply=False) == []
+    assert _run(realm, _both()) == []
+    assert realm.writes == []
+    assert "litellm-admin" not in _members(realm)
+    assert _marked(realm, "litellm-admin")
+    # Still a member: left there, mark and all.
+    realm.call("POST", "/roles/papaia-admin/composites", [{"name": "litellm-admin"}])
+    assert _run(realm, _both()) == []
+    assert "litellm-admin" in _members(realm)
