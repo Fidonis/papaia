@@ -90,6 +90,7 @@ next to it, even when it has an inline `:-` default.
 | `OAUTH2_PROXY_COOKIE_SECURE` | Re-derived every run from the `PAPAIA_HOST` scheme |
 | `REVERSE_PROXY_PROVIDER` | `internal_nginx`, `external_proxy` or `no_proxy` |
 | `*_EXT_PORT` | Host ports of the core services with direct port access only (`no_proxy` or `--allow-direct-port-access`, written to the generated `overrides/docker-compose.direct-ports.override.yml`); behind the edge no core service publishes a port |
+| `LITELLM_PUBLIC_URL` | Browser-facing LiteLLM URL, derived by setup. The gateway receives it as `PROXY_BASE_URL` and builds the callback of its UI sign-in from it (`<URL>/sso/callback`, the same address as `GENERIC_REDIRECT_URI`) |
 | `LOCALAI_PUBLIC_URL` | Browser-facing LocalAI URL, derived by setup |
 | `LOCALAI_IMAGE_VARIANT` | LocalAI accelerator image chosen during setup (`cpu`, `nvidia-cuda-12`, `nvidia-cuda-13`, `intel`, `hipblas`, `vulkan`); drives the generated GPU override |
 | `PAPAIA_DEFAULT_MODEL` | Model the aliases `papaia-chat` and `papaia-structured` map onto (a `model_name` of LiteLLM's model list). `setup --local-ai` names the shipped default model when it is empty (`qwen2.5-7b-instruct-q4`, or `qwen2.5-7b-instruct-q8` with an accelerator variant), and the render adds its download to LocalAI's list; `--no-local-ai` drops a shipped default. See [model gateway](./model-gateway.md) |
@@ -301,6 +302,15 @@ Set in the compose file, not in `.env`:
   of the audit source `papaia-work` (`infra/audit/clients/papaia-work`, [audit](audit.md)).
 - Its module API for Mein Bereich (audience `papaia-work-me`) reads the azp allow-list in
   `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed.
+- It takes a person's language, appearance and time zone from `prefs` at
+  `http://prefs:8080` (`WORK_PREFS_URL`, the address `me-web` uses; papaia-work 0.3.0 and
+  later read it), with the person's token exchanged for `papaia-prefs`. Reading needs the
+  pairing `papaia-work` -> `papaia-prefs`; the language and appearance forms of its footer
+  and account menu need its effect `w` as well, approved by a second host account
+  ([README](../README.md#workplace-work)). While `prefs` cannot be read, the values in
+  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. No cookie domain is set
+  (`WORK_PREFS_COOKIE_DOMAIN`, Fidonis/papaia#716): the workplace names its changes to the
+  other modules with a cookie of its own host and reads `prefs` again after a minute.
 - With an external identity provider, the override of the local CA clears
   `WORK_OIDC_CA_FILE`, so the sign-in trusts the system's roots.
 
