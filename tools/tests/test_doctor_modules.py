@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import ssl
 import subprocess
 import sys
 import threading
@@ -38,7 +39,7 @@ class StubModule:
     `revocations_age_seconds` under `/metrics`."""
 
     def __init__(self, *, health="ok", revocations_age=12.0, healthz_body=None,
-                 healthz_code=200, metrics_code=200, metrics_text=None):
+                 healthz_code=200, metrics_code=200, metrics_text=None, tls=None):
         self.health = health
         self.revocations_age = revocations_age
         self.healthz_body = healthz_body
@@ -79,13 +80,19 @@ class StubModule:
                 pass
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.scheme = "http"
+        if tls is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+            self.scheme = "https"
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
     @property
     def address(self) -> str:
-        return f"http://localhost:{self.port}/mcp"
+        return f"{self.scheme}://localhost:{self.port}/mcp"
 
     def close(self):
         self.server.shutdown()
@@ -181,9 +188,16 @@ class Docker(FakeDocker):
                 return self.run_failure
             at = cmd.index("--entrypoint")
             assert cmd[at + 1] == "python3" and cmd[at + 2] == RUNNER_IMAGE
+            # A file the container gets mounted is read from its place on this host.
+            mounts = {}
+            for i, arg in enumerate(cmd[:at]):
+                if arg == "--volume":
+                    source, target, mode = cmd[i + 1].split(":")
+                    assert mode == "ro"
+                    mounts[target] = source
             done = subprocess.run(
-                [sys.executable, *cmd[at + 3:]], capture_output=True, text=True, timeout=60,
-                check=False,
+                [sys.executable, *(mounts.get(a, a) for a in cmd[at + 3:])],
+                capture_output=True, text=True, timeout=60, check=False,
             )
             return CommandResult(done.returncode, done.stdout, done.stderr)
         if cmd[:3] == ["docker", "network", "inspect"]:
@@ -505,6 +519,114 @@ def test_the_probe_container_is_locked_down(stack, stubs):
         assert any(argv[i:i + len(flag)] == flag for i in range(len(argv)))
     for forbidden in ("-v", "--volume", "--mount", "-p", "--publish", "--privileged", "-e"):
         assert forbidden not in argv
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# https modules: verified against the platform CA (#709)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _openssl(*args: str, cwd: Path) -> None:
+    subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _ca(folder: Path, name: str) -> None:
+    _openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+             "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.crt", "-days", "2",
+             "-subj", f"/CN={name}", "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign", cwd=folder)  # fmt: skip
+
+
+def _leaf(folder: Path, name: str, ca: str, dns: str) -> tuple[str, str]:
+    (folder / f"{name}.ext").write_text(
+        f"subjectAltName=DNS:{dns}\nextendedKeyUsage=serverAuth\n", encoding="utf-8"
+    )
+    _openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+             "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr",
+             "-subj", f"/CN={dns}", cwd=folder)  # fmt: skip
+    _openssl("x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.crt", "-CAkey", f"{ca}.key",
+             "-CAcreateserial", "-out", f"{name}.crt", "-days", "2",
+             "-extfile", f"{name}.ext", cwd=folder)  # fmt: skip
+    return str(folder / f"{name}.crt"), str(folder / f"{name}.key")
+
+
+@pytest.fixture(scope="module")
+def tls_files(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("tls")
+    _ca(folder, "platform-ca")
+    _ca(folder, "foreign-ca")
+    return {
+        "ca": folder / "platform-ca.crt",
+        "platform": _leaf(folder, "platform", "platform-ca", "localhost"),
+        "foreign": _leaf(folder, "foreign", "foreign-ca", "localhost"),
+        "other_host": _leaf(folder, "other-host", "platform-ca", "other"),
+    }
+
+
+def write_trust_bundle(stack, ca: Path) -> Path:
+    path = stack["config"] / "certs" / "trust" / "ca-bundle.pem"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(ca.read_text(encoding="utf-8"), encoding="utf-8")
+    return path
+
+
+def test_an_https_module_with_a_platform_certificate_passes(stack, stubs, tls_files):
+    bundle = write_trust_bundle(stack, tls_files["ca"])
+    module = stub_stack(stack, stubs, tls=tls_files["platform"])
+    assert module.address.startswith("https://localhost:")
+    docker = Docker(healthy_core() + healthy_addon())
+    report = run(stack, docker)
+    check = result(report, "modules")
+    assert check.status == PASS, check.summary
+    assert result(report, "revocations_age").status == PASS
+    argv = docker.probe_runs[0]
+    # The trust bundle is the one mount, read-only, and the probe verifies against it.
+    assert argv.count("--volume") == 1
+    assert argv[argv.index("--volume") + 1] == (
+        f"{bundle.resolve()}:{module_health.TRUST_MOUNT}:ro"
+    )
+    assert argv[-1] == module_health.TRUST_MOUNT
+
+
+@pytest.mark.parametrize("leaf", ["foreign", "other_host"])
+def test_an_https_module_that_does_not_verify_fails(stack, stubs, tls_files, leaf):
+    """A certificate of another CA, or of the platform CA for another host name."""
+    write_trust_bundle(stack, tls_files["ca"])
+    module = stub_stack(stack, stubs, tls=tls_files[leaf])
+    check = result(run(stack, Docker(healthy_core() + healthy_addon())), "modules")
+    assert check.status == FAIL
+    assert "SSLCertVerificationError" in check.summary
+    assert "does not verify against the platform CA" in check.summary
+    assert module.requests == []
+
+
+def test_an_https_module_without_a_trust_bundle_is_not_probed(stack, stubs, tls_files):
+    """Never asked with the trust store of the probe image."""
+    stub_stack(stack, stubs, tls=tls_files["platform"])
+    docker = Docker(healthy_core() + healthy_addon())
+    check = result(run(stack, docker), "modules")
+    assert docker.probe_runs == []
+    assert check.status == WARN
+    assert "no platform CA in" in check.summary and "pki-issue" in check.summary
+
+
+def test_an_http_module_gets_no_mount_with_a_trust_bundle(stack, stubs, tls_files):
+    write_trust_bundle(stack, tls_files["ca"])
+    stub_stack(stack, stubs)
+    docker = Docker(healthy_core() + healthy_addon())
+    assert result(run(stack, docker), "modules").status == PASS
+    assert "--volume" not in docker.probe_runs[0]
+    assert docker.probe_runs[0][-1].startswith("[")
+
+
+def test_probe_argv_needs_the_trust_bundle_for_https(stack, tmp_path):
+    write_runner_image(stack)
+    with pytest.raises(module_health.ModuleHealthError, match="trust bundle"):
+        module_health.probe_argv(stack["repo"], "papaia-stub-net", ["https://stub:8443"])
+    odd = tmp_path / "a,b.pem"
+    odd.write_text("x", encoding="utf-8")
+    with pytest.raises(module_health.ModuleHealthError, match="cannot mount"):
+        module_health.probe_argv(stack["repo"], "papaia-stub-net", ["https://stub:8443"], odd)
 
 
 def test_a_probe_that_cannot_start_is_warn(stack, stubs):

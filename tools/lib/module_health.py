@@ -7,11 +7,17 @@ Three reads, nothing written:
   * `GET /healthz` and `GET /metrics` of every running entry with an address, asked from
     inside the network the module lives on. The core reaches no module network itself, so
     one short-lived probe container per network does it: the pinned papaia-manager image
-    (it carries Python), read-only file system, no capabilities, no volume, no published
+    (it carries Python), read-only file system, no capabilities, no published
     port, never pulled, removed when it exits. It runs `PROBE`, which sends two GET
     requests per address without a token, follows no redirect, uses no proxy and prints
     only the status codes, the `/healthz` body (at most 4 KiB) and the values of the gauge
-    `revocations_age_seconds`;
+    `revocations_age_seconds`. An https address (the module certificates of the platform
+    PKI, e.g. under the security profile `kritis`) is verified against the installation's
+    trust bundle `certs/trust/ca-bundle.pem` (lib/pki.py) with its host name checked; that
+    file is the one mount of the container, read-only, and only for a batch with an https
+    address. It is the bundle and not `pki/ca/ca.crt` because it also carries a staged and
+    the retired CAs whose leaves are still served, and the operator's CAs of
+    PAPAIA_PKI_MODE=external, and because it is readable outside the CA's own directory;
   * the membership of every attached core service in the add-on's app network
     (`docker network inspect`), which is the network path `networks.attach` promises.
 
@@ -29,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import catalog, common, deployment, gen_override, keycloak_admin_path
+from . import catalog, common, deployment, gen_override, keycloak_admin_path, pki
 
 HEALTH_STATES = ("ok", "degraded", "down")
 HEALTHZ_LIMIT = 4096
@@ -42,6 +48,11 @@ MAX_ENTRIES = 512
 MAX_ORIGINS_PER_PROBE = 64
 PROBE_LABEL_ROLE = "doctor-probe"
 CORE_PROVIDER_PREFIX = "core:"
+# Where the probe container finds the trust bundle (read-only bind mount of one file).
+TRUST_MOUNT = "/run/papaia/trust/ca-bundle.pem"
+TRUST_BUNDLE_LIMIT = 1024 * 1024
+# A host path Docker's `--volume src:dst:ro` can carry.
+_MOUNT = re.compile(r"\A/[^:,\0]{0,4095}\Z")
 
 # BE-26 `revocations_age`: older than 60 s is `warn`, older than 300 s `fail`.
 REVOCATIONS_WARN_SECONDS = 60
@@ -60,9 +71,11 @@ _SERVICE_HOST = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z"
 )
 
-# Runs inside the probe container with `python3 -I -c`; argv[1] is the JSON list of origins.
+# Runs inside the probe container with `python3 -I -c`; argv[1] is the JSON list of origins,
+# argv[2], when given, the file of CAs an https address is verified against (host name
+# checked). An https address is never asked with the trust store of the image.
 PROBE = rf"""
-import json, re, sys, urllib.error, urllib.request
+import json, re, ssl, sys, urllib.error, urllib.request
 GAUGE = re.compile(
     r"^revocations_age_seconds(?:\{{[^}}]{{0,512}}\}})?"
     r"[ \t]+([0-9.eE+-]{{1,32}})(?:[ \t]+-?[0-9]{{1,20}})?$"
@@ -70,8 +83,21 @@ GAUGE = re.compile(
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}), NoRedirect())
+handlers = [urllib.request.ProxyHandler({{}}), NoRedirect()]
+tls_error = "NoTrustBundle"
+if len(sys.argv) > 2:
+    try:
+        context = ssl.create_default_context(cafile=sys.argv[2])
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+        tls_error = None
+    except Exception as exc:
+        tls_error = type(exc).__name__[:64]
+opener = urllib.request.build_opener(*handlers)
 def get(url, limit):
+    if tls_error is not None and url.startswith("https:"):
+        return None, b"", tls_error
     try:
         with opener.open(url, timeout={REQUEST_TIMEOUT_SECONDS}) as answer:
             return answer.status, answer.read(limit + 1), None
@@ -270,8 +296,34 @@ def outside_the_stack(origin: str) -> str | None:
     return f"{origin} not probed: {host} is not a compose service name"
 
 
-def probe_argv(repo_root: Path, network: str, origins: list[str]) -> list[str]:
-    """The `docker run` command line of one probe container on *network*."""
+def trust_bundle(config_dir: Path) -> Path | None:
+    """The installation's trust bundle when it holds a certificate, else None."""
+    path = pki.trust_bundle_path(config_dir)
+    try:
+        if not path.is_file() or path.stat().st_size > TRUST_BUNDLE_LIMIT:
+            return None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return path if "-----BEGIN CERTIFICATE-----" in text else None
+
+
+def without_trust(config_dir: Path, origin: str) -> str | None:
+    """Why the https *origin* is not probed (no trust bundle to verify it against), or
+    None."""
+    if not origin.startswith("https://") or trust_bundle(config_dir) is not None:
+        return None
+    return (
+        f"{origin} not probed: no platform CA in {pki.trust_bundle_path(config_dir)} to "
+        "verify its certificate against; run 'papaia-ctl pki-issue'"
+    )
+
+
+def probe_argv(
+    repo_root: Path, network: str, origins: list[str], trust: Path | None = None
+) -> list[str]:
+    """The `docker run` command line of one probe container on *network*. *trust* is the
+    trust bundle; a batch with an https origin mounts it read-only and needs it."""
     if not _NETWORK.match(network):
         raise ModuleHealthError(f"{network!r} is not a network name")
     if not origins or len(origins) > MAX_ORIGINS_PER_PROBE:
@@ -282,6 +334,16 @@ def probe_argv(repo_root: Path, network: str, origins: list[str]) -> list[str]:
         refused = outside_the_stack(origin)
         if refused is not None:
             raise ModuleHealthError(refused)
+    mount: list[str] = []
+    verify: list[str] = []
+    if any(origin.startswith("https://") for origin in origins):
+        if trust is None:
+            raise ModuleHealthError("an https address needs the platform trust bundle")
+        source = str(trust.resolve())
+        if not _MOUNT.match(source):
+            raise ModuleHealthError(f"cannot mount {source}: the path carries ':' or ','")
+        mount = ["--volume", f"{source}:{TRUST_MOUNT}:ro"]
+        verify = [TRUST_MOUNT]
     try:
         image = keycloak_admin_path.runner_image(repo_root)
     except keycloak_admin_path.AdminPathError as exc:
@@ -297,10 +359,12 @@ def probe_argv(repo_root: Path, network: str, origins: list[str]) -> list[str]:
         "--pids-limit", "32",
         "--label", "de.fidonis.module=papaia-ctl",
         "--label", f"de.fidonis.role={PROBE_LABEL_ROLE}",
+        *mount,
         "--entrypoint", "python3",
         image,
         "-I", "-c", PROBE,
         json.dumps(origins),
+        *verify,
     ]
 
 
@@ -384,6 +448,11 @@ def parse_probe(text: str, origins: list[str]) -> dict[str, Probe]:
 def health_verdict(probe: Probe, network: str) -> tuple[str, str]:
     """(pass | warn | fail, text) for the `/healthz` answer of one origin."""
     origin = probe.origin
+    if probe.healthz_code is None and (probe.healthz_error or "").startswith("SSL"):
+        return "fail", (
+            f"{origin}: TLS fails from network {network} ({probe.healthz_error})"
+            "; its certificate does not verify against the platform CA for this host name"
+        )
     if probe.healthz_code is None:
         return "fail", (
             f"{origin} does not answer from network {network} "
