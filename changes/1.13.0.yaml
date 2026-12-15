@@ -20,26 +20,3 @@ entries:
       operator beyond its migrations (README, `upgrade`, "Change manifests"), asks for the
       answers before restore point R0 and records them in changes/answers.json. Upgrades
       started from 1.13.0 or newer do this; `--answers=FILE` answers without a terminal.
-  - id: core.pairing-networks
-    kind: info
-    title: Realm sync joins core services to the add-on networks of their pairings
-    explanation: >
-      From this release on, a confirmed pairing of papaia-me or papaia-work with an
-      add-on's audience puts me-web or the workplace's backend into that add-on's network,
-      and a revoked pairing or a removed add-on takes it out again. `papaia-ctl
-      keycloak-role-sync` and `papaia-ctl realm sync` apply this right away and recreate
-      the running core services whose rendered definition changed, also changes still
-      pending from a `setup` without a following `start`. After a `docker compose up` by
-      hand without the override files, run `papaia-ctl keycloak-role-sync` again.
-  - id: core.pairing-self-approval
-    kind: info
-    title: Write pairings follow the four-eyes setting, except from data class vertraulich
-    explanation: >
-      From this release on, the host account that asked for a write pairing approves it
-      itself while `approvals.four_eyes` is off (the default; never in profile kritis),
-      flagged `selbstfreigabe` in the audit row (ADR 0042). A write pairing whose audience
-      serves data class vertraulich (confidential) or above, or whose class cannot be
-      determined, still needs a second host account; so do the pairings of the bill of
-      materials with papaia-connect, papaia-work-me, mcp-paperless and mcp-qdrant. To keep
-      the second person for every write pairing, run `papaia-ctl settings set
-      approvals.four_eyes on`.
