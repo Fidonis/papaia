@@ -1613,6 +1613,10 @@ def build_plan(
                     raise RealmSyncError(
                         f"{entry_label}: role {name} {register.roles[name].refusal()}"
                     )
+                if register.roles[name].test_profile_only:
+                    raise RealmSyncError(
+                        f"{entry_label}: role {name} exists only in the test profile"
+                    )
                 roles.add(name)
             for surface in _list(entry, "ui", entry_label):
                 if not isinstance(surface, dict):

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.papaia.dev/audit.v1.schema.json",
-  "x-papaia-schema-version": "1.4.0",
+  "x-papaia-schema-version": "1.5.0",
   "title": "papaia.audit/1 event (stored form)",
   "description": "One audit event as papaia-audit stores and exports it: the submitted body plus source, seq, prev_hash and hash, which only papaia-audit assigns. A source submits the form '#/$defs/submission'. Events never carry tokens, payloads, titles, search texts, form values or SQL literals; every string is limited to identifiers, and unknown fields are rejected at every level. Rules in contract/audit.md.",
   "type": "object",
@@ -27,6 +27,42 @@
   "required": ["source", "seq", "prev_hash", "hash"],
   "unevaluatedProperties": false,
   "$defs": {
+    "person_operation": {
+      "description": "One operation of the person as the person route of papaia-audit answers it: the projection of a stored row with event operation, role server, identity_kind person, the person's own sub and effect write, send or delete. It carries no values, no object id and no detail (contract/audit.md, Person route).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time", "catalog_id", "operation", "effect", "result", "correlation_id"],
+      "properties": {
+        "time": {"$ref": "#/$defs/body/properties/time"},
+        "catalog_id": {"allOf": [{"$ref": "#/$defs/body/properties/catalog_id"}, {"type": "string"}]},
+        "operation": {"allOf": [{"$ref": "#/$defs/body/properties/operation"}, {"type": "string"}]},
+        "effect": {"enum": ["write", "send", "delete"]},
+        "result": {"$ref": "#/$defs/body/properties/result"},
+        "correlation_id": {"$ref": "#/$defs/correlation_id"},
+        "object_type": {"$ref": "#/$defs/object_ref/properties/type"},
+        "data_class": {"allOf": [{"$ref": "#/$defs/body/properties/data_class"}, {"type": "string"}]}
+      }
+    },
+    "person_operations_page": {
+      "description": "Answer of GET /v1/me/operations of papaia-audit to papaia-me: the person's own operations, newest first, at most 100, and the opaque page token of the next page or null (contract/audit.md, Person route).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operations", "next_page_token"],
+      "properties": {
+        "operations": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/person_operation"}},
+        "next_page_token": {
+          "anyOf": [
+            {
+              "allOf": [
+                {"$ref": "#/$defs/token_free"},
+                {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._-]+$(?!\\n)"}
+              ]
+            },
+            {"type": "null"}
+          ]
+        }
+      }
+    },
     "submission": {
       "description": "Event as a source hands it to its audit writer and delivers it to papaia-audit. Fields assigned by papaia-audit are not allowed here.",
       "$ref": "#/$defs/body",
@@ -250,6 +286,47 @@
                   {"properties": {"four_eyes_old": {"const": "off"}, "four_eyes_new": {"const": "on"}}},
                   {"properties": {"four_eyes_old": {"const": "on"}, "four_eyes_new": {"const": "off"}}}
                 ]
+              }
+            }
+          }
+        },
+        {
+          "description": "The old and new data class values belong to config_changed only.",
+          "if": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "anyOf": [{"required": ["class_old"]}, {"required": ["class_new"]}]
+              }
+            },
+            "required": ["detail"]
+          },
+          "then": {"required": ["event"], "properties": {"event": {"const": "config_changed"}}}
+        },
+        {
+          "description": "An allowed change of a data class records two different values.",
+          "if": {
+            "properties": {
+              "result": {"const": "allowed"},
+              "detail": {"type": "object", "required": ["class_old", "class_new"]}
+            },
+            "required": ["result", "detail"]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "not": {
+                  "anyOf": [
+                    {"properties": {"class_old": {"const": "public"}, "class_new": {"const": "public"}}},
+                    {"properties": {"class_old": {"const": "internal"}, "class_new": {"const": "internal"}}},
+                    {"properties": {"class_old": {"const": "partner_contact"}, "class_new": {"const": "partner_contact"}}},
+                    {"properties": {"class_old": {"const": "personal"}, "class_new": {"const": "personal"}}},
+                    {"properties": {"class_old": {"const": "employee"}, "class_new": {"const": "employee"}}},
+                    {"properties": {"class_old": {"const": "confidential"}, "class_new": {"const": "confidential"}}},
+                    {"properties": {"class_old": {"const": "special"}, "class_new": {"const": "special"}}},
+                    {"properties": {"class_old": {"const": "professional_secret"}, "class_new": {"const": "professional_secret"}}}
+                  ]
+                }
               }
             }
           }
@@ -479,6 +556,21 @@
         "selbstfreigabe": {
           "description": "Approval by the submitter while approvals.four_eyes is off (E-18). Absent for every other approval.",
           "const": true
+        },
+        "class_old": {
+          "description": "Data class change of a catalog entry or operation (operator ceiling): the class in effect before the change, the declared one when no ceiling applied.",
+          "$ref": "#/$defs/data_class_value"
+        },
+        "class_new": {
+          "description": "Data class change: the class after the change; in a denied row or a waiting request the class asked for.",
+          "$ref": "#/$defs/data_class_value"
+        },
+        "operation_name": {
+          "description": "Data class change: the operation of the catalog entry (platform-services.v1 operations[].name) when the change names one; absent for the whole entry.",
+          "allOf": [
+            {"$ref": "#/$defs/token_free"},
+            {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$(?!\\n)"}
+          ]
         }
       },
       "dependentRequired": {
@@ -487,9 +579,16 @@
         "max_days_old": ["idle_days_old", "idle_days_new", "max_days_new"],
         "max_days_new": ["idle_days_old", "idle_days_new", "max_days_old"],
         "four_eyes_old": ["four_eyes_new"],
-        "four_eyes_new": ["four_eyes_old"]
+        "four_eyes_new": ["four_eyes_old"],
+        "class_old": ["class_new"],
+        "class_new": ["class_old"],
+        "operation_name": ["class_old", "class_new"]
       },
       "additionalProperties": false
+    },
+    "data_class_value": {
+      "description": "A value of the data class scale (schemas/data-classes.json), never null.",
+      "enum": ["public", "internal", "partner_contact", "personal", "employee", "confidential", "special", "professional_secret"]
     },
     "lifetime_days": {
       "description": "A delegation lifetime value in days (platform-services.v1 delegations).",
