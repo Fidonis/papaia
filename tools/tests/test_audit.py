@@ -579,13 +579,14 @@ def test_the_schema_file_holds_plain_sql_without_a_password():
     assert "CREATE ROLE audit_ingest" in text and "CREATE ROLE audit_read" in text
 
 
-def test_the_vendored_schema_is_the_revision_with_four_eyes_rows():
+def test_the_vendored_schema_is_the_revision_with_data_class_changes():
     schema = json.loads(
         (SERVICE_DIR / "papaia_audit" / "audit.v1.schema.json").read_text(encoding="utf-8")
     )
     names = {v["name"] for v in VECTORS["valid"]}
 
-    assert schema["x-papaia-schema-version"] == "1.4.0"
+    assert schema["x-papaia-schema-version"] == "1.5.0"
+    assert {"person_operation", "person_operations_page"} <= set(schema["$defs"])
     assert "four_eyes_changed" in schema["$defs"]["event"]["enum"]
     assert "delegation_lifetime_changed" in schema["$defs"]["event"]["enum"]
     assert {
@@ -595,6 +596,8 @@ def test_the_vendored_schema_is_the_revision_with_four_eyes_rows():
         "four_eyes_change",
         "four_eyes_change_refused_in_kritis",
         "self_approval_flagged",
+        "data_class_lowered",
+        "data_class_restored",
     } <= names
 
 

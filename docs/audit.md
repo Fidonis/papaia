@@ -233,7 +233,7 @@ account adds to the same folder. Keep the archive as long as the audit rows of t
 period: its hash is the one in the marker.
 
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
-`papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite
+`papaia.audit/1` schema of the platform kit, schema version 1.5.0 (kit 0.4.0); the test suite
 runs the kit's submission vectors against the ingest. Revision 1.1.0 adds the optional token
 time fields `token_iat`, `token_auth_time` and `token_remaining_s` (integers from 0, or
 `null`); a value other than `null` is accepted only in the server's row of an operation
@@ -248,7 +248,10 @@ change whose file could not be written is followed by a row of the same correlat
 `detail.four_eyes_old` and `detail.four_eyes_new` (`on`/`off`; a stored change carries both
 and they differ) and the self-approval flag `detail.selbstfreigabe` (only `true`, only in an
 allowed row); the core writes it for every change of `approvals.four_eyes` (README,
-`settings`). Rows of earlier revisions stay valid.
+`settings`). Revision 1.5.0 adds the optional `detail` fields `class_old`, `class_new` (a
+pair, only in `config_changed`, and different when the change was allowed) and
+`operation_name` for a lowered or restored data class of a catalog entry, and the answer of
+the person route (`$defs/person_operations_page`). Rows of earlier revisions stay valid.
 
 ## Hash chain and database
 

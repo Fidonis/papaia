@@ -161,6 +161,10 @@
         "input_schema": {"$ref": "#/$defs/JsonSchema"},
         "output_schema": {"$ref": "#/$defs/JsonSchema"},
         "data_class_max": {"$ref": "#/$defs/DataClass"},
+        "data_class_declared": {
+          "$ref": "#/$defs/DataClass",
+          "description": "Present only when the operator lowered the class of this operation: the class the provider declared. data_class_max is then the effective class, always lower; every decision uses data_class_max."
+        },
         "resource": {
           "type": "object",
           "additionalProperties": false,
@@ -203,7 +207,11 @@
         "version": {"type": "integer", "minimum": 1},
         "title": {"$ref": "#/$defs/Text"},
         "payload_schema": {"$ref": "#/$defs/JsonSchema"},
-        "data_class_max": {"$ref": "#/$defs/DataClass"}
+        "data_class_max": {"$ref": "#/$defs/DataClass"},
+        "data_class_declared": {
+          "$ref": "#/$defs/DataClass",
+          "description": "Present only when the operator lowered the class of this event: the class the provider declared. data_class_max is then the effective class, always lower; every decision uses data_class_max."
+        }
       }
     },
     "Target": {
@@ -246,6 +254,35 @@
         "opens_in": {"enum": ["same_tab", "new_tab"]}
       }
     },
+    "Widget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "operation", "input", "content_type", "refresh", "visible_for_roles"],
+      "description": "A view of one reading operation of the same entry; the core fills input and refresh with their defaults. Display only; the module checks rights itself.",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$(?!\\n)"},
+        "title": {"$ref": "#/$defs/Text"},
+        "operation": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$(?!\\n)"},
+        "input": {
+          "$comment": "open object: the fixed arguments of the operation, checked against its input_schema by the manifest check.",
+          "type": "object",
+          "maxProperties": 32
+        },
+        "content_type": {"enum": ["count", "list"]},
+        "refresh": {"type": "integer", "minimum": 60, "maximum": 86400},
+        "visible_for_roles": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/Name"}},
+        "link_target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["module", "target"],
+          "properties": {
+            "module": {"$ref": "#/$defs/Identifier"},
+            "target": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$(?!\\n)"},
+            "item_target": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$(?!\\n)"}
+          }
+        }
+      }
+    },
     "Role": {
       "type": "object",
       "additionalProperties": false,
@@ -278,6 +315,7 @@
         "operations": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/Operation"}},
         "events": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/Event"}},
         "ui": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/Ui"}},
+        "widgets": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"$ref": "#/$defs/Widget"}},
         "downstream": {
           "type": "array",
           "maxItems": 100,
@@ -294,6 +332,14 @@
       "allOf": [
         {"if": {"properties": {"kind": {"enum": ["mcp", "rest", "me"]}}}, "then": {"required": ["address", "audience"]}},
         {"if": {"properties": {"kind": {"const": "mcp"}}}, "then": {"required": ["operations"]}},
+        {
+          "$comment": "Widgets read an operation of their own entry as the person, as in exposes.v1.",
+          "if": {"required": ["widgets"]},
+          "then": {
+            "required": ["operations"],
+            "properties": {"kind": {"enum": ["mcp", "rest"]}, "identity": {"contains": {"const": "person"}}}
+          }
+        },
         {
           "if": {"properties": {"kind": {"const": "ui"}}},
           "then": {"required": ["state", "ui"], "properties": {"ui": {"minItems": 1}}}
