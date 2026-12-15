@@ -61,6 +61,32 @@ def test_an_audience_belongs_to_the_module_the_register_names(addon, audience, r
         assert reason is not None and refused in reason and addon in reason
 
 
+# Tool-server audiences without a fixed add-on: any add-on may declare them.
+OPEN_AUDIENCES = {"mcp-mssql", "mcp-wiki"}
+
+
+def test_the_add_ons_of_the_core_agree_with_the_register():
+    """The list names registered audiences with an exchange scope and the same add-ons the
+    register lets declare the module roles of the tool server. A new `mcp-*` audience
+    without `modules` needs a decision: the list, or OPEN_AUDIENCES."""
+    data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    entries = {(e["kind"], e["name"]): e for e in data["entries"]}
+    scopes = {s["audience"]: s["scope"] for s in data["exchange_scopes"]["scopes"]}
+    tool_servers = {
+        name for kind, name in entries
+        if kind == "audience" and name.startswith("mcp-")
+        and not entries[kind, name].get("modules")
+    }
+
+    assert tool_servers == set(rs.AUDIENCE_ADDONS) | OPEN_AUDIENCES
+    for audience in rs.AUDIENCE_ADDONS:
+        assert scopes[audience] == f"aud-{audience}"
+    for role in ("paperless-user", "paperless-admin"):
+        assert tuple(entries["role", role]["modules"]) == rs.AUDIENCE_ADDONS["mcp-paperless"]
+    for role in ("espocrm-user", "espocrm-admin"):
+        assert (entries["role", role]["owner"],) == rs.AUDIENCE_ADDONS["mcp-espocrm"]
+
+
 def test_an_entry_that_names_its_modules_refuses_every_other():
     data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
     for entry in data["entries"]:
