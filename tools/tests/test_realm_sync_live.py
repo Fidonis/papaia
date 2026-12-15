@@ -618,14 +618,14 @@ def _person(username: str, *, enabled: bool = True) -> str:
 def test_the_paperless_name_list_follows_the_realm(realm):
     """Effective roles as Keycloak computes them: direct, through a group and through a
     composite; deactivated accounts, service accounts and deleted accounts are not listed."""
-    for name in ("paperless-member", "paperless-admin", "pl-bundle"):
+    for name in ("paperless-user", "paperless-admin", "pl-bundle"):
         _ensure("POST", "/papaia/roles", {"name": name})
-    _admin("POST", "/papaia/roles/pl-bundle/composites", [_role("paperless-member")])
+    _admin("POST", "/papaia/roles/pl-bundle/composites", [_role("paperless-user")])
     _ensure("POST", "/papaia/groups", {"name": "pl-archive"})
     (group,) = [g for g in _admin("GET", "/papaia/groups") if g["name"] == "pl-archive"]
-    _admin("POST", f"/papaia/groups/{group['id']}/role-mappings/realm", [_role("paperless-member")])
+    _admin("POST", f"/papaia/groups/{group['id']}/role-mappings/realm", [_role("paperless-user")])
     anna = _person("pl-anna")
-    _admin("POST", f"/papaia/users/{anna}/role-mappings/realm", [_role("paperless-member")])
+    _admin("POST", f"/papaia/users/{anna}/role-mappings/realm", [_role("paperless-user")])
     ben = _person("pl-ben")
     _admin("PUT", f"/papaia/users/{ben}/groups/{group['id']}")
     carla = _person("pl-carla")
@@ -634,17 +634,17 @@ def test_the_paperless_name_list_follows_the_realm(realm):
     _admin("POST", f"/papaia/users/{dora}/role-mappings/realm", [_role("paperless-admin")])
     _person("pl-erik")
     frida = _person("pl-frida", enabled=False)
-    _admin("POST", f"/papaia/users/{frida}/role-mappings/realm", [_role("paperless-member")])
+    _admin("POST", f"/papaia/users/{frida}/role-mappings/realm", [_role("paperless-user")])
     sync_client = _client(rs.SYNC_CLIENT)
     service_user = _admin("GET", f"/papaia/clients/{sync_client['id']}/service-account-user")
     _admin(
         "POST",
         f"/papaia/users/{service_user['id']}/role-mappings/realm",
-        [_role("paperless-member")],
+        [_role("paperless-user")],
     )
 
     master = rs.AdminApi(URL, None, _master_token()).call
-    roles = frozenset({"paperless-member", "paperless-admin"})
+    roles = frozenset({"paperless-user", "paperless-admin"})
     listed = [n for n in rs.paperless_users(master, roles) if n.startswith(("pl-", "service-"))]
     assert listed == ["pl-anna", "pl-ben", "pl-carla", "pl-dora"]
 
@@ -662,10 +662,10 @@ def test_the_paperless_name_list_follows_the_realm(realm):
     _admin(
         "DELETE",
         f"/papaia/users/{service_user['id']}/role-mappings/realm",
-        [_role("paperless-member")],
+        [_role("paperless-user")],
     )
     for user in (ben, carla, dora, frida, _person("pl-erik")):
         _admin("DELETE", f"/papaia/users/{user}")
     _admin("DELETE", f"/papaia/groups/{group['id']}")
-    for name in ("pl-bundle", "paperless-member", "paperless-admin"):
+    for name in ("pl-bundle", "paperless-user", "paperless-admin"):
         _admin("DELETE", f"/papaia/roles/{name}")
