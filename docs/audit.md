@@ -342,7 +342,7 @@ answers only these clients, recognised by their client certificate:
 |---|---|
 | `papaia-manager`, `papaia-ctl` | `/v1/events`, `/v1/exports`, `/v1/person-queries…`, `/v1/access-reports…`, `/v1/legal-holds…` |
 | `papaia-manager` | `/v1/person-requests`, `/v1/person-requests/<id>/confirm\|reject` (requests for information and erasure, see [person-requests.md](person-requests.md#requests-and-confirmation)) |
-| `papaia-me` (page "Aktivität") | `/v1/me/reads` |
+| `papaia-me` (page "Aktivität") | `/v1/me/reads`, `/v1/me/operations` |
 
 The table says which routes a client certificate reaches, not which routes a release
 calls. papaia-manager calls these:
@@ -512,6 +512,46 @@ client `papaia-ctl`; no other route is reachable that way.
 `GET /v1/me/reads` (through `papaia-me`, the person's own token, no role) lists each read
 or export with a ticket about that person: time, the role `papaia-auditor` (never the name
 of the auditor) and the period read. "Mein Bereich → Aktivität" shows it.
+
+`GET /v1/me/operations` (the same client, token and rule) lists the person's own
+operations, as the kit's contract for the activity of Mein Bereich describes them
+(papaia-kit#103): the rows of the event `operation` whose `sub` is the person's, from
+every source, written by the server that carried the operation out (`role` `server`) for a
+person (`identity_kind` `person`), with the effect `write`, `send` or `delete`. Reads and
+checks, the calling module's own row (`role` `caller`) and the rows of service accounts
+are left out. Newest first:
+
+    GET /v1/me/operations?limit=&page_token=
+
+```json
+{
+  "operations": [
+    {
+      "time": "2026-12-14T09:30:12.418Z",
+      "catalog_id": "espocrm.contacts",
+      "operation": "update_contact",
+      "effect": "write",
+      "result": "allowed",
+      "correlation_id": "0193c2a4-5f1e-7c3a-9b2d-4e6f8a1b3c5d",
+      "object_type": "contact",
+      "data_class": "partner_contact"
+    }
+  ],
+  "next_page_token": null
+}
+```
+
+Each entry holds `time` (the time at the source), `catalog_id`, `operation`, `effect`,
+`result` and `correlation_id` with the values of the stored `papaia.audit/1` row (a field
+the row leaves out is `null`), and, where the row has them, `object_type` (the `type` of
+its `object_ref`, never the `id`) and `data_class`. The writing source, the calling client
+(`azp`), the error code, the object's id, the row's values (`detail`, `context`), the
+address (`client_ip`), the person's `sub` and the hash chain are never answered. `limit`
+is 1 to 100 (default 50); `next_page_token` (opaque) continues the list with the older rows
+and is `null` on the last page. Every other parameter, a filter by person, source or
+effect too, answers `400`; grouping answers `403` as on `/v1/events`. Reading one's own
+rows writes no event: it is no read about the person, and it reveals nothing the person
+did not do.
 
 ## Retention
 

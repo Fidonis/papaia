@@ -12,6 +12,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
+  the person's own changes (the server's `operation` rows for the person with effect
+  `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
+  50), with time, `catalog_id`, `operation`, `effect`, `result`, `correlation_id` and,
+  where present, `object_type` and `data_class` only, never the object's id, values,
+  address, source or calling client (docs/audit.md, papaia-kit#103, #717).
+
 ## [1.13.0] - 2026-12-14
 
 Release of suite 1.13.0: upgrades walk through the change manifests of the core and the
