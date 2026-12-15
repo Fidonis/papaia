@@ -3162,8 +3162,13 @@ core make up for that, in both modes:
   request id (the `X-Papaia-Correlation-Id` of the answer) as `correlation_id`. No person,
   origin value, path or body is written. Times are UTC; do not set `TZ` for the proxy
   (`doctor edge_app_origin` warns about lines without a UTC time).
-- **Platform cookies are host-only.** Neither the identity provider, the forward-auth
-  proxies nor the core modules set a cookie with a `Domain` attribute. [`doctor
+- **Platform cookies never reach an app host.** Neither the identity provider nor the
+  forward-auth proxies set a cookie with a `Domain` attribute, and no session cookie of a
+  core module has one. Only the frame cookies `pk_ui` (language, appearance) and
+  `pk_sidebar`, which name no person and hold no secret, may be set for the common parent
+  domain of the modules (`PAPAIA_COOKIE_DOMAIN`,
+  [`docs/configuration.md`](docs/configuration.md)); while the apps share the platform's site
+  they are host-only as well. [`doctor
   edge_app_origin`](#doctor) reads the cookies an anonymous browser gets from every
   platform host (following the redirects to the sign-in on the installation's hosts) and
   fails for one whose `Domain` covers an app host.
@@ -3658,9 +3663,10 @@ azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
 appearance and time zone from `prefs` of [Mein Bereich](#mein-bereich-me), like the manager,
 with the person's token exchanged for `papaia-prefs` (pairing `papaia-work` ->
 `papaia-prefs`). Reading needs the effect `r`; the forms of its footer and account menu
-write, which needs `w` as well and so a second host account. Without the write they answer
-"not set up", and while `prefs` cannot be read the workplace shows the values it keeps
-itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
+write, which needs `w` as well: a write pairing, approved by the account that asks for it
+while `approvals.four_eyes` is `off`, otherwise by a second host account. Without the write
+they answer "not set up", and while `prefs` cannot be read the workplace shows the values it
+keeps itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
 holds (for example `rw` after an installation that confirmed `r`) leaves the recorded
 pairing as it is; `pairing list` shows it as `confirmed with r`, and you give it the new
 effects yourself:
@@ -3668,12 +3674,12 @@ effects yourself:
 ```bash
 tools/papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
 tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
-# as another host account:
+# only with approvals.four_eyes on, as another host account:
 tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
 tools/papaia-ctl start                                          # the realm sync assigns it
 ```
 
-Between the revoke and the second approval the workplace reads nothing at `prefs`.
+Between the revoke and the approval the workplace reads nothing at `prefs`.
 
 **On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
 the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`

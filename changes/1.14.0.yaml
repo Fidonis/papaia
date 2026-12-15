@@ -42,3 +42,12 @@ entries:
       npm-admin and the others, and the realm-management rights of the manager's Users
       page) are marked the same way by `papaia-ctl keycloak-role-sync` and stay out of
       papaia-admin once removed there by hand.
+  - id: core.person-id-claim
+    kind: info
+    title: Exchanged tokens name the person
+    explanation: >
+      From this release on, the realm sync gives every managed client that signs persons in
+      or exchanges their tokens, such as papaia-me and papaia-work, a mapper for the claim
+      person_id, by which modules recognise the person of an exchanged token. Clients of
+      service accounts never get it. Until the first start or sync after the update,
+      `papaia-ctl realm sync --check` reports one deviation per such client.
