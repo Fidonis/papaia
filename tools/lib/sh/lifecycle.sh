@@ -1430,7 +1430,9 @@ _provisioning_step() {
         # The step runs where its service runs: the node of every proxy, Keycloak's node.
         local service="nginx" owners owner rc=0
         [ "$step" = "keycloak-role-sync" ] && service="keycloak"
-        owners="$(py_cli topology-node-of --service="$service")"
+        # Checked rather than left to `set -e`, which does not apply in the `||` list of a
+        # caller: a topology that cannot be read is no installation without the service.
+        owners="$(py_cli topology-node-of --service="$service")" || exit 3
         owners="${owners//$'\r'/}"
         if [ -z "$owners" ]; then
             # As on one host: nothing to provision for a service the installation does not

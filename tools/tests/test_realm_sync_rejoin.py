@@ -33,6 +33,7 @@ from tests.test_addon_start_egress import ADDON_SH, BASH, LIFECYCLE_SH, TOOLS
 
 _JOINS = """        addon-core-joins) log py_cli "$1"; cat "@JOINS@"; return @JOINS_RC@ ;;
         realm-sync) log py_cli "$@"; return @SYNC_RC@ ;;
+        topology-node-of) log py_cli "$1"; return @NODE_OF_RC@ ;;
         keycloak-role-sync) log py_cli "$1"; return @SYNC_RC@ ;;
 """
 _SYNC_LINE = '        keycloak-role-sync) log py_cli "$1"; return @SYNC_RC@ ;;\n'
@@ -50,6 +51,7 @@ def _run(
     verify_rc: int = 0,
     up_rc: int = 0,
     sync_rc: int = 0,
+    node_of_rc: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     if BASH is None:
         pytest.skip("bash is not available")
@@ -81,6 +83,7 @@ def _run(
         .replace("@UP_RC@", str(up_rc))
         .replace("@NPM_RC@", "0")
         .replace("@SYNC_RC@", str(sync_rc))
+        .replace("@NODE_OF_RC@", str(node_of_rc))
         .replace("@LOG@", log.as_posix())
         .replace("@ADDON@", ADDON_SH.as_posix())
         .replace("@LIFECYCLE@", LIFECYCLE_SH.as_posix())
@@ -185,6 +188,23 @@ def test_a_distributed_installation_is_left_to_the_next_start(tmp_path):
     done, calls = _run(tmp_path, "cmd_keycloak_role_sync", mode="distributed")
 
     assert _joins(calls) == [] and _core_ups(calls) == []
+
+
+def test_an_unreadable_topology_is_an_error_and_no_skipped_step(tmp_path):
+    done, calls = _run(
+        tmp_path, "cmd_keycloak_role_sync", mode="distributed", node_of_rc=3
+    )
+
+    assert "py_cli|topology-node-of|" in calls
+    assert done.returncode == 3
+    assert "skipped" not in done.stdout + done.stderr
+
+
+def test_a_distributed_installation_without_keycloak_skips_the_step(tmp_path):
+    done, _ = _run(tmp_path, "cmd_keycloak_role_sync", mode="distributed")
+
+    assert done.returncode == 0, done.stderr
+    assert "skipped" in done.stdout + done.stderr
 
 
 def test_addon_start_does_not_bring_the_services_up_twice(tmp_path):
