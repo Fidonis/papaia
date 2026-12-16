@@ -40,6 +40,7 @@ env:
   BUILDKIT_IMAGE: "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
   # Images of the scan job are pushed here only; the prefix marks them unpublished.
   SCAN_REGISTRY: "localhost:5000/unpublished/"
+  REGISTRY_IMAGE: "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 
 jobs:
   # A core whose VERSION carries a pre-release part accepts the test trust anchor
@@ -64,11 +65,6 @@ jobs:
     needs: release-version
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    services:
-      registry:
-        image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-        ports:
-          - 5000:5000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +73,13 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Check the runner's sign-in to Docker Hub
+        run: .github/scripts/check-docker-hub-sign-in.sh
+      # A service container would be pulled before the check above can run.
+      - name: Start the job's registry
+        run: |
+          docker run -d --name scan-registry -p 127.0.0.1:5000:5000 "${REGISTRY_IMAGE}"
+          curl -fsS -o /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://localhost:5000/v2/
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
@@ -211,6 +214,8 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Check the runner's sign-in to Docker Hub
+        run: .github/scripts/check-docker-hub-sign-in.sh
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
