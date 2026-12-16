@@ -59,7 +59,11 @@ See [`0000-template.md`](./0000-template.md).
 | [0038](./0038-open-the-admin-console-at-the-edge-for-a-recorded-window.md) | Open the identity provider's admin console at the edge only for a short, recorded window | Proposed | 2026-12-10 |
 | [0039](./0039-guide-upgrades-through-change-manifests-and-report-overlay-drift.md) | Guide every upgrade through change manifests and report how far the operator's overrides drift from the standard | Proposed | 2026-12-11 |
 | [0040](./0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md) | Let a pairing name the roles of the person that reach its audience in an exchanged token | Proposed | 2026-12-13 |
+| [0041](./0041-package-espocrm-and-sign-tool-calls-in-with-the-persons-token.md) | Package EspoCRM as the add-on espocrm behind one checked tool server, with person sign-in, events and mail through the platform | Proposed | 2026-12-13 |
 | [0042](./0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md) | Let the requester approve a write pairing while four eyes is off | Proposed | 2026-12-14 |
+| [0043](./0043-publish-the-revocation-list-to-add-on-servers-through-a-core-rendered-mount.md) | Publish the signed revocation list to add-on servers through a core-rendered read-only mount | Proposed | 2026-12-14 |
+| [0044](./0044-hand-me-the-ca-of-a-personal-area-entry-served-over-https.md) | Hand Mein Bereich the CA of a personal-area entry of kind me served over https | Proposed | 2026-12-14 |
+| [0045](./0045-give-the-personal-area-of-a-module-an-audience-of-its-own.md) | Give the personal area of a module an audience of its own instead of sharing the audience of its tools | Proposed | 2026-12-14 |
 
 ## Reserved numbers
 
