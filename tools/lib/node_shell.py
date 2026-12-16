@@ -47,7 +47,6 @@ import shutil
 import signal
 import socket
 import ssl
-import stat
 import subprocess
 import sys
 import tarfile
@@ -775,7 +774,6 @@ def verb_bundle_put(ctx: Context, args: list[str]) -> int:
         raise Refused(f"the bundle's node.json is damaged: {exc}") from exc
     if manifest.get("node") != ctx.node:
         raise Refused(f"this bundle is for node '{manifest.get('node')}', not for '{ctx.node}'")
-    _take_own_ids(incoming / ".env")
     previous_list = ctx.config_dir / BUNDLE_FILES
     previous = (
         set(previous_list.read_text(encoding="utf-8").split("\n")) - {""}
@@ -791,25 +789,6 @@ def verb_bundle_put(ctx: Context, args: list[str]) -> int:
         common.ensure_dir(ctx.config_dir / rel)
     print(f"bundle installed on {ctx.node}: {len(files)} files", flush=True)
     return 0
-
-
-def _take_own_ids(env_file: Path) -> None:
-    """Write the ids of this account as `UID` and `GID` into the bundle's root `.env`. The
-    controller's copy names the operator there. The services and the one-shot Keycloak steps
-    that run as UID:GID read this node's checkout and configuration, which belong to the
-    account node-shell runs as."""
-    if not env_file.is_file():
-        return
-    ids = {"UID": os.getuid(), "GID": os.getgid()}
-    lines = [
-        line
-        for line in env_file.read_text(encoding="utf-8").splitlines()
-        if line.partition("=")[0].strip() not in ids
-    ]
-    lines += [f"{key}={value}" for key, value in ids.items()]
-    common.atomic_write(
-        env_file, "\n".join(lines) + "\n", mode=stat.S_IMODE(env_file.stat().st_mode)
-    )
 
 
 def _swap_bundle(ctx: Context, incoming: Path, files: list[str], previous: set[str]) -> None:

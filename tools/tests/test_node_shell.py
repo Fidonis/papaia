@@ -11,10 +11,10 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from install_helpers import REPO, Installation
+from install_helpers import Installation
 from test_topology import FULL, dmz_split, write_topology
 
-from lib import common, keycloak_admin_path, node_shell, nodes, topology
+from lib import node_shell, nodes, topology
 from lib.node_shell import Context, Refused
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -474,24 +474,6 @@ def test_garbage_is_not_an_archive(tmp_path: Path, capsys):
     ctx = remote_node(tmp_path)
     assert run(ctx, "bundle-put", b"definitely not a tar file") == 2
     assert "not a tar archive" in capsys.readouterr().err
-
-
-def test_an_installed_bundle_carries_the_ids_of_the_node(tmp_path: Path, monkeypatch):
-    ctx = remote_node(tmp_path, checkout=REPO)
-    monkeypatch.setattr(os, "getuid", lambda: 997)
-    monkeypatch.setattr(os, "getgid", lambda: 987)
-    env = b"# ids of the controller's operator\nUID=1000\nCOMPOSE_PROFILES=keycloak\nGID=1000\n"
-    entries = [("node.json", b'{"node": "edge"}', 0o644), (".env", env, 0o600)]
-    assert run(ctx, "bundle-put", tar_bytes(entries)) == 0
-    installed = ctx.config_dir / ".env"
-    root = common.parse_env_file(installed)
-    assert root == {"COMPOSE_PROFILES": "keycloak", "UID": "997", "GID": "987"}
-    assert stat.S_IMODE(installed.stat().st_mode) == 0o600
-    # The one-shot Keycloak step runs as the account that owns the node's files.
-    argv = keycloak_admin_path.oneshot_argv(
-        root, ctx.config_dir, ctx.checkout, ["keycloak-role-sync"]
-    )
-    assert argv[argv.index("--user") + 1] == "997:987"
 
 
 def test_the_controller_never_accepts_uploads(projected: Installation):

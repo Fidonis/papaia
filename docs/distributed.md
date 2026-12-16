@@ -184,9 +184,7 @@ sudo ./papaia-join-edge/install.sh
 The script creates the unprivileged user `papaia` (in the Docker group), the node directory
 (`/srv/papaia-node`) with the first checkout, and an `authorized_keys` entry that allows the
 controller's key exactly one command, from the controller's address only. It prints the node's
-SSH host key fingerprints. The bundle a node receives gets the user and group id of this account
-as its `UID` and `GID`, so they may differ from those of the operator on the controller. Back on
-the controller:
+SSH host key fingerprints. Back on the controller:
 
 ```sh
 tools/papaia-ctl node check edge   # shows the host key fingerprint; confirm it against the script's
