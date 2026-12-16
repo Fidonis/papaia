@@ -24,6 +24,7 @@ from lib import (
     realm_hardening,
     realm_sync,
     secrets,
+    support,
     topology,
 )
 from lib.topology import Node, Topology
@@ -65,6 +66,9 @@ ALL_PROFILES = [
     "rag",
     "smtp",
 ]
+
+
+SIGN_IN = keycloak_role_sync.CORE_PROFILE_SIGN_IN
 
 
 def two_nodes(**placement: str) -> Topology:
@@ -733,6 +737,9 @@ def test_no_bundle_contains_a_secret_of_another_node(full: Installation, preset:
             for (canon_dir, canon_key), aliases in secrets.SECRET_ALIASES.items()
             if any(alias_dir in own_dirs for alias_dir, _ in aliases)
         } - {""}
+        # Keycloak holds the secret of every client that signs in there.
+        if "infra/keycloak" in own_dirs:
+            own |= {tree[d][key] for _, d, key in SIGN_IN.values()}
         referenced = topology.referenced_variables(
             topology.services_of(full.repo, topo.services_on(node, active))
         )
@@ -745,6 +752,76 @@ def test_no_bundle_contains_a_secret_of_another_node(full: Installation, preset:
             text = path.read_text(encoding="utf-8", errors="replace")
             leaked = [v for v in foreign if v in text]
             assert not leaked, f"{node}: {path.name} carries secrets of another node"
+
+
+def test_the_role_sync_on_keycloaks_node_has_the_secrets_of_the_controllers_clients(
+    full: Installation,
+):
+    """Mein Bereich and the workplace run on the controller, the role sync on the node of
+    Keycloak: it creates and aligns their clients with the secrets the services hold."""
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    tree = envtree.load_config_dir_tree(bundle, full.repo)
+    clients = {
+        c["clientId"]: c["secret"] for c in keycloak_role_sync.core_profile_clients(tree)
+    }
+    held = envtree.load_config_dir_tree(full.config, full.repo)
+    assert clients == {client_id: held[d][key] for client_id, d, key in SIGN_IN.values()}
+    assert set(clients) == {"papaia-me", "papaia-work"} and all(clients.values())
+    # In Keycloak's .env, with the secrets of the other clients, and in no other file.
+    for path in bundle_files(full, "edge"):
+        if path != bundle / "infra/keycloak/.env":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert not any(secret in text for secret in clients.values()), path.name
+
+
+def test_a_new_secret_and_a_profile_switched_off_reach_the_next_bundle(full: Installation):
+    """`start` renders the bundles, hands them out and runs the role sync last
+    (cluster.start), so the sync always sees what the services hold."""
+    project(full, dmz_split())
+    common.write_env_file(
+        full.config / "infra/me/.env", {"ME_OIDC_CLIENT_SECRET": "canary-new-me-client-secret"}
+    )
+    root = common.parse_env_file(full.config / ".env")
+    profiles = [p for p in root["COMPOSE_PROFILES"].split(",") if p != "work"]
+    common.write_env_file(full.config / ".env", {"COMPOSE_PROFILES": ",".join(profiles)})
+    held = bundle_env(full, "edge", "infra/keycloak")["WORK_OIDC_CLIENT_SECRET"]
+    project(full, dmz_split())
+    keycloak = bundle_env(full, "edge", "infra/keycloak")
+    assert keycloak["ME_OIDC_CLIENT_SECRET"] == "canary-new-me-client-secret"
+    assert "WORK_OIDC_CLIENT_SECRET" not in keycloak
+    for path in bundle_files(full, "edge"):
+        assert held not in path.read_text(encoding="utf-8", errors="replace"), path.name
+
+
+def test_the_support_bundle_masks_the_secrets_in_a_nodes_bundle(full: Installation):
+    project(full, dmz_split())
+    values = bundle_env(full, "edge", "infra/keycloak")
+    known = support.installation_secrets(full.config, full.repo)
+    for _, _, key in SIGN_IN.values():
+        assert values[key] in known
+        assert values[key] not in support.mask(f"{key}={values[key]}", known)
+
+
+def test_keycloaks_env_has_no_second_copy_where_the_clients_services_run_too(full: Installation):
+    project(full, two_nodes(**topology.preset_placement("dmz-edge", "edge")))
+    keys = {key for _, _, key in SIGN_IN.values()}
+    assert not keys & set(bundle_env(full, "internal", "infra/keycloak"))
+    assert not (topology.bundle_dir(full.config, "edge") / "infra/keycloak").exists()
+    # The configuration itself, which a single host starts from, never has one.
+    assert not keys & set(common.parse_env_file(full.config / "infra/keycloak/.env"))
+
+
+def test_a_secret_that_is_not_generated_yet_is_not_handed_to_keycloaks_node():
+    tree = {
+        "": {"COMPOSE_PROFILES": "keycloak,me,work"},
+        "infra/me": {"ME_OIDC_CLIENT_SECRET": "GENERATE_ME_OIDC_CLIENT_SECRET"},
+        "infra/work": {"WORK_OIDC_CLIENT_SECRET": "canary-work-client-secret"},
+    }
+    handed = keycloak_role_sync.sign_in_secrets_elsewhere(tree, ["infra/keycloak"])
+    assert handed == {"WORK_OIDC_CLIENT_SECRET": "canary-work-client-secret"}
+    tree[""]["COMPOSE_PROFILES"] = "keycloak,me"
+    assert keycloak_role_sync.sign_in_secrets_elsewhere(tree, ["infra/keycloak"]) == {}
 
 
 def test_root_secrets_are_blanked_where_no_service_uses_them(full: Installation):
