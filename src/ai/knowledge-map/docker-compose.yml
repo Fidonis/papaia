@@ -34,12 +34,12 @@ services:
 
   knowledge-map-mcp:
     logging: *papaia-logging
-    # The published papaia-knowledge-map 0.3.0 (linux/amd64, linux/arm64), built
-    # from papaia-knowledge-map 9157472 (tag v0.3.0), the source commit recorded
+    # The published papaia-knowledge-map 0.3.1 (linux/amd64, linux/arm64), built
+    # from papaia-knowledge-map 108137b (tag v0.3.1), the source commit recorded
     # in service-env.json next to every variable the image reads
     # (`python -m lib.knowledge_map_env check`). Settings the core leaves at the
     # image's default, and why: DEFAULTS in tools/lib/knowledge_map_env.py.
-    image: ghcr.io/fidonis/papaia-knowledge-map:0.3.0@sha256:079bc81563331f6ddd085678e8c42fce48889666c178842c06a0d9af4d1d219a
+    image: ghcr.io/fidonis/papaia-knowledge-map:0.3.1@sha256:e22430083ebaa45976d7f2396c9b238188ca5d9aae7b076e9d78720cc8604b8c
     restart: unless-stopped
     environment:
       # The exact https issuer of the tokens (`iss`); the keys come through its
