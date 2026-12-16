@@ -482,6 +482,12 @@ python -m lib.me_profile check && python -m lib.connect_env check \
 tools/check-image-pins check --mode=release
 ```
 
+For papaia-work (`papaia-work-web`, `papaia-work-bff`), take over two declarations of the
+module from a checkout at the released tag as well, both in `src/work-bff/work_bff/me/`:
+`personal-settings.yaml` unchanged to `src/infra/work/personal-settings.yaml` (what Mein
+Bereich shows of the workplace), and the changes of `exposes.yaml` into
+`src/infra/work/exposes.yaml`.
+
 `python -m lib.connect_env check` fails when the registry reads a variable that the
 compose file neither sets nor keeps at the image's default with a recorded reason
 (`DEFAULTS` in `tools/lib/connect_env.py`), and when the development setting

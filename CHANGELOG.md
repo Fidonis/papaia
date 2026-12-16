@@ -42,6 +42,12 @@ based on merged pull requests; this file mirrors the published releases.
   `vectorOwnershipTrackingStart` under `fileConfig` in `librechat.yaml`, which now ship. The
   upgrade takes them over, also in an installation whose overlay has its own `fileConfig`.
   They cover files uploaded from 16 December 2026 on; LibreChat still refuses older ones.
+- The workplace appears in Mein Bereich. Its settings, and the person's conversations,
+  analyses and mailboxes under "Meine Daten" with their export and deletion, were missing
+  there: the module list of Mein Bereich named add-ons only, so the export left out the
+  workplace and still called itself complete, and "Einstellungen" in the workplace led to a
+  page that does not exist. The next `setup`, `start` or `upgrade` lists it; nothing else is
+  needed.
 
 ## [1.13.0] - 2026-12-14
 

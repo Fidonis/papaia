@@ -3599,8 +3599,11 @@ own, so a per-client operation limit at the registry is still open.
 
 **Module list.** `setup` and `start` write the module list of Mein Bereich,
 `personal-settings/registry.yaml` in the config directory, from the `personal_settings:`
-section of every active add-on whose section names the add-on itself; an inactive add-on has no
-entry, and `me-web` checks every entry again against the contract. For a module served over
+section of every active add-on whose section names the add-on itself, and of every core profile
+that is on and ships one (`personal-settings.yaml` next to its `exposes.yaml`; today the
+[workplace](#workplace-work)). An inactive add-on and a profile that is off have no entry, and
+`me-web` checks every entry again against the contract. It reads the list again when it
+changes, without a restart. For an add-on served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
 issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
 `addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
@@ -3661,7 +3664,10 @@ changes, so the gateway's class guard judges every call
 `work-db` is never attachable. Persons with `work-admin` approve each server and its tools.
 
 **Mein Bereich.** The workplace's personal settings appear in Mein Bereich through its module
-API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
+API (audience `papaia-work-me`), and so do the person's conversations, analyses and mailboxes
+under "Meine Daten", with their export and their deletion
+(`src/infra/work/personal-settings.yaml`, the workplace's own declaration). Mein Bereich may
+read, write and delete them only through the
 pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
 azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
 
