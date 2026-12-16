@@ -7,6 +7,7 @@ Everything lives under `$PAPAIA_CONFIG_DIR/infra/audit/`:
     service/ca.crt                the CA it checks client certificates against
     service/sources.json          source -> fingerprints of its client certificates
     service/token-keys.json       the realm's issuer and signing keys, for the read API
+    service/approvals.json        the four-eyes setting in effect (write_approvals)
     secrets/                      database passwords, the key that signs chain heads and
                                   the key of the pseudonyms (read API and SIEM export)
     clients/<source>/             client.crt, client.key and ca.crt of one source
@@ -138,6 +139,7 @@ HEADS_KEY = "heads-signing-key"
 # Never replaced: a new key gives every person a new pseudonym.
 PSEUDONYM_KEY = "pseudonym-key"
 TOKEN_KEYS_FORMAT = "papaia.audit-token-keys/1"
+APPROVALS_FORMAT = "papaia.audit-approvals/1"
 _TOKEN_KEY_FIELDS = ("kid", "kty", "alg", "use", "n", "e")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]{1,1024}$")
 HEADS_FOLDER = "audit-heads"
@@ -318,6 +320,28 @@ def prepare(config_dir: Path) -> None:
     if not (secrets_dir / PSEUDONYM_KEY).is_file():
         common.atomic_write_private(secrets_dir / PSEUDONYM_KEY, secrets.token_urlsafe(48))
     os.chmod(secrets_dir / PSEUDONYM_KEY, 0o600)
+    write_approvals(config_dir)
+
+
+def write_approvals(config_dir: Path) -> Path:
+    """Write service/approvals.json: the four-eyes setting in effect (approvals.four_eyes,
+    always on in security profile kritis; ADR 0047). papaia-audit re-reads it at each
+    decision and keeps the second person while it is missing or unreadable. `prepare`
+    writes it before every start, `papaia-ctl settings set approvals.four_eyes` on change."""
+    from . import realm_sync  # it imports the render path
+
+    four_eyes = "off" if realm_sync.self_approval_allowed(config_dir) else "on"
+    path = audit_dir(config_dir) / "service" / "approvals.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"format": APPROVALS_FORMAT, "four_eyes": four_eyes}) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:
+        common.atomic_write(path, text)
+    os.chmod(path, 0o644)
+    return path
 
 
 def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:

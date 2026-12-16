@@ -72,8 +72,10 @@ class RequestStore(FakeStore):
             return False
         event = self._own_event(build)
         if state == "confirmed":
-            # The database refuses both as well.
-            assert by == item.confirmed_by and by != item.requested_by
+            # The database refuses both as well: the requester confirms only a request
+            # that names them twice, with an event that names the self-approval.
+            alone = bool((event.get("detail") or {}).get("selbstfreigabe"))
+            assert by == item.confirmed_by and alone == (by == item.requested_by)
             assert (key is not None) == (item.operation == "export")
             if key is not None:
                 self.keys[request_id] = key
@@ -112,7 +114,8 @@ class Caller(Api):
     def __init__(self, signer, store) -> None:  # noqa: F811
         super().__init__(signer, store)
         self.api = pr.PersonRequestApi(
-            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now
+            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now,
+            four_eyes=lambda: self.four_eyes,
         )
 
     def host(self, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -157,7 +160,7 @@ def test_a_request_gets_an_id_and_runs_nothing(api, store):
     assert not store.keys
 
 
-def test_the_requesting_person_cannot_be_the_confirming_one(api):
+def test_the_requesting_person_cannot_be_the_confirming_one_while_four_eyes_is_on(api):
     status, problem = api.host("/v1/person-requests", {
         "operation": "erase", "person": ANNA, "requested_by": DANA, "confirmed_by": DANA,
         "transfer_to": None,
@@ -200,6 +203,35 @@ def test_host_routes_are_not_reachable_over_the_network(api):
 
 
 # ── confirmation ─────────────────────────────────────────────────────────────
+
+
+def test_one_person_files_and_confirms_alone_while_four_eyes_is_off(api, store):
+    api.four_eyes = False
+    view = _create(api, "erase", requested_by=DANA, confirmed_by=DANA)
+    (created,) = store.own("person_request_created")
+    assert created["detail"] == {"selbstfreigabe": True}
+    status, confirmed = _confirm(api, view["id"], DANA)
+    assert status == 200 and confirmed["state"] == "confirmed"
+    (event,) = [e for e in store.own("person_request_confirmed") if e["result"] == "allowed"]
+    assert event["sub"] == DANA and event["detail"] == {"selbstfreigabe": True}
+
+
+def test_a_self_named_request_waits_once_four_eyes_is_on(api, store):
+    api.four_eyes = False
+    view = _create(api, "erase", requested_by=DANA, confirmed_by=DANA)
+    api.four_eyes = True
+    status, listing = api.call("GET", "/v1/person-requests", DANA, roles=CONFIRM)
+    assert status == 200 and listing["requests"][0]["can_confirm"] is False
+    status, problem = _confirm(api, view["id"], DANA)
+    assert status == 403 and problem["code"] == "AUDIT-PERSON-REQ-SELF"
+    assert store.requests[view["id"]].state == "open"
+
+
+def test_the_requester_named_once_never_confirms_while_four_eyes_is_off(api, store):
+    api.four_eyes = False
+    view = _create(api, requested_by=DANA, confirmed_by=EMIL)
+    status, problem = _confirm(api, view["id"], DANA)
+    assert status == 403 and problem["code"] == "AUDIT-PERSON-REQ-SELF"
 
 
 def test_self_confirmation_is_refused_and_audited(api, store):
