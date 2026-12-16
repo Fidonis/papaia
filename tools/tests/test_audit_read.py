@@ -11,9 +11,12 @@ import base64
 import contextlib
 import io
 import json
+import ssl
 import subprocess
 import sys
+import threading
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -1444,6 +1447,99 @@ def test_a_distributed_start_that_cannot_fetch_the_keys_fails_its_step(
                                               encoding="utf-8")  # fmt: skip
     assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 1
     assert "public address" in capsys.readouterr().err
+
+
+def _ca(folder: Path, name: str) -> Path:
+    cert = folder / f"{name}.crt"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-nodes", "-days", "2", "-subj", f"/CN={name}", "-keyout", str(folder / f"{name}.key"),
+         "-out", str(cert), "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    return cert
+
+
+@contextlib.contextmanager
+def _realm_served_by(folder: Path, ca: Path, name: str = "localhost"):
+    """The realm's public address on this host with a certificate for `name` from `ca`:
+    yields OIDC_ISSUER."""
+    (folder / "leaf.ext").write_text(
+        f"subjectAltName=DNS:{name}\nbasicConstraints=critical,CA:FALSE\n"
+        "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n", encoding="ascii")  # fmt: skip
+    for argv in (
+        ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-subj", f"/CN={name}", "-keyout", "leaf.key", "-out", "leaf.csr"],
+        ["x509", "-req", "-in", "leaf.csr", "-CA", str(ca), "-CAkey",
+         str(ca.with_suffix(".key")), "-set_serial", "7", "-days", "1", "-extfile", "leaf.ext",
+         "-out", "leaf.crt"],
+    ):  # fmt: skip
+        subprocess.run(["openssl", *argv], cwd=folder, check=True, capture_output=True)
+
+    class Realm(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"path": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Realm)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "leaf.crt", folder / "leaf.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"https://localhost:{server.server_address[1]}/realms/papaia"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    "anchor", ["system", "certs/local-ca.crt", "certs/edge-ca.crt", "certs/trust/ca-bundle.pem"]
+)
+def test_the_realms_public_address_is_trusted_as_the_house_trusts_it(
+    tmp_path, monkeypatch, anchor
+):
+    """papaia/753: the edge serves the public address, with a certificate of a public CA, of
+    the edge CA or of the company, while certs/local-ca.crt signs Keycloak's own."""
+    from lib import cli
+
+    monkeypatch.setenv("no_proxy", "localhost")
+    config, made = tmp_path / "config", tmp_path / "made"
+    (config / "certs" / "trust").mkdir(parents=True)
+    made.mkdir()
+    (config / "certs" / "local-ca.crt").write_bytes(_ca(made, "platform").read_bytes())
+    (config / "certs" / "trust" / "ca-bundle.pem").write_text("", encoding="ascii")
+    other = _ca(made, "other")
+    with _realm_served_by(made, other) as issuer:
+        with pytest.raises(audit.AuditError, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._fetch_token_keys_from_issuer(config, {"OIDC_ISSUER": issuer})
+        if anchor == "system":
+            monkeypatch.setenv("SSL_CERT_FILE", str(other))
+        else:
+            (config / anchor).write_bytes(other.read_bytes())
+        discovery, jwks = cli._fetch_token_keys_from_issuer(config, {"OIDC_ISSUER": issuer})
+    assert discovery["path"].endswith("/.well-known/openid-configuration")
+    assert jwks["path"].endswith("/protocol/openid-connect/certs")
+
+
+def test_the_realms_public_address_needs_a_certificate_for_its_name(tmp_path, monkeypatch):
+    from lib import cli
+
+    monkeypatch.setenv("no_proxy", "localhost")
+    (tmp_path / "certs").mkdir()
+    ca = _ca(tmp_path, "house")
+    (tmp_path / "certs" / "edge-ca.crt").write_bytes(ca.read_bytes())
+    with _realm_served_by(tmp_path, ca, name="other.example.org") as issuer:
+        with pytest.raises(audit.AuditError, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._fetch_token_keys_from_issuer(tmp_path, {"OIDC_ISSUER": issuer})
 
 
 def test_on_the_host_the_one_shot_only_fetches_and_papaia_ctl_writes_the_file(

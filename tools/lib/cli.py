@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -57,6 +58,7 @@ from . import (
     deployment,
     direct_ports,
     doctor,
+    edge_pki,
     envtree,
     erasure_journal,
     erasure_mirror,
@@ -84,6 +86,7 @@ from . import (
     paperless_gate_services,
     person,
     person_request,
+    pki,
     post_restore,
     prerelease_anchor,
     privacy_pack,
@@ -3907,16 +3910,32 @@ def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object
 _REALM_PATH = "/realms/papaia"
 
 
+def _public_ssl_context(config_dir: Path) -> ssl.SSLContext:
+    """TLS to a public address of the installation, as a browser of the house trusts it: the
+    system's store and the installation's own anchors, which are the platform CA, the edge CA
+    (lib/edge_pki.py) and the trust bundle with an imported company CA (lib/pki.py)."""
+    context = ssl.create_default_context()
+    for path in (
+        config_dir / "certs" / "local-ca.crt",
+        edge_pki.ca_paths(config_dir)[0],
+        pki.trust_bundle_path(config_dir),
+    ):
+        if path.is_file() and path.stat().st_size:
+            context.load_verify_locations(cafile=str(path))
+    return context
+
+
 def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object, object]:
     """The same documents from the realm's public address (OIDC_ISSUER): discovery and key
     set need no account. For a distributed installation, whose controller (where
-    papaia-audit runs) does not reach Keycloak's admin port on another node."""
+    papaia-audit runs) does not reach Keycloak's admin port on another node. The edge
+    serves that address, so its certificate need not come from the CA of Keycloak's own."""
     issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
     parts = urllib.parse.urlsplit(issuer)
     if parts.scheme != "https" or not parts.netloc or not issuer.endswith(_REALM_PATH):
         raise audit.AuditError(f"OIDC_ISSUER is no https address of the realm: {issuer!r}")
     base_url = issuer[: -len(_REALM_PATH)]
-    return audit.fetch_token_keys(base_url, keycloak_role_sync._ssl_context(config_dir))
+    return audit.fetch_token_keys(base_url, _public_ssl_context(config_dir))
 
 
 def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
