@@ -21,12 +21,12 @@ BUMPED = {
         "@sha256:4a3967a47031c1fdba8302a6a341be7671101e40b617f7934ba25aac69fcea2b"
     ),
     ("ai/librechat", "librechat-ragapi"): (
-        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.1"
-        "@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4"
+        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.2"
+        "@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141"
     ),
     ("ai/litellm", "litellm"): (
-        "ghcr.io/berriai/litellm:1.112.3"
-        "@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799"
+        "ghcr.io/berriai/litellm:1.113.4"
+        "@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed"
     ),
     ("ai/rag", "qdrant"): (
         "qdrant/qdrant:v1.20.3"
@@ -41,8 +41,8 @@ BUMPED = {
         "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.900"
-        "@sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1"
+        "ghcr.io/firecrawl/firecrawl:2.11.952"
+        "@sha256:2c267242bf05dbdaed58f8daac537c9da136c0650e6df4121082dd776d2f5fba"
     ),
 }
 

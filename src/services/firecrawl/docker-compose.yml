@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   firecrawl:
     logging: *papaia-logging
-    image: ghcr.io/firecrawl/firecrawl:2.11.900@sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1
+    image: ghcr.io/firecrawl/firecrawl:2.11.952@sha256:2c267242bf05dbdaed58f8daac537c9da136c0650e6df4121082dd776d2f5fba
     restart: unless-stopped
     environment:
       REDIS_URL: ${REDIS_URL:-redis://firecrawl-redis:6379}

@@ -12,6 +12,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- The vector database of the chat's file search moves to pgvector 1.0.0 (PostgreSQL 15 as
+  before). It opens the existing database as it is: no re-index, no `ALTER EXTENSION`, and the
+  same documents are found. The extension of an existing database keeps its version `0.8.7`,
+  so the image of the release before can open it again. Do not run
+  `ALTER EXTENSION vector UPDATE` by hand as long as that way back may be needed: after it,
+  only a restore point leads back.
+
 ### Added
 
 - papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
@@ -20,6 +29,11 @@ based on merged pull requests; this file mirrors the published releases.
   50), with time, `catalog_id`, `operation`, `effect`, `result`, `correlation_id` and,
   where present, `object_type` and `data_class` only, never the object's id, values,
   address, source or calling client (docs/audit.md, papaia-kit#103, #717).
+
+### Changed
+
+- Qdrant (profile `rag`) no longer sends usage statistics to its vendor:
+  `QDRANT__TELEMETRY_DISABLED` is set to `true`.
 
 ## [1.13.0] - 2026-12-14
 
