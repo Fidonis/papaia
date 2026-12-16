@@ -33,4 +33,15 @@
 #
 # Every entry is added in a pull request the security officer reviews.
 version: 1
-exceptions: []
+exceptions:
+  # papaia-audit for arm64 only; the entry goes once Alpine serves 3.54.1-r1 for aarch64.
+  - id: CVE-2026-119586
+    package: sqlite-libs
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries sqlite-libs 3.54.1-r0, because Alpine 3.24 serves the
+      fixed 3.54.1-r1 for x86_64 only. The flaw is in the .recover command of the sqlite3
+      command-line shell. That program is a package of its own (sqlite), and the image contains
+      neither the package nor the program, checked in the built image for both platforms.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-16
