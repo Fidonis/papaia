@@ -1554,7 +1554,8 @@ after the point's `created_at` name objects the point brought back. A module pas
 exit code 0) and nothing is left due; it fails when no installed add-on replays the journal, the
 add-on declares no `erasure-replay`, the replay did not run or failed, or the journal cannot be
 read. A scoped restore checks the selected add-ons only. The journals of the core itself
-(`identity`, `core-chat`, `model-gateway`) are listed and left to the core start gate. One line
+(`identity`, `core-chat`, `model-gateway`) are listed only: a person erased since the point is
+back in the core until you erase that person again (`papaia-ctl person erase`). One line
 per module (`erasure probe: <module> pass|fail|core (<n> journaled since the point): <reason>`),
 one audit row `erasure_probe` and `erasure_probe=pass|fail` in `backup.log`; when it fails,
 `restore` exits with code 3. With `--no-restart` the probe does not run.
