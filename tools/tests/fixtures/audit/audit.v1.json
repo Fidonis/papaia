@@ -517,6 +517,72 @@
       }
     },
     {
+      "name": "data_class_lowered",
+      "stage": "submission",
+      "row": {
+        "format": "papaia.audit/1",
+        "time": "2026-11-21T11:10:00.000Z",
+        "source_seq": 330,
+        "correlation_id": "0193a7c1-2b3d-7e4f-9a1b-2c3d4e5f6c01",
+        "writer": "papaia-core/class-ceiling",
+        "role": "server",
+        "sub": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+        "identity_kind": "person",
+        "operation": "class_ceiling.approve",
+        "object_ref": {"type": "class_ceiling", "id": "paperless.documents"},
+        "data_class": "confidential",
+        "result": "allowed",
+        "detail": {
+          "class_old": "professional_secret",
+          "class_new": "confidential",
+          "operation_name": "search_documents",
+          "statement_hash": "sha256:4f2a9c1e7b3d5a8c0e2f4b6d8a1c3e5f7b9d0a2c4e6f8b1d3a5c7e9f0b2d4a6c"
+        },
+        "event": "config_changed"
+      }
+    },
+    {
+      "name": "data_class_restored",
+      "stage": "submission",
+      "row": {
+        "format": "papaia.audit/1",
+        "time": "2026-11-21T11:11:00.000Z",
+        "source_seq": 331,
+        "correlation_id": "0193a7c1-2b3d-7e4f-9a1b-2c3d4e5f6c02",
+        "writer": "papaia-core/class-ceiling",
+        "role": "server",
+        "sub": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+        "identity_kind": "person",
+        "operation": "class_ceiling.revoke",
+        "object_ref": {"type": "class_ceiling", "id": "paperless.documents"},
+        "data_class": "professional_secret",
+        "result": "allowed",
+        "detail": {"class_old": "confidential", "class_new": "professional_secret"},
+        "event": "config_changed"
+      }
+    },
+    {
+      "name": "data_class_change_refused_same_person",
+      "stage": "submission",
+      "row": {
+        "format": "papaia.audit/1",
+        "time": "2026-11-21T11:12:00.000Z",
+        "source_seq": 332,
+        "correlation_id": "0193a7c1-2b3d-7e4f-9a1b-2c3d4e5f6c03",
+        "writer": "papaia-core/class-ceiling",
+        "role": "server",
+        "sub": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+        "identity_kind": "person",
+        "operation": "class_ceiling.approve",
+        "object_ref": {"type": "class_ceiling", "id": "paperless.documents"},
+        "data_class": "confidential",
+        "result": "denied",
+        "error_code": "PK-REVIEW-SELF",
+        "detail": {"class_old": "professional_secret", "class_new": "confidential"},
+        "event": "config_changed"
+      }
+    },
+    {
       "name": "self_approval_flagged",
       "stage": "submission",
       "row": {
@@ -531,6 +597,35 @@
         "result": "allowed",
         "detail": {"selbstfreigabe": true},
         "event": "approval_changed"
+      }
+    },
+    {
+      "name": "outbox_quarantine_marker",
+      "stage": "submission",
+      "row": {
+        "format": "papaia.audit/1",
+        "time": "2026-11-21T11:05:02.317Z",
+        "source_seq": 4711,
+        "correlation_id": "0193a7c1-2b3d-7e4f-9a1b-2c3d4e5f6b06",
+        "writer": "papaia-flow/audit-delivery",
+        "role": "server",
+        "sub": "papaia-flow",
+        "identity_kind": "service",
+        "service_account": "papaia-flow",
+        "azp": "papaia-flow",
+        "aud": null,
+        "catalog_id": "papaia-flow.audit_outbox",
+        "operation": "audit_outbox.quarantine",
+        "effect": "write",
+        "object_ref": {"type": "audit_row", "id": "4711"},
+        "data_class": null,
+        "result": "error",
+        "error_code": "audit.invalid_submission",
+        "detail": {
+          "statement_hash": "sha256:db53b3d922caaa900e25a4496029db9558f4fd2e641e34f907395900b58bfd54",
+          "bytes": 209
+        },
+        "event": "operation"
       }
     }
   ],
@@ -797,6 +892,24 @@
     {"name": "self_approval_flag_as_string", "stage": "submission", "base": "self_approval_flagged",
      "set": {"detail": {"selbstfreigabe": "true"}}, "reason": "type"},
     {"name": "self_approval_flag_on_denied_row", "stage": "submission", "base": "self_approval_flagged",
-     "set": {"result": "denied", "error_code": "PK-REVIEW-SELF"}, "reason": "rule"}
+     "set": {"result": "denied", "error_code": "PK-REVIEW-SELF"}, "reason": "rule"},
+    {"name": "class_value_unknown", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_old": "professional_secret", "class_new": "secret"}}, "reason": "enum"},
+    {"name": "class_value_null", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_old": null, "class_new": "confidential"}}, "reason": "enum"},
+    {"name": "class_values_partial", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_new": "confidential"}}, "reason": "rule"},
+    {"name": "class_change_without_a_change", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_old": "confidential", "class_new": "confidential"}}, "reason": "rule"},
+    {"name": "operation_name_without_classes", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"operation_name": "search_documents"}}, "reason": "rule"},
+    {"name": "operation_name_with_space", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_old": "professional_secret", "class_new": "confidential",
+                        "operation_name": "search documents"}}, "reason": "format"},
+    {"name": "class_values_on_other_event", "stage": "submission", "base": "audit_export_counted",
+     "set": {"detail": {"class_old": "professional_secret", "class_new": "confidential"}}, "reason": "rule"},
+    {"name": "class_change_justification_in_detail", "stage": "submission", "base": "data_class_lowered",
+     "set": {"detail": {"class_old": "professional_secret", "class_new": "confidential",
+                        "justification": "archive holds invoices only"}}, "reason": "unknown field"}
   ]
 }

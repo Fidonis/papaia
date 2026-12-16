@@ -524,11 +524,12 @@ def test_optional_scopes_are_exactly_the_confirmed_pairings_of_installed_audienc
         assert not {n for n in realm.scope_names(client_id, "default") if n.startswith("aud-")}
 
 
-def test_each_exchange_scope_has_exactly_one_audience_mapper():
+def test_each_exchange_scope_has_exactly_one_audience_mapper_and_the_roles_mapper():
     realm = FakeRealm()
     _run(realm, _full_plan())
     scope = next(s for s in realm.scopes.values() if s["name"] == "aud-mcp-paperless")
-    (mapper,) = scope["protocolMappers"]
+    mapper, roles = scope["protocolMappers"]
+    assert rs._same_mapper(roles, rs._exchange_roles_mapper())
     assert mapper["protocolMapper"] == "oidc-audience-mapper"
     assert mapper["config"]["included.client.audience"] == "mcp-paperless"
     assert mapper["config"]["access.token.claim"] == "true"
@@ -959,12 +960,15 @@ def test_a_fixed_audience_mapper_on_a_managed_client_is_reported_and_removed(tmp
     )
     plan = _full_plan()
     drift = _run(realm, plan, apply=False)
-    removed = [c for c in drift if c.name == "flow-engine" and "mapper" in c.action]
+    removed = [
+        c for c in drift if c.name == "flow-engine" and c.operation == "remove_client_mapper"
+    ]
     assert len(removed) == 3
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
     mappers = realm.by_client_id("flow-engine")["protocolMappers"]
-    assert [m["name"] for m in mappers] == ["locale"]
+    # the harmless mapper stays; the sync adds the person id of a person client
+    assert [m["name"] for m in mappers] == ["locale", rs.PERSON_ID_CLAIM]
     rows = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
     mapper_rows = [r for r in rows if r["operation"] == "realm_sync.remove_client_mapper"]
     assert len(mapper_rows) == 3
@@ -1335,6 +1339,42 @@ def test_a_manifest_with_exposes_but_no_name_is_refused(tmp_path):
         rs.load_modules(config_dir, repo_root)
 
 
+def _with_env(config_dir, name: str, text: str) -> None:
+    (config_dir / "addons" / name).mkdir(parents=True, exist_ok=True)
+    (config_dir / "addons" / name / ".env").write_text(text)
+
+
+def test_an_add_on_that_start_leaves_down_for_change_me_is_left_out_with_a_warning(
+    tmp_path, capsys
+):
+    # Flow's notify account names its owner from the install input; while that is still
+    # CHANGE_ME `start` does not start Flow, and the rest of the realm is synced.
+    exposes = [_flow(delegation=DELEGATION).exposes[0]]
+    config_dir, repo_root = _deployment(
+        tmp_path, "papaia-flow", {"name": "papaia-flow", "exposes": exposes}
+    )
+    _with_env(config_dir, "papaia-flow", "PAPAIA_FLOW_NOTIFY_OWNER=CHANGE_ME\nOTHER=1\n")
+
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == []
+    err = capsys.readouterr().err
+    assert "add-on papaia-flow is left out of the realm sync" in err
+    assert "PAPAIA_FLOW_NOTIFY_OWNER" in err and "OTHER" not in err
+
+    _with_env(config_dir, "papaia-flow", "PAPAIA_FLOW_NOTIFY_OWNER=anna\n")
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == ["papaia-flow"]
+
+
+def test_a_client_secret_still_to_copy_keeps_the_add_on_in_the_realm_sync(tmp_path):
+    # REPLACE_WITH_: the secret of a client the realm sync itself creates.
+    exposes = [_flow(delegation=DELEGATION).exposes[0]]
+    config_dir, repo_root = _deployment(
+        tmp_path, "papaia-flow", {"name": "papaia-flow", "exposes": exposes}
+    )
+    _with_env(config_dir, "papaia-flow", "FLOW_CLIENT_SECRET=REPLACE_WITH_SECRET\n")
+
+    assert [m.name for m in rs.load_modules(config_dir, repo_root)] == ["papaia-flow"]
+
+
 def test_a_foreign_module_name_stops_the_sync_before_keycloak(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rs.kcs, "_wait_for_keycloak", lambda *a, **k: pytest.fail("contacted"))
     exposes = [_flow(delegation=DELEGATION).exposes[0]]
@@ -1570,7 +1610,10 @@ def test_role_adding_mappers_on_a_managed_client_are_reported_and_removed(tmp_pa
     assert len([c for c in drift if c.name == "flow-cli"]) == len(ROLE_MAPPERS)
     with rs.AuditLog(tmp_path / "audit.jsonl", "run-1") as audit:
         _run(realm, plan, audit=audit)
-    assert [m["name"] for m in realm.by_client_id("flow-cli")["protocolMappers"]] == ["realm roles"]
+    assert [m["name"] for m in realm.by_client_id("flow-cli")["protocolMappers"]] == [
+        rs.PERSON_ID_CLAIM,
+        "realm roles",
+    ]
     rows = [r for r in _rows(tmp_path / "audit.jsonl") if r["object_ref"]["id"] == "flow-cli"]
     assert len(rows) == len(ROLE_MAPPERS)
     assert _run(realm, plan, apply=False) == []

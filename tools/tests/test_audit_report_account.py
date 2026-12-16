@@ -9,6 +9,7 @@ in-memory Admin API of tests/realm_fake.py.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,8 @@ from lib import access_report as ar
 from lib import audit_report_account as ara
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
+
+REPO = Path(__file__).resolve().parents[2]
 
 REGISTER = rs.load_register()
 TREE = {"": {"COMPOSE_PROFILES": "keycloak,audit"}}
@@ -231,7 +234,7 @@ def test_the_sync_writes_the_inputs_file_with_the_platform_pairing(tmp_path):
     _manager(fake)
     rs.reconcile(fake.call, _plan(), apply=True)
 
-    path = rs.write_report_inputs(fake.call, TREE, config)
+    path = rs.write_report_inputs(fake.call, TREE, config, REPO)
 
     document = json.loads(path.read_text(encoding="utf-8"))
     assert document["format"] == "papaia.access-report-inputs/1"
@@ -245,4 +248,4 @@ def test_the_sync_writes_the_inputs_file_with_the_platform_pairing(tmp_path):
 def test_a_bad_period_stops_the_inputs_file(tmp_path):
     tree = {"": {"COMPOSE_PROFILES": "audit", ar.PERIOD_KEY: "5"}}
     with pytest.raises(rs.RealmSyncError, match="permission report inputs"):
-        rs.write_report_inputs(FakeRealm().call, tree, tmp_path / "config")
+        rs.write_report_inputs(FakeRealm().call, tree, tmp_path / "config", REPO)

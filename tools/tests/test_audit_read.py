@@ -39,7 +39,15 @@ DANA = "3b2c1d0e-9f8a-4b7c-8d6e-5f4a3b2c1d0e"  # papaia-auditor
 EMIL = "4c3d2e1f-0a9b-4c8d-9e7f-6a5b4c3d2e1f"  # papaia-auditor
 DORA = "5d4e3f2a-1b0c-4d9e-8f8a-7b6c5d4e3f2a"  # papaia-admin only
 CHECK = core.SubmissionCheck()
-STORED = Draft202012Validator(json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8")))
+SCHEMA = json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8"))
+STORED = Draft202012Validator(SCHEMA)
+# The answer of the person route and the kit's vectors for it (contract/audit.md).
+PERSON_PAGE = Draft202012Validator(
+    {"$ref": "#/$defs/person_operations_page", "$defs": SCHEMA["$defs"]}
+)
+PERSON_VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures/audit/audit-person-operations.v1.json").read_text("utf-8")
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -243,6 +251,19 @@ class FakeStore:
                 found.append((row.time, query))
         return sorted(found, key=lambda item: item[0], reverse=True)[:limit]
 
+    def operations_of(self, sub: str, before, limit: int) -> list[read.Row]:
+        found = [
+            r
+            for r in self.rows
+            if r.body["event"] == "operation"
+            and r.body.get("sub") == sub
+            and r.body.get("role") == "server"
+            and r.body.get("identity_kind") == "person"
+            and r.body.get("effect") in read.ME_OPERATION_EFFECTS
+            and (before is None or (r.time, r.source, r.seq) < before)
+        ]
+        return sorted(found, key=lambda r: (r.time, r.source, r.seq), reverse=True)[:limit]
+
     def own(self, event: str | None = None) -> list[dict[str, Any]]:
         return [
             r.body
@@ -432,6 +453,8 @@ def test_only_the_reading_clients_reach_the_audit_routes(api):
     assert status == 404 and problem["class"] == "forbidden_or_not_found"
     assert api.call("GET", "/v1/events", caller="papaia-ctl")[0] == 200
     assert api.call("GET", "/v1/me/reads", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-ctl")[0] == 404
     assert api.call("GET", "/v1/unknown")[0] == 404
     assert api.call("DELETE", "/v1/events")[0] == 404
 
@@ -511,6 +534,8 @@ def test_grouping_or_counting_by_person_is_not_offered(api, query):
         "source=papaia-flow&source=papaia-data",
         "limit=501",
         "limit=0",
+        "limit=%C2%B2",
+        "page_token=999999999999999.papaia-flow.1",
         "from=2026-13-01",
         "from=2026-11-02&to=2026-11-01",
         "result=maybe",
@@ -780,6 +805,183 @@ def test_the_affected_person_sees_each_read_but_not_who_read(api):
     text = json.dumps(mine)
     assert DANA not in text and EMIL not in text and REASON not in text
     assert api.call("GET", "/v1/me/reads", BERT, roles=(), caller="papaia-me")[1] == {"reads": []}
+
+
+def _me_operations(api: Api, sub: str = ANNA, query: str = "") -> tuple[int, Any]:
+    return api.call("GET", "/v1/me/operations", sub, roles=(), query=query, caller="papaia-me")
+
+
+def _server_row(seq: int, sub: str | None, time: str, **changes: Any) -> dict[str, Any]:
+    """The tool server's row of an operation a person started through Work."""
+    fields: dict[str, Any] = {
+        "writer": "papaia-work",
+        "role": "server",
+        "azp": "papaia-work",
+        "correlation_id": f"w-{seq}",
+    }
+    return _event(seq, sub, time, **{**fields, **changes})
+
+
+def test_the_person_reads_the_servers_rows_of_their_own_changes_newest_first(api):
+    rows = [
+        _server_row(
+            1,
+            ANNA,
+            "2026-11-03T08:00:00.000Z",
+            catalog_id="espocrm.contacts",
+            operation="update_contact",
+            result="error",
+            error_code="UPSTREAM-503",
+            client_ip="192.0.2.20",
+            object_ref={"type": "contact", "id": "c-4711"},
+            data_class="partner_contact",
+            detail={"count": 3},
+        ),
+        _server_row(2, ANNA, "2026-11-04T08:00:00.000Z", effect="send", operation="send_mail"),
+        # Left out: a read, a check, the caller's row, a service's row, another person.
+        _server_row(3, ANNA, "2026-11-05T08:00:00.000Z", effect="read"),
+        _server_row(4, ANNA, "2026-11-05T09:00:00.000Z", effect="check"),
+        _server_row(5, ANNA, "2026-11-05T10:00:00.000Z", role="caller"),
+        _server_row(
+            6,
+            ANNA,
+            "2026-11-05T11:00:00.000Z",
+            identity_kind="service",
+            service_account="svc-work-sync",
+        ),
+        _server_row(7, BERT, "2026-11-05T12:00:00.000Z"),
+        _server_row(8, ANNA, "2026-11-06T08:00:00.000Z", effect="delete", operation="delete_note"),
+    ]
+    for row in rows:
+        api.store.add("papaia-work", row)
+
+    status, page = _me_operations(api)
+
+    assert status == 200
+    assert page == {
+        "operations": [
+            {
+                "time": "2026-11-06T08:00:00.000Z",
+                "catalog_id": "paperless.documents",
+                "operation": "delete_note",
+                "effect": "delete",
+                "result": "allowed",
+                "correlation_id": "w-8",
+            },
+            {
+                "time": "2026-11-04T08:00:00.000Z",
+                "catalog_id": "paperless.documents",
+                "operation": "send_mail",
+                "effect": "send",
+                "result": "allowed",
+                "correlation_id": "w-2",
+            },
+            {
+                "time": "2026-11-03T08:00:00.000Z",
+                "catalog_id": "espocrm.contacts",
+                "operation": "update_contact",
+                "effect": "write",
+                "result": "error",
+                "correlation_id": "w-1",
+                "object_type": "contact",
+                "data_class": "partner_contact",
+            },
+        ],
+        "next_page_token": None,
+    }
+    # The rows of the fixture are the caller's (Flow); no source, client, error code,
+    # object id, value, address or person is answered.
+    text = json.dumps(page)
+    for absent in (
+        "c-1", "c-3", "c-4", "papaia-work", "flow-engine", "UPSTREAM", "c-4711", "192.0.2",
+        "count", ANNA, BERT, '"sub"', "hash", "source", "azp", "error_code",
+    ):
+        assert absent not in text
+    # Reading the own rows is no read about the person: nothing is written.
+    assert api.store.own() == []
+
+
+def test_the_own_operations_are_paged_by_50_and_across_rows_of_the_same_time(api):
+    for seq in range(1, 4):
+        api.store.add("papaia-work", _server_row(seq, ANNA, "2026-11-03T08:00:00.291Z"))
+    api.store.add("papaia-work", _server_row(4, ANNA, "2026-11-04T08:00:00.000Z"))
+
+    seen: list[str] = []
+    query = "limit=2"
+    while True:
+        status, page = _me_operations(api, query=query)
+        assert status == 200 and len(page["operations"]) <= 2
+        seen.extend(op["correlation_id"] for op in page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit=2&page_token={page['next_page_token']}"
+
+    assert seen == ["w-4", "w-3", "w-2", "w-1"]
+    assert _me_operations(api, DORA)[1] == {"operations": [], "next_page_token": None}
+
+    for seq in range(5, 56):
+        api.store.add("papaia-work", _server_row(seq, ANNA, f"2026-11-05T08:00:{seq:02d}.000Z"))
+    status, page = _me_operations(api)
+    assert len(page["operations"]) == 50 and page["next_page_token"] is not None
+    assert len(_me_operations(api, query="limit=100")[1]["operations"]) == 55
+
+
+def test_the_own_operations_answer_the_vectors_of_the_kit_contract(api):
+    """contract/audit.md, Person route: the selection, its order, its pages and the shape
+    of every answer (`audit.v1` `person_operations_page`)."""
+    selection = PERSON_VECTORS["selection"]
+    api.store.rows = []
+    for item in selection["rows"]:
+        body = dict(item["row"])
+        source, seq, prev, own = (body.pop(k) for k in ("source", "seq", "prev_hash", "hash"))
+        moment = read._parse_time(body["time"])
+        api.store.rows.append(
+            read.Row(source, seq, *(bytes.fromhex(h.split(":")[1]) for h in (prev, own)),
+                     moment, body)
+        )  # fmt: skip
+
+    size, seen, query = selection["page_size"], [], f"limit={selection['page_size']}"
+    while True:
+        status, page = _me_operations(api, selection["sub"], query=query)
+        assert status == 200 and len(page["operations"]) <= size
+        assert not list(PERSON_PAGE.iter_errors(page)), page
+        seen.extend(page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit={size}&page_token={page['next_page_token']}"
+
+    assert seen == selection["operations"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"sub={BERT}",
+        "pseud=P-AAAAAAAA",
+        "source=papaia-flow",
+        "effect=read",
+        "limit=0",
+        "limit=101",
+        "limit=%C2%B2",
+        "page_token=nope",
+        "page_token=999999999999999.papaia-work.1",
+        "limit=1&limit=2",
+    ],
+)
+def test_the_own_operations_take_no_filter_but_the_page(api, query):
+    status, problem = _me_operations(api, query=query)
+    assert status == 400 and BERT not in json.dumps(problem)
+
+
+def test_the_own_operations_offer_no_grouping(api):
+    assert _me_operations(api, query="group_by=source")[0] == 403
+
+
+def test_the_own_operations_need_the_persons_token_through_papaia_me(api):
+    assert api.call("GET", "/v1/me/operations", None, caller="papaia-me")[0] == 401
+    token = api.signer(_claims(ANNA, (), sid=None))
+    assert api.call("GET", "/v1/me/operations", token=token, caller="papaia-me")[0] == 401
+    assert api.call("POST", "/v1/me/operations", ANNA, roles=(), caller="papaia-me")[0] == 404
 
 
 LIFECYCLE = "papaia-lifecycle"
