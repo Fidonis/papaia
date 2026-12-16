@@ -4,13 +4,14 @@ version: 1.13.0
 entries:
   - id: core.restore-points-without-sequence
     kind: known_gap
-    title: A restore does not apply later erasures to accounts, chat and model gateway
+    title: Persons erased after a restore point are back after a restore
     explanation: >
-      A restore brings back the accounts, the chat and the model gateway as they were at the
-      restore point; erasures recorded after it are not applied to them again. The check runs
-      after every restore and keeps the start gate closed while a deleted account is back; it
-      does not look into the chat and the model gateway. After a restore, erase every person
-      again who was erased since the restore point (`papaia-ctl person erase`).
+      A restore brings back the accounts and the chat as they were at the restore point. The
+      core does not apply later erasures to them again, so a person erased since then is back.
+      Erase every person again who was erased since the restore point (`papaia-ctl person
+      erase`); the list of erasure proofs names them. The check runs by itself after a restore
+      and keeps the start gate closed while a deleted account is back; it does not look into
+      the chat.
     applies_to: {profiles: [lifecycle]}
     check: {ctl: [person, verify-erasures], timeout: 300}
   - id: core.guided-upgrades

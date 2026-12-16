@@ -106,9 +106,9 @@ höchstens 60 Minuten.
   Audit steht und nichts mehr fällig ist. Es fällt durch, wenn kein installiertes Add-on das
   Journal einspielt, das Add-on kein `erasure-replay` kennt, das Einspielen fehlte oder
   scheiterte oder das Journal unlesbar ist. Die Ausgabe nennt je Modul `pass`, `fail` oder
-  `core` (Journale des Kerns: Konten, Chat, Modell-Gateway). Diese wendet `restore` nicht
-  erneut an: Personen, die seit dem Punkt gelöscht wurden, mit `papaia-ctl person erase`
-  erneut löschen; die Liste der Löschnachweise nennt sie.
+  `core` (Journale des Kerns: Konten, Chat, Modell-Gateway; nur aufgeführt, nicht geprüft).
+  Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
+  `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
