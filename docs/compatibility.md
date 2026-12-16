@@ -547,10 +547,11 @@ its programs, and the final stage copies only the changed files and the dpkg
 records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851),
 `zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091), the OpenSSL
 packages `libssl3t64`, `openssl` and `openssl-provider-legacy` `3.5.10-1~deb13u1`
-(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, and the
-glibc packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base
-carries `2.41-12+deb13u4`. No other package is upgraded, and no exception is written
-for a finding that has a fix.
+(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, the glibc
+packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base carries
+`2.41-12+deb13u4`, and the shadow packages `passwd` and `login.defs`
+`1:4.17.5-0+deb13u1` (CVE-2026-150246): the base carries `1:4.17.4-2`. No other
+package is upgraded, and no exception is written for a finding that has a fix.
 Once a digest of the base tag carries these versions, the pin moves to it and
 the stage goes. A fixed version that the Debian archive no longer serves fails
 the build loudly rather than silently taking another one.
@@ -571,9 +572,11 @@ CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
 `3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
 and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r32`: the base carries
 `1.37.0-r31` with CVE-2026-140044, fixed in `1.37.0-r32`, the version the
-repositories of the base serve, and `sqlite-libs` `3.54.1-r0`: the base carries
-`3.53.4-r0` with CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in
-`3.54.1-r0`, the version the repositories of the base serve.
+repositories of the base serve, and `sqlite-libs` `3.54.1-r1` for amd64 and
+`3.54.1-r0` for arm64: the base carries `3.53.4-r0` with CVE-2026-119373,
+CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`. The repositories serve
+`3.54.1-r1` (CVE-2026-119586 in the sqlite3 shell, which the image does not carry)
+for x86_64 only; both platforms take it once they serve it for aarch64 too.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.
