@@ -130,6 +130,15 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)"
         " and renders it with the receiver's address into both bundles"
     ),
+    24: (
+        "module roles of the papaia-kit 0.4.0 register: an add-on may declare"
+        " `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in"
+        " `exposes[].roles`, and the realm sync creates them; the tool server client"
+        " `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same"
+        " register; every exchange scope carries the flat `roles` claim, so a tool server"
+        " can check the module role of an exchanged token; every `mcp-*` audience of the"
+        " register is an audit source"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it

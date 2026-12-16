@@ -154,6 +154,36 @@ def test_the_password_file_is_written_from_the_profile_env_while_me_is_on(tmp_pa
     assert path.read_text(encoding="utf-8") == "other"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_an_unchanged_password_keeps_the_file_a_running_prefs_mounts(tmp_path):
+    # prefs and prefs-db mount the file as a single file (a Compose secret with `file:`).
+    # A render that replaced it while they ran took it from prefs: FileNotFoundError on
+    # its next connection, and Me answered 503 (#706).
+    from lib import render_core
+
+    config = _installation(tmp_path, "keycloak,audit,me", "s3cret-value-of-prefs")
+    render_core.ensure_me_secrets(config)
+    path = config / "infra" / "me" / "secrets" / "prefs-db-password"
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+    before = path.stat()
+
+    render_core.ensure_me_secrets(config)
+
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert after.st_mode & 0o777 == 0o644
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+    # A changed value is written, with the same modes.
+    (config / "infra" / "me" / ".env").write_text("PREFS_DB_PASSWORD=other\n", "utf-8")
+    render_core.ensure_me_secrets(config)
+    assert path.read_text(encoding="utf-8") == "other"
+    assert path.stat().st_mtime_ns != before.st_mtime_ns
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert not list(path.parent.glob("*.tmp"))
+
+
 def test_no_password_file_while_me_is_off(tmp_path):
     from lib import render_core
 

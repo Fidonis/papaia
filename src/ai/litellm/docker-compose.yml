@@ -32,6 +32,11 @@ services:
       # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
       # (docs/audit.md). Without the certificate the rows wait in the outbox.
       PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      # The public address of the gateway (root .env, derived by setup). LiteLLM builds the
+      # callback of its UI sign-in from it; without it from the request, which behind the
+      # edge arrives as plain http, and the identity provider refuses that callback
+      # ("Invalid parameter: redirect_uri"). The same base as GENERIC_REDIRECT_URI.
+      PROXY_BASE_URL: ${LITELLM_PUBLIC_URL}
     volumes:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/ai/litellm/config.yaml

@@ -680,7 +680,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if setup_args.enable_smtp and not smtp_was_enabled:
         reporting.print_smtp_next_steps(tree)
     if effective_auth_provider == "external_oidc":
-        reporting.print_external_oidc_checklist(config_dir, tree)
+        reporting.print_external_oidc_checklist(config_dir, tree, repo_root)
     return 0
 
 
@@ -2052,6 +2052,35 @@ def cmd_override_services(args: argparse.Namespace) -> int:
     for service in gen_override.attached_services(Path(args.file)):
         print(service)
     return 0
+
+
+def cmd_addon_core_joins(args: argparse.Namespace) -> int:
+    """Write the core override of every active add-on again, with the services of the
+    confirmed pairings, and print the core services named in one before or after (one per
+    line), for the realm sync's commands to bring the running ones onto their networks."""
+    try:
+        services = gen_override.refresh_addon_joins(
+            Path(args.config_dir), Path(args.repo_root)
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for service in services:
+        print(service)
+    return 0
+
+
+def cmd_me_module_ca_due(args: argparse.Namespace) -> int:
+    """Exit 0 when a `me-web` that started at --started-at (`State.StartedAt` of `docker
+    inspect`) has to start again to trust the module CAs as they are now, 1 when not, 2
+    when the time cannot be read (lib/me_area.py)."""
+    from . import me_area  # it imports realm_sync, which imports the render path
+
+    due = me_area.reload_due(Path(args.config_dir), args.started_at)
+    if due is None:
+        print(f"ERROR: not a start time of a container: {args.started_at!r}", file=sys.stderr)
+        return 2
+    return 0 if due else 1
 
 
 def cmd_npm_provision(args: argparse.Namespace) -> int:
@@ -4980,6 +5009,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_services = sub.add_parser("override-services")
     p_override_services.add_argument("--file", required=True)
     p_override_services.set_defaults(func=cmd_override_services)
+
+    p_addon_core_joins = sub.add_parser("addon-core-joins")
+    p_addon_core_joins.set_defaults(func=cmd_addon_core_joins)
+
+    p_me_module_ca_due = sub.add_parser("me-module-ca-due")
+    p_me_module_ca_due.add_argument("--started-at", required=True)
+    p_me_module_ca_due.set_defaults(func=cmd_me_module_ca_due)
 
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)

@@ -24,6 +24,12 @@ Rules:
 - Requests, decisions, reads with a ticket, resolutions and exports are events of the
   source `papaia-audit`, written before the answer; the affected person reads the reads
   about them at `/v1/me/reads` (through `papaia-me`).
+- The person reads their own operations at `/v1/me/operations` (through `papaia-me`):
+  the server's `operation` rows of every source that act for the person and change
+  something (effect write, send or delete), newest first and paged. Only what was done
+  (time, catalog entry, operation, effect, result, correlation id, the type of the object
+  and the data class) is answered, never the object's id, `detail`, `context`, address,
+  source or calling client.
 
 Answers carry no reason text, token or row in any log; error bodies follow the platform's
 error envelope (class, code, message, hint, correlation id).
@@ -77,6 +83,13 @@ REASON_MIN, REASON_MAX = 20, 1000
 PAGE_DEFAULT, PAGE_MAX = 100, 500
 EXPORT_MAX = 100_000
 ME_READS_MAX = 500
+# A person's own operations (`/v1/me/operations`, papaia-kit#103): the row the server
+# wrote (`role` server) for a person (`identity_kind` person) that changed something.
+# Each answers what was done and how it ended, the type of the object but never its id
+# (`object_ref`), never values (`detail`, `context`), address, source or calling client.
+ME_OPERATION_EFFECTS = ("write", "send", "delete")
+ME_OPERATION_FIELDS = ("catalog_id", "operation", "effect", "result", "correlation_id")
+ME_OPERATIONS_DEFAULT, ME_OPERATIONS_MAX = 50, 100
 
 SEARCH_FIELDS = frozenset(
     {
@@ -107,11 +120,14 @@ _CATALOG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$")
 _CORRELATION_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _UPSTREAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_LIMIT_RE = re.compile(r"[0-9]{1,3}")
 _PAGE_TOKEN_RE = re.compile(r"^([0-9]{1,15})\.([a-z][a-z0-9-]{0,62})\.([0-9]{1,18})$")
 _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z)?$")
 _JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 _QUERY_PATH_RE = re.compile(r"^/v1/person-queries/([0-9a-f-]{36})/(confirm|reject)$")
 _RESULTS = frozenset({"allowed", "denied", "error"})
+# Whole milliseconds since the epoch for a page token, without a float in between.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # DigestInfo of SHA-256 (RFC 8017, section 9.2, note 1).
 _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
@@ -408,6 +424,14 @@ _FIELD_RULES: dict[str, Callable[[str], bool]] = {
 }
 
 
+def _limit(value: str, maximum: int) -> int:
+    """The page size: 1 to `maximum`, plain digits only (`str.isdigit` also takes signs
+    such as a superscript two, which `int` refuses)."""
+    if not _LIMIT_RE.fullmatch(value) or not 1 <= int(value) <= maximum:
+        raise _invalid(f"die Seitengröße (1 bis {maximum})")
+    return int(value)
+
+
 def parse_search(values: Mapping[str, str], allowed: frozenset[str]) -> Search:
     """Filters from query parameters or an export body; unknown names are refused."""
     if set(values) & GROUPING_FIELDS:
@@ -421,14 +445,15 @@ def parse_search(values: Mapping[str, str], allowed: frozenset[str]) -> Search:
         if name in ("from", "to"):
             setattr(search, "start" if name == "from" else "end", _parse_time(value))
         elif name == "limit":
-            if not value.isdigit() or not 1 <= int(value) <= PAGE_MAX:
-                raise _invalid("die Seitengröße (1 bis 500)")
-            search.limit = int(value)
+            search.limit = _limit(value, PAGE_MAX)
         elif name == "page_token":
             match = _PAGE_TOKEN_RE.match(value)
             if not match:
                 raise _invalid()
-            moment = datetime.fromtimestamp(int(match[1]) / 1000, tz=timezone.utc)
+            try:
+                moment = _EPOCH + timedelta(milliseconds=int(match[1]))
+            except OverflowError:  # a time after the year 9999, never issued here
+                raise _invalid() from None
             search.after = (moment, match[2], int(match[3]))
         elif _FIELD_RULES[name](value):
             setattr(search, name, value)
@@ -518,6 +543,12 @@ class Row:
     body: dict[str, Any]
 
 
+def _page_token(row: Row) -> str:
+    """The position after `row`: its time in whole milliseconds, its source and its seq.
+    The route's own selection stays in force, so a token leads to no other row."""
+    return f"{(row.time - _EPOCH) // timedelta(milliseconds=1)}.{row.source}.{row.seq}"
+
+
 class StoreError(Exception):
     """The store could not be reached or refused a statement; answered with 503."""
 
@@ -563,6 +594,15 @@ class ReadStore(Protocol):
     def reads_about(self, sub: str, limit: int) -> list[tuple[datetime, PersonQuery]]:
         """Times of allowed reads, resolutions and exports with a ticket for `sub`, newest
         first."""
+        ...
+
+    def operations_of(
+        self, sub: str, before: tuple[datetime, str, int] | None, limit: int
+    ) -> list[Row]:
+        """Rows of the event `operation` whose `sub` is `sub`, written by the server
+        (`role` server) for a person (`identity_kind` person) with an effect of
+        ME_OPERATION_EFFECTS, from every source, ordered by time, source and seq
+        descending, before `before`."""
         ...
 
     def identity(self, sub: str) -> PersonIdentity | None: ...
@@ -647,6 +687,10 @@ class ReadApi:
             if request.caller not in ME_CALLERS:
                 raise _not_found()
             return self._me_reads(self._identity(request), request)
+        if (method, path) == ("GET", "/v1/me/operations"):
+            if request.caller not in ME_CALLERS:
+                raise _not_found()
+            return self._me_operations(self._identity(request), request)
         if (method, path) == ("POST", IDENTITIES_PATH):
             # A service, proven by its client certificate; no person token.
             if request.caller not in IDENTITY_CALLERS:
@@ -809,12 +853,7 @@ class ReadApi:
             self._emit(
                 "audit_read", identity, cid, query_id=ticket.id, effect="read", rows=len(rows)
             )
-        last = rows[-1] if rows else None
-        token = (
-            f"{int(last.time.timestamp() * 1000)}.{last.source}.{last.seq}"
-            if more and last
-            else None
-        )
+        token = _page_token(rows[-1]) if more and rows else None
         return _json(
             200,
             {
@@ -1093,3 +1132,32 @@ class ReadApi:
                 ]
             },
         )
+
+    def _me_operations(self, identity: Identity, request: Request) -> Response:
+        values = _query_values(request.query)
+        limit_text = values.pop("limit", None)
+        search = parse_search(values, PAGE_FIELDS - {"limit"})
+        limit = ME_OPERATIONS_DEFAULT
+        if limit_text is not None:
+            limit = _limit(limit_text, ME_OPERATIONS_MAX)
+        rows = self.store.operations_of(identity.sub, search.after, limit + 1)
+        more, rows = len(rows) > limit, rows[:limit]
+        token = _page_token(rows[-1]) if more and rows else None
+        return _json(
+            200,
+            {
+                "operations": [self._own_operation(row) for row in rows],
+                "next_page_token": token,
+            },
+        )
+
+    @staticmethod
+    def _own_operation(row: Row) -> dict[str, Any]:
+        entry: dict[str, Any] = {"time": time_text(row.time)}
+        entry.update((name, row.body.get(name)) for name in ME_OPERATION_FIELDS)
+        ref = row.body.get("object_ref")
+        if isinstance(ref, dict) and isinstance(ref.get("type"), str):
+            entry["object_type"] = ref["type"]
+        if isinstance(row.body.get("data_class"), str):
+            entry["data_class"] = row.body["data_class"]
+        return entry

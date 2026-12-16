@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.12.0** release: the Lean Core is stable,
+This is the **1.13.0** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -92,7 +92,9 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 Per-service admin roles (`librechat-admin`, `litellm-admin`, `manager-admin`,
 `npm-admin`, ...) compose under one umbrella role, `papaia-admin` — grant that
 for "admin everywhere", or grant a single per-service role for narrower
-access. See `src/infra/keycloak/README.md` for the full role table.
+access. The admin roles of add-ons (`espocrm-admin`, `paperless-admin`, ...) join
+`papaia-admin` the same way; one taken out of `papaia-admin` by hand in Keycloak stays
+out. See `src/infra/keycloak/README.md` for the full role table.
 
 ---
 
@@ -240,6 +242,18 @@ tools/papaia-ctl start                                                     # 6  
 tools/papaia-ctl doctor                                                    # 7  final check, exit code 0
 tools/papaia-ctl backup                                                    # 8  first restore point
 ```
+
+At its end, command 4 shows the exchange-right pairings of the signed bill of materials with
+the sha256 of the list and asks to confirm it (`setup -y` confirms only with
+`--approve-pairings=<sha256>`; `-y` alone confirms nothing). Confirming it confirms the read
+pairings and, while `approvals.four_eyes` is `off` (the default), also approves the write
+pairings by the same host account, audited as `selbstfreigabe`, so Mein Bereich and the
+workplace can store language and appearance right after `start`. A write pairing whose
+audience serves data class `vertraulich` (`confidential`) or above, or whose class cannot be
+determined, waits for a second host account whatever the setting (for example
+`papaia-me -> papaia-connect`); with `approvals.four_eyes on` every write pairing waits.
+`setup` and `pairing confirm` print the exact `papaia-ctl pairing approve` command the second
+person runs for each of them ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
 
 Row 6 of the question round checks the module list against this release's offer and records
 it in `setup-answers.yaml`; it installs nothing yet. Each chosen module is installed with
@@ -1720,6 +1734,11 @@ profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFI
 `Kritis`) stops `settings`, the catalog render and `doctor approvals` instead of reading as
 `standard`. The setting never applies to the resolution of pseudonyms, the deletion lock or write pairings of data
 class `vertraulich`: they always need a second person.
+Write pairings of the host (`papaia-ctl pairing approve`) follow the setting as well: while it
+is `off` the person who asked approves them alone, flagged `selbstfreigabe`; set it `on` to
+keep the second person ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+A write pairing whose audience serves data class `vertraulich` (`confidential`) or above, or
+whose class cannot be determined from the active declarations, always needs a second person.
 
 Every value is checked before anything is written (lengths, no control characters, mail and phone
 format, raster images only, since an SVG served from a module's origin could carry script).
@@ -1746,12 +1765,23 @@ Exchange rights: which module client may exchange a person's token for which aud
 with which effects (`r` read, `w` write, `d` delete, `x` module interface). `list` shows
 the pairings of the signed bill of materials, whether each reads or writes, its state and
 the sha256 of the list. `confirm` is the confirmation step of `setup`: it confirms the read
-pairings of exactly the list with that digest and records each write pairing as waiting for
-approval. `approve` confirms a pairing; one that writes or deletes is confirmed only when a
-second person approves it — another host account than the one that asked for it (as root,
-the login that called `sudo`). The same person is refused. `revoke` removes a pairing. None
+pairings of exactly the list with that digest; while `approvals.four_eyes` is `off` it also
+approves each write pairing of the list as the confirming host account (`selbstfreigabe`),
+except one whose audience serves data class `confidential` or above or whose class cannot be
+determined, and records the others as waiting for approval with the command the second
+person runs. `approve` confirms a pairing; one that writes or deletes is confirmed only when
+a second person approves it — another host account than the one that asked for it (as root,
+the login that called `sudo`) — or, while `approvals.four_eyes` is `off` and below data class
+`confidential`, by the person who asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+Otherwise the same person is refused. `revoke` removes a pairing. None
 of them takes `-y`. Each decision and each refusal is a `papaia.audit/1` row with the host
 account and the time; a decision takes effect with the next realm sync (`start` runs it).
+A confirmed pairing of Mein Bereich (`papaia-me`) or the workplace (`papaia-work`) with the
+audience of an active add-on also puts `me-web` or `papaia-work-bff` on the add-on's network
+(its front network for Paperless), and a revoked one takes it off: `start`,
+`keycloak-role-sync` and `realm sync` write the add-on's core override again and recreate
+the running service when its networks changed (Seam 1 in
+[`docs/architecture.md`](docs/architecture.md#seam-1--network-core-attaches-to-app)).
 Details: "Pairing approval" in [`docs/architecture.md`](docs/architecture.md).
 
 **The second person.** `security/pairings.yaml` belongs to the account that owns the
@@ -1906,7 +1936,7 @@ tools/papaia-ctl addon chat list   [--json] [--config-dir=PATH]
 | Command | Effect |
 |---|---|
 | `install` | Registers the add-on in `deployment.yaml` as `active`, seeds `addons/<name>/.env` in the config directory, generates the network override, re-renders, and prints an identity-provider checklist. `--path` is required the first time. Before anything is registered, the add-on's images are checked against the signed bill of materials; an add-on outside it needs `--accept-unlisted-images` (see [Image pinning and signatures](#image-pinning-and-signatures)). Aborts if the add-on is incompatible with the current core; `--force` demotes INCOMPATIBLE to a warning and proceeds. Refused, whatever `--force` says, when the add-on would put a second server under an address the installation already has (see [Module selection](#module-selection)), and `paperless` only with its gate. A `--path` that re-points an installed add-on is refused, like `upgrade`, when the version there no longer meets a range another active add-on requires of it. |
-| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. On a single host with the core running, it then connects the add-on to the core without a `papaia-ctl start`: the running core services the add-on attaches (such as `papaia-work-bff` or the proxy of its host names) are recreated on its networks after the same image check `start` runs (a core service whose profile is off stays off), `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm sync gives the realm its clients, `aud-*` scopes and exchange policies, so a confirmed pairing takes effect. A step that fails is reported, not fatal: the add-on keeps running, and the message names the command that completes it. With the core down, or in a distributed installation, the next `papaia-ctl start` does this. |
+| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. On a single host with the core running, it then connects the add-on to the core without a `papaia-ctl start`: the running core services the add-on attaches (such as `papaia-work-bff` or the proxy of its host names, and the services of confirmed pairings with its audiences, such as `me-web`) are recreated on its networks after the same image check `start` runs (a core service whose profile is off stays off), `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm sync gives the realm its clients, `aud-*` scopes and exchange policies, so a confirmed pairing takes effect. A step that fails is reported, not fatal: the add-on keeps running, and the message names the command that completes it. With the core down, or in a distributed installation, the next `papaia-ctl start` does this. |
 | `install --node=NAME` | Distributed installations only: the node the add-on runs on. Without it, the add-on goes to the node of the core services it attaches to. An add-on whose `networks.attach` names services on two nodes is **not placeable** and is refused whatever `--force` says: its network exists on one node only. On a remote node the add-on travels in the node's bundle, and `start`, `stop` and `start --addons` run it there. |
 | `upgrade` | Moves an installed add-on to another version of itself, kept in a directory of its own (`--path`). Nothing in the registered directory is touched: the registration is repointed and the old one is kept as `previous` ([ADR 0008](docs/adr/0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md)). Refused when the new version no longer meets a range another active add-on requires of it (`requires.addons`); `--force` proceeds with a warning. A `paperless` version without its gate is refused, not forcible (see [Module selection](#module-selection)). The images of the new version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. See [Upgrading an add-on](#upgrading-an-add-on). |
 | `rollback` | One step back: repoints the add-on at the version it had before the last upgrade and forgets `previous`. The add-on's data is left alone unless `--restore-data` restores the restore point the upgrade took. Refused, like `upgrade`, when the older version does not meet a range another active add-on requires of it, and for a `paperless` version without its gate. The images of the older version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. |
@@ -1960,6 +1990,23 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   2 and the conflict named, for example `service name 'qdrant' is used by the core and
   qdrant` for a Qdrant add-on next to the profile `rag`. Nothing is written; `--force` does
   not lift it. The check runs also before the installation has a catalog.
+- **An add-on serves only audiences of its own.** An `exposes` entry whose `audience` the
+  naming register gives the core (`papaia-prefs`, `papaia-audit`, `papaia-people`, ...)
+  or another module (for example `flow` of papaia-flow) ends `addon install` and `addon
+  start` with exit 2 and stops the catalog render, for example `claim: audience
+  'papaia-prefs' belongs to the core (papaia-me), not to claim`; no core service joins an
+  add-on network for a pairing with such an audience. The audience of a tool server belongs
+  to the add-ons that ship it, installed or not: `mcp-paperless` to `paperless` and
+  `paperless-connect`, `mcp-qdrant` to `qdrant` and `qdrant-connect`, `mcp-qdrant-ingest` to
+  `qdrant-ingest`, `mcp-espocrm` to `espocrm`. `mcp-mssql`, `mcp-wiki` and audiences outside
+  the register have no fixed add-on; there the first one installed keeps the audience, and a
+  second one that serves it is refused.
+- **A tile without an address is left out, not refused.** A `ui` entry whose host key
+  (`<HOST_KEY>_HOST`) has no https address in the add-on's `.env` or the root `.env`, and
+  that the core does not name itself (`integration.nginx` list form), takes the add-on's
+  own https public URL `<NAME>_PUBLIC_URL` from its `.env` (Paperless:
+  `PAPERLESS_PUBLIC_URL`). Without one the entry stays out of the module switcher with a
+  warning naming the key to set; `start` and the add-on commands go on.
 - **Soft dependencies.** An entry of `requires.addons` names an add-on by `name` (or `id`)
   and may carry `optional: true`: the add-on runs without it and only loses what the other
   one adds (Studio declares `{id: papaia-data, optional: true}` for the handover to Data).
@@ -3118,8 +3165,13 @@ core make up for that, in both modes:
   request id (the `X-Papaia-Correlation-Id` of the answer) as `correlation_id`. No person,
   origin value, path or body is written. Times are UTC; do not set `TZ` for the proxy
   (`doctor edge_app_origin` warns about lines without a UTC time).
-- **Platform cookies are host-only.** Neither the identity provider, the forward-auth
-  proxies nor the core modules set a cookie with a `Domain` attribute. [`doctor
+- **Platform cookies never reach an app host.** Neither the identity provider nor the
+  forward-auth proxies set a cookie with a `Domain` attribute, and no session cookie of a
+  core module has one. Only the frame cookies `pk_ui` (language, appearance) and
+  `pk_sidebar`, which name no person and hold no secret, may be set for the common parent
+  domain of the modules (`PAPAIA_COOKIE_DOMAIN`,
+  [`docs/configuration.md`](docs/configuration.md)); while the apps share the platform's site
+  they are host-only as well. [`doctor
   edge_app_origin`](#doctor) reads the cookies an anonymous browser gets from every
   platform host (following the redirects to the sign-in on the installation's hosts) and
   fails for one whose `Domain` covers an app host.
@@ -3471,12 +3523,14 @@ client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external ident
 manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
 secret there; the token exchange of each client on the allow-list to `papaia-prefs` is set up
 there as well. Mein Bereich may write to `prefs` only
-after its pairing is confirmed and, as a write pairing, approved by a second host account:
+after its pairing is confirmed and, as a write pairing, approved. While `approvals.four_eyes` is
+`off` (the default) confirming the list approves it as well (`prefs` serves data class
+`personal`); with `approvals.four_eyes on` a second host account approves it:
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-prefs waits
-# as another host account than the one that confirmed:
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # four eyes off: approved alone
+# four eyes on: papaia-me -> papaia-prefs waits; as another host account than the one that confirmed:
 tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-prefs --effects=rw
 tools/papaia-ctl start                                          # the realm sync assigns it
 ```
@@ -3501,9 +3555,9 @@ manager with `papaia-prefs` itself (effect `r`; `pairings.yaml` may still name t
 client `papaia-manager` gets the optional scope `aud-papaia-prefs` and `prefs` releases it with
 the effect read, so the manager renders its pages in the language and appearance a person chose
 in Mein Bereich. The manager's footer and account menu change them through the same exchange,
-which is a write: that effect is a pairing like Mein Bereich's, confirmed and approved by a
-second host account (`pairing approve --client=papaia-manager --audience=papaia-prefs
---effects=rw`), and joins the read on the list. Until then the manager only reads, and a
+which is a write: that effect is a pairing like Mein Bereich's, approved with the list while
+`approvals.four_eyes` is `off` and otherwise by a second host account (`pairing approve
+--client=papaia-manager --audience=papaia-prefs --effects=rw`), and joins the read on the list. Until then the manager only reads, and a
 change from its menus is refused.
 
 **Connection registry.** With the profile [`connect`](#connection-registry-connect)
@@ -3522,7 +3576,8 @@ while both are on:
   when `me` is off);
 - Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connect`
   with the effects `r` (list accounts, mandates and uses) and `d` (end a mandate). It is part of
-  the bill of materials and, because it ends mandates, needs a second host account:
+  the bill of materials and needs a second host account whatever `approvals.four_eyes` says:
+  it deletes, and the registry serves data class `confidential` (ADR 0042):
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
@@ -3544,7 +3599,12 @@ own, so a per-client operation limit at the registry is still open.
 section of every active add-on whose section names the add-on itself; an inactive add-on has no
 entry, and `me-web` checks every entry again against the contract. For a module served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
-issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
+issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
+`addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
+place after its first `addon start`. `me-web` reads a module's CA when it first calls the
+module; on one host these commands, `keycloak-role-sync` and `realm sync` restart a running
+`me-web` that started before a module CA changed. Only `me-web` mounts the folder, read-only;
+it holds no secret.
 
 ### Workplace (`work`)
 
@@ -3601,6 +3661,28 @@ changes, so the gateway's class guard judges every call
 API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
 pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
 azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
+
+**Language and appearance.** From papaia-work 0.3.0 the workplace takes a person's language,
+appearance and time zone from `prefs` of [Mein Bereich](#mein-bereich-me), like the manager,
+with the person's token exchanged for `papaia-prefs` (pairing `papaia-work` ->
+`papaia-prefs`). Reading needs the effect `r`; the forms of its footer and account menu
+write, which needs `w` as well: a write pairing, approved by the account that asks for it
+while `approvals.four_eyes` is `off`, otherwise by a second host account. Without the write
+they answer "not set up", and while `prefs` cannot be read the workplace shows the values it
+keeps itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
+holds (for example `rw` after an installation that confirmed `r`) leaves the recorded
+pairing as it is; `pairing list` shows it as `confirmed with r`, and you give it the new
+effects yourself:
+
+```bash
+tools/papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
+tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
+# only with approvals.four_eyes on, as another host account:
+tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
+tools/papaia-ctl start                                          # the realm sync assigns it
+```
+
+Between the revoke and the approval the workplace reads nothing at `prefs`.
 
 **On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
 the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`

@@ -54,6 +54,28 @@ der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
 Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 
+Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
+dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
+Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
+Formulare in Fußzeile und Kontomenü schreiben und brauchen auch `w`. Solange
+`approvals.four_eyes` aus ist (Vorgabe, nie im Profil `kritis`), gibt das anfragende Konto diese
+Kopplung selbst frei (im Audit als `selbstfreigabe` vermerkt, ADR 0042), sonst ein zweites Konto
+des Hosts. Bis dahin antworten sie mit „nicht eingerichtet“. Hat die Installation die Kopplung mit
+`r` bestätigt und nennt eine spätere Stückliste sie mit `rw`, bleibt die bestätigte Kopplung, wie
+sie ist; `papaia-ctl pairing list` zeigt sie als `confirmed with r` und nennt die Befehle, mit
+denen Sie ihr die neue Wirkung geben:
+
+```sh
+papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
+papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
+# nur mit approvals.four_eyes on, als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
+papaia-ctl start
+```
+
+Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs` und
+zeigt die Werte, die er selbst hält.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
@@ -109,7 +131,8 @@ bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst geset
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Weil sie löscht, braucht sie nach der
-Bestätigung die Freigabe durch ein zweites Konto des Hosts:
+Bestätigung die Freigabe durch ein zweites Konto des Hosts, auch wenn `approvals.four_eyes` aus
+ist, denn das Register hält Daten der Klasse `vertraulich` (ADR 0042):
 
 ```sh
 papaia-ctl pairing list
@@ -225,6 +248,12 @@ papaia-ctl start
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
   zugeordnete oder entfernte Rolle eine (`<scope>/<rolle>`).
+- Das getauschte Token nennt die Rollen zweimal: in `realm_access.roles` und im flachen Claim
+  `roles`, den jeder Scope `aud-<audience>` schreibt. Werkzeug-Server auf Basis von papaia-kit
+  lesen die Modulrollen nur aus `roles`. Beide nennen dieselben Rollen; der Claim fügt keine
+  hinzu. Ein Scope aus einem älteren Kern bekommt ihn beim nächsten `papaia-ctl realm sync`
+  (der auch bei jedem `papaia-ctl start` läuft); bis dahin lehnt ein solcher Server jede Person
+  wegen fehlender Rolle ab, und Mein Bereich zeigt für die Verbindung keinen Zugriff.
 
 ## Der Chat
 

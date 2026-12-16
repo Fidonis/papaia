@@ -36,7 +36,7 @@ def _role(name: str, owner: str, modules: list[str] | None = None) -> dict:
 
 
 REGISTER = _register(
-    _role("paperless-member", "paperless-mcp-rbac", PAPERLESS_MODULES),
+    _role("paperless-user", "paperless-mcp-rbac", PAPERLESS_MODULES),
     _role("paperless-admin", "paperless-mcp-rbac", PAPERLESS_MODULES),
     {
         "name": "svc-paperless-ingest",
@@ -53,7 +53,7 @@ REGISTER = _register(
 )
 
 
-def _paperless(name: str = "paperless", *, roles=("paperless-member",), **extra) -> rs.Module:
+def _paperless(name: str = "paperless", *, roles=("paperless-user",), **extra) -> rs.Module:
     entry = {
         "id": "paperless.mcp",
         "kind": "mcp",
@@ -110,7 +110,7 @@ def test_an_entry_without_modules_is_declared_by_the_module_named_like_its_owner
 
 
 def test_an_entry_with_modules_is_declared_by_those_modules_only():
-    entry = REGISTER.roles["paperless-member"]
+    entry = REGISTER.roles["paperless-user"]
     assert entry.declarers == ("paperless", "paperless-connect")
     assert entry.declared_by("paperless")
     assert entry.declared_by("paperless-connect")
@@ -125,7 +125,7 @@ def test_an_entry_with_modules_is_declared_by_those_modules_only():
 @pytest.mark.parametrize("modules", ["paperless", [""], ["Paperless"], [1], {"a": 1}])
 def test_a_malformed_modules_field_is_refused(modules):
     with pytest.raises(rs.RealmSyncError, match="modules must be a list of module names"):
-        _register(_role("paperless-member", "paperless-mcp-rbac", modules))
+        _register(_role("paperless-user", "paperless-mcp-rbac", modules))
 
 
 def test_the_shipped_register_still_loads():
@@ -138,9 +138,9 @@ def test_the_shipped_register_still_loads():
 
 @pytest.mark.parametrize("module", PAPERLESS_MODULES)
 def test_an_allowed_module_declares_a_role_owned_by_a_component(module):
-    plan = _plan(_paperless(module, roles=("paperless-member", "paperless-admin")))
-    assert plan.roles["paperless-member"] == module
-    assert plan.paperless_roles == frozenset({"paperless-member", "paperless-admin"})
+    plan = _plan(_paperless(module, roles=("paperless-user", "paperless-admin")))
+    assert plan.roles["paperless-user"] == module
+    assert plan.paperless_roles == frozenset({"paperless-user", "paperless-admin"})
     assert "paperless-admin" in plan.admin_members
 
 
@@ -151,10 +151,10 @@ def test_two_allowed_modules_installed_together_are_refused():
 
 
 def test_a_module_the_register_does_not_allow_is_refused():
-    module = _flow(roles=[{"name": "flow-member"}, {"name": "paperless-member"}])
+    module = _flow(roles=[{"name": "flow-member"}, {"name": "paperless-user"}])
     with pytest.raises(
         rs.RealmSyncError,
-        match="role paperless-member belongs to paperless-mcp-rbac and may be declared only "
+        match="role paperless-user belongs to paperless-mcp-rbac and may be declared only "
         "by paperless, paperless-connect",
     ):
         _plan(module)
@@ -174,7 +174,7 @@ def test_a_legacy_entry_keeps_the_owner_rule():
 
 def test_without_the_field_a_component_role_is_refused_as_before():
     # The register before Fidonis/papaia-kit#75: the owner is the repository.
-    register = _register(_role("paperless-member", "paperless-mcp-rbac"))
+    register = _register(_role("paperless-user", "paperless-mcp-rbac"))
     with pytest.raises(rs.RealmSyncError, match="belongs to paperless-mcp-rbac$"):
         _plan(_paperless(), register=register)
 
@@ -253,7 +253,7 @@ def test_the_snapshot_carries_the_modules_once_the_kit_names_them():
         REGISTER=[
             _kit_entry("mcp-paperless", "audience", "paperless-mcp-rbac"),
             _kit_entry(
-                "paperless-member",
+                "paperless-user",
                 "role",
                 "paperless-mcp-rbac",
                 modules=frozenset({"paperless-connect", "paperless"}),
@@ -266,8 +266,8 @@ def test_the_snapshot_carries_the_modules_once_the_kit_names_them():
     )
     text = kit_snapshot._register_text({"package": "papaia-kit", "version": "9.9.9"}, names)
     entries = {e["name"]: e for e in json.loads(text)["entries"]}
-    assert entries["paperless-member"]["modules"] == ["paperless", "paperless-connect"]
+    assert entries["paperless-user"]["modules"] == ["paperless", "paperless-connect"]
     assert "modules" not in entries["flow-member"]
     assert "modules" not in entries["mcp-paperless"]
     register = rs.Register({**json.loads(text), "removed": []})
-    assert register.roles["paperless-member"].declared_by("paperless-connect")
+    assert register.roles["paperless-user"].declared_by("paperless-connect")
