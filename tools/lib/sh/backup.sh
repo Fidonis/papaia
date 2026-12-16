@@ -1316,6 +1316,12 @@ cmd_recover_snapshot() {
     local backup_dir
     backup_dir="$(_resolve_backup_dir "")" || exit 3
     _RECOVER_BACKUP_DIR="$backup_dir"
+    if [ "$(py_cli erasure-journal-kept | tr -d '\r')" = "no" ]; then
+        error "This installation keeps no erasure journal at the backup target (the lifecycle"
+        error "profile is off), so recover-snapshot has nothing to apply. Nothing was changed."
+        error "Repeat the deletions since the snapshot by hand (docs/lifecycle.md)."
+        exit 3
+    fi
     if [ ! -d "$backup_dir/erasure-journal" ] || [ -L "$backup_dir/erasure-journal" ]; then
         error "The erasure journal $backup_dir/erasure-journal is not reachable: mount the"
         error "backup target and run 'papaia-ctl recover-snapshot' again. Nothing was changed."
@@ -1393,6 +1399,10 @@ cmd_recover_snapshot() {
         error "recover-snapshot ran, but doctor still reports a failure (see above)."
         exit "$doctor_rc"
     fi
+    if [ "$(py_cli erasure-not-applied | tr -d '\r')" != "0" ]; then
+        warn "recover-snapshot complete, but deletions may be back (see the warnings above)."
+        return 0
+    fi
     success "recover-snapshot complete: the erasure journal is applied in every add-on."
 }
 
@@ -1404,15 +1414,30 @@ _restore_probe() {
     [ -n "$only" ] && flags+=(--addons="$addons")
     local out rc=0
     out="$(py_cli erasure-probe ${flags[@]+"${flags[@]}"} | tr -d '\r')" || rc=$?
-    local kind module state count reason total=0
+    local kind module state count reason total=0 unproven=0
     while IFS=$'\t' read -r kind module state count reason; do
         [ "$kind" = PROBE ] || continue
         total=$((total + 1))
+        if [ "$state" = open ]; then
+            unproven=$((unproven + 1))
+            warn "erasure probe: $module: deletions since $restore_id may be back (see the warning above)"
+            continue
+        fi
         info "erasure probe: $module $state ($count journaled since the point): $reason"
     done <<< "$out"
     case "$rc" in
         0)
+            if [ "$unproven" -gt 0 ]; then
+                _backup_log "$backup_dir" probe "$restore_id" ok "modules=$total erasure_probe=open"
+                warn "erasure probe: $unproven add-on(s) may hold data deleted since $restore_id;"
+                warn "'papaia-ctl doctor' names them until you confirm (docs/lifecycle.md)."
+                return 0
+            fi
             _backup_log "$backup_dir" probe "$restore_id" ok "modules=$total erasure_probe=pass"
+            if [ "$total" -eq 0 ]; then
+                info "erasure probe: no erasure journal at the backup target to compare with"
+                return 0
+            fi
             success "erasure probe passed: nothing deleted since $restore_id came back"
             return 0
             ;;
@@ -1481,6 +1506,8 @@ _restore_close_pending() {
     case "$POST_RESTORE_STATUS" in
         ok|failed) state="$POST_RESTORE_STATUS" ;;
     esac
+    # Everything was written, but the command ends with a failure: not `ok` in the log.
+    [ "${_RESTORE_OPEN[3]}" != ok ] || _RESTORE_OPEN[3]=partial
     _restore_close "$state"
     if [ "$state" = "ok" ]; then
         error "Restore point $id was written and post-restore ran, but the stack did not"

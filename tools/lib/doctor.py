@@ -3018,7 +3018,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         read_epoch,
     )
 
-    from . import erasure_mirror, module_actions
+    from . import erasure_mirror, erasure_targetless, module_actions
 
     name = "state_epoch"
     if not ctx.configured:
@@ -3042,21 +3042,46 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                      if "erasure-replay" in a)
         if due:
             details["behind"] = due
-            fails.append(f"{', '.join(due)}: erasure journal not applied yet. {sentence}")
+        behind = []
+        for module in due:
+            try:
+                if erasure_targetless.find_target(ctx.config_dir, module) == \
+                        erasure_targetless.KEPT:
+                    behind.append(module)
+                else:
+                    fails.append(f"{module}: its deletions since the last restore are not applied "
+                                 f"again yet. Run 'papaia-ctl addon start {module}'")
+            except erasure_targetless.TargetRefused as exc:
+                fails.append(erasure_targetless.refusal(ctx.config_dir, module, exc))
+        if behind:
+            fails.append(f"{', '.join(behind)}: erasure journal not applied yet. {sentence}")
+
+    try:
+        not_applied = erasure_targetless.load(ctx.config_dir)
+    except ValueError as exc:
+        warns.append(str(exc))
+    else:
+        if not_applied:
+            details["not_applied"] = sorted(not_applied)
+        for module, records in sorted(not_applied.items()):
+            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
+                         f"{erasure_targetless.advice(module)}")
 
     epoch = None
+    kept = lifecycle_on or (target.parent.is_dir()
+                            and erasure_targetless.ever_kept(ctx.config_dir))
     try:
-        epoch = read_epoch(target)
+        epoch = read_epoch(target) if kept else None
     except JournalUnavailableError:
-        if not lifecycle_on and not target.parent.is_dir():
-            return CheckResult(name, SKIP, "no erasure journal on this installation")
         warns.append(f"the erasure journal at the backup target {target} is not reachable; "
                      "the comparison is provisional (see doctor lifecycle)")
     except JournalError:
         fails.append(f"{target}/epoch is damaged; the start gate stays closed")
     if epoch is None and not warns and not fails and not lifecycle_on:
         return CheckResult(name, SKIP,
-                           "no erasure journal epoch yet (the lifecycle profile is off)")
+                           "no erasure journal epoch yet (the lifecycle profile is off)" if kept
+                           else "no erasure journal on this installation (the lifecycle profile "
+                                "is off)")
 
     if lifecycle_on:
         found = _lifecycle_container(ctx)
