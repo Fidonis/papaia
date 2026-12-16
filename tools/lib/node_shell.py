@@ -403,7 +403,8 @@ def _probe_links(ctx: Context) -> list[dict]:
 
 # Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
 # environment, which a node does not have (it has PyYAML only).
-DOCTOR_SKIP = ("addon_compat", "ctl_runtime", "state_epoch")
+# addon_data: on a node an add-on has one directory for every version.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
 
 
 def verb_doctor(ctx: Context, args: list[str]) -> int:

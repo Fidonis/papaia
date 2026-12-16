@@ -551,6 +551,12 @@ def format_plan(plan: dict) -> str:
         )
     if plan["needs_input"]:
         lines.append("Needs a value before it can run: " + ", ".join(plan["needs_input"]))
+    blocking = (plan.get("data") or {}).get("blocking")
+    if blocking:
+        lines.append(
+            f"Data in the directory of the installed version ({len(blocking)} folder(s)):"
+            " REFUSED (see below)"
+        )
     images = plan.get("images")
     if images:
         lines.append("Images of the new version: " + {

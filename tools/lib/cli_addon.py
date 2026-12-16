@@ -20,6 +20,7 @@ import yaml
 
 from . import (
     addon_core_env,
+    addon_data,
     addon_upgrade,
     addons,
     audit,
@@ -455,6 +456,23 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
     )
 
 
+def _data_refusal(
+    name: str, current_path: Path, new_path: Path, config_dir: Path, repo_root: Path,
+    command: str,
+) -> tuple[list[addon_data.Folder], str | None]:
+    """The data folders that registering `new_path` would leave behind in the directory of
+    the installed version, and the refusal with the steps (lib/addon_data.py). Not
+    forcible: the new version would start without the data, and whoever deletes the old
+    directory later would delete it."""
+    folders = addon_data.blocking(name, current_path, new_path, config_dir)
+    if not folders:
+        return [], None
+    return folders, addon_data.refusal(
+        name, folders, new_path, config_dir, repo_root,
+        again=f"papaia-ctl {command} {name} --path={new_path}",
+    )
+
+
 def _catalog_refuses(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> bool:
     """Check the catalog of the installation `deployed` describes before it is saved.
     A declaration can be valid on its own and still clash with the installation (an id
@@ -804,6 +822,17 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             f"refuse or skip it. Remove it and install it as '{manifest.get('name')}'.",
             file=sys.stderr,
         )
+
+    if existing is not None and args.path:
+        # Registering another directory is an upgrade or a rollback by another route: the
+        # data in the registered one stays there (`addon upgrade` refuses it as well).
+        _, refusal = _data_refusal(
+            name, deployment.resolve_addon_path(existing, repo_root), addon_path,
+            config_dir, repo_root, "addon install",
+        )
+        if refusal:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+            return 2
 
     anchor = getattr(args, "test_trust_anchor", None)
     anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
@@ -1412,13 +1441,37 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     if images_status:
         plan["images"] = {"status": images_status}
     images_refused = images_status == addon_upgrade.IMAGES_REFUSED
-    plan["blocked"] = bool(exit_code) or images_refused
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    folders, data_refusal = _data_refusal(
+        args.name, candidate.current_path, candidate.new_path, config_dir, repo_root,
+        "addon upgrade",
+    )
+    previous = candidate.entry.get("previous")
+    data_warnings = addon_data.warnings(
+        args.name,
+        candidate.entry,
+        candidate.current_path,
+        deployment.resolve_addon_path(previous, repo_root)
+        if isinstance(previous, dict) and previous.get("path") else None,
+        config_dir,
+        blocked=folders,
+    )
+    plan["data"] = {
+        "blocking": [folder.to_json() for folder in folders],
+        "message": data_refusal,
+        "warnings": data_warnings,
+    }
+    plan["blocked"] = bool(exit_code) or images_refused or bool(folders)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
-    if exit_code or images_refused:
+    for warning in data_warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    if data_refusal:
+        print(f"ERROR: {data_refusal}", file=sys.stderr)
+    if plan["blocked"]:
         return 2
 
     if args.answers_out:
@@ -1494,6 +1547,13 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         name, candidate.new_manifest, deployed, repo_root, force=args.force, dependents=True,
         addon_path=candidate.new_path,
     ):
+        return 2
+    # Once more, as the gate: a restore point was taken in between.
+    _, refusal = _data_refusal(
+        name, candidate.current_path, candidate.new_path, config_dir, repo_root, "addon upgrade"
+    )
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
         return 2
     plan = addon_upgrade.build_plan(candidate, config_dir)
     try:
@@ -1613,9 +1673,13 @@ def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     if found is None:
         return 2
     _, entry, target, manifest = found
-    current, _ = deployment.load_addon_manifest(
-        deployment.resolve_addon_path(entry, Path(args.repo_root))
-    )
+    current_path = deployment.resolve_addon_path(entry, Path(args.repo_root))
+    current, _ = deployment.load_addon_manifest(current_path)
+    # A way back must stay open while the newer version does not work, so this only warns.
+    # The folders stay where they are; nothing is registered there afterwards.
+    left = addon_data.left_behind(args.name, current_path, target, Path(args.config_dir))
+    if left:
+        print(f"WARNING: {addon_data.rollback_warning(args.name, left)}", file=sys.stderr)
     print(f"FROM\t{addon_upgrade.manifest_version(current or {}) or entry.get('version', '')}")
     print(f"TO\t{addon_upgrade.manifest_version(manifest) or ''}")
     print(f"PATH\t{target}")
@@ -2052,6 +2116,15 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
             host=True,
         )
 
+    # Read before the bundle goes; said at the end, after the data was really kept.
+    kept_folders = [
+        folder
+        for folder in addon_data.kept_in_version(
+            name, deployment.resolve_addon_path(entry, repo_root), config_dir
+        )
+        if folder.files
+    ]
+
     override_file = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
     override_file.unlink(missing_ok=True)
 
@@ -2078,6 +2151,8 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     _render_integration(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
+    if kept_folders:
+        print(f"WARNING: {addon_data.uninstall_warning(name, kept_folders)}", file=sys.stderr)
     return 0
 
 
