@@ -34,7 +34,8 @@ host, also in hosts created by hand. The proxy's configuration is tested
 (`nginx -t`) before the reload; a configuration it refuses is rolled back.
 
 `doctor edge_app_origin` checks that the guard is in place and that no platform cookie
-carries a `Domain` attribute covering an app host (only host-only cookies).
+carries a `Domain` attribute covering an app host: host-only cookies, and the frame
+cookies of PAPAIA_COOKIE_DOMAIN, which setup never sets for a domain with an app host in it.
 """
 
 from __future__ import annotations

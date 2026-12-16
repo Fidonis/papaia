@@ -78,6 +78,69 @@ def test_atomic_write_keeps_the_text_byte_for_byte(tmp_path):
     assert path.read_bytes() == "ä: ö\nb: c".encode()
 
 
+def _identity(path: Path) -> tuple[int, int, int]:
+    st = path.lstat()
+    return st.st_dev, st.st_ino, st.st_mtime_ns
+
+
+def _aged(path: Path) -> None:
+    """Move the mtime back, so a rewrite within the same clock tick is still seen."""
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+
+
+def test_write_if_changed_leaves_a_file_with_the_same_content(tmp_path):
+    # A container that mounts the file keeps the one it started with: the same content
+    # must not give the path a new file (#706).
+    target = tmp_path / "keycloak.conf"
+    assert common.write_if_changed(target, "a=1\n") is True
+    _aged(target)
+    before = _identity(target)
+
+    assert common.write_if_changed(target, "a=1\n") is False
+
+    assert _identity(target) == before
+    assert not target.with_suffix(".conf.tmp").exists()
+
+
+def test_write_if_changed_sets_only_the_mode_of_an_unchanged_file(tmp_path, umask_077):
+    target = tmp_path / "settings.yml"
+    common.write_if_changed(target, "x: 1\n")
+    target.chmod(0o600)
+    _aged(target)
+    before = _identity(target)
+
+    assert common.write_if_changed(target, "x: 1\n") is False
+
+    assert _identity(target) == before
+    assert _mode(target) == 0o644
+
+
+def test_write_if_changed_writes_a_changed_content_with_its_mode(tmp_path, umask_077):
+    target = tmp_path / "secret"
+    common.write_if_changed(target, "old", mode=0o600)
+
+    assert common.write_if_changed(target, "new", mode=0o640) is True
+
+    assert target.read_bytes() == b"new"
+    assert _mode(target) == 0o640
+
+
+def test_write_if_changed_replaces_a_link_and_a_directory(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("same", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(elsewhere)
+    stray = tmp_path / "stray"
+    stray.mkdir()
+
+    assert common.write_if_changed(link, "same") is True
+    assert common.write_if_changed(stray, "same") is True
+
+    assert not link.is_symlink() and link.read_text(encoding="utf-8") == "same"
+    assert stray.is_file()
+    assert elsewhere.read_text(encoding="utf-8") == "same"
+
+
 def test_share_tree_opens_the_folders_and_leaves_the_files(tmp_path, umask_077):
     top = tmp_path / "themes" / "papaia"
     (top / "login" / "resources").mkdir(parents=True)
@@ -163,6 +226,24 @@ def test_a_render_repairs_what_an_earlier_render_left_private(repo_root, config_
 
     assert (_mode(conf), _mode(font), _mode(realm_import)) == (0o644, 0o644, 0o755)
     assert render_core.unreadable_paths(config_dir) == []
+
+
+def test_a_second_render_keeps_the_single_files_the_containers_mount(repo_root, config_dir):
+    # keycloak.conf and librechat.yaml are mounted as single files: a render while the
+    # stack runs must not swap them under the running containers (#706).
+    _setup_minimal(repo_root, config_dir)
+    render_core.render(config_dir, repo_root)
+    files = [
+        config_dir / "infra/keycloak/keycloak.conf",
+        config_dir / render_core.LIBRECHAT_CONFIG,
+    ]
+    for path in files:
+        _aged(path)
+    before = [_identity(path) for path in files]
+
+    render_core.render(config_dir, repo_root)
+
+    assert [_identity(path) for path in files] == before
 
 
 # ─── doctor rendered_files ───────────────────────────────────────────────

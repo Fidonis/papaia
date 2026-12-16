@@ -17,7 +17,7 @@ from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
 from tests.test_realm_sync import _flow, _tree, connected  # noqa: F401  (fixture)
 
-PAPERLESS_ROLES = ("paperless-member", "paperless-admin")
+PAPERLESS_ROLES = ("paperless-user", "paperless-admin")
 
 
 def _register() -> rs.Register:
@@ -55,14 +55,14 @@ def _realm_with_people() -> FakeRealm:
     realm = FakeRealm()
     for name in PAPERLESS_ROLES:
         realm.add_realm_role(name)
-    realm.add_realm_role("buchhaltung-bundle", {"paperless-member"})
-    archive = realm.add_group("archiv", {"paperless-member"})
-    realm.add_user("anna", realm_roles={"paperless-member"})
+    realm.add_realm_role("buchhaltung-bundle", {"paperless-user"})
+    archive = realm.add_group("archiv", {"paperless-user"})
+    realm.add_user("anna", realm_roles={"paperless-user"})
     realm.add_user("ben", groups=(archive,))
     realm.add_user("carla", realm_roles={"buchhaltung-bundle"})
     realm.add_user("dora", realm_roles={"paperless-admin"})
     realm.add_user("erik")  # no Paperless role
-    realm.add_user("frida", realm_roles={"paperless-member"}, enabled=False)
+    realm.add_user("frida", realm_roles={"paperless-user"}, enabled=False)
     return realm
 
 
@@ -102,7 +102,7 @@ def test_only_active_persons_holding_a_paperless_role_are_listed():
 def test_service_accounts_are_never_listed():
     realm = _realm_with_people()
     realm.call("POST", "/clients", {"clientId": "svc-flow-d1", "serviceAccountsEnabled": True})
-    realm.service_account_user("svc-flow-d1")["_realm"].add("paperless-member")
+    realm.service_account_user("svc-flow-d1")["_realm"].add("paperless-user")
     assert "service-account-svc-flow-d1" not in rs.paperless_users(
         realm.call, frozenset(PAPERLESS_ROLES)
     )
@@ -110,10 +110,10 @@ def test_service_accounts_are_never_listed():
 
 def test_every_page_of_the_user_list_is_read():
     realm = FakeRealm()
-    realm.add_realm_role("paperless-member")
+    realm.add_realm_role("paperless-user")
     for index in range(rs.USER_PAGE * 2 + 3):
-        realm.add_user(f"person{index:04d}", realm_roles={"paperless-member"})
-    names = rs.paperless_users(realm.call, frozenset({"paperless-member"}))
+        realm.add_user(f"person{index:04d}", realm_roles={"paperless-user"})
+    names = rs.paperless_users(realm.call, frozenset({"paperless-user"}))
     assert len(names) == rs.USER_PAGE * 2 + 3
 
 
@@ -132,9 +132,9 @@ def test_no_paperless_role_reads_no_user():
 @pytest.mark.parametrize("name", ["anna maria", "anna\nben", "anna,ben", "x" * 256, "-anna"])
 def test_a_name_that_cannot_travel_in_a_header_is_left_out_and_noted_by_id(name, capsys):
     realm = FakeRealm()
-    realm.add_realm_role("paperless-member")
-    uid = realm.add_user(name, realm_roles={"paperless-member"})
-    assert rs.paperless_users(realm.call, frozenset({"paperless-member"})) == []
+    realm.add_realm_role("paperless-user")
+    uid = realm.add_user(name, realm_roles={"paperless-user"})
+    assert rs.paperless_users(realm.call, frozenset({"paperless-user"})) == []
     out = capsys.readouterr().out
     assert uid in out
     assert name not in out
@@ -195,7 +195,7 @@ def test_check_reports_a_stale_list_and_writes_nothing(tmp_path, capsys):
     plan = _plan(_paperless())
     rs.sync_paperless_users(realm.call, plan, tmp_path, apply=True, audit=None)
     before = rs.paperless_users_path(tmp_path).read_bytes()
-    realm.add_user("gustav", realm_roles={"paperless-member"})
+    realm.add_user("gustav", realm_roles={"paperless-user"})
     capsys.readouterr()
     changes = rs.sync_paperless_users(realm.call, plan, tmp_path, apply=False, audit=None)
     assert len(changes) == 1
@@ -281,7 +281,7 @@ def test_an_account_removed_from_the_realm_is_missing_from_the_list_after_the_ne
     monkeypatch.setattr(rs, "load_register", lambda *a: REGISTER)
     config_dir, repo_root = _config(tmp_path)
     assert rs.sync(_tree(), config_dir, repo_root) == 0  # creates the Paperless roles
-    anna = connected.add_user("anna", realm_roles={"paperless-member"})
+    anna = connected.add_user("anna", realm_roles={"paperless-user"})
     connected.add_user("ben", realm_roles={"paperless-admin"})
     assert rs.sync(_tree(), config_dir, repo_root) == 0
     assert _list(config_dir)["users"] == ["anna", "ben"]

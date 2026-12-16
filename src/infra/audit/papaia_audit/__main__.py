@@ -580,6 +580,32 @@ class PgReadStore:
             ).fetchall()
         return [(row[0], _query_row(row[1:])) for row in rows]
 
+    @_guarded
+    def operations_of(
+        self, sub: str, before: tuple[datetime, str, int] | None, limit: int
+    ) -> list[read.Row]:
+        where = [
+            sql.SQL("event = 'operation'"),
+            sql.SQL("sub = %s"),
+            sql.SQL("body ->> 'role' = 'server'"),
+            sql.SQL("body ->> 'identity_kind' = 'person'"),
+            sql.SQL("body ->> 'effect' = ANY(%s)"),
+        ]
+        params: list[Any] = [sub, list(read.ME_OPERATION_EFFECTS)]
+        if before is not None:
+            where.append(sql.SQL("(time, source, seq) < (%s, %s, %s)"))
+            params.extend(before)
+        statement = sql.SQL(
+            "SELECT source, seq, prev_hash, hash, time, body FROM audit.event WHERE {} "
+            "ORDER BY time DESC, source DESC, seq DESC LIMIT %s"
+        ).format(sql.SQL(" AND ").join(where))
+        with connect("read") as conn:
+            rows = conn.execute(statement, (*params, limit)).fetchall()
+        return [
+            read.Row(source, seq, bytes(prev), bytes(digest), moment, body)
+            for source, seq, prev, digest, moment, body in rows
+        ]
+
 
 class IngestServer(http.server.ThreadingHTTPServer):
     daemon_threads = True

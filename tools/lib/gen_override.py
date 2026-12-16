@@ -71,8 +71,16 @@ def resolve_app_network(raw: str, config_dir: Path) -> str:
     return _expand_env_refs(raw, common.parse_env_file(config_dir / ".env"))
 
 
+def override_path(config_dir: Path, name: str) -> Path:
+    """The core override of add-on `name`: the core services on its networks."""
+    return config_dir / "overrides" / f"docker-compose.{name}.override.yml"
+
+
 def generate_override(
-    addon_manifest: dict, config_dir: Path, addon_path: Path | None = None
+    addon_manifest: dict,
+    config_dir: Path,
+    addon_path: Path | None = None,
+    paired: Collection[str] = (),
 ) -> Path | None:
     """Generate a single addon's network-attachment override.
 
@@ -82,8 +90,12 @@ def generate_override(
           app_network: papaia-<name>-net
           attach: [nginx, librechat, ...]
 
-    Returns the written path, or None if the manifest declares no networks
-    section (nothing to attach).
+    `paired` names the core services that join the add-on's network because a
+    confirmed pairing lets their client exchange a token for one of its audiences
+    (`paired_services`); they join like the services of `attach`.
+
+    Returns the written path, or None if there is nothing to attach; a file left from an
+    earlier render (a pairing since revoked) is then removed.
     """
     name = addon_manifest.get("name")
     networks = addon_manifest.get("networks") or {}
@@ -93,6 +105,7 @@ def generate_override(
         # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
         attach.append(INGRESS_PROXY)
+    attach.extend(service for service in paired if service not in attach)
     # Generation 16: the add-on's isolated networks, validated again here so that no
     # path around the compatibility check puts more than LiteLLM on one of them.
     isolated = _isolated_networks(addon_manifest, config_dir, addon_path)
@@ -100,6 +113,8 @@ def generate_override(
         return _write_override(name, _with_isolated({"services": {}, "networks": {}}, isolated),
                                config_dir)
     if not name or not app_network or not attach:
+        if isinstance(name, str) and name:
+            override_path(config_dir, name).unlink(missing_ok=True)
         return None
 
     sealed = sorted(set(attach) & compat.NEVER_ATTACHABLE)
@@ -138,16 +153,14 @@ def generate_override(
         if any(body["networks"] == [front] for body in services.values()):
             override["networks"][front] = {"external": True}
         if not services and not isolated:
-            (config_dir / "overrides" / f"docker-compose.{name}.override.yml").unlink(
-                missing_ok=True
-            )
+            override_path(config_dir, name).unlink(missing_ok=True)
             return None
 
     return _write_override(name, _with_isolated(override, isolated), config_dir)
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
-    out_path = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
+    out_path = override_path(config_dir, name)
     common.atomic_write(
         out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
     )
@@ -333,16 +346,109 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     except chat_optin.OptInError as exc:
         raise ValueError(f"chat relay: {exc}") from None
     _check_isolated_claims(deployed, base, config_dir)
+    paired = paired_services(config_dir, base)
     for addon in deployment.active_addons(deployed):
         addon_path = deployment.resolve_addon_path(addon, base)
         manifest, _ = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             continue
-        result = generate_override(manifest, config_dir, addon_path)
+        result = generate_override(
+            manifest, config_dir, addon_path, paired.get(str(addon.get("name")), ())
+        )
         if result is not None:
             written.append(result)
     written.extend(egress.generate_overrides(config_dir, base))
     return written
+
+
+def _paired_client_services(config_dir: Path) -> dict[str, str]:
+    """The core clients that call an add-on's server from a core service of their own, by
+    client: the sign-in clients of the core profiles that are on (lib/sign_in.py; Mein
+    Bereich and the workplace), each with the service its internal address names. The
+    chat relay is not one: its overrides follow the chat opt-in (lib/chat_optin.py)."""
+    from urllib.parse import urlsplit
+
+    from . import sign_in  # it reaches this module through lib/ingress.py
+
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found: dict[str, str] = {}
+    for client in sign_in.SIGN_IN_CLIENTS:
+        if client.internal is None or client.module not in profiles:
+            continue
+        host = urlsplit(client.internal).hostname
+        if host:
+            found[client.client_id] = host
+    return found
+
+
+def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
+    """The core services each active add-on's network takes because of a pairing, by
+    add-on: for every pairing the realm sync counts (`realm_sync.counted_pairings`:
+    confirmed, a self-approval only while approvals.four_eyes is off and the audience's
+    data class is below confidential) whose client is one
+    of `_paired_client_services` and whose audience an active add-on declares in
+    `exposes`, the client's service. Mein Bereich (`papaia-me -> mcp-paperless`) thus
+    reaches the add-on's server once the pairing is confirmed, and no longer after it is
+    revoked.
+
+    A pairings file the realm sync would refuse joins nothing; the warning names it and
+    the realm sync itself fails on it."""
+    from . import addon_azp  # it imports the realm sync, which reaches the render path
+    from . import realm_sync as rs
+
+    clients = _paired_client_services(config_dir)
+    if not clients:
+        return {}
+    try:
+        register = rs.load_register()
+        pairings, _ = rs.counted_pairings(config_dir, register, repo_root)
+    except (rs.RealmSyncError, OSError, ValueError) as exc:
+        print(
+            f"WARNING: the pairings cannot be read ({exc}); no core service joins an add-on"
+            " network for a pairing",
+            file=sys.stderr,
+        )
+        return {}
+    audiences = addon_azp.audiences(config_dir, repo_root)
+    found: dict[str, list[str]] = {}
+    for pairing in pairings:
+        service = clients.get(pairing.client)
+        addon = audiences.get(pairing.audience)
+        if not pairing.confirmed or service is None or addon is None:
+            continue
+        services = found.setdefault(addon, [])
+        if service not in services:
+            services.append(service)
+    return found
+
+
+def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
+    """Write the core override of every active add-on again, with the services of the
+    pairings as they stand now, and return the core services named in one of them before
+    or after, in order. The realm sync's commands bring the running ones of them up with
+    the core's override files, so a service paired since the last render joins the
+    add-on's network, one whose pairing was revoked leaves it, and one recreated without
+    the override files gets its networks back."""
+    deployed = deployment.load(config_dir)
+    if not deployed:
+        return []
+    paired = paired_services(config_dir, repo_root)
+    services: list[str] = []
+    for addon in deployment.active_addons(deployed):
+        name = addon.get("name")
+        if not isinstance(name, str) or not name or not addon.get("path"):
+            continue
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        if manifest is None:
+            continue
+        path = override_path(config_dir, name)
+        before = attached_services(path)
+        generate_override(manifest, config_dir, addon_path, paired.get(name, ()))
+        for service in [*before, *attached_services(path)]:
+            if service not in services:
+                services.append(service)
+    return services
 
 
 def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None:

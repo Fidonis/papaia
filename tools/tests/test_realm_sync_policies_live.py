@@ -261,6 +261,8 @@ def test_a_claims_parameter_mapper_is_removed_and_the_realm_is_back_in_line(sync
     drift = rs.reconcile(api.call, plan, apply=False)
     assert [(c.kind, c.name) for c in drift] == [("client", "papaia-studio-gateway")]
     rs.reconcile(api.call, plan, apply=True)
-    assert not _client("papaia-studio-gateway").get("protocolMappers")
+    # only the person id mapper of a client that issues tokens for persons stays
+    left = _client("papaia-studio-gateway").get("protocolMappers") or []
+    assert [m["name"] for m in left] == [rs.PERSON_ID_CLAIM]
     assert rs.reconcile(api.call, plan, apply=True) == []
     assert rs.reconcile(api.call, plan, apply=False) == []
