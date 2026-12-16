@@ -37,7 +37,7 @@ success() { echo "OK: $*"; }
 usage() { echo USAGE; }
 is_tty() { return 1; }
 _require_setup_done() { :; }
-_topology_mode() { echo single; }
+_topology_mode() { echo "@MODE@"; }
 py_cli() {
     echo "py_cli $*" >> "@LOG@"
     case "$1" in
@@ -72,6 +72,8 @@ py_cli() {
 docker() {
     echo "docker $*" >> "@LOG@"
     case " $* " in
+        *" -f @ROOT@/src/docker-compose.yml "*" ps "*)  # the core
+            [ "@CORE_RUNNING@" = 1 ] && echo c0re || true ;;
         *" ps "*) [ "@RUNNING@" = 1 ] && echo abc123 || true ;;
         *" up "*) return @UP_RC@ ;;
     esac
@@ -94,6 +96,12 @@ _verify_images() {
 }
 # lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
 _core_overrides() { CORE_OVERRIDES=(); }
+# lifecycle.sh's npm-provision and keycloak-role-sync; test_addon_start_core.py covers what
+# connects an add-on to the core. STEP_FAILS names the step that fails.
+_provisioning_step() {
+    echo "step $1" >> "@LOG@"
+    [ "$1" != "@STEP_FAILS@" ]
+}
 source "@ADDON@"
 # The restart of me-web for a changed module CA (test_me_module_ca.py).
 _me_web_reload_module_ca() { echo "me-web-reload" >> "@LOG@"; }
@@ -106,6 +114,9 @@ _DEFAULTS = {
     "RESOLVE_RC": "0",
     "UP_RC": "0",
     "RUNNING": "1",
+    "CORE_RUNNING": "1",
+    "MODE": "single",
+    "STEP_FAILS": "",
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
     "PKI_RC": "0",
@@ -263,6 +274,12 @@ _RUNNING_CHECK = [
     "docker compose",  # ps: is it running?
 ]
 
+_CONNECT = [
+    "docker compose",  # ps: does the core run?
+    "step npm-provision",
+    "step keycloak-role-sync",  # with the realm sync at its end
+]
+
 _IMAGE_CHECK = [
     "py_cli addon-image-env",  # the image check lists twice (lib/sh/addon.sh)
     "py_cli addon-project",
@@ -296,6 +313,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
         "py_cli addon-image-mirror",
         "docker compose",  # up
         "py_cli addon-upgrade-record",
+        *_CONNECT,
         "me-web-reload",  # a module CA the issue changed reaches me-web
     ]
     v2 = (tmp_path / "v2" / "paperless").as_posix()
@@ -309,7 +327,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
     up = next(c for c in calls if " up " in c)
     assert " up -d --remove-orphans" in up
     assert "-p paperless" in up
-    assert calls[-2] == (
+    assert calls[-2 - len(_CONNECT)] == (
         f"py_cli addon-upgrade-record --name=paperless --path={v2} --correlation-id={cid}"
         " --outcome=completed"
     )
@@ -604,9 +622,10 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-project",
         "py_cli addon-image-mirror",
         "docker compose",  # up
+        *_CONNECT,
         "me-web-reload",
     ]
-    assert " up -d --remove-orphans" in calls[-2]
+    assert " up -d --remove-orphans" in calls[-2 - len(_CONNECT)]
     assert "Its data is not touched" in done.stdout
     assert "--restore-data" in done.stdout
     assert not any(c.startswith("cmd_restore_scoped") for c in calls)
@@ -685,6 +704,98 @@ def test_a_rollback_of_a_stopped_add_on_starts_nothing(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any(" up " in c for c in calls)
+
+
+# ── the core learns the version the containers now run ───────────────────────
+
+_SWITCHES = {
+    "upgrade": "cmd_addon_upgrade paperless --path=@V2@ -y",
+    "rollback": "cmd_addon_rollback paperless -y",
+    "rollback with data": "cmd_addon_rollback paperless --restore-data -y",
+}
+_REALM = "step keycloak-role-sync"
+
+
+def _steps(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("step ")]
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_proxy_hosts_and_realm_follow_the_recreated_containers(
+    tmp_path: Path, switch: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch])
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == ["step npm-provision", _REALM]
+    started = next(i for i, c in enumerate(calls)
+                   if " up " in c or c.startswith("cmd_restore_scoped"))
+    # A key file the new containers write at their start is there when the realm is synced.
+    assert started < calls.index("step npm-provision")
+    assert calls[-1] == "me-web-reload"
+
+
+@pytest.mark.parametrize("failing", ["npm-provision", "keycloak-role-sync"])
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_a_failed_step_is_a_warning_with_the_command_that_completes_it(
+    tmp_path: Path, switch: str, failing: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], STEP_FAILS=failing)
+
+    assert done.returncode == 0, done.stderr
+    assert f"Run 'papaia-ctl {failing}' (or 'papaia-ctl start')" in done.stderr
+    assert _steps(calls) == ["step npm-provision", _REALM]  # the other one runs either way
+    assert f"OK: addon {switch.split()[0]} complete: paperless" in done.stdout
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_an_add_on_that_does_not_run_leaves_the_core_to_its_start(
+    tmp_path: Path, switch: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_no_restart_leaves_the_core_alone(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, f"{_SWITCHES[switch]} --no-restart")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    assert not any(c.startswith("docker") for c in calls)
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_containers_that_do_not_start_leave_the_core_alone(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], UP_RC="1")
+
+    assert done.returncode == 3
+    assert _steps(calls) == []
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_with_the_core_down_the_next_start_connects_it(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], CORE_RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    assert "the next 'papaia-ctl start' connects paperless" in done.stdout
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_a_distributed_installation_is_left_to_the_next_start(
+    tmp_path: Path, switch: str
+) -> None:
+    # `upgrade` and `rollback` recreate nothing there: the add-on runs on its node.
+    done, calls = _run(tmp_path, _SWITCHES[switch], MODE="distributed")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    expected = ("The next 'papaia-ctl start' connects paperless" if "data" in switch
+                else "addon start paperless" if switch == "upgrade" else "complete")
+    assert expected in done.stdout
 
 
 # ── list ─────────────────────────────────────────────────────────────────────

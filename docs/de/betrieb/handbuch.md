@@ -154,6 +154,16 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Nach dem Wechsel gleicht der Befehl den Kern ab.** Lief das Modul, bindet `addon upgrade` die
+neue Version danach an den laufenden Kern an, wie `addon start`: Netze, Proxy-Hosts und in Keycloak
+die Clients, Rollen, Scopes und öffentlichen Schlüssel der neuen Version. `addon rollback` macht
+dasselbe mit der alten Version. Scheitert ein Schritt, bleibt das Upgrade bestehen, und eine Warnung
+nennt den Befehl, der ihn nachholt (meist `papaia-ctl keycloak-role-sync`). Mit `--no-restart` oder
+bei einem angehaltenen Modul holt es der nächste `addon start` nach, bei angehaltenem Kern oder in
+einer verteilten Installation der nächste `papaia-ctl start`. Kerne vor 1.14.0 ließen diesen Schritt
+aus: Wer ein Modul dort aktualisiert und seitdem weder das Modul noch den Kern neu gestartet hat,
+ruft einmal `papaia-ctl keycloak-role-sync` auf.
+
 **Images in der `.env` eines Moduls (Flow, Data, Assist).** Diese Module nennen ihre Images in
 `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`. `addon upgrade` stellt einen Wert, der noch der Vorgabe
 der installierten Version entspricht, auf die neue Version um. Einen selbst gesetzten Wert, etwa
