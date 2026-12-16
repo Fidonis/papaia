@@ -1499,6 +1499,13 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
 (accounts, chat, model gateway) are applied by the core start gate, not here.
 
+**Without the `lifecycle` profile** there is no journal at the backup target. The module then
+applies the copy it keeps itself, if its version can. Otherwise the add-on starts and
+`papaia-ctl` warns that deletions since the restore point may be back; `doctor` repeats it until
+you confirm with `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. An add-on
+whose journal does lie at the target stays down until the profile is on. See
+[docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
+
 **Each module reaches its own journal alone.** With the `lifecycle` profile, the core creates
 `<module>.jsonl` for every active add-on that writes a journal (empty, mode 0600, owned by the
 account that owns `$PAPAIA_CONFIG_DIR`) and mounts that one file read-write into the add-on's
@@ -1557,7 +1564,9 @@ read. A scoped restore checks the selected add-ons only. The journals of the cor
 (`identity`, `core-chat`, `model-gateway`) are listed only: a person erased since the point is
 back in the core until you erase that person again (`papaia-ctl person erase`). One line
 per module (`erasure probe: <module> pass|fail|core (<n> journaled since the point): <reason>`),
-one audit row `erasure_probe` and `erasure_probe=pass|fail` in `backup.log`; when it fails,
+one audit row `erasure_probe` and `erasure_probe=pass|open|fail` in `backup.log`. `open` names an
+add-on that started without its deletions applied (see above); it does not fail the restore.
+When the probe fails,
 `restore` exits with code 3. With `--no-restart` the probe does not run.
 
 **Erasure check.** After the probe, and after `rollback` and `recover-snapshot`, the restore
@@ -1573,7 +1582,8 @@ Run it by hand at any time; see
 
 **How long it took.** `restore` prints `Restore took N s` (from the confirmation to the stack
 being up again: the measured recovery time), logs `duration=Ns` and
-`module_actions=ok|pending|none` in `backup.log`, and writes one audit row `restore_applied`
+`module_actions=ok|pending|none` in `backup.log` (with `result=partial` when the stack or an
+add-on did not start again, although everything was written), and writes one audit row `restore_applied`
 with `duration_s`, the result, the artifact count and the state of `post-restore` and of the
 module actions.
 
@@ -2264,7 +2274,7 @@ raw values behind its summary in `details`.
 | `source_protection` | Only with a SQL Server source (`mssql-mcp-rbac` add-on): the SQL Server version and the encryption in effect per database, as the server's own commissioning check reports them (`docker exec` of `selftest` in its container; it reads, it changes nothing). | `fail` for an unsupported version, weaker encryption than required, a failed login or a server container that does not run; `warn` for what the server reports as a warning (for example no TDS 8.0 on SQL Server 2019); `skip` without a SQL Server source |
 | `lifecycle` | Only while the `lifecycle` profile is on: the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md)), read with `docker exec`: the age of its last reconciliation independent of events, deactivated accounts still holding a consent, the revocation list, gap revokes and accounts it could not revoke. | `fail` when the last reconciliation is older than 2 h or none has run, a deactivated account holds a consent, the list is old, missing or does not verify, or the service does not run; `warn` for a gap revoke in the last 7 days, a parked event or an account outside the group of persons; `skip` while the profile is off or where the service runs on another node |
 | `startgate` | Only while the `lifecycle` profile is on: the core start gate from the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md#core-start-gate)): whether the edge is open, whether the state is behind the erasure journal, a failed replay, an override and accounts the replay deactivated. | `fail` while the gate is closed (checking, behind, target unreachable, replay failed) or a person of an override was locked afterwards (until `papaia-ctl startgate acknowledge`); `warn` while an override is in effect and for accounts deactivated by the replay (`credential_replay`, `role_replay`); `skip` while the profile is off or where the service runs on another node |
-| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
+| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |

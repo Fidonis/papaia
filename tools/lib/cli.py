@@ -61,6 +61,7 @@ from . import (
     edge_pki,
     envtree,
     erasure_journal,
+    erasure_targetless,
     events,
     external_proxy,
     federation,
@@ -2375,9 +2376,37 @@ def _loss_warning(folder: Path, module: str, recorded: int) -> list[str]:
     return lines
 
 
+def _confirm_not_applied(config_dir: Path, module: str, records: list[dict],
+                         confirmed: bool) -> int:
+    """The operator repeated the deletions a restore without an erasure journal could not
+    apply, or accepts that they are back: one audit row, then `doctor` stops warning."""
+    for record in records:
+        print(f"WARNING: {erasure_targetless.describe(module, record)}.")
+    if not confirmed:
+        print(f"{erasure_targetless.advice(module)}.")
+        print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
+              file=sys.stderr)
+        return 2
+    try:
+        with realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                 realm_sync.new_correlation_id(),
+                                 writer="papaia-ctl/erasure-journal") as log:
+            log.write(
+                realm_sync.Change("erasure_journal", module, "loss accepted", "accept_loss"),
+                "allowed", host=True, detail={"count": len(records)},
+            )
+        erasure_targetless.confirm(config_dir, module)
+    except (realm_sync.RealmSyncError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}; doctor still warns.", file=sys.stderr)
+        return 1
+    print(f"Confirmed for '{module}': doctor no longer warns about these deletions.")
+    return 0
+
+
 def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     """The operator accepts that an add-on's lost erasure journal is not coming back
-    (journal_missing with neither mirror nor local copy). Fail-closed: only with
+    (journal_missing with neither mirror nor local copy); without such a loss, confirms
+    the deletions a restore could not apply (_confirm_not_applied). Fail-closed: only with
     --confirm, with papaia-lifecycle and the add-on stopped, and with the audit row written
     first; then the empty journal is created. `epoch` stays papaia-lifecycle's. What it
     means is said first: persons erased in the lost entries may reappear and the start
@@ -2388,6 +2417,13 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     try:
         folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
     except erasure_journal.ErasureJournalError as exc:
+        try:
+            not_applied = erasure_targetless.load(config_dir).get(module)
+        except ValueError as damaged:
+            print(f"ERROR: {damaged}", file=sys.stderr)
+            return 2
+        if not_applied:
+            return _confirm_not_applied(config_dir, module, not_applied, args.confirm)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     for line in _loss_warning(folder, module, recorded):
@@ -3255,31 +3291,81 @@ def cmd_module_actions_mark(args: argparse.Namespace) -> int:
 def cmd_module_actions_pending(args: argparse.Namespace) -> int:
     """What is due before add-on --name starts: `TRIGGER\t<trigger>\t<cid>`, then one
     `ACTION\t<action>\t<service>\t<arg>...` line per action; nothing when nothing is due.
-    Exit 3 when the pending file or the manifest cannot be read: the add-on stays down."""
+    Exit 3 when the pending file or the manifest cannot be read: the add-on stays down.
+
+    `TARGET\tnone` comes before the actions when no journal of the add-on was ever at the
+    backup target (lib/erasure_targetless.py); exit 4 when there is, or may be, one that
+    is not read now."""
+    config_dir = Path(args.config_dir)
+    target = None
     try:
-        trigger, cid, steps = module_actions.pending(
-            Path(args.config_dir), Path(args.repo_root), args.name
-        )
+        trigger, cid, steps = module_actions.pending(config_dir, Path(args.repo_root), args.name)
+        if any(action == "erasure-replay" for action, _service, _arguments in steps):
+            target = erasure_targetless.find_target(config_dir, args.name)
     except module_actions.ModuleActionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    except erasure_targetless.TargetRefused as exc:
+        print(f"ERROR: {erasure_targetless.refusal(config_dir, args.name, exc)}.",
+              file=sys.stderr)
+        return 4
     if steps:
         print(f"TRIGGER\t{trigger}\t{cid}")
+        if target == erasure_targetless.NONE:
+            print(f"TARGET\t{target}")
         for action, service, arguments in steps:
             print("\t".join(["ACTION", action, service, *arguments]))
     return 0
 
 
 def cmd_module_actions_done(args: argparse.Namespace) -> int:
-    """Record one run; after a successful `erasure-replay` print `COUNT\t<summary>`."""
+    """Record one run; after a successful `erasure-replay` print `COUNT\t<summary>`.
+
+    With --target=none (lib/erasure_targetless.py) `WARN\t<text>` lines follow when
+    deletions may be back, and `SETTLED` when the add-on starts although the step failed.
+    Exit 4: exit code 0 without the proof; the step stays due."""
+    config_dir = Path(args.config_dir)
+    lost = None
     try:
-        counts = module_actions.done(Path(args.config_dir), args.name, args.action,
-                                     args.exit_code, args.output)
-    except (module_actions.ModuleActionError, OSError) as exc:
+        without = None
+        if args.target == erasure_targetless.NONE and args.action == "erasure-replay":
+            without = module_actions.replay_knows_no_target(
+                config_dir, Path(args.repo_root), args.name)
+        due = module_actions.load(config_dir)
+        counts = module_actions.done(config_dir, args.name, args.action, args.exit_code,
+                                     args.output, without_target=without)
+        if without is not None and due is not None:
+            lost = erasure_targetless.of_run(config_dir, due["correlation_id"]).get(args.name)
+    except module_actions.ReplayUnproven as exc:
+        print(f"ERROR: {exc}.", file=sys.stderr)
+        return 4
+    except (module_actions.ModuleActionError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
     if args.action == "erasure-replay" and args.exit_code == 0:
         print(f"COUNT\t{module_actions.summary(counts)}")
+    if lost is not None:
+        print(f"WARN\t{erasure_targetless.describe(args.name, lost)}.")
+        print(f"WARN\t{erasure_targetless.advice(args.name)}.")
+        print("SETTLED")
+    return 0
+
+
+def cmd_erasure_journal_kept(args: argparse.Namespace) -> int:
+    """`yes`, or `no` when this installation never had an erasure journal folder."""
+    print("yes" if erasure_targetless.ever_kept(Path(args.config_dir)) else "no")
+    return 0
+
+
+def cmd_erasure_not_applied(args: argparse.Namespace) -> int:
+    """How many add-ons of this run (PAPAIA_CORRELATION_ID) started although deletions may
+    be back (lib/erasure_targetless.py)."""
+    try:
+        print(len(erasure_targetless.of_run(Path(args.config_dir),
+                                            module_actions.env_correlation())))
+    except (images.ImageError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
     return 0
 
 
@@ -5254,7 +5340,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ma_done.add_argument("--action", required=True)
     p_ma_done.add_argument("--exit-code", type=int, required=True)
     p_ma_done.add_argument("--output", default=None)
+    p_ma_done.add_argument("--target", choices=[erasure_targetless.NONE], default=None)
     p_ma_done.set_defaults(func=cmd_module_actions_done)
+
+    p_journal_kept = sub.add_parser("erasure-journal-kept")
+    p_journal_kept.set_defaults(func=cmd_erasure_journal_kept)
+
+    p_not_applied = sub.add_parser("erasure-not-applied")
+    p_not_applied.set_defaults(func=cmd_erasure_not_applied)
 
     p_mirror = sub.add_parser("erasure-mirror")
     p_mirror.add_argument("action", choices=["show", "configure", "union", "sync"])
