@@ -784,12 +784,12 @@ def test_repin_of_postgres_16_16_in_the_shipped_tree_moves_only_litellm_db(tmp_p
                 if images.parse_ref(p.ref).repository == "library/postgres"]
     assert len({images.parse_ref(p.ref).tag for p in postgres}) > 1
 
-    changed = image_pins.repin(root, f"postgres:16.16@{D_NEW}")
+    changed = image_pins.repin(root, f"postgres:16.16-trixie@{D_NEW}")
 
     # The line of the pin, found rather than written down: a change above it moves it.
     compose = (root / "src/ai/litellm/docker-compose.yml").read_text(encoding="utf-8")
     line = next(number for number, text in enumerate(compose.splitlines(), start=1)
-                if text.strip().startswith("image: postgres:16.16@"))
+                if text.strip().startswith("image: postgres:16.16-trixie@"))
     assert changed == [f"src/ai/litellm/docker-compose.yml:{line}: services.litellm-db.image"]
     after = _files(root)
     assert [name for name in after if after[name] != before[name]] == [
