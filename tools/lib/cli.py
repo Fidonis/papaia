@@ -61,7 +61,6 @@ from . import (
     edge_pki,
     envtree,
     erasure_journal,
-    erasure_mirror,
     events,
     external_proxy,
     federation,
@@ -3285,7 +3284,7 @@ def cmd_module_actions_done(args: argparse.Namespace) -> int:
 
 
 def _journal_target(config_dir: Path, override: str | None) -> Path:
-    return _resolve_backup_dir(config_dir, override) / erasure_mirror.JOURNAL_FOLDER
+    return _resolve_backup_dir(config_dir, override) / erasure_journal.JOURNAL_FOLDER
 
 
 def cmd_erasure_mirror(args: argparse.Namespace) -> int:
@@ -3297,6 +3296,10 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
     sync       after a backup: copy to the mirror, then its retention run;
                `NONE`, or `COPIED`/`REMOVED\t<module>\t<n>` lines
     Exit 3 when a place cannot be read or written (the message names it)."""
+    # Imported here: it needs papaia-kit, and the hooks of lib.node_shell run lib.cli on a
+    # node, which has PyYAML only.
+    from . import erasure_mirror
+
     config_dir = Path(args.config_dir)
     try:
         if args.action == "configure":
@@ -3344,6 +3347,8 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
 def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
     """Record the generation of `epoch` at the target (lib/erasure_mirror.py); prints it,
     or nothing when the target has no epoch yet."""
+    from . import erasure_mirror  # needs papaia-kit, see cmd_erasure_mirror
+
     config_dir = Path(args.config_dir)
     try:
         generation = erasure_mirror.confirm_generation(
@@ -5432,8 +5437,14 @@ def _deliver_quietly(args: argparse.Namespace) -> None:
     (lib/audit_delivery.py), best effort, silent and within END_OF_COMMAND_SECONDS, so it
     never stalls the command. Rows that do not go now wait for the next command, `start`
     or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when they wait long. An
-    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays."""
-    from . import audit_delivery
+    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays. Without
+    papaia-kit (a hook on a node, whose Python has PyYAML only) nothing is delivered."""
+    try:
+        from . import audit_delivery
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "papaia_kit":
+            raise
+        return
 
     if os.environ.get(audit_delivery.NO_DELIVERY_ENV) or args.func is cmd_audit_deliver:
         return
