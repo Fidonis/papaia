@@ -301,7 +301,8 @@ Set in the compose file, not in `.env`:
 - It hands its `papaia.audit/1` rows to `papaia-audit` over mutual TLS with the certificate
   of the audit source `papaia-work` (`infra/audit/clients/papaia-work`, [audit](audit.md)).
 - Its module API for Mein Bereich (audience `papaia-work-me`) reads the azp allow-list in
-  `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed.
+  `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed. What
+  Mein Bereich shows of it comes from `src/infra/work/personal-settings.yaml`.
 - It takes a person's language, appearance and time zone from `prefs` at
   `http://prefs:8080` (`WORK_PREFS_URL`, the address `me-web` uses; papaia-work 0.3.0 and
   later read it), with the person's token exchanged for `papaia-prefs`. Reading needs the

@@ -1424,7 +1424,11 @@ read-only; the core is their only writer.
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
-  `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). Mein Bereich is no
+  `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). A core profile with
+  settings or data of a person in Mein Bereich ships its `personal_settings:` section as
+  `personal-settings.yaml` beside it (`src/infra/work/`), which names its entry of kind
+  `me`; while the profile is on, the module list of Mein Bereich has it
+  (`tools/lib/me_area.py`). Mein Bereich is no
   module declaration but a page of the core for every signed-in person: the core lists
   the entry of `src/infra/me/catalog.yaml` itself, in the catalog's own form with
   `visible_for_roles: []`, while the profile `me` is on. Its `ui` item `me` is what the

@@ -46,6 +46,13 @@ based on merged pull requests; this file mirrors the published releases.
   `vectorOwnershipTrackingStart` under `fileConfig` in `librechat.yaml`, which now ship. The
   upgrade takes them over, also in an installation whose overlay has its own `fileConfig`.
   They cover files uploaded from 16 December 2026 on; LibreChat still refuses older ones.
+- The workplace appears in Mein Bereich: persons change its settings there, and under "Meine
+  Daten" they export and delete their own conversations, analyses and mailboxes. The module
+  list of Mein Bereich named add-ons only, so the export left out the workplace and still
+  called itself complete, and "Einstellungen" in the workplace led to a page that does not
+  exist. The next `setup`, `start` or `upgrade` lists it. A person request of the operator
+  (`papaia-ctl person export` and `person erase`) still does not cover the workplace
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 
 ## [1.13.0] - 2026-12-14
 

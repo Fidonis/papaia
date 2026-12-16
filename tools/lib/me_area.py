@@ -3,12 +3,17 @@
 While the profile is on:
 
 - `$PAPAIA_CONFIG_DIR/personal-settings/registry.yaml`, the module list of the area: the
-  `personal_settings:` section of every active add-on, as JSON (`{"registry": 1,
-  "modules": [...]}`, sorted by module). The core checks only what makes an entry the
-  module's own: a mapping with a positive integer `api` whose `module` is the add-on's
-  name. Everything else is checked again by `me-web` before it builds a form, against the
-  kit's schema of the contract (the area keeps no copy, nor does the core). An entry that
-  fails here is left out and named in a warning; an inactive add-on has no entry.
+  `personal_settings:` section of every active add-on and of every core profile that is on
+  and ships one, as JSON (`{"registry": 1, "modules": [...]}`, sorted by module). A core
+  profile (realm_sync.CORE_PROFILE_MODULES) ships it as `personal-settings.yaml` next to
+  its `exposes.yaml`, a copy of the module's own file; today the workplace does. The core
+  checks only what makes an entry the module's own: a mapping with a positive integer
+  `api` whose `module` is the add-on's name or the core module's, and for a core profile
+  that `exposes` names an entry of kind `me` in the `exposes.yaml` beside it. Everything
+  else is checked again by `me-web` before it builds a form, against the kit's schema of
+  the contract (the area keeps no copy, nor does the core). An entry that fails here is
+  left out and named in a warning; an inactive add-on and a profile that is off have no
+  entry. `me-web` reads the list again when it changes, without a restart.
 - `personal-settings/module-ca/<module>.pem`: for a module whose endpoint is `https`, the
   public CA certificate the platform PKI issued its endpoint service with
   (`pki/<module>/<service>/ca.crt`). `me-web` trusts it for that module alone. A file that
@@ -21,6 +26,9 @@ While the profile is on:
   it runs. So these commands restart a running `me-web` on one host when `module-ca/`
   changed after it started (`reload_due`, `_me_web_reload_module_ca` in
   lib/sh/lifecycle.sh): never fatal, and a second run finds nothing to do.
+  A core profile needs no such file: its module API is plain http on the stack network
+  under `standard`, and https with a certificate of the platform CA under `kritis`, which
+  `me-web` trusts then for every module (`ME_MODULE_CA_FILE`, lib/module_tls.py).
 - `security/azp/azp-allowlist.json`, the `azp` allow-list of `prefs` (kit format
   `{"version": 1, "audiences": {"papaia-prefs": {"<azp>": [effects]}}}`): the clients of
   the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
@@ -61,6 +69,8 @@ import re
 import stat
 from pathlib import Path
 
+import yaml
+
 from . import common, deployment
 from . import realm_sync as rs
 
@@ -82,6 +92,8 @@ REGISTRY_DIR = "personal-settings"
 REGISTRY_FILE = "registry.yaml"
 MODULE_CA_DIR = "module-ca"
 REGISTRY_FORMAT = 1
+# The `personal_settings:` section of a core profile, next to its exposes.yaml.
+CORE_SETTINGS_FILE = "personal-settings.yaml"
 ALLOWLIST_DIR = "security/azp"
 ALLOWLIST_FILE = "azp-allowlist.json"
 ALLOWLIST_REF = f"{ALLOWLIST_DIR}/{ALLOWLIST_FILE}"
@@ -338,20 +350,69 @@ def sync_allowlist(
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _declaration(name: str, section: object) -> tuple[dict | None, str | None]:
-    """The section as the module's own entry, or (None, reason)."""
+def _declaration(
+    name: str, section: object, owner: str = "the add-on"
+) -> tuple[dict | None, str | None]:
+    """The section as the own entry of the module `name`, or (None, reason)."""
     if not isinstance(section, dict):
         return None, "personal_settings must be a mapping"
     api = section.get("api")
     if type(api) is not int or api < 1:
         return None, "api must be a positive integer"
     if section.get("module") != name:
-        return None, f"module must be the add-on's own name {name!r}"
+        return None, f"module must be {owner}'s own name {name!r}"
     try:
         json.dumps(section, allow_nan=False)
     except (TypeError, ValueError):
         return None, "not representable as JSON"
     return section, None
+
+
+def _yaml_mapping(path: Path) -> dict:
+    """The mapping in `path`. ValueError when it cannot be read as one."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ValueError(f"{path.name} cannot be read: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path.name} must hold a mapping")
+    return doc
+
+
+def _core_declaration(module: str, folder: Path) -> dict:
+    """The entry of a core profile whose files are in `folder`. Address and audience come
+    from the platform catalog, so the `exposes` entry it names has to be the profile's
+    own, of kind `me`. ValueError with the reason when it cannot be listed."""
+    section, reason = _declaration(
+        module,
+        _yaml_mapping(folder / CORE_SETTINGS_FILE).get("personal_settings"),
+        "the core module",
+    )
+    if section is None:
+        raise ValueError(reason)
+    entries = _yaml_mapping(folder / "exposes.yaml").get("exposes")
+    named = section.get("exposes")
+    if not any(
+        isinstance(e, dict) and e.get("kind") == "me" and e.get("id") == named
+        for e in (entries if isinstance(entries, list) else [])
+    ):
+        raise ValueError(f"exposes must name an entry of kind me in exposes.yaml, not {named!r}")
+    return section
+
+
+def _core_declarations(config_dir: Path, repo_root: Path) -> list[dict]:
+    """The entries of the core profiles that are on and ship CORE_SETTINGS_FILE."""
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found = []
+    for profile, (module, directory) in rs.CORE_PROFILE_MODULES.items():
+        folder = repo_root / directory
+        if profile not in active or not (folder / CORE_SETTINGS_FILE).is_file():
+            continue
+        try:
+            found.append(_core_declaration(module, folder))
+        except ValueError as exc:
+            logger.warning("personal settings of %s left out: %s", module, exc)
+    return found
 
 
 def _https_service(section: dict) -> str | None:
@@ -392,7 +453,8 @@ def _module_ca(config_dir: Path, module: str, service: str) -> bytes | None:
 
 def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]:
     """The module list and the CA files of `module-ca/` (file name -> content)."""
-    modules: list[dict] = []
+    # First: `me-web` takes the first of two entries of one module name.
+    modules = _core_declarations(config_dir, repo_root)
     cas: dict[str, bytes] = {}
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
