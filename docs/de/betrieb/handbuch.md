@@ -199,12 +199,10 @@ mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signier
   `start`. Ohne die Option endet die Wiederherstellung einer Vorabversion mit Test-Stückliste
   wie bisher mit Rückgabewert 3, bevor Keycloak startet. So lassen sich Sicherung und
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
-- Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
-  bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
-  weil sie die Images beim Neuerstellen der Container prüfen, `addon upgrade` schon vor dem
-  Wechsel auf die neue Version. Für ein Upgrade
-  eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
-  der Option starten.
+- Bei `addon install`, `addon start`, `addon upgrade` und `addon rollback` wirkt sie nur auf die
+  Prüfung der Images des Add-ons und, außer bei `addon start`, auf die Prüfung, ob die
+  Stückliste das Add-on zulässt (Paperless nur mit seinem Gate). Auch `addon upgrade --dry-run`
+  schreibt mit der Option die unten genannten Zeilen in das Audit-Log.
 
 - Sie gilt nur für diesen einen Befehl. Keine Umgebungsvariable, kein Eintrag in der `.env` und
   kein gespeicherter Zustand schaltet sie ein.
@@ -227,6 +225,8 @@ papaia-ctl restore -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust
 papaia-ctl restore-scoped --only=addon:flow -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl addon install papaia-flow --path=/pfad/zu/papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl addon start papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon upgrade paperless --path=/pfad/zu/paperless-neu --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon rollback paperless --test-trust-anchor=/pfad/zum/testschluessel.pub
 ```
 
 Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.

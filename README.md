@@ -4326,12 +4326,18 @@ same correlation id.
 pre-release part, for example `1.10.0-rc.1`) can be tested end to end against a bill of
 materials of candidate images signed with a local test key. `start`, `upgrade`, `pairing
 list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, `addon
-install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
-`cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
-reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images when they
-recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
-upgrade --no-restart` and start it with the option.
+install`, `addon start`, `addon upgrade` and `addon rollback` take
+`--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
+In the four `addon` commands the option reaches only the checks of the add-on's images and,
+except in `addon start`, the offer check (Paperless only when the bill of materials lists
+its gate):
+
+```bash
+papaia-ctl addon upgrade paperless --path=/opt/addons/paperless-1.7.0-rc.1 --test-trust-anchor=/path/to/test-key.pub
+papaia-ctl addon rollback paperless --test-trust-anchor=/path/to/test-key.pub
+```
+
+With the option, `addon upgrade --dry-run` writes the journal rows below too.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
 post-restore step, the images of each restored add-on before it starts and, for a whole
@@ -4342,8 +4348,7 @@ the steps that read the bill of materials: the modules on offer in the question 
 (`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
 --digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
 terminal, `pairing confirm`) and the module offer after it; every other step of setup is
-unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
-bill of materials lists its gate).
+unchanged.
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;
