@@ -61,6 +61,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0040](./0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md) | Let a pairing name the roles of the person that reach its audience in an exchanged token | Proposed | 2026-12-13 |
 | [0041](./0041-package-espocrm-and-sign-tool-calls-in-with-the-persons-token.md) | Package EspoCRM as the add-on espocrm behind one checked tool server, with person sign-in, events and mail through the platform | Proposed | 2026-12-13 |
 | [0042](./0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md) | Let the requester approve a write pairing while four eyes is off | Proposed | 2026-12-14 |
+| [0043](./0043-publish-the-revocation-list-to-add-on-servers-through-a-core-rendered-mount.md) | Publish the signed revocation list to add-on servers through a core-rendered read-only mount | Proposed | 2026-12-14 |
 
 ## Reserved numbers
 
