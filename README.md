@@ -1455,8 +1455,14 @@ restores, but only as a whole.
 
 The config directory is restored into the config directory currently in use, not the path
 recorded at backup time, so a snapshot can be replayed onto a host that keeps its bundle
-elsewhere. A bind-mount directory whose add-on is no longer installed is skipped with a warning
-rather than recreated.
+elsewhere. A bind-mount directory of an installed add-on that is missing, as on a new host, is
+created and restored with its owner and mode. The `deployment.yaml` of the restore point decides
+whether the add-on is installed; with `--only`, the one in use. The directory of an add-on that is
+not installed is skipped with a warning. A directory that cannot be created counts as a failed
+artifact and is named. A restore point holds each directory at the path it had then: one from
+before the directory was moved puts it back at the old path. **With `--only`, the add-on then
+does not see that data**: its `.env` is not restored and names the new path. `restore` warns about
+it before it asks. Take a new backup after the move, or restore the whole point.
 
 In a distributed installation, `restore` stops only what it replaces. `--only=node:NAME` puts
 back the data of one node, stops and starts only the services there whose data it replaces,
