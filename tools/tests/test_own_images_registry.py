@@ -45,11 +45,11 @@ import pytest
 import yaml
 from test_images import _bom, _new_keypair, _sign_bytes
 from test_own_images import (
-    ALPINE_FIXES,
     ALPINE_IMAGES,
     DEBIAN_ARCH_ALL,
     DEBIAN_FIXES,
     DEBIAN_IMAGES,
+    alpine_fixes,
 )
 
 from lib import cli, images, own_images, suite
@@ -365,7 +365,7 @@ def test_own_images_round_trip_through_a_registry(
                 # Every package is of the platform's architecture (or of none).
                 assert {r.get("A") for r in records} <= {apk_arch, "noarch"}
                 installed = {r["P"]: r["V"] for r in records}
-                for package, fixed in ALPINE_FIXES.items():
+                for package, fixed in alpine_fixes(arch).items():
                     assert next(r["A"] for r in records if r["P"] == package) == apk_arch
                     assert _apk_at_least(served, installed[package], fixed), (
                         f"{name} ({arch}): {package} {installed[package]} is older than {fixed}"
