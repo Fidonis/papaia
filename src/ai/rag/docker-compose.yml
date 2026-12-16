@@ -177,7 +177,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.1.2@sha256:a15556f694011d822bcfbb99e60799f261326662b37951305d129528addcab60
+    image: ghcr.io/fidonis/qdrant-ingest:1.1.3@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s
