@@ -88,7 +88,8 @@ höchstens 60 Minuten.
   Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
   gelöscht wurde, kann wieder da sein (bei papaia-flow ein Lauf, Benachrichtigungen). Nach
   `rollback` und `restore --restart-clean` ist das immer so, denn sie löschen auch die eigene
-  Kopie. Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
+  Kopie. (Auf 1.13.0 startet es nicht: [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).)
+  Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
   ist dann zu tun:
   1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im
      Audit. Ein ganzes Zurückspielen setzt auch die Audit-Datenbank zurück; das Audit vor dem
@@ -300,6 +301,9 @@ Sicherungsziel.
   (Löschjournale und `post-restore` laufen vor dem Start der Module), hebt die Schreibsperre
   auf, löscht den Rückwegschlüssel und endet mit `doctor`. Ein Betreiberschlüssel ist dafür
   nicht nötig.
+- **Von 1.14.0 auf 1.13.0** ist danach oft Handarbeit nötig: Einige Add-ons starten nicht, oder
+  Konten sind deaktiviert. Vor dem Upgrade lesen:
+  [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).
 - **Frist.** Nach einem erfolgreichen Upgrade bleibt der Schlüssel 72 Stunden
   (`PAPAIA_ROLLBACK_WINDOW_HOURS`, 24 bis 168). `tools/papaia-ctl upgrade --finalize -y` löscht
   ihn früher. `tools/papaia-ctl doctor rollback_window` zeigt die Restzeit und meldet `fail`,
@@ -324,6 +328,297 @@ Sicherungsziel.
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“
+
+### Rückweg von 1.14.0 auf 1.13.0
+
+**Vor dem Upgrade lesen und kopieren.** Nach dem Rückweg liegt im Checkout die Fassung von 1.13.0,
+in der diese Schritte fehlen. Alle Befehle laufen auf dem Host, in einer Shell und mit dem Konto,
+das `papaia-ctl` ausführt. `PAPAIA_CONFIG_DIR` und `PAPAIA_BACKUP_DIR` sind auf den
+Konfigurationsordner und das Sicherungsziel gesetzt.
+
+Was zu tun ist, hängt vom Profil `lifecycle` ab. Ab Werk ist es aus.
+
+```sh
+grep '^COMPOSE_PROFILES=' "$PAPAIA_CONFIG_DIR/.env" | grep -w lifecycle
+ls -l "$PAPAIA_BACKUP_DIR/erasure-journal/identity.jsonl"
+```
+
+- Der erste Befehl gibt nichts aus, und der zweite findet keine Datei: Das Profil war nie an. Es
+  gelten nur die [drei Schritte](#profil-nie-an-drei-schritte).
+- Sonst gilt [Profil an: vor dem Upgrade ausschalten](#profil-an-vor-dem-upgrade-ausschalten).
+
+#### Profil nie an: drei Schritte
+
+Der Rückweg setzt alles auf R0 zurück. Danach sind seit dem Upgrade deaktivierte Konten wieder
+aktiv, und papaia-flow, papaia-data und papaia-studio starten nicht: `rollback` endet mit Ausgang 3
+und „erasure-replay of add-on … failed“. Was Personen seit dem Upgrade in Add-ons gelöscht haben,
+ist wieder da.
+
+**Vor dem Rückweg**, solange die Plattform läuft, drei Dinge festhalten. Später geht es nicht mehr:
+
+- **Konten.** Die Verwaltung des Anmeldedienstes öffnen (Schritt 1 unter
+  [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)), dann:
+
+  ```sh
+  kc get users -r papaia -q max=100000 --fields id,username,enabled \
+    --format csv --noquotes | tr -d '\r' | sort > konten-vorher.csv
+  ```
+
+- **Audit.** In papaia-manager unter „Audit-Log“ die Ereignisse seit dem Upgrade exportieren.
+- **Löschaufzeichnung der Add-ons.** Für jedes installierte Add-on die Zeile ausführen. Findet sie
+  keine Datei, wurde dort nie etwas gelöscht:
+
+  ```sh
+  docker cp papaia-flow-flow-lifecycle-1:/var/lib/flow/erasure/papaia-flow.jsonl .
+  docker cp papaia-data-data-1:/var/lib/papaia-data/erasure/papaia-data.jsonl .
+  docker cp papaia-studio-papaia-studio-control-plane-1:/var/lib/papaia-studio/erasure/papaia-studio.jsonl .
+  docker cp papaia-assist-assist-api-1:/var/lib/papaia-assist/erasure/papaia-assist.jsonl .
+  ```
+
+  Der Rückweg löscht diese Dateien. Sie nennen jede Löschung mit Zeitpunkt und Kennung, ohne Inhalt
+  und ohne Namen. Die Kopien aufbewahren, auch wenn der Rückweg gelungen ist.
+
+**1. Wieder aktive Konten sperren.** Die Verwaltung des Anmeldedienstes erneut öffnen und die
+Listen vergleichen:
+
+```sh
+kc get users -r papaia -q max=100000 --fields id,username,enabled \
+  --format csv --noquotes | tr -d '\r' | sort > konten-nachher.csv
+test -s konten-vorher.csv && awk -F, 'NR == FNR { vorher[$1] = $NF; next }
+  !($1 in vorher) { print "gelöscht: " $0; next }
+  vorher[$1] == "false" && $NF == "true" { print "deaktiviert: " $0 }' \
+  konten-vorher.csv konten-nachher.csv
+```
+
+Jede Zeile nennt ein Konto, das seit dem Upgrade deaktiviert oder im Anmeldedienst gelöscht wurde
+und jetzt wieder da ist. Diese Konten sofort sperren:
+
+```sh
+kc update users/<Konto-ID> -r papaia -s enabled=false
+```
+
+Ohne `konten-vorher.csv` helfen die Austrittsmeldungen seit dem Tag des Upgrades und, falls
+vorhanden, das SIEM.
+
+**2. Add-ons starten.** Auf 1.13.0 brauchen sie nach jedem `restore` ein Löschjournal am
+Sicherungsziel, und das gibt es nur mit dem Profil. In `$PAPAIA_CONFIG_DIR/.env` am Ende der Zeile
+`COMPOSE_PROFILES=` `,lifecycle` anhängen. Dann starten, die dritte Zeile für jedes Add-on, das
+nicht läuft; `doctor startgate` meldet `pass`. Es wird kein Konto deaktiviert:
+
+```sh
+tools/papaia-ctl start --no-addons
+tools/papaia-ctl doctor startgate
+tools/papaia-ctl addon start papaia-flow
+```
+
+**3. Löschungen in den Add-ons wiederholen.** Das betrifft papaia-flow, papaia-data, papaia-studio
+und papaia-assist. Sie können es nicht selbst nachholen, denn ihre Aufzeichnung ist mit dem Rückweg
+gelöscht. Was zu wiederholen ist, steht in den gesicherten Kopien: alle Zeilen, deren `at` (UTC)
+nach R0 liegt. `object_ref` nennt den Gegenstand, in papaia-flow zum Beispiel `run:42` für einen Lauf und
+`notifications` für die Benachrichtigungen einer Person. Vollmachten gelten nach dem Rückweg nicht
+mehr, auch die älteren nicht: Einen Widerruf wiederholen Sie nicht, die Personen erteilen sie neu.
+Zum Schluss die Listen entfernen:
+
+```sh
+rm -f konten-vorher.csv konten-nachher.csv
+```
+
+**Danach** das Profil an lassen. Nach jedem späteren `restore` Schritt 3 noch einmal ausführen, für
+alles, was seit dem Wiederherstellungspunkt in den Add-ons gelöscht wurde: Das neue Löschjournal
+zählt wieder ab 1, und ein Add-on, in dem früher schon gelöscht wurde, hält die ersten neuen
+Einträge für erledigt. Vor dem nächsten Upgrade auf 1.14.0 gilt der folgende Abschnitt.
+
+#### Profil an: vor dem Upgrade ausschalten
+
+Bleibt das Profil beim Upgrade an, deaktiviert ein Rückweg jedes Konto, dessen Kennwort je geändert
+wurde, oft auch alle Administratoren. Ist es aus, wird niemand ausgesperrt. Deshalb vor dem Upgrade
+ausschalten und wieder einschalten, sobald kein Rückweg mehr in Frage kommt.
+
+In der Zwischenzeit
+
+- **keine Person löschen**: `papaia-ctl person erase` löscht dann nicht vollständig, das Konto
+  bleibt bestehen. Anträge bis nach dem Einschalten aufschieben;
+- werden Sperren aus einem angebundenen Firmenverzeichnis nicht übernommen. Konten, die dort
+  gesperrt werden, in papaia-manager von Hand deaktivieren;
+- beendet das Deaktivieren eines Kontos erteilte Vollmachten nicht mehr von selbst;
+- starten nach einem `restore` die Add-ons mit Löschjournal erst, wenn das Profil wieder an ist.
+
+Wer darauf nicht verzichten kann, lässt das Profil an und hält vor dem Upgrade die aktiven Konten
+fest (Schritt 2 unter [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)).
+
+**Ausschalten.** `papaia-ctl doctor startgate` muss `pass` melden. Dann in der Zeile
+`COMPOSE_PROFILES=` `lifecycle` streichen und die Plattform einmal starten:
+
+```sh
+tools/papaia-ctl start --addons
+docker volume ls --quiet --filter name=papaia-lifecycle-key
+```
+
+Das Volume muss weiter aufgeführt sein. Es und den Ordner `erasure-journal` am Sicherungsziel nicht
+löschen: Dort steht, welche Änderungen schon angewendet sind. Das Upgrade direkt danach starten. War
+das Profil schon aus, genügt der zweite Befehl. Fehlt das Volume, sperrt der Dienst beim nächsten
+Einschalten Konten; dann vorher die aktiven Konten festhalten.
+
+**Nach einem Rückweg** gelten die [drei Schritte](#profil-nie-an-drei-schritte) oben.
+
+**Wieder einschalten**, wenn kein Rückweg mehr in Frage kommt: `,lifecycle` wieder anhängen, dann
+
+```sh
+tools/papaia-ctl start --addons
+tools/papaia-ctl doctor startgate
+```
+
+Der Dienst holt Kontoänderungen der letzten sieben Tage nach. Löschungen aus der Zwischenzeit trägt
+papaia-flow beim Start ins Löschjournal nach. papaia-data, papaia-studio und papaia-assist tun das
+erst mit der nächsten Löschung; bis dahin überstehen sie ein `restore --restart-clean` oder den
+Verlust des Hosts nicht.
+
+**Das Profil nie zwischen Upgrade und Rückweg umschalten.** Wird es in dieser Zeit ausgeschaltet,
+öffnet die Startsperre nach dem Rückweg, ohne etwas nachzuholen: Wer seit dem Upgrade deaktiviert
+oder gelöscht wurde, ist dann ohne Hinweis wieder aktiv. Wird es eingeschaltet, sperrt der Dienst
+Konten, sobald das Profil nach dem Rückweg wieder an ist.
+
+---
+
+#### Konten nach dem Rückweg freigeben
+
+**Wen es trifft.** Nur Installationen, bei denen das Profil `lifecycle` beim Upgrade an blieb und
+die von 1.14.0 auf 1.13.0 zurückgehen. Ein Upgrade ohne Rückweg ist nicht betroffen. Dasselbe
+geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts.
+
+**Was geschieht.** Der Rückweg läuft mit dem Code von 1.13.0. Dessen `papaia-lifecycle` beginnt
+mit leerem Volume und wendet das ganze Löschjournal der Konten erneut an. Deaktiviert ist danach
+jedes Konto, dessen Kennwort je geändert, dem je eine Rolle direkt entzogen oder das je
+deaktiviert wurde, auch wenn das lange vor R0 war. Das kann alle Administratoren und das
+Notfallkonto treffen. Durch das Deaktivieren gehen keine Daten verloren. Das Konto `admin` im
+Realm `master` des Anmeldedienstes ist nicht betroffen. Über dieses Konto führt der Weg zurück.
+Personen, die seit dem Upgrade gelöscht wurden, löscht der Dienst dabei erneut, im Anmeldedienst und
+im Chat. Zur Kontrolle danach `papaia-ctl person verify-erasures` ausführen und die Liste der
+Löschnachweise durchgehen ([Auskunft und Löschung](betrieb/auskunft-und-loeschung.md), Schritt 6).
+
+**Vorher erkennen.** Der erste Befehl zeigt, ob das Profil an ist. Der zweite zählt die
+betroffenen Konten, gelöschte eingeschlossen; `0` heißt, niemand wird deaktiviert:
+
+```sh
+grep '^COMPOSE_PROFILES=' "$PAPAIA_CONFIG_DIR/.env" | grep -w lifecycle
+grep -E '"kind":"(credential_reset|account_disable)"|"kind":"role_revoke","object_ref":"(realm-roles|client-roles|upstream-group)' \
+  "$PAPAIA_BACKUP_DIR/erasure-journal/identity.jsonl" | grep -o '"subject_ref":"[0-9a-f]*"' | sort -u | wc -l
+```
+
+**Die Schritte.** Auch diesen Abschnitt vor dem Upgrade kopieren.
+
+**1. Verwaltung des Anmeldedienstes öffnen:**
+
+```sh
+KC=papaia-keycloak-1   # <COMPOSE_PROJECT_NAME>-keycloak-1
+kc() { docker exec -i "$KC" /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm-freigabe.config; }
+docker exec "$KC" sh -c 'KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" \
+  /opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 \
+  --realm master --user admin --config /tmp/kcadm-freigabe.config'
+```
+
+Das Kennwort kommt aus dem Container (`KC_ADMIN_PASSWORD` in `infra/keycloak/.env`) und
+erscheint nicht auf dem Bildschirm. Nach einem Neustart von Keycloak den letzten Befehl
+wiederholen.
+
+*Wird `admin` abgewiesen* (Kennwort im Anmeldedienst geändert, Konto deaktiviert oder gelöscht),
+legt Keycloak selbst einen befristeten Administrator an. Dafür braucht es kein Konto, nur Zugang
+zum Host; Keycloak läuft dabei weiter:
+
+```sh
+export NOTZUGANG="$(openssl rand -hex 16)"
+docker exec -e NOTZUGANG "$KC" /opt/keycloak/bin/kc.sh bootstrap-admin user \
+  --username notzugang --password:env NOTZUGANG
+docker exec -e KC_CLI_PASSWORD="$NOTZUGANG" "$KC" /opt/keycloak/bin/kcadm.sh config credentials \
+  --server http://localhost:8080 --realm master --user notzugang \
+  --config /tmp/kcadm-freigabe.config
+```
+
+Danach `admin` wieder in Ordnung bringen, denn `papaia-ctl` braucht das Konto mit dem Kennwort
+aus `infra/keycloak/.env`, und `notzugang` in Schritt 7 löschen.
+
+**2. Aktive Konten festhalten**, am besten schon vor dem Upgrade auf 1.14.0, spätestens vor dem
+Rückweg. Nur so ist später sicher, wer vorher schon deaktiviert war, zum Beispiel ausgeschiedene
+Personen. Scheitert das Upgrade, läuft Keycloak womöglich nicht mehr:
+
+```sh
+kc get users -r papaia -q enabled=true -q max=100000 --fields id,username \
+  --format csv --noquotes | tr -d '\r' | sort > aktiv-vorher.csv
+```
+
+**3. Deaktivierte Konten auflisten.** Nach dem Rückweg warten, bis `papaia-ctl doctor startgate`
+weder `CORE-STARTGATE-CHECK` noch `CORE-STARTGATE-BEHIND` meldet, und Schritt 1 wiederholen:
+
+```sh
+kc get users -r papaia -q enabled=false -q max=100000 --fields id,username \
+  --format csv --noquotes | tr -d '\r' | sort > deaktiviert.csv
+comm -12 aktiv-vorher.csv deaktiviert.csv > freigeben.csv
+```
+
+Fehlt `aktiv-vorher.csv`, `deaktiviert.csv` nach `freigeben.csv` kopieren und jede Person
+streichen, die deaktiviert bleiben soll.
+
+**4. Änderungen seit R0 erkennen.** Wer das Kennwort nach R0 geändert hat, hat jetzt wieder das
+alte. War die Änderung die Antwort auf einen Vorfall, darf das Konto nicht mit dem alten Kennwort
+offen sein. Als `kennwoerter.py` speichern:
+
+```python
+import datetime, hashlib, hmac, json, os, sys
+r0, liste = sys.argv[1:]
+ab = datetime.datetime.strptime(r0, "%Y-%m-%d_%H-%M-%S").astimezone(datetime.timezone.utc)
+key = bytes.fromhex(open(os.environ["PAPAIA_CONFIG_DIR"] + "/security/erasure-hmac").read())
+was = {"credential_reset": "neues Kennwort", "role_revoke": "Rollen prüfen"}
+seit = {}
+for zeile in open(os.environ["PAPAIA_BACKUP_DIR"] + "/erasure-journal/identity.jsonl"):
+    e = json.loads(zeile)
+    if e["kind"] in was and e["at"] >= ab.strftime("%Y-%m-%dT%H:%M:%S"):
+        seit.setdefault(e["subject_ref"], set()).add(was[e["kind"]])
+for zeile in open(liste):
+    uid, name = zeile.strip().split(",", 1)
+    ref = hmac.new(key, uid.encode(), hashlib.sha256).hexdigest()
+    print(name, ", ".join(sorted(seit.get(ref, ["nur aktivieren"]))), sep=": ")
+```
+
+```sh
+export PAPAIA_CONFIG_DIR PAPAIA_BACKUP_DIR
+python3 kennwoerter.py <Name von R0> freigeben.csv
+```
+
+**5. Eine Administratorin zuerst.** Steht bei ihr „neues Kennwort“, zuerst das Kennwort setzen
+(der Befehl fragt danach; bei der Anmeldung wählt sie ein eigenes), dann aktivieren:
+
+```sh
+docker exec -it "$KC" /opt/keycloak/bin/kcadm.sh set-password -r papaia \
+  --userid <Konto-ID> --temporary --config /tmp/kcadm-freigabe.config
+kc update users/<Konto-ID> -r papaia -s enabled=true
+```
+
+**6. Die übrigen Konten** in papaia-manager unter „Benutzer“ freigeben: bei „neues Kennwort“ und
+„Rollen prüfen“ zuerst das, dann aktivieren. Die mit „nur aktivieren“ gehen auch auf einmal,
+nachdem die anderen aus `freigeben.csv` gestrichen sind:
+
+```sh
+while IFS=, read -r id name; do
+  kc update "users/$id" -r papaia -s enabled=true < /dev/null && echo "$name aktiviert"
+done < freigeben.csv
+```
+
+**7. Abschließen.** Fehlt einer Person eine Gruppe, neu zuweisen: Ein Gruppenentzug wird auch dann
+nachgeholt, wenn die Gruppe später wieder zugewiesen wurde. `papaia-ctl doctor startgate` nennt
+danach keine Konten mehr. Anmeldung und Listen entfernen, und den befristeten Administrator, falls
+er angelegt wurde:
+
+```sh
+ID=$(kc get users -r master -q username=notzugang -q exact=true --fields id \
+  --format csv --noquotes | tr -d '\r'); [ -z "$ID" ] || kc delete "users/$ID" -r master
+docker exec "$KC" rm -f /tmp/kcadm-freigabe.config
+rm -f aktiv-vorher.csv deaktiviert.csv freigeben.csv kennwoerter.py
+```
+
+**Ein Add-on zeigt weiter die Wartungsseite.** Meldet `papaia-ctl doctor startgate` auf Dauer
+`CORE-STARTGATE-REPLAY-FAILED` mit dem Namen eines Add-ons, bleibt dessen Adresse geschlossen,
+obwohl es läuft. Die übrigen Adressen sind nicht betroffen. Auf 1.13.0 gibt es dafür keinen
+Befehl. Auch deshalb ist das Upgrade mit ausgeschaltetem Profil empfohlen.
 
 ## Probewiederherstellung neben dem laufenden Stapel
 

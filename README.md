@@ -1142,6 +1142,13 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
   upgrade is not finished the write lock kept every write out, so no such confirmation is
   asked.
+- **From 1.14.0 to 1.13.0.** A rollback needs steps by hand. With the profile `lifecycle` on, it
+  deactivates every account whose password ever changed or that ever lost a role, often all
+  administrators: switch the profile off before the upgrade, never between the upgrade and the
+  rollback. With the profile off (the default), accounts deactivated since the upgrade are active
+  again, and papaia-flow, papaia-data and papaia-studio do not start until the profile is on. The
+  steps are in
+  [docs/de/wiederherstellung.md](docs/de/wiederherstellung.md#rückweg-von-1140-auf-1130).
 - `--restore-point` may only name R0 of the run; any other point is restored with
   [`restore`](#restore).
 - Not available for a distributed installation, and only back to a release that has the

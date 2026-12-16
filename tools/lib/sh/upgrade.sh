@@ -1299,6 +1299,16 @@ cmd_rollback() {
         warn "What was deleted in the add-ons themselves since $point is back afterwards and"
         warn "has to be deleted there again (docs/lifecycle.md)."
     fi
+    # With an empty volume papaia-lifecycle applies the whole erasure journal of the accounts
+    # again (docs/de/wiederherstellung.md). No release up to this one prevents that; one that
+    # does has the function looked for here.
+    if grep -qE '^COMPOSE_PROFILES=(.*[,"])?lifecycle([,"].*)?[[:space:]]*$' "$CONFIG_DIR/.env" \
+            2>/dev/null && ! git -C "$REPO_ROOT" grep -q '^_restore_seed_startgate()' \
+                "$commit" -- tools/lib/sh/backup.sh; then
+        warn "Release $from then deactivates every account whose password or role ever changed,"
+        warn "often all administrators. List the active accounts first and keep a copy of"
+        warn "docs/de/wiederherstellung.md, 'Konten nach dem Rückweg freigeben'."
+    fi
     if [ "$finished" != "-" ] && [ "$accept_loss" -eq 0 ]; then
         warn "The upgrade finished at $finished and the installation accepted writes since"
         warn "then. They are lost: the installation goes back to the state before the upgrade."
