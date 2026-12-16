@@ -941,7 +941,7 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     if updates:
         env_vals = common.parse_env_file(bundle_env_path)
         env_vals.update(updates)
-        common.write_env_file(bundle_env_path, env_vals, mode=common.kept_mode(bundle_env_path))
+        common.write_env_file(bundle_env_path, env_vals)
 
     # After the bundle .env: a UI surface's public host may be set there.
     if _catalog_refuses(config_dir, repo_root, deployed, name):
@@ -1572,8 +1572,7 @@ def _put_bundle_env_back(config_dir: Path, name: str, text: str | None) -> None:
     too. With the image values of the other version the registered one would start that
     version's images."""
     if text is not None:
-        path = config_dir / "addons" / name / ".env"
-        common.atomic_write(path, text, mode=common.kept_mode(path))
+        common.write_env_text(config_dir / "addons" / name / ".env", text)
 
 
 def _print_image_pins(pins: addon_image_pins.Pins) -> None:

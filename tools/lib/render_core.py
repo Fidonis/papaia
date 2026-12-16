@@ -1465,5 +1465,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
+    # The file holds client secrets, and everyone may read it, for Keycloak. The folder above
+    # the mounts keeps the other accounts of the host out; Docker resolves the path as root.
+    common.restrict(config_dir / "infra/keycloak", 0o700)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
     common.share_tree(out_dir)

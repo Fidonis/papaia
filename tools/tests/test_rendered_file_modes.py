@@ -228,6 +228,18 @@ def test_a_render_repairs_what_an_earlier_render_left_private(repo_root, config_
     assert render_core.unreadable_paths(config_dir) == []
 
 
+def test_a_render_closes_the_folder_around_the_realm_import(repo_root, config_dir):
+    # The realm import holds client secrets and has to stay readable for Keycloak, which gets
+    # it as a mount of its own: the folder around it keeps the other accounts out.
+    _setup_minimal(repo_root, config_dir)
+    (config_dir / "infra/keycloak").chmod(0o755)
+
+    render_core.render(config_dir, repo_root)
+
+    assert _mode(config_dir / "infra/keycloak") == 0o700
+    assert render_core.unreadable_paths(config_dir) == []
+
+
 def test_a_second_render_keeps_the_single_files_the_containers_mount(repo_root, config_dir):
     # keycloak.conf and librechat.yaml are mounted as single files: a render while the
     # stack runs must not swap them under the running containers (#706).

@@ -7,8 +7,6 @@ containers start, the bundle .env is copied back into the checkout.
 
 from __future__ import annotations
 
-import os
-import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -47,7 +45,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) 
         addon_name = addon_path.name
 
     bundle_dir = config_dir / "addons" / (name or addon_name)
-    common.ensure_dir(bundle_dir)
+    common.ensure_owned_dir(bundle_dir)
     env_path = bundle_dir / ".env"
 
     example_values = common.parse_env_file(example_path)
@@ -73,8 +71,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) 
     for k, v in new_pairs:
         lines.append(f"{k}={v}")
 
-    common.atomic_write(env_path, existing_content + "\n".join(lines) + "\n",
-                        mode=common.kept_mode(env_path))
+    common.write_env_text(env_path, existing_content + "\n".join(lines) + "\n")
 
 
 _CHANGE_ME = "CHANGE_ME"
@@ -385,15 +382,15 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
 
     bundle_env = config_dir / "addons" / addon_name / ".env"
     target_env = addon_path / ".env"
+    common.restrict_env_file(bundle_env)
     if bundle_env.is_file():
         # The bundle .env holds secrets (the module key among them): the copy the
         # containers read keeps the owner-only mode of the bundle.
-        shutil.copyfile(bundle_env, target_env)
-        os.chmod(target_env, 0o600)
+        common.copy_env_file(bundle_env, target_env)
         manifest, _ = deployment.load_addon_manifest(addon_path)
         text = materialized_env_text(config_dir, addon_name, manifest or {})
         if text != bundle_env.read_text(encoding="utf-8"):
-            common.atomic_write_private(target_env, text)
+            common.write_env_text(target_env, text)
 
 
 def materialized_env_text(config_dir: Path, addon_name: str, manifest: dict) -> str:

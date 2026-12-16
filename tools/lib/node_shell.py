@@ -577,10 +577,10 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
-        shutil.copyfile(source, path / ".env")
+        common.copy_env_file(source, path / ".env")
         if any(addon_core_env.owned(key) for key in common.parse_env_file(source)):
             text = source.read_text(encoding="utf-8")
-            common.atomic_write_private(path / ".env", addon_core_env.with_core_values(text, root))
+            common.write_env_text(path / ".env", addon_core_env.with_core_values(text, root))
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
         common.atomic_write_private(core_env, addon_core_env.env_text(root))

@@ -407,6 +407,8 @@ Unabhängig vom Profil ist zu tun:
   die Zeile `PAPAIA_MODEL_KEY=` entfernen, dann `tools/papaia-ctl addon start <modul>`: Das
   Modul bekommt einen neuen, der alte wird gelöscht. Ein seit dem Upgrade deinstalliertes
   Add-on ist wieder installiert; erneut deinstallieren.
+- **`.env`-Dateien.** 1.13.0 macht sie wieder für alle Konten des Servers lesbar. Gibt es
+  weitere Konten, die Ordner schließen: `chmod go-rwx "$PAPAIA_CONFIG_DIR"`, ebenso den Checkout.
 
 #### Profil nie an: drei Schritte
 

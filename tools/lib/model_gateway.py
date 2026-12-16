@@ -679,7 +679,7 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
-    common.atomic_write(path, text, mode=0o600)
+    common.write_env_text(path, text)
 
 
 def _listed(admin, module: str) -> list[dict]:
