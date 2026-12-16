@@ -298,6 +298,74 @@ def test_an_account_removed_from_the_realm_is_missing_from_the_list_after_the_ne
     assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
 
 
+def _list_writes(config_dir) -> int:
+    rows = _rows(rs.audit_path(config_dir))
+    return sum(r["operation"] == "realm_sync.paperless_users.write" for r in rows)
+
+
+def test_an_administrator_is_on_the_list_after_the_run_that_creates_the_role(
+    tmp_path,
+    connected,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    """The module's admin role joins papaia-admin in the same run, so the administrators
+    hold it only after the list was compared first."""
+    monkeypatch.setattr(rs, "load_register", lambda *a: REGISTER)
+    config_dir, repo_root = _config(tmp_path)
+    if "papaia-admin" not in connected.roles:
+        connected.add_realm_role("papaia-admin")
+    connected.add_user("anna", realm_roles={"papaia-admin"})
+    connected.add_user("ben")  # no role at all
+
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert "paperless-admin" in connected.roles["papaia-admin"]["_composites"]
+    assert _list(config_dir)["users"] == ["anna"]
+    assert _list_writes(config_dir) == 2  # the empty list first, then anna
+
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
+    capsys.readouterr()
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert "Realm sync complete: 0 change(s)." in capsys.readouterr().out
+    assert _list_writes(config_dir) == 2
+
+
+def test_a_run_that_stops_in_the_realm_has_taken_a_removed_account_off_the_list(
+    tmp_path,
+    connected,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setattr(rs, "load_register", lambda *a: REGISTER)
+    config_dir, repo_root = _config(tmp_path)
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    anna = connected.add_user("anna", realm_roles={"paperless-user"})
+    connected.add_user("ben", realm_roles={"paperless-user"})
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert _list(config_dir)["users"] == ["anna", "ben"]
+
+    def stopped(self):
+        raise rs.RealmSyncError("stopped")
+
+    connected.call("DELETE", f"/users/{anna}")
+    monkeypatch.setattr(rs._Reconciler, "run", stopped)
+    assert rs.sync(_tree(), config_dir, repo_root) == 1
+    assert _list(config_dir)["users"] == ["ben"]
+
+
+def test_check_compares_the_list_once(tmp_path, connected, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setattr(rs, "load_register", lambda *a: REGISTER)
+    config_dir, repo_root = _config(tmp_path)
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 1
+    capsys.readouterr()
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    connected.add_user("anna", realm_roles={"paperless-user"})
+    connected.call("DELETE", "/roles/papaia-admin/composites", [{"name": "paperless-admin"}])
+    connected.roles["paperless-admin"]["attributes"].pop(rs.kcs.ADMIN_COMPOSITE, None)
+    capsys.readouterr()
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 1
+    assert capsys.readouterr().out.count("fail: file security/paperless-gate/users.json") == 1
+
+
 # ── before the first sync: the empty list the gate mounts ─────────────────────
 
 
