@@ -553,8 +553,9 @@ _docker_gate_refresh() {
     fi
 }
 
-# After `addon start` on one host while the core runs, the add-on is usable at once,
-# without a `papaia-ctl start` of the core:
+# After `addon start`, and after `addon upgrade` and `addon rollback` when they recreated
+# the containers, on one host while the core runs, the add-on is usable at once, without a
+# `papaia-ctl start` of the core:
 # 1. the running core services its override attaches (`networks.attach`, the proxy of its
 #    host names, the services of its isolated networks) join its networks: recreated with
 #    every usable core override, after the image check `start` runs; a core service that
@@ -1140,6 +1141,11 @@ cmd_addon_upgrade() {
     fi
     py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=completed ||
         warn "The outcome of the upgrade could not be written to the audit journal."
+    # The clients, roles, scopes, key files and networks the new version declares. An
+    # add-on that does not run gets them at its `addon start`.
+    if [ "$was_running" -eq 1 ]; then
+        _addon_connect_core "$addon_name" "$insecure_images"
+    fi
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
@@ -1307,11 +1313,13 @@ cmd_addon_rollback() {
         # shellcheck disable=SC2034  # read by cmd_restore (backup.sh)
         RESTORE_TRIGGER="rollback"
         cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        _addon_connect_core "$addon_name" "$insecure_images"
     elif [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-rollback "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the old version."
             exit 3
         fi
+        _addon_connect_core "$addon_name" "$insecure_images"
     fi
     _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
