@@ -2084,12 +2084,14 @@ The steps, in this order:
    An installed version with data in its own directory is refused here as well, and `--force` does
    not change that (see [below](#data-in-the-directory-of-a-version)).
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
-   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
+   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the images
+   the add-on's `.env` names (see [below](#images-named-in-the-env-of-an-add-on)), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
    new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
    and stops; `--dry-run --json` prints it for machines
    ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
-   image check under `images`, data in the version's directory under `data`), also when the
+   image check under `images`, data in the version's directory under `data`, the images of the
+   `.env` under `image_pins`), also when the
    gate, the image check or the data check refuses
    (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
    when the real run would recreate nothing, it leaves the images unchecked
@@ -2101,17 +2103,17 @@ The steps, in this order:
 5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
    when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
    the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
-   completed with the keys of the new `.env.example`. A refusal exits 2 before the
-   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
-   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
-   next `addon start`.
+   completed with the keys of the new `.env.example`, its images moved to the new version. A
+   refusal exits 2 before the confirmation, the restore point or any write, with one audit row
+   (`addon_upgrade`, `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the
+   check to the next `addon start`.
 6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
-7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
-   registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
-   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change, except
+   the images the installed version shipped), the registered `path` and `version` are updated, the
+   old ones are kept as `previous`, the core configuration is re-rendered, and the bundle's `.env`
+   is copied into the new directory. The switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
 8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
    with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
    directory. When that second check refuses, no container of the new version has started: the
@@ -2125,6 +2127,27 @@ The steps, in this order:
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
 `install`.
+
+##### Images named in the `.env` of an add-on
+
+Some add-ons ship their images as active values of `.env.example`, for example
+`PAPAIA_FLOW_IMAGE=ghcr.io/fidonis/papaia-flow:0.1.0@sha256:…`. `addon install` copies them into
+`$PAPAIA_CONFIG_DIR/addons/<name>/.env`, where they win over the default of the compose file. An
+upgrade moves them, so that the new version does not run with the images of the old one:
+
+| Value in the `.env` | What the upgrade does |
+| --- | --- |
+| Still what the installed version shipped (or the one before it) | Replaced by the value of the new `.env.example`, or removed when that does not set the key, so that the default of the compose file applies |
+| Anything else, for example an image from a registry of your own | Stays. The containers of the new version run it, and a warning names the key, your value and what the new version ships |
+
+Only image references are touched: keys a compose file takes a whole image from, and values with
+a digest. The plan and `--dry-run` list every change. `addon rollback` puts the old values back,
+unless you changed them after the upgrade. `addon install --path=DIR` for an installed add-on
+follows the same rule.
+
+After an upgrade from before this rule, an add-on may still run the images of the version before:
+`docker ps` shows them. The next upgrade moves these values too. To do it at once, run
+`addon upgrade` with the directory the add-on is registered at; there is no way back from that.
 
 ##### Data in the directory of a version
 
@@ -2166,8 +2189,8 @@ folders the add-on uses now (`sudo cp -a -n <old>/. <new>/` adds what is missing
 nothing), and start it again.
 
 `addon rollback` runs the same pipeline backwards: the gate against the current core, then the
-registration and the bundle's `.env` move back to `previous`, and the add-on is recreated. It says
-whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
+registration and the bundle's `.env`, with the images it names, move back to `previous`, and the
+add-on is recreated. It says whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
 with `restore-scoped` (the add-on is taken down, its volumes are replaced, and it comes back up);
 data written since is lost. It cannot be combined with `--no-restart`, and it refuses, before
 anything changes, when no restore point was recorded or the point is gone. Files the newer version

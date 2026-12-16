@@ -155,6 +155,60 @@
       "type": "boolean",
       "description": "The compatibility gate, the image check or the data check would refuse the upgrade (exit status 2)."
     },
+    "image_pins": {
+      "type": "object",
+      "description": "Image references the add-on's .env names. One that still is what an installed version shipped follows the new version, every other one stays. They are not listed under env.removed and env.default_changed. Absent in plans of earlier versions.",
+      "required": ["replaced", "removed", "kept", "message", "warnings"],
+      "properties": {
+        "replaced": {
+          "type": "array",
+          "description": "Set to the value of the new .env.example.",
+          "items": {
+            "type": "object",
+            "required": ["key", "from", "to"],
+            "properties": {
+              "key": { "type": "string" },
+              "from": { "type": "string" },
+              "to": { "type": "string" }
+            }
+          }
+        },
+        "removed": {
+          "type": "array",
+          "description": "Removed: the new .env.example does not set the key, so the default of the compose file applies.",
+          "items": {
+            "type": "object",
+            "required": ["key", "from"],
+            "properties": { "key": { "type": "string" }, "from": { "type": "string" } }
+          }
+        },
+        "kept": {
+          "type": "array",
+          "description": "Set by the operator: the containers of the new version run this image.",
+          "items": {
+            "type": "object",
+            "required": ["key", "value", "default"],
+            "properties": {
+              "key": { "type": "string" },
+              "value": { "type": "string" },
+              "default": {
+                "type": ["string", "null"],
+                "description": "What the new version ships, if it names a default."
+              }
+            }
+          }
+        },
+        "message": {
+          "type": "null",
+          "description": "Nothing here blocks an upgrade."
+        },
+        "warnings": {
+          "type": "array",
+          "description": "One text per entry of kept.",
+          "items": { "type": "string" }
+        }
+      }
+    },
     "data": {
       "type": "object",
       "description": "Data in the directory of a version, which a new version does not use. Absent in plans of earlier versions.",

@@ -70,7 +70,10 @@ def test_parse_env_file_signature():
 def test_write_env_file_signature():
     sig = inspect.signature(common.write_env_file)
     params = list(sig.parameters)
-    assert params == ["path", "values", "template_path"], _SURFACE_CHANGED
+    # `mode` (keyword, default None) is additive: a caller without it gets the file mode
+    # it always got.
+    assert params == ["path", "values", "template_path", "mode"], _SURFACE_CHANGED
+    assert sig.parameters["mode"].default is None
 
 
 def test_generate_secret_signature():
