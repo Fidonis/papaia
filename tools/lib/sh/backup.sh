@@ -1761,13 +1761,23 @@ _restore_artifact() {
             ;;
         configdir|binddir)
             if [ "$kind" = "binddir" ] && [ ! -d "$target" ]; then
-                # The add-on that owned this directory is no longer installed;
-                # recreating the tree would leave orphaned data behind.
-                warn "  bind mount target no longer exists, skipping: $target"
-                return 1
+                # After the loss of the host, or when the folder was moved or deleted, it is
+                # missing for an installed add-on as well: it is created. deployment.yaml
+                # is the restored one here, the config dir is the first artifact of a whole
+                # restore point. For an add-on that is not installed the tree would be
+                # orphaned data.
+                if [[ "$owner" != addon:* ]] || ! _addon_path "${owner#addon:}" >/dev/null 2>&1; then
+                    warn "  bind mount target no longer exists and ${owner#addon:} is not installed," \
+                        "skipping: $target"
+                    return 1
+                fi
             fi
             info "  $([ "$kind" = configdir ] && echo 'config dir' || echo 'bind mount') $target ($owner)"
-            mkdir -p "$target"
+            # The archive holds the mode and the owner of the folder itself, too.
+            if ! mkdir -p "$target"; then
+                warn "  cannot create $target; create it (sudo mkdir -p) and restore again"
+                return 1
+            fi
             # The config dir keeps its platform halt (state/): the restore point neither
             # lifts nor sets it, also when an archive holds one.
             local keep=""
