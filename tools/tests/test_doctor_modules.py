@@ -23,7 +23,7 @@ import yaml
 from stack_helpers import FakeDocker, healthy_addon, healthy_core, ps_line
 from test_doctor import probes, result
 
-from lib import doctor, module_health
+from lib import doctor, gen_override, module_health
 from lib.doctor import FAIL, PASS, SKIP, WARN
 from lib.status import CommandResult
 
@@ -856,6 +856,54 @@ def test_a_neighbour_cut_off_from_the_app_network_names_module_neighbour_and_net
         "papaia-lookup-net"
     )
     assert report.exit_code == 2
+
+
+def paperless_stack(stack, *, net=(), front=(), service="paperless-mcp"):
+    """Paperless, whose attached services except the proxy join its front network."""
+    path = add_addon(stack, "paperless", attach=["keycloak"])
+    (path / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"paperless": {"image": "x"}, service: {"image": "x"}}}),
+        encoding="utf-8",
+    )
+    return Docker(healthy_core() + healthy_addon(), networks={
+        "papaia-paperless-net": list(net), "papaia-paperless-front": list(front)})
+
+
+def test_a_neighbour_on_the_front_network_passes(stack):
+    docker = paperless_stack(stack, net=["paperless-paperless-1"],
+                             front=["paperless-paperless-mcp-1", "papaia-keycloak-1"])
+    check = result(run(stack, docker), "modules")
+    row = next(r for r in check.details["modules"] if r["module"] == "paperless")
+    assert row["neighbours"] == [{"neighbour": "keycloak", "network": "papaia-paperless-front",
+                                  "status": PASS,
+                                  "text": "keycloak reachable on papaia-paperless-front"}]
+    assert "no network path" not in check.summary
+
+
+@pytest.mark.parametrize("net", [[], ["papaia-keycloak-1"]])
+def test_a_neighbour_missing_on_the_front_network_is_fail(stack, net):
+    """On the Paperless network it reaches no service meant for it, so that does not count."""
+    docker = paperless_stack(stack, net=net, front=["paperless-paperless-mcp-1"])
+    check = result(run(stack, docker), "modules")
+    assert check.status == FAIL
+    assert ("no network path to neighbour keycloak: papaia-keycloak-1 is not on network "
+            "papaia-paperless-front") in check.summary
+
+
+def test_without_a_service_on_the_front_network_the_neighbour_has_no_path(stack):
+    docker = paperless_stack(stack, front=["papaia-keycloak-1"], service="other")
+    check = result(run(stack, docker), "modules")
+    assert check.status == FAIL
+    assert "no network path to neighbour keycloak" in check.summary
+
+
+def test_the_proxy_stays_on_the_app_network(stack):
+    def network(addon, service):
+        return gen_override.attach_network(addon, service, "app", stack["config"])
+
+    assert network("paperless", "nginx-proxy-manager") == "app"
+    assert network("paperless", "librechat") == "papaia-paperless-front"
+    assert network("lookup", "librechat") == "app"
 
 
 def test_a_missing_app_network_is_fail(stack):
