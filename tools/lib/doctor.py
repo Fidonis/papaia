@@ -3635,7 +3635,10 @@ def _platform_cookies(
     """(cookies whose Domain covers an app host, hosts that could not be read)."""
     tree = {**ctx.tree, "": root}
     found = edge_guard.platform_urls(tree, ctx.config_dir, ctx.repo_root)
-    ca_file = ctx.config_dir / "certs" / "local-ca.crt"
+    # The edge's own certificates come from the edge CA where the installation has one.
+    ca_file = edge_pki.trust_bundle_path(ctx.config_dir)
+    if not ca_file.is_file():
+        ca_file = ctx.config_dir / "certs" / "local-ca.crt"
 
     def read(start: str) -> tuple[list[str], str | None]:
         return edge_guard.read_cookies(
