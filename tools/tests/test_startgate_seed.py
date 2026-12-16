@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import backup, startgate_seed
+from lib import backup, module_actions, startgate_seed
 from tests import test_host_loss_restore as host
 from tests import test_restore_journal_cli as harness
 from tests.test_lifecycle import GROUP, OTHER, PERSON, FakeKeycloak
@@ -147,6 +147,22 @@ def test_what_the_point_holds_deactivates_nobody_and_the_rest_is_replayed(stack,
     assert {"erase_subject", "chat_sessions_reset"} <= {j["kind"] for j in stack.replay.jobs}
     assert _open_for(stack, "core") and stack.gate.status()["status"] == "open"
     assert stack.gate.status()["credential_replay"] == [OTHER]
+
+
+@pytest.mark.parametrize("due", [True, False])
+def test_an_add_on_is_open_only_when_the_host_replays_its_journal(stack, tmp_path, due):
+    keycloak, config = _history(stack, tmp_path)
+    epoch = lc.read_epoch(stack.target)
+    lc.write_epoch(stack.target, epoch["generation"], {**epoch["seq"], "flow": 3})
+    if due:
+        module_actions._store(config, {
+            "format": module_actions.FORMAT, "trigger": "restore", "restore_point": POINT,
+            "correlation_id": "00000000-0000-4000-8000-000000000001",
+            "modules": {"flow": ["erasure-replay", "post-restore"]}})
+    seed = _prepare(stack, config)
+    _start_with(stack, tmp_path, keycloak, seed.archive)
+    assert _open_for(stack, "core")
+    assert _open_for(stack, "flow") is due
 
 
 def test_an_empty_volume_still_replays_the_whole_journal(stack, tmp_path):

@@ -477,8 +477,9 @@ with every account deactivated whose password ever changed. A backup therefore r
 both, the id of the point and the checksum of Keycloak's database archive). Before the stack starts, `restore` writes the state into the
 empty volume: the generation of `epoch`, the copy of the journal, and as backlog every later
 entry plus, of the recorded ones, `account_delete` and `role_revoke`
-`group:<id>`. The gate then replays as above; nothing of chat, model gateway or a module
-counts as applied. Without the record (points of releases before 1.14.0), with a record that does not
+`group:<id>`. The gate then replays as above; nothing of chat or model gateway counts as
+applied, and an add-on's journal only when `restore` itself replays it before the add-on
+starts. Without the record (points of releases before 1.14.0), with a record that does not
 match, or with a damaged journal or `epoch`, the volume stays empty and the whole journal is
 replayed. `papaia-ctl` writes one audit row `startgate_seed` with the two counts. A rollback to
 1.13.0 runs the code of 1.13.0 and replays the whole journal

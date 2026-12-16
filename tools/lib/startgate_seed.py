@@ -16,8 +16,11 @@ gate's state into the empty volume, in the gate's own format (`prepare`):
 - of the recorded ones, deleted accounts and removed groups stay due: applied again they
   deactivate nobody;
 - the generation is the one of `epoch`, the local copy of the journal is the target's, and
-  nothing of chat, model gateway or a module is marked as applied: the gate stays closed,
-  replays and logs every account out as before.
+  nothing of chat or model gateway is marked as applied: the gate stays closed, replays and
+  logs every account out as before;
+- an add-on counts as applied only while its own replay is due on the host
+  (lib/module_actions.py): it then starts after that replay succeeded, or not at all. The
+  service has no way to replay an add-on's journal here and would keep its host closed.
 
 Without a doubt only. In every other case `prepare` raises SeedError, and the caller leaves
 the volume empty, which is the strict replay of the whole journal: a point without the
@@ -202,10 +205,16 @@ def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: 
         or e["kind"] == "account_delete"
         or (e["kind"] == "role_revoke" and lifecycle._ROLE_GROUP_RE.match(e["object_ref"]))
     ]
+    try:
+        host_replays = (module_actions.load(Path(config_dir)) or {}).get("modules", {})
+    except module_actions.ModuleActionError as exc:
+        raise SeedError(str(exc)) from None
+    applied = {name: seq for name, seq in epoch["seq"].items()
+               if "erasure-replay" in host_replays.get(name, [])}
     state = lifecycle._new_gate_state()
     state.update(
         generation=epoch["generation"],
-        applied={source: place.end()},
+        applied={**applied, source: place.end()},
         pending=due,
         pending_core=True,
         chat_built=False,
