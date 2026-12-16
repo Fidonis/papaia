@@ -64,6 +64,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0043](./0043-publish-the-revocation-list-to-add-on-servers-through-a-core-rendered-mount.md) | Publish the signed revocation list to add-on servers through a core-rendered read-only mount | Proposed | 2026-12-14 |
 | [0044](./0044-hand-me-the-ca-of-a-personal-area-entry-served-over-https.md) | Hand Mein Bereich the CA of a personal-area entry of kind me served over https | Proposed | 2026-12-14 |
 | [0045](./0045-give-the-personal-area-of-a-module-an-audience-of-its-own.md) | Give the personal area of a module an audience of its own instead of sharing the audience of its tools | Proposed | 2026-12-14 |
+| [0046](./0046-let-a-tool-server-exchange-a-received-token-for-reading-preferences-only.md) | Let the tool server of an add-on exchange a token it received for reading the person's preferences, and for nothing else | Proposed | 2026-12-14 |
 
 ## Reserved numbers
 
