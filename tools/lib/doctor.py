@@ -81,6 +81,7 @@ from . import (
     images,
     ingress,
     localai_native,
+    me_area,
     model_gateway,
     module_health,
     pki,
@@ -3273,6 +3274,8 @@ class _ModuleScan:
     # origin -> (status, text, why) of a core entry whose container is not on the network
     # the probe runs on: Docker's health of the container stands in for the probe.
     off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    # https origins verified against the CA of their module's own as well
+    own_ca: set[str] = field(default_factory=set)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
@@ -3370,7 +3373,9 @@ def _module_scan(ctx: Context) -> _ModuleScan:
     entries = module_health.load_entries(ctx.config_dir)
     addons = {a.name: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
     scan = _ModuleScan(entries, addons, {}, {}, {}, {})
-    by_network: dict[str, list[str]] = {}
+    # (network, CA of the module's own or None) -> origins: a module's own CA counts for the
+    # addresses of this module only, so they share no probe container with another module.
+    batches: dict[tuple[str, str | None], list[str]] = {}
     for entry in entries or []:
         network = _provider_network(ctx, entry.provider, addons)
         scan.networks[entry.provider] = network
@@ -3391,15 +3396,21 @@ def _module_scan(ctx: Context) -> _ModuleScan:
         if untrusted is not None:
             scan.refused[entry.origin] = untrusted
             continue
-        origins = by_network.setdefault(network, [])
+        own_ca = None
+        if entry.origin.startswith("https://") and entry.provider in addons:
+            own_ca = me_area.module_ca(ctx.config_dir, entry.provider)
+            if own_ca is not None:
+                scan.own_ca.add(entry.origin)
+        origins = batches.setdefault((network, own_ca), [])
         if entry.origin not in origins:
             origins.append(entry.origin)
-    for network, origins in by_network.items():
+    for (network, own_ca), origins in batches.items():
         for start in range(0, len(origins), module_health.MAX_ORIGINS_PER_PROBE):
             batch = origins[start:start + module_health.MAX_ORIGINS_PER_PROBE]
             try:
                 argv = module_health.probe_argv(
-                    ctx.repo_root, network, batch, module_health.trust_bundle(ctx.config_dir)
+                    ctx.repo_root, network, batch,
+                    module_health.trust_bundle(ctx.config_dir), own_ca,
                 )
             except module_health.ModuleHealthError as exc:
                 scan.failures[network] = (WARN, f"cannot probe from network {network}: {exc}")
@@ -3534,7 +3545,9 @@ def check_modules(ctx: Context) -> CheckResult:
             else:
                 probe = scan.probes[origin]
                 by_container = _without_kit_endpoints(ctx, provider, probe)
-                verdict, text = by_container or module_health.health_verdict(probe, network)
+                verdict, text = by_container or module_health.health_verdict(
+                    probe, network, origin in scan.own_ca
+                )
                 item.update(status=verdict, text=text, health=probe.health,
                             http_status=probe.healthz_code)
                 if by_container is not None:
