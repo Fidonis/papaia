@@ -376,6 +376,9 @@ actions:                           # optional (addon_api 4): maintenance actions
                                    # recover-snapshot) and PAPAIA_CORRELATION_ID; never by
                                    # `addon run`. Its kit row `erasure_replayed`, printed as
                                    # one JSON line on stdout, gives papaia-ctl the counts.
+                                   # PAPAIA_ERASURE_TARGET=none: this installation never had
+                                   # a journal at the backup target; see lifecycle.md,
+                                   # "Restore without the lifecycle profile"
   post-restore:                    # reserved (addon_api 14): the holder's own step after a
     service: migrate               # restore, after erasure-replay
     args: ["post-restore"]

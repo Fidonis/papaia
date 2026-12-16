@@ -382,25 +382,37 @@ _verify_addon_images() {
 # (`post-restore`), each as `docker compose run --rm` of the service the add-on declares,
 # which starts its databases first and no other service. A failed or unreadable step keeps
 # the add-on down and stays due for its next start. Returns 0 when nothing is due.
+# Without an erasure journal at the backup target the module is told so and may apply its
+# own copy; what cannot be applied then is a warning (lib/erasure_targetless.py).
 _module_actions_before_up() {
     local addon_name="$1" addon_path="$2"
     local marker="$CONFIG_DIR/module-actions.pending"
     [ -e "$marker" ] || [ -L "$marker" ] || return 0
     local plan="" rc=0
     plan="$(py_cli module-actions-pending --name="$addon_name")" || rc=$?
+    if [ "$rc" -eq 4 ]; then
+        error "Add-on $addon_name was not started (see above)."
+        return 3
+    fi
     if [ "$rc" -ne 0 ]; then
         error "Add-on $addon_name was not started: the steps a restore left due before its"
         error "start cannot be read ($marker)."
         return 3
     fi
     [ -n "$plan" ] || return 0
-    local trigger="" cid="" action status output recorded
-    local -a parts=() piped=()
+    local trigger="" cid="" target="" action status output recorded kind text
+    local -a parts=() piped=() run_flags=() done_flags=()
     while IFS=$'\t' read -r -a parts; do
         case "${parts[0]:-}" in
             TRIGGER) trigger="${parts[1]:-}"; cid="${parts[2]:-}" ;;
+            TARGET) target="${parts[1]:-}" ;;
             ACTION)
                 action="${parts[1]}"
+                run_flags=() done_flags=()
+                if [ "$action" = erasure-replay ] && [ -n "$target" ]; then
+                    run_flags=(-e "PAPAIA_ERASURE_TARGET=$target")
+                    done_flags=(--target="$target")
+                fi
                 info "  addon $addon_name: $action of the $trigger before it starts"
                 status=0
                 # Standard input closed: the step reads nothing from the operator, and the
@@ -409,21 +421,31 @@ _module_actions_before_up() {
                 output="$(mktemp)"
                 if ! _addon_compose run "$addon_name" "$addon_path" --rm -T \
                         -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
+                        ${run_flags[@]+"${run_flags[@]}"} \
                         "${parts[@]:2}" < /dev/null | tee "$output"; then
                     piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
                     status="${piped[0]:-1}"
                 fi
-                recorded=""
-                if ! recorded="$(py_cli module-actions-done --name="$addon_name" \
-                        --action="$action" --exit-code="$status" --output="$output")"; then
-                    rm -f "$output"
+                recorded="" rc=0
+                recorded="$(py_cli module-actions-done --name="$addon_name" --action="$action" \
+                    --exit-code="$status" --output="$output" \
+                    ${done_flags[@]+"${done_flags[@]}"})" || rc=$?
+                rm -f "$output"
+                if [ "$rc" -eq 4 ]; then
+                    error "Add-on $addon_name was not started (see above). The step stays due:"
+                    error "'papaia-ctl addon start $addon_name' runs it again first."
+                    return 3
+                elif [ "$rc" -ne 0 ]; then
                     error "Could not record $action of add-on $addon_name; it was not started."
                     return 3
                 fi
-                rm -f "$output"
-                case "$recorded" in
-                    COUNT$'\t'*) info "  addon $addon_name: ${recorded#COUNT$'\t'}" ;;
-                esac
+                while IFS=$'\t' read -r kind text; do
+                    case "$kind" in
+                        COUNT) info "  addon $addon_name: $text" ;;
+                        WARN) warn "  $text" ;;
+                        SETTLED) status=0 ;;
+                    esac
+                done <<< "$recorded"
                 if [ "$status" -ne 0 ]; then
                     error "$action of add-on $addon_name failed (exit $status); the add-on was"
                     error "not started. The step stays due: 'papaia-ctl start --addons' or"
