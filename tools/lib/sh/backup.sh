@@ -311,13 +311,17 @@ cmd_backup() {
         exit 3
     fi
 
-    local backup_id="" size_mb="" artifacts=""
+    local backup_id="" size_mb="" artifacts="" missing_dirs="" missing_count=0
     local key value
     while IFS=$'\t' read -r key value; do
         case "$key" in
             ID) backup_id="$value" ;;
             SIZE_MB) size_mb="$value" ;;
             ARTIFACTS) artifacts="$value" ;;
+            MISSING_DIR)
+                missing_dirs="${missing_dirs:+$missing_dirs, }$value"
+                missing_count=$((missing_count + 1))
+                ;;
         esac
     done <<< "$summary"
 
@@ -329,7 +333,7 @@ cmd_backup() {
     LAST_BACKUP_FAILED="$failed"
 
     _backup_log "$backup_dir" backup "$backup_id" "$result" \
-        "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}"
+        "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}${missing_dirs:+ missing_dirs=$missing_count}"
 
     if [ -n "$keep" ]; then
         info "Applying retention: keeping the $keep newest restore points..."
@@ -363,6 +367,12 @@ cmd_backup() {
             ;;
         failed)  error "backup failed: $backup_id (no artifact could be written)"; exit 3 ;;
     esac
+    # Last, so it is what stays on the screen. The result and the exit code do not change:
+    # everything that could be reached was written.
+    if [ -n "$missing_dirs" ]; then
+        warn "  NOT in this restore point, not reachable from here: $missing_dirs"
+        warn "  (data folders of add-ons; the warning above says what to do)"
+    fi
 }
 
 # backup of a distributed installation: one restore point on this controller, every node's
@@ -1306,6 +1316,12 @@ cmd_recover_snapshot() {
     local backup_dir
     backup_dir="$(_resolve_backup_dir "")" || exit 3
     _RECOVER_BACKUP_DIR="$backup_dir"
+    if [ "$(py_cli erasure-journal-kept | tr -d '\r')" = "no" ]; then
+        error "This installation keeps no erasure journal at the backup target (the lifecycle"
+        error "profile is off), so recover-snapshot has nothing to apply. Nothing was changed."
+        error "Repeat the deletions since the snapshot by hand (docs/lifecycle.md)."
+        exit 3
+    fi
     if [ ! -d "$backup_dir/erasure-journal" ] || [ -L "$backup_dir/erasure-journal" ]; then
         error "The erasure journal $backup_dir/erasure-journal is not reachable: mount the"
         error "backup target and run 'papaia-ctl recover-snapshot' again. Nothing was changed."
@@ -1383,6 +1399,10 @@ cmd_recover_snapshot() {
         error "recover-snapshot ran, but doctor still reports a failure (see above)."
         exit "$doctor_rc"
     fi
+    if [ "$(py_cli erasure-not-applied | tr -d '\r')" != "0" ]; then
+        warn "recover-snapshot complete, but deletions may be back (see the warnings above)."
+        return 0
+    fi
     success "recover-snapshot complete: the erasure journal is applied in every add-on."
 }
 
@@ -1394,15 +1414,30 @@ _restore_probe() {
     [ -n "$only" ] && flags+=(--addons="$addons")
     local out rc=0
     out="$(py_cli erasure-probe ${flags[@]+"${flags[@]}"} | tr -d '\r')" || rc=$?
-    local kind module state count reason total=0
+    local kind module state count reason total=0 unproven=0
     while IFS=$'\t' read -r kind module state count reason; do
         [ "$kind" = PROBE ] || continue
         total=$((total + 1))
+        if [ "$state" = open ]; then
+            unproven=$((unproven + 1))
+            warn "erasure probe: $module: deletions since $restore_id may be back (see the warning above)"
+            continue
+        fi
         info "erasure probe: $module $state ($count journaled since the point): $reason"
     done <<< "$out"
     case "$rc" in
         0)
+            if [ "$unproven" -gt 0 ]; then
+                _backup_log "$backup_dir" probe "$restore_id" ok "modules=$total erasure_probe=open"
+                warn "erasure probe: $unproven add-on(s) may hold data deleted since $restore_id;"
+                warn "'papaia-ctl doctor' names them until you confirm (docs/lifecycle.md)."
+                return 0
+            fi
             _backup_log "$backup_dir" probe "$restore_id" ok "modules=$total erasure_probe=pass"
+            if [ "$total" -eq 0 ]; then
+                info "erasure probe: no erasure journal at the backup target to compare with"
+                return 0
+            fi
             success "erasure probe passed: nothing deleted since $restore_id came back"
             return 0
             ;;
@@ -1471,6 +1506,8 @@ _restore_close_pending() {
     case "$POST_RESTORE_STATUS" in
         ok|failed) state="$POST_RESTORE_STATUS" ;;
     esac
+    # Everything was written, but the command ends with a failure: not `ok` in the log.
+    [ "${_RESTORE_OPEN[3]}" != ok ] || _RESTORE_OPEN[3]=partial
     _restore_close "$state"
     if [ "$state" = "ok" ]; then
         error "Restore point $id was written and post-restore ran, but the stack did not"
@@ -1724,13 +1761,23 @@ _restore_artifact() {
             ;;
         configdir|binddir)
             if [ "$kind" = "binddir" ] && [ ! -d "$target" ]; then
-                # The add-on that owned this directory is no longer installed;
-                # recreating the tree would leave orphaned data behind.
-                warn "  bind mount target no longer exists, skipping: $target"
-                return 1
+                # After the loss of the host, or when the folder was moved or deleted, it is
+                # missing for an installed add-on as well: it is created. deployment.yaml
+                # is the restored one here, the config dir is the first artifact of a whole
+                # restore point. For an add-on that is not installed the tree would be
+                # orphaned data.
+                if [[ "$owner" != addon:* ]] || ! _addon_path "${owner#addon:}" >/dev/null 2>&1; then
+                    warn "  bind mount target no longer exists and ${owner#addon:} is not installed," \
+                        "skipping: $target"
+                    return 1
+                fi
             fi
             info "  $([ "$kind" = configdir ] && echo 'config dir' || echo 'bind mount') $target ($owner)"
-            mkdir -p "$target"
+            # The archive holds the mode and the owner of the folder itself, too.
+            if ! mkdir -p "$target"; then
+                warn "  cannot create $target; create it (sudo mkdir -p) and restore again"
+                return 1
+            fi
             # The config dir keeps its platform halt (state/): the restore point neither
             # lifts nor sets it, also when an archive holds one.
             local keep=""

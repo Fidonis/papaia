@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import yaml
 from stack_helpers import FakeDocker, healthy_addon, healthy_core, ps_line
 from test_doctor import probes, result
 
-from lib import doctor, module_health
+from lib import doctor, gen_override, module_health
 from lib.doctor import FAIL, PASS, SKIP, WARN
 from lib.status import CommandResult
 
@@ -557,6 +558,7 @@ def tls_files(tmp_path_factory):
     _ca(folder, "foreign-ca")
     return {
         "ca": folder / "platform-ca.crt",
+        "foreign_ca": folder / "foreign-ca.crt",
         "platform": _leaf(folder, "platform", "platform-ca", "localhost"),
         "foreign": _leaf(folder, "foreign", "foreign-ca", "localhost"),
         "other_host": _leaf(folder, "other-host", "platform-ca", "other"),
@@ -597,6 +599,81 @@ def test_an_https_module_that_does_not_verify_fails(stack, stubs, tls_files, lea
     assert check.status == FAIL
     assert "SSLCertVerificationError" in check.summary
     assert "does not verify against the platform CA" in check.summary
+    assert module.requests == []
+
+
+def write_module_ca(stack, module: str, text: str) -> Path:
+    path = stack["config"] / "personal-settings" / "module-ca" / f"{module}.pem"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_an_https_module_with_a_ca_of_its_own_passes(stack, stubs, tls_files):
+    """papaia-flow 0.1.0 serves with a certificate of its own CA and hands that CA to Mein
+    Bereich in `module-ca/`; `doctor` verifies it against the same file."""
+    bundle = write_trust_bundle(stack, tls_files["ca"])
+    own = tls_files["foreign_ca"].read_text(encoding="utf-8")
+    write_module_ca(stack, "stub", own)
+    stub_stack(stack, stubs, tls=tls_files["foreign"])
+    docker = Docker(healthy_core() + healthy_addon())
+    report = run(stack, docker)
+    assert result(report, "modules").status == PASS, result(report, "modules").summary
+    assert result(report, "revocations_age").status == PASS
+    (argv,) = docker.probe_runs
+    # Still one mount, the trust bundle; the module's CA is an argument.
+    assert argv[argv.index("--volume") + 1] == f"{bundle.resolve()}:{module_health.TRUST_MOUNT}:ro"
+    assert argv.count("--volume") == 1
+    assert argv[-2:] == [module_health.TRUST_MOUNT, own]
+
+
+def test_a_module_with_a_ca_of_its_own_may_serve_with_the_platform_certificate(
+    stack, stubs, tls_files
+):
+    write_trust_bundle(stack, tls_files["ca"])
+    write_module_ca(stack, "stub", tls_files["foreign_ca"].read_text(encoding="utf-8"))
+    stub_stack(stack, stubs, tls=tls_files["platform"])
+    assert result(run(stack, Docker(healthy_core() + healthy_addon())), "modules").status == PASS
+
+
+def test_the_own_ca_of_a_module_counts_for_this_module_only(stack, stubs, tls_files):
+    """Another add-on on the same network with a certificate of that CA does not verify."""
+    write_trust_bundle(stack, tls_files["ca"])
+    write_module_ca(stack, "stub", tls_files["foreign_ca"].read_text(encoding="utf-8"))
+    own = stub_stack(stack, stubs, tls=tls_files["foreign"])
+    manifest = add_addon(stack, "other") / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    doc["networks"]["app_network"] = "papaia-stub-net"
+    manifest.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    other = stubs(tls=tls_files["foreign"])
+    write_catalog(stack, entry("stub", own.address), entry("other", other.address))
+    docker = Docker(healthy_core() + healthy_addon())
+    check = result(run(stack, docker), "modules")
+    rows = {r["module"]: r["health"][0] for r in check.details["modules"] if r["health"]}
+    assert rows["stub"]["status"] == PASS
+    assert rows["other"]["status"] == FAIL
+    assert "against the platform CA for this host name" in rows["other"]["text"]
+    assert other.requests == []
+    assert len(docker.probe_runs) == 2
+
+
+@pytest.mark.parametrize("kind", ["other_ca", "with_key", "no_certificate", "link", "pipe"])
+def test_a_module_ca_that_is_not_the_one_of_the_certificate_does_not_help(
+    stack, stubs, tls_files, tmp_path, kind
+):
+    write_trust_bundle(stack, tls_files["ca"])
+    own = tls_files["foreign_ca"].read_text(encoding="utf-8")
+    key = Path(tls_files["foreign"][1]).read_text(encoding="utf-8")
+    text = {"other_ca": tls_files["ca"].read_text(encoding="utf-8"), "with_key": own + key,
+            "no_certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}
+    path = write_module_ca(stack, "stub", text.get(kind, ""))
+    if kind in ("link", "pipe"):
+        path.unlink()
+        path.symlink_to(tls_files["foreign_ca"]) if kind == "link" else os.mkfifo(path)
+    module = stub_stack(stack, stubs, tls=tls_files["foreign"])
+    check = result(run(stack, Docker(healthy_core() + healthy_addon())), "modules")
+    assert check.status == FAIL
+    assert "TLS fails" in check.summary
     assert module.requests == []
 
 
@@ -779,6 +856,54 @@ def test_a_neighbour_cut_off_from_the_app_network_names_module_neighbour_and_net
         "papaia-lookup-net"
     )
     assert report.exit_code == 2
+
+
+def paperless_stack(stack, *, net=(), front=(), service="paperless-mcp"):
+    """Paperless, whose attached services except the proxy join its front network."""
+    path = add_addon(stack, "paperless", attach=["keycloak"])
+    (path / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"paperless": {"image": "x"}, service: {"image": "x"}}}),
+        encoding="utf-8",
+    )
+    return Docker(healthy_core() + healthy_addon(), networks={
+        "papaia-paperless-net": list(net), "papaia-paperless-front": list(front)})
+
+
+def test_a_neighbour_on_the_front_network_passes(stack):
+    docker = paperless_stack(stack, net=["paperless-paperless-1"],
+                             front=["paperless-paperless-mcp-1", "papaia-keycloak-1"])
+    check = result(run(stack, docker), "modules")
+    row = next(r for r in check.details["modules"] if r["module"] == "paperless")
+    assert row["neighbours"] == [{"neighbour": "keycloak", "network": "papaia-paperless-front",
+                                  "status": PASS,
+                                  "text": "keycloak reachable on papaia-paperless-front"}]
+    assert "no network path" not in check.summary
+
+
+@pytest.mark.parametrize("net", [[], ["papaia-keycloak-1"]])
+def test_a_neighbour_missing_on_the_front_network_is_fail(stack, net):
+    """On the Paperless network it reaches no service meant for it, so that does not count."""
+    docker = paperless_stack(stack, net=net, front=["paperless-paperless-mcp-1"])
+    check = result(run(stack, docker), "modules")
+    assert check.status == FAIL
+    assert ("no network path to neighbour keycloak: papaia-keycloak-1 is not on network "
+            "papaia-paperless-front") in check.summary
+
+
+def test_without_a_service_on_the_front_network_the_neighbour_has_no_path(stack):
+    docker = paperless_stack(stack, front=["papaia-keycloak-1"], service="other")
+    check = result(run(stack, docker), "modules")
+    assert check.status == FAIL
+    assert "no network path to neighbour keycloak" in check.summary
+
+
+def test_the_proxy_stays_on_the_app_network(stack):
+    def network(addon, service):
+        return gen_override.attach_network(addon, service, "app", stack["config"])
+
+    assert network("paperless", "nginx-proxy-manager") == "app"
+    assert network("paperless", "librechat") == "papaia-paperless-front"
+    assert network("lookup", "librechat") == "app"
 
 
 def test_a_missing_app_network_is_fail(stack):

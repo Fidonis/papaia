@@ -296,6 +296,29 @@ def test_a_failed_upgrade_goes_back_with_one_command_and_without_the_operator_ke
     _no_secret_anywhere(clone, failed.stdout, failed.stderr, back.stdout, back.stderr)
 
 
+@pytest.mark.parametrize("addons, profiles, said", [
+    (["papaia-flow"], "librechat", True),
+    (["papaia-flow"], "librechat,lifecycle", False),
+    ([], "librechat", False),
+])
+def test_deletions_in_the_add_ons_are_named_before_the_confirmation(clone, addons, profiles, said):
+    """Nothing applies them again without an erasure journal at the backup target."""
+    _upgrade_and_fail(clone)
+    with open(clone["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    (clone["config"] / "deployment.yaml").write_text(yaml.safe_dump({
+        "platform_version": "1.10.0",
+        "addons": [{"name": name, "path": f"../{name}", "active": True} for name in addons],
+    }), encoding="utf-8")
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2, asked.stdout + asked.stderr
+    assert "without confirmation" in asked.stderr
+    assert ("deleted in the add-ons themselves" in asked.stderr) is said
+    assert _head(clone) == _tag(clone, "1.11.0")
+
+
 def test_a_second_rollback_has_nothing_to_do(clone: dict):
     _upgrade_and_fail(clone)
     assert _run(clone, "rollback", "-y").returncode == 0
@@ -388,6 +411,27 @@ def test_rolling_back_a_finished_upgrade_needs_the_data_loss_confirmed(clone: di
     back = _run(clone, "rollback", "-y", "--accept-data-loss")
     assert back.returncode == 0, back.stdout + back.stderr
     assert _keys(clone) == []
+
+
+@pytest.mark.parametrize("profiles, release, warned", [
+    ("keycloak,lifecycle", "", True),
+    ("lifecycle,keycloak", "", True),
+    ("keycloak,papaia-lifecycle", "", False),
+    ("keycloak,lifecycle", "_restore_seed_startgate() { :; }\n", False),
+])
+def test_rollback_says_when_the_release_deactivates_accounts(
+    clone: dict, profiles: str, release: str, warned: bool
+):
+    """Before anything changes: the guide for it is not in the checkout afterwards."""
+    if release:
+        _release(clone["repo"], "1.10.0-new", {"tools/lib/sh/backup.sh": release})
+        _git(clone["repo"], "tag", "-f", "v1.10.0")
+    with open(clone["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    _finished_upgrade(clone)
+    refused = _run(clone, "rollback", "-y")
+    assert refused.returncode == 2
+    assert ("deactivates every account" in refused.stderr) is warned
 
 
 def test_finalize_deletes_the_key(clone: dict):

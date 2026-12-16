@@ -17,7 +17,11 @@ Three reads, nothing written:
     file is the one mount of the container, read-only, and only for a batch with an https
     address. It is the bundle and not `pki/ca/ca.crt` because it also carries a staged and
     the retired CAs whose leaves are still served, and the operator's CAs of
-    PAPAIA_PKI_MODE=external, and because it is readable outside the CA's own directory;
+    PAPAIA_PKI_MODE=external, and because it is readable outside the CA's own directory.
+    An add-on with a CA of its own for Mein Bereich (`personal-settings/module-ca/
+    <module>.pem`, lib/me_area.py; papaia-flow 0.1.0 serves with one) is verified against
+    that file as well. It counts for the addresses of this add-on only: they get a probe
+    container of their own, which receives the certificates as an argument;
   * the membership of every attached core service in the add-on's app network
     (`docker network inspect`), which is the network path `networks.attach` promises.
 
@@ -73,7 +77,8 @@ _SERVICE_HOST = re.compile(
 
 # Runs inside the probe container with `python3 -I -c`; argv[1] is the JSON list of origins,
 # argv[2], when given, the file of CAs an https address is verified against (host name
-# checked). An https address is never asked with the trust store of the image.
+# checked), argv[3] the certificates (PEM) of the CA of the module these origins belong
+# to. An https address is never asked with the trust store of the image.
 PROBE = rf"""
 import json, re, ssl, sys, urllib.error, urllib.request
 GAUGE = re.compile(
@@ -90,6 +95,8 @@ if len(sys.argv) > 2:
         context = ssl.create_default_context(cafile=sys.argv[2])
         context.check_hostname = True
         context.verify_mode = ssl.CERT_REQUIRED
+        if len(sys.argv) > 3:
+            context.load_verify_locations(cadata=sys.argv[3])
         handlers.append(urllib.request.HTTPSHandler(context=context))
         tls_error = None
     except Exception as exc:
@@ -233,6 +240,11 @@ class Addon:
     manifest: dict
     network: str | None  # resolved networks.app_network
     attach: tuple[str, ...]
+    # The network each attached service joins, where it is not `network`.
+    attach_networks: tuple[tuple[str, str], ...] = ()
+
+    def network_of(self, service: str) -> str | None:
+        return dict(self.attach_networks).get(service, self.network)
 
 
 def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
@@ -252,13 +264,21 @@ def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
         network = (
             gen_override.resolve_app_network(raw, config_dir) if isinstance(raw, str) else None
         )
+        network = network if network and _NETWORK.match(network) else None
+        services = tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) \
+            else ()
+        joined = {} if network is None else {
+            s: gen_override.attach_network(str(entry["name"]), s, network, config_dir, path)
+            for s in services
+        }
         found.append(
             Addon(
                 str(entry["name"]),
                 deployment.addon_project(entry, repo_root),
                 manifest,
-                network if network and _NETWORK.match(network) else None,
-                tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) else (),
+                network,
+                services,
+                tuple((s, n) for s, n in joined.items() if n not in (None, network)),
             )
         )
     return found
@@ -320,10 +340,15 @@ def without_trust(config_dir: Path, origin: str) -> str | None:
 
 
 def probe_argv(
-    repo_root: Path, network: str, origins: list[str], trust: Path | None = None
+    repo_root: Path,
+    network: str,
+    origins: list[str],
+    trust: Path | None = None,
+    own_ca: str | None = None,
 ) -> list[str]:
     """The `docker run` command line of one probe container on *network*. *trust* is the
-    trust bundle; a batch with an https origin mounts it read-only and needs it."""
+    trust bundle; a batch with an https origin mounts it read-only and needs it. *own_ca*
+    holds the CA certificates of the one module all *origins* belong to."""
     if not _NETWORK.match(network):
         raise ModuleHealthError(f"{network!r} is not a network name")
     if not origins or len(origins) > MAX_ORIGINS_PER_PROBE:
@@ -343,7 +368,7 @@ def probe_argv(
         if not _MOUNT.match(source):
             raise ModuleHealthError(f"cannot mount {source}: the path carries ':' or ','")
         mount = ["--volume", f"{source}:{TRUST_MOUNT}:ro"]
-        verify = [TRUST_MOUNT]
+        verify = [TRUST_MOUNT] if own_ca is None else [TRUST_MOUNT, own_ca]
     try:
         image = keycloak_admin_path.runner_image(repo_root)
     except keycloak_admin_path.AdminPathError as exc:
@@ -445,13 +470,16 @@ def parse_probe(text: str, origins: list[str]) -> dict[str, Probe]:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def health_verdict(probe: Probe, network: str) -> tuple[str, str]:
-    """(pass | warn | fail, text) for the `/healthz` answer of one origin."""
+def health_verdict(probe: Probe, network: str, own_ca: bool = False) -> tuple[str, str]:
+    """(pass | warn | fail, text) for the `/healthz` answer of one origin; *own_ca* when
+    the module's own CA was tried as well."""
     origin = probe.origin
     if probe.healthz_code is None and (probe.healthz_error or "").startswith("SSL"):
         return "fail", (
             f"{origin}: TLS fails from network {network} ({probe.healthz_error})"
-            "; its certificate does not verify against the platform CA for this host name"
+            "; its certificate does not verify against the platform CA"
+            + (" or the module's own CA" if own_ca else "")
+            + " for this host name"
         )
     if probe.healthz_code is None:
         return "fail", (

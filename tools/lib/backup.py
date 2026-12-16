@@ -143,6 +143,9 @@ class BackupPlan:
     scope: list[str] = field(default_factory=list)
     # Volumes deliberately left out, each as {"volume", "reason"} (RE-05, `volumes[].backup`).
     excluded: list[dict] = field(default_factory=list)
+    # Data folders an add-on names outside its own directory that cannot be seen from here,
+    # each as {"addon", "path"}: not part of this restore point.
+    missing_dirs: list[dict] = field(default_factory=list)
     recipients: list[Recipient] = field(default_factory=list)
 
 
@@ -462,49 +465,132 @@ def _is_host_path(source: str) -> bool:
     )
 
 
-def addon_bind_dirs(addon_path: Path, env: dict[str, str], config_dir: Path) -> list[Path]:
-    """Host directories an add-on bind-mounts for its own user data.
+def _moving_variable(raw: str) -> str | None:
+    """The variable whose value is the whole source of a bind entry as the compose file
+    writes it (`MEDIA` of `${MEDIA:-./data/media}:/media`), so setting it moves this folder
+    and nothing else; None for a literal source or one with more around the variable."""
+    if raw.startswith("${"):
+        name = _NAME_RE.match(raw, 2)
+        if not name:
+            return None
+        end = name.end()
+        if raw.startswith(":-", end):
+            end = _closing_brace(raw, end + 2)
+        if end == -1 or not raw.startswith("}", end):
+            return None
+        end += 1
+    else:
+        name = _NAME_RE.match(raw, 1) if raw.startswith("$") else None
+        if not name:
+            return None
+        end = name.end()
+    return name.group(0) if end == len(raw) or raw[end] == ":" else None
+
+
+@dataclass(frozen=True)
+class BindSource:
+    """A host path an add-on mounts writable, whether it exists or not."""
+
+    path: Path  # resolved against the add-on's directory
+    source: str  # as Compose reads it, after interpolation
+    target: str  # the path in the container
+    variable: str | None  # the variable of the compose file that moves it
+
+
+def is_directory(path: Path) -> bool:
+    """`path.is_dir()`, and False for a path this user may not look at."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def addon_bind_sources(
+    addon_path: Path, env: dict[str, str], config_dir: Path
+) -> list[BindSource]:
+    """The host paths an add-on bind-mounts for its own user data.
 
     Excluded, in this order: read-only mounts (config handed *to* the add-on,
-    never its data store), anything under $PAPAIA_CONFIG_DIR (already covered
-    by the config archive), sockets, and paths that do not exist or are not
-    directories."""
+    never its data store), sockets, and anything under $PAPAIA_CONFIG_DIR (already
+    covered by the config archive)."""
     compose_path = addon_path / "docker-compose.yml"
     if not compose_path.is_file():
         return []
     doc = yaml.safe_load(compose_path.read_text(encoding="utf-8")) or {}
     resolved_config = config_dir.resolve()
-    found: list[Path] = []
+    found: dict[Path, BindSource] = {}
     for service in (doc.get("services") or {}).values():
         for entry in (service or {}).get("volumes") or []:
             if isinstance(entry, dict):
                 if entry.get("type") not in (None, "bind"):
                     continue
-                source = expand(str(entry.get("source") or ""), env)
+                raw = str(entry.get("source") or "")
+                source = expand(raw, env)
+                target = str(entry.get("target") or "")
                 mode = "ro" if entry.get("read_only") else ""
             elif isinstance(entry, str):
                 # Interpolate first: Compose does, and `${VAR:-./data/media}`
                 # carries a colon that would otherwise split in the wrong place.
-                source, _target, mode = _split_mount(expand(entry, env))
+                raw = entry
+                source, target, mode = _split_mount(expand(entry, env))
             else:
                 continue
             if not source or "ro" in mode.split(","):
                 continue
             if source.endswith(".sock") or not _is_host_path(source):
                 continue
-            path = Path(source)
-            if not path.is_absolute():
-                path = addon_path / path
             try:
+                path = Path(source).expanduser() if source.startswith("~") else Path(source)
+                if not path.is_absolute():
+                    path = addon_path / path
                 path = path.resolve()
-            except OSError:
+            except (OSError, RuntimeError):  # RuntimeError: no home directory for `~`
                 continue
             if path == resolved_config or resolved_config in path.parents:
                 continue
-            if not path.is_dir():
-                continue
-            if path not in found:
-                found.append(path)
+            variable = _moving_variable(raw)
+            if path not in found or (variable and found[path].variable is None):
+                found[path] = BindSource(path, source, target, variable)
+    return list(found.values())
+
+
+def addon_bind_dirs(addon_path: Path, env: dict[str, str], config_dir: Path) -> list[Path]:
+    """The directories among `addon_bind_sources`: what a backup of the add-on holds. A
+    path that does not exist, or is not a directory, is left out."""
+    return [
+        bind.path
+        for bind in addon_bind_sources(addon_path, env, config_dir)
+        if is_directory(bind.path)
+    ]
+
+
+def addon_unreachable_dirs(
+    addon_path: Path, env: dict[str, str], config_dir: Path
+) -> list[Path]:
+    """The paths among `addon_bind_sources` that cannot be found from here, outside the
+    add-on's own directory. papaia-manager sees only PAPAIA_WORKSPACE_DIR, PAPAIA_CONFIG_DIR
+    and PAPAIA_BACKUP_DIR, so a backup it starts lacks a folder elsewhere on the host. A
+    folder inside the add-on's directory that does not exist has not been created yet."""
+    own = addon_path.resolve()
+    missing: list[Path] = []
+    for bind in addon_bind_sources(addon_path, env, config_dir):
+        if own in bind.path.parents:
+            continue
+        try:
+            exists = bind.path.exists()
+        except OSError:
+            exists = False
+        if not exists:
+            missing.append(bind.path)
+    return missing
+
+
+def missing_by_addon(missing_dirs: object) -> dict[str, list[str]]:
+    """`missing_dirs` of a plan, a manifest or a catalogue entry, grouped by add-on."""
+    found: dict[str, list[str]] = {}
+    for item in missing_dirs if isinstance(missing_dirs, list) else []:
+        if isinstance(item, dict) and item.get("addon") and item.get("path"):
+            found.setdefault(str(item["addon"]), []).append(str(item["path"]))
     return found
 
 
@@ -676,6 +762,10 @@ def build_plan(
             common.parse_env_file(config_dir / "addons" / name / ".env"),
             common.parse_env_file(addon_path / ".env"),
         )
+        plan.missing_dirs.extend(
+            {"addon": name, "path": str(path)}
+            for path in addon_unreachable_dirs(addon_path, addon_env, config_dir)
+        )
         for bind in addon_bind_dirs(addon_path, addon_env, config_dir):
             try:
                 rel = bind.relative_to(addon_path).as_posix()
@@ -741,6 +831,7 @@ def scope_plan(plan: BackupPlan, raw: str) -> BackupPlan:
     plan.skipped = [
         name for name in plan.skipped if any(name.startswith(f"{p}_") for p in projects)
     ]
+    plan.missing_dirs = [m for m in plan.missing_dirs if m["addon"] in plan.addons]
     return plan
 
 
@@ -891,6 +982,7 @@ def write_plan(plan: BackupPlan) -> None:
                 "skipped": plan.skipped,
                 "scope": plan.scope,
                 "excluded": plan.excluded,
+                "missing_dirs": plan.missing_dirs,
                 "recipients": [{"name": r.name, "key": r.key} for r in plan.recipients],
                 "artifacts": [
                     {
@@ -943,6 +1035,11 @@ def read_plan(snapshot: Path) -> BackupPlan:
             {"volume": str(e.get("volume", "")), "reason": str(e.get("reason", ""))}
             for e in (data.get("excluded") or [])
             if isinstance(e, dict)
+        ],
+        missing_dirs=[
+            {"addon": str(m.get("addon", "")), "path": str(m.get("path", ""))}
+            for m in (data.get("missing_dirs") or [])
+            if isinstance(m, dict)
         ],
         recipients=[
             Recipient(name=str(r.get("name", "")), key=str(r.get("key", "")))
@@ -1019,6 +1116,9 @@ def write_manifest(
         }
     if plan.excluded:
         manifest["excluded"] = plan.excluded
+    if plan.missing_dirs:
+        # The archive is whole without them, and a restore does not bring them back.
+        manifest["missing_dirs"] = plan.missing_dirs
     if plan.scope:
         # A partial snapshot says so, because a restore of the whole stack
         # replaces the configuration directory from it and has none to use.
@@ -1172,6 +1272,46 @@ class Selection:
     # through deployment.yaml, and the two differ by design -- the project is
     # the directory basename. Bash needs the name to find either.
     addons: list[str] = field(default_factory=list)
+
+
+def moved_dir_notes(
+    artifacts: list[Artifact], config_dir: Path, repo_root: Path
+) -> list[str]:
+    """One warning per add-on whose folder a scoped restore puts where the add-on no longer
+    reads it: the point names the path from before a move, the `.env` in use, which a scoped
+    restore leaves alone, the new one."""
+    notes: list[str] = []
+    root_env = common.parse_env_file(config_dir / ".env")
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        name = str(entry.get("name") or "")
+        held = {Path(a.source) for a in artifacts
+                if a.kind == "binddir" and a.owner == f"addon:{name}" and not a.node}
+        if not held:
+            continue
+        addon_path = deployment.resolve_addon_path(entry, repo_root)
+        if not (addon_path / "docker-compose.yml").is_file():
+            continue
+        try:
+            env = addon_core_env.interpolation_env(
+                root_env,
+                common.parse_env_file(config_dir / "addons" / name / ".env"),
+                common.parse_env_file(addon_path / ".env"),
+            )
+            reads = {bind.path for bind in addon_bind_sources(addon_path, env, config_dir)}
+        except (OSError, ValueError, yaml.YAMLError):  # a hint, never a reason to stop
+            continue
+        old = sorted(str(path) for path in held if path.resolve() not in reads)
+        if not old:
+            continue
+        new = sorted(str(path) for path in reads - held)
+        now = f" It reads {', '.join(new)} now." if new else ""
+        notes.append(
+            f"Add-on {name} no longer reads {', '.join(old)}.{now} This restore puts the data"
+            " back at the old path only, where the add-on does not see it. Use a restore point"
+            " from after the move, or restore the whole point: that brings the old setting back"
+            " as well."
+        )
+    return notes
 
 
 def resolve_selection(manifest: dict, raw: str) -> Selection:
@@ -1358,6 +1498,9 @@ def record_backup(backup_dir: Path, plan: BackupPlan, manifest: dict, result: st
     }
     if plan.scope:
         entry["scope"] = plan.scope
+    if plan.missing_dirs:
+        # For `doctor`: a scheduled run has nobody who reads its warnings.
+        entry["missing_dirs"] = plan.missing_dirs
     if plan.recipients:
         entry["recipients"] = [{"name": r.name, "key": r.key} for r in plan.recipients]
     index = load_index(backup_dir)
