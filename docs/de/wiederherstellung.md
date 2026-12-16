@@ -75,15 +75,18 @@ höchstens 60 Minuten.
   Schritt zuerst.
 - **Ohne Profil `lifecycle` gibt es am Sicherungsziel kein Löschjournal.** Dann spielt das
   Modul seine eigene Kopie ein, wenn seine Version das kann. Kann sie es nicht, startet das
-  Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt gelöscht wurde, kann
-  wieder da sein. Das ist dann zu tun:
-  1. Löschanträge von Personen seit dem Sicherungspunkt wiederholen (`papaia-ctl person
-     erase`); welche das sind, steht in Ihren Löschnachweisen.
-  2. Wiederholen lassen, was Personen im Add-on selbst gelöscht oder widerrufen haben. Soweit
-     das Add-on es aufzeichnet, steht es im Audit. Ein ganzes Zurückspielen setzt auch die
-     Audit-Datenbank zurück; das Audit vor dem Zurückspielen exportieren.
-  3. Bestätigen: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. Bis dahin
+  Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
+  gelöscht oder widerrufen wurde, kann wieder da sein (bei papaia-flow ein Lauf,
+  Benachrichtigungen, eine Vollmacht). Nach `rollback` und `restore --restart-clean` ist das
+  immer so, denn sie löschen auch die eigene Kopie. Das ist dann zu tun:
+  1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im
+     Audit. Ein ganzes Zurückspielen setzt auch die Audit-Datenbank zurück; das Audit vor dem
+     Zurückspielen exportieren.
+  2. Bestätigen: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. Bis dahin
      meldet `papaia-ctl doctor state_epoch` `warn`.
+
+  Löschanträge von Personen sind nicht betroffen: `papaia-ctl person erase` verweigert ohne
+  den Ordner des Löschjournals.
 
   Liegt am Sicherungsziel doch ein Löschjournal des Add-ons, bleibt es aus, bis das Profil
   eingeschaltet ist: `lifecycle` in `COMPOSE_PROFILES` eintragen, dann `papaia-ctl start` und

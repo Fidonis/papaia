@@ -1501,9 +1501,11 @@ audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the c
 
 **Without the `lifecycle` profile** there is no journal at the backup target. The module then
 applies the copy it keeps itself, if its version can. Otherwise the add-on starts and
-`papaia-ctl` warns that deletions since the restore point may be back; `doctor` repeats it until
-you confirm with `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. An add-on
-whose journal does lie at the target stays down until the profile is on. See
+`papaia-ctl` warns that what was deleted in it since the restore point may be back; `doctor`
+repeats it until you confirm with
+`papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. After `--restart-clean` and
+`rollback` that is always so: they delete the module's copy as well. An add-on whose journal
+does lie at the target stays down until the profile is on. See
 [docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
 
 **Each module reaches its own journal alone.** With the `lifecycle` profile, the core creates

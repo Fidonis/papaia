@@ -296,6 +296,29 @@ def test_a_failed_upgrade_goes_back_with_one_command_and_without_the_operator_ke
     _no_secret_anywhere(clone, failed.stdout, failed.stderr, back.stdout, back.stderr)
 
 
+@pytest.mark.parametrize("addons, profiles, said", [
+    (["papaia-flow"], "librechat", True),
+    (["papaia-flow"], "librechat,lifecycle", False),
+    ([], "librechat", False),
+])
+def test_deletions_in_the_add_ons_are_named_before_the_confirmation(clone, addons, profiles, said):
+    """Nothing applies them again without an erasure journal at the backup target."""
+    _upgrade_and_fail(clone)
+    with open(clone["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    (clone["config"] / "deployment.yaml").write_text(yaml.safe_dump({
+        "platform_version": "1.10.0",
+        "addons": [{"name": name, "path": f"../{name}", "active": True} for name in addons],
+    }), encoding="utf-8")
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2, asked.stdout + asked.stderr
+    assert "without confirmation" in asked.stderr
+    assert ("deleted or revoked in the add-ons themselves" in asked.stderr) is said
+    assert _head(clone) == _tag(clone, "1.11.0")
+
+
 def test_a_second_rollback_has_nothing_to_do(clone: dict):
     _upgrade_and_fail(clone)
     assert _run(clone, "rollback", "-y").returncode == 0

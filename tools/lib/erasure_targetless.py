@@ -2,9 +2,13 @@
 
 The journals lie at the target only while the `lifecycle` profile is on
 (lib/erasure_journal.py). Without it a module keeps its deletions in a local copy, a volume
-no backup holds and no restore empties. `restore`, `rollback` and `recover-snapshot` leave
-each add-on's `erasure-replay` due all the same, and a module that takes the journal at the
-target for the only complete one refuses then: the add-on would never start again.
+no backup holds. A plain `restore` leaves that volume alone; `restore --restart-clean`, and so
+`rollback`, deletes it with the others. All of them and `recover-snapshot` leave each add-on's
+`erasure-replay` due, and a module that takes the journal at the target for the only complete
+one refuses then: the add-on would never start again.
+
+What can be missing then is only what was deleted or revoked in the module itself:
+`papaia-ctl person erase` refuses without the journal folder.
 
 What is decided here, when the add-on is about to start, so that a step an earlier core left
 due is settled too:
@@ -56,7 +60,8 @@ FIRST_FOREIGN_EXIT = 125
 # Why deletions since the restore point are not proven to be applied again.
 OMITTED, BEHIND, MISSING, SNAPSHOT = "omitted", "behind", "missing", "snapshot"
 REASONS = {
-    OMITTED: "the add-on could not apply them without an erasure journal at the backup target",
+    OMITTED: "the add-on could not apply its deletions again without an erasure journal at the "
+             "backup target",
     BEHIND: "the add-on's own copy of its erasure journal ends before the restore point",
     MISSING: "the add-on has no copy of its own of its erasure journal",
     SNAPSHOT: "the add-on's own copy of its erasure journal came back with the snapshot",
@@ -308,14 +313,13 @@ def of_run(config_dir: Path, correlation_id: str) -> dict[str, dict]:
 def describe(module: str, record: dict) -> str:
     since = "the returned snapshot" if record["trigger"] == "recover-snapshot" \
         else f"restore point {record['restore_point']}"
-    return (f"{module}: deletions since {since} may be back, because "
+    return (f"{module}: what was deleted or revoked in it since {since} may be back, because "
             f"{REASONS[record['reason']]}")
 
 
 def advice(module: str) -> str:
     return (
-        "Repeat the erasure requests of persons ('papaia-ctl person erase') and what people "
-        f"deleted or revoked in {module} themselves since then (docs/lifecycle.md), then run "
+        f"Repeat these deletions in {module} (docs/lifecycle.md), then run "
         f"'papaia-ctl erasure-journal accept-loss --module={module} --confirm'. "
         "'papaia-ctl doctor' warns until then"
     )

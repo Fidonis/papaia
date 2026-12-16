@@ -317,10 +317,11 @@ key when it is empty; one with content stops `render`.
 ### Restore without the lifecycle profile
 
 With the profile off there is no journal at the backup target: a module has only its own copy,
-in a volume no backup holds and no restore replaces. `restore`, `rollback` and
-`recover-snapshot` leave its `erasure-replay` due as ever, and the core decides what that
-comes to when the add-on starts (`start`, `addon start`). This also settles a step an earlier
-core left due.
+in a volume no backup holds. A plain `restore` leaves that volume alone. `restore
+--restart-clean`, and so `rollback`, deletes it with every other named volume: the copy is
+`missing` afterwards. Each of them and `recover-snapshot` leave the module's `erasure-replay`
+due as ever, and the core decides what that comes to when the add-on starts (`start`, `addon
+start`). This also settles a step an earlier core left due.
 
 | At the backup target | What happens |
 |---|---|
@@ -345,16 +346,14 @@ snapshot and does not know what was deleted since.
 
 `post-restore` runs in every case, so delegations end.
 
-**A warning means that deletions made since the restore point may be back.** Nothing can list
-them from the module. Repeat:
+**A warning means that what was deleted or revoked in the add-on itself since the restore point
+may be back** (papaia-flow: a run, notifications, a delegation). Repeat it there. Erasures of
+persons are not among it: `papaia-ctl person erase` refuses without the journal folder.
 
-* the erasure requests of persons since the restore point: from your own records of them, with
-  `papaia-ctl person erase`;
-* what people deleted or revoked in the add-on themselves. The audit trail names these objects
-  where the add-on records them (papaia-flow: `run.erased` and `run_delegation.revoked`, with
-  the id as object). A whole restore takes the audit database back to the restore point as
-  well; what came later is only in an export or your SIEM. A restore of one add-on
-  (`--only=addon:<name>`) leaves it alone.
+The audit trail names these objects where the add-on records them (papaia-flow: `run.erased`
+and `run_delegation.revoked`, with the id as object). A whole restore takes the audit database
+back to the restore point as well; what came later is only in an export or your SIEM. A restore
+of one add-on (`--only=addon:<name>`) leaves it alone.
 
 Then confirm it: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` (without
 `--confirm` it only says what is open). It writes one audit row (`accept_loss`). Until then
