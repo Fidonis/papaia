@@ -68,9 +68,9 @@ def _modules() -> list[rs.Module]:
 
 
 def _assigned(config_dir: Path) -> dict[str, set[str]]:
-    plan = rs.build_plan(
-        REGISTER, _modules(), rs.load_pairings(rs.pairings_path(config_dir), REGISTER)
-    )
+    # As the realm sync reads the file: a self-approval counts only while allowed.
+    pairings, _ = rs.counted_pairings(config_dir, REGISTER, REPO)
+    plan = rs.build_plan(REGISTER, _modules(), pairings)
     return {
         name: {s for s in spec.optional_scopes if s.startswith("aud-")}
         for name, spec in plan.clients.items()
@@ -86,8 +86,13 @@ def _rows(config_dir: Path) -> list[dict]:
 
 
 def _config(tmp_path: Path) -> Path:
+    """A configuration directory with approvals.four_eyes on, so the tests of the second
+    person hold; the tests of self-approval (ADR 0042) switch it off or remove it."""
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
+    overlay = config / "overlay" / "platform"
+    overlay.mkdir(parents=True)
+    (overlay / "approvals.yaml").write_text('four_eyes: "on"\n', encoding="utf-8")
     return config
 
 
@@ -476,15 +481,72 @@ def test_the_acting_person_trusts_sudo_user_only_under_root(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "extra",
-    [{}, {"requested_by": "host:anna"}, {"confirmed_by": "host:anna"},
-     {"requested_by": "host:anna", "confirmed_by": "host:anna"}],
+    "extra", [{}, {"requested_by": "host:anna"}, {"confirmed_by": "host:anna"}]
 )
-def test_a_confirmed_write_pairing_needs_two_different_persons(extra):
+def test_a_confirmed_write_pairing_names_who_asked_and_who_confirmed(extra):
     doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
         {**WRITE_FLOW, "state": "confirmed", **extra}]}
 
-    with pytest.raises(rs.RealmSyncError, match="second person"):
+    with pytest.raises(rs.RealmSyncError, match="who asked and who confirmed"):
+        rs.parse_pairings(doc, REGISTER)
+
+
+def test_a_write_pairing_confirmed_by_its_requester_counts_only_with_self_approval():
+    doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
+        {**WRITE_FLOW, "state": "confirmed", "requested_by": "host:anna",
+         "confirmed_by": "host:anna"}]}
+    (pairing,) = rs.parse_pairings(doc, REGISTER)
+    assert pairing.self_approved
+
+    (kept,), notes = rs.honour_four_eyes([pairing], False, {"mcp-paperless": "internal"})
+    assert not kept.confirmed and "second person" in notes[0]
+    (kept,), notes = rs.honour_four_eyes([pairing], True, {"mcp-paperless": "internal"})
+    assert kept.confirmed and notes == []
+
+
+@pytest.mark.parametrize(
+    ("data_class", "said"),
+    [
+        ("confidential", "serves data class confidential"),
+        ("special", "serves data class special"),
+        ("professional_secret", "serves data class professional_secret"),
+        (None, "no data class of mcp-paperless can be determined"),
+    ],
+)
+def test_a_self_approval_from_data_class_confidential_up_never_counts(data_class, said):
+    doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
+        {**WRITE_FLOW, "state": "confirmed", "requested_by": "host:anna",
+         "confirmed_by": "host:anna"}]}
+    (pairing,) = rs.parse_pairings(doc, REGISTER)
+    classes = {} if data_class is None else {"mcp-paperless": data_class}
+
+    (kept,), notes = rs.honour_four_eyes([pairing], True, classes)
+
+    assert not kept.confirmed
+    assert said in notes[0] and "second person" in notes[0]
+
+
+def test_a_self_approval_below_confidential_counts_and_a_second_person_always_counts():
+    doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
+        {**WRITE_FLOW, "state": "confirmed", "requested_by": "host:anna",
+         "confirmed_by": "host:bert"}]}
+    (by_two,) = rs.parse_pairings(doc, REGISTER)
+
+    for data_class in ("public", "internal", "partner_contact", "personal", "employee"):
+        alone = rs.Pairing("flow-engine", "mcp-paperless", ("d", "r", "w"), True,
+                           "host:anna", "host:anna")
+        (kept,), _ = rs.honour_four_eyes([alone], True, {"mcp-paperless": data_class})
+        assert kept.confirmed, data_class
+    (kept,), notes = rs.honour_four_eyes([by_two], False, {})
+    assert kept.confirmed and notes == []
+
+
+def test_a_write_opt_in_of_the_chat_relay_never_names_one_person_twice():
+    doc = {"format": rs.PAIRINGS_FORMAT, "pairings": [
+        {"client": "papaia-chat-relay", "audience": "mcp-paperless", "effects": ["r", "w"],
+         "state": "confirmed", "requested_by": "host:anna", "confirmed_by": "host:anna"}]}
+
+    with pytest.raises(rs.RealmSyncError, match="without a second person"):
         rs.parse_pairings(doc, REGISTER)
 
 
@@ -746,3 +808,284 @@ def test_setup_passes_the_approval_flag_on_and_validates_it():
 
     assert "--approve-pairings=*)" in text
     assert '_setup_pairings "$pairing_interactive" "$approve_pairings"' in text
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# self-approval where the operator set approvals.four_eyes off (ADR 0042)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def below_confidential(monkeypatch):
+    """The audiences of these tests declared below data class confidential, as an
+    installed add-on would (the tests install none)."""
+    monkeypatch.setattr(rs, "audience_classes", lambda *_a, **_k: {"mcp-paperless": "personal"})
+
+
+def _four_eyes(config: Path, value: str | None, profile: str = "") -> None:
+    """Store approvals.four_eyes, or remove it (None: the default off)."""
+    path = config / "overlay" / "platform" / "approvals.yaml"
+    if value is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'four_eyes: "{value}"\n', encoding="utf-8")
+    if profile:
+        (config / ".env").write_text(f"PAPAIA_SECURITY_PROFILE={profile}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", [None, "off"])
+def test_with_four_eyes_off_the_requester_approves_and_the_row_says_so(
+    below_confidential, tmp_path, value
+):
+    config = _installed(tmp_path)
+    _four_eyes(config, value)
+
+    outcome = pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None,
+                         person="host:anna")
+
+    assert outcome == "confirmed"
+    assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+    row = _rows(config)[-1]
+    assert (row["operation"], row["result"], row["sub"], row["detail"]) == (
+        "pairing.approve", "allowed", "host:anna", {"selbstfreigabe": True}
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+
+
+def test_with_four_eyes_set_off_a_new_write_pairing_is_confirmed_at_once(
+    below_confidential, tmp_path
+):
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+
+    outcome = pa.approve(config, REGISTER, "papaia-studio-gateway", "mcp-paperless",
+                         ["r", "w"], person="host:anna")
+
+    assert outcome == "confirmed"
+    (pairing,) = rs.load_pairings(rs.pairings_path(config), REGISTER)
+    assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", "host:anna")
+
+
+@pytest.mark.parametrize(("value", "profile"), [("on", ""), ("off", "kritis")])
+def test_with_four_eyes_on_the_requester_is_refused(below_confidential, tmp_path, value, profile):
+    # Profile kritis keeps the second person even with an off stored from before.
+    config = _installed(tmp_path)
+    _four_eyes(config, value, profile)
+
+    with pytest.raises(pa.PairingError, match="second person"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+    assert _assigned(config)["flow-engine"] == set()
+
+
+def test_a_self_approval_waits_again_once_four_eyes_is_switched_on(below_confidential, tmp_path):
+    config = _installed(tmp_path)
+    _four_eyes(config, "off")
+    pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+
+    _four_eyes(config, "on")
+
+    assert _assigned(config)["flow-engine"] == set()
+    with pytest.raises(pa.PairingError, match="second person"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+    second = pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None,
+                        person="host:bert")
+    assert second == "confirmed"
+    assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# data class confidential and above always needs a second person (ADR 0042)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _profiles(config: Path, profiles: str) -> None:
+    (config / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+
+
+def test_the_class_of_an_audience_is_the_highest_its_declarations_name():
+    config_classes = rs.audience_classes
+    modules = [
+        rs.Module("a", [{"id": "a.x", "audience": "flow", "operations": [
+            {"name": "r", "data_class_max": "internal"},
+            {"name": "w", "data_class_max": "personal"}]}], {}),
+        rs.Module("b", [{"id": "b.x", "audience": "flow", "operations": [
+            {"name": "r", "data_class_max": "special"}]}], {}),
+        rs.Module("c", [{"id": "c.x", "audience": "papaia-data", "operations": [
+            {"name": "r", "data_class_max": "internal"}, {"name": "w"}]}], {}),
+        rs.Module("d", [{"id": "d.x", "audience": "mcp-wiki"}], {}),
+        rs.Module("e", [{"id": "e.x", "audience": "mcp-mssql", "operations": [
+            {"name": "r", "data_class_max": "top-secret"}]}], {}),
+    ]
+
+    found = config_classes(Path("/nonexistent"), REPO, modules)
+
+    assert found == {"flow": "special", "papaia-data": None, "mcp-wiki": None,
+                     "mcp-mssql": None}
+    assert [rs.class_needs_second_person(c) for c in
+            ("personal", "employee", "confidential", "special", "professional_secret", None)
+            ] == [False, False, True, True, True, True]
+
+
+def test_with_four_eyes_off_mein_bereich_writes_prefs_after_a_self_approval(tmp_path):
+    # papaia-me -> papaia-prefs declares personal operations: the requester approves it.
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+    _profiles(config, "me")
+
+    assert rs.audience_classes(config, REPO)["papaia-prefs"] == "personal"
+    outcome = pa.approve(config, REGISTER, "papaia-me", "papaia-prefs", ["r", "w"],
+                         person="host:anna", repo_root=REPO)
+
+    assert outcome == "confirmed"
+    (pairing,), notes = rs.counted_pairings(config, REGISTER, REPO)
+    assert pairing.confirmed and pairing.self_approved and notes == []
+    assert _rows(config)[-1]["detail"] == {"selbstfreigabe": True}
+
+
+def test_with_four_eyes_off_a_confidential_audience_still_waits_for_a_second_person(tmp_path):
+    # papaia-connect declares confidential operations (add_account, use_account).
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+    _profiles(config, "me,connect")
+
+    assert rs.audience_classes(config, REPO)["papaia-connect"] == "confidential"
+    first = pa.approve(config, REGISTER, "papaia-me", "papaia-connect", ["r", "d"],
+                       person="host:anna", repo_root=REPO)
+    assert first == "waiting"
+    with pytest.raises(pa.PairingError, match="serves data class confidential"):
+        pa.approve(config, REGISTER, "papaia-me", "papaia-connect", None, person="host:anna",
+                   repo_root=REPO)
+    row = _rows(config)[-1]
+    assert (row["result"], row["error_code"]) == ("denied", "same_person")
+    (pairing,), _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert not pairing.confirmed
+
+    second = pa.approve(config, REGISTER, "papaia-me", "papaia-connect", None,
+                        person="host:bert", repo_root=REPO)
+    assert second == "confirmed"
+    (pairing,), notes = rs.counted_pairings(config, REGISTER, REPO)
+    assert pairing.confirmed and notes == []
+
+
+def test_with_four_eyes_off_an_audience_nobody_declares_waits_for_a_second_person(tmp_path):
+    # Fails closed: no installed module declares mcp-paperless, so its class is unknown.
+    config = _installed(tmp_path)
+    _four_eyes(config, "off")
+
+    with pytest.raises(pa.PairingError, match="no data class of mcp-paperless"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna",
+                   repo_root=REPO)
+    assert _assigned(config)["flow-engine"] == set()
+
+
+def test_a_self_approval_waits_again_once_its_audience_serves_confidential_data(
+    tmp_path, monkeypatch
+):
+    config = _installed(tmp_path)
+    _four_eyes(config, "off")
+    monkeypatch.setattr(rs, "audience_classes", lambda *_a, **_k: {"mcp-paperless": "personal"})
+    pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+    assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+
+    monkeypatch.setattr(rs, "audience_classes", lambda *_a, **_k: {"mcp-paperless": "special"})
+
+    assert _assigned(config)["flow-engine"] == set()
+    counted, notes = rs.counted_pairings(config, REGISTER, REPO)
+    (waiting,) = [p for p in counted if p.client == "flow-engine"]
+    assert not waiting.confirmed and "serves data class special" in notes[0]
+    with pytest.raises(pa.PairingError, match="second person"):
+        pa.approve(config, REGISTER, "flow-engine", "mcp-paperless", None, person="host:anna")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# confirming the list approves its write pairings while four eyes is off (ADR 0042)
+# ─────────────────────────────────────────────────────────────────────────
+
+CORE_WRITES = [
+    {"client": "papaia-me", "audience": "papaia-prefs", "effects": ["r", "w"]},
+    {"client": "papaia-me", "audience": "papaia-connect", "effects": ["r", "d"]},
+    {"client": "papaia-me", "audience": "papaia-work-me", "effects": ["r", "w", "d"]},
+]
+
+
+def _confirm(config: Path, pairings: list[dict], person: str = "host:anna") -> pa.ConfirmResult:
+    entries = pa.bom_pairings(_bom_with(pairings), REGISTER)
+    return pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries),
+                                   person=person, repo_root=REPO)
+
+
+def test_with_four_eyes_off_the_list_approves_its_write_pairings_below_confidential(
+    tmp_path, capsys
+):
+    config = _config(tmp_path)
+    _four_eyes(config, "off")
+    _profiles(config, "me,connect,work")
+
+    result = _confirm(config, CORE_WRITES)
+
+    assert [(p.client, p.audience) for p in result.alone] == [("papaia-me", "papaia-prefs")]
+    assert set(result.why) == {("papaia-me", "papaia-connect"), ("papaia-me", "papaia-work-me")}
+    counted, _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert {(p.audience, p.confirmed) for p in counted} == {
+        ("papaia-prefs", True), ("papaia-connect", False), ("papaia-work-me", False)
+    }
+    rows = {r["object_ref"]["id"]: r for r in _rows(config)}
+    prefs = rows["papaia-me/papaia-prefs"]
+    assert prefs["operation"] == "pairing.approve"
+    assert prefs["detail"]["selbstfreigabe"] is True and "statement_hash" in prefs["detail"]
+    assert list(SUBMISSION.iter_errors(prefs)) == []
+    assert rows["papaia-me/papaia-connect"]["operation"] == "pairing.request"
+
+    pa.print_confirmation(result)
+    out = capsys.readouterr().out
+    assert "papaia-me -> papaia-prefs" in out and "approved alone" in out
+    assert "papaia-connect serves data class confidential" in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect "
+            "--effects=rd") in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-work-me "
+            "--effects=rwd") in out
+
+
+def test_with_four_eyes_on_the_list_names_the_commands_of_the_second_person(tmp_path, capsys):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+
+    result = _confirm(config, CORE_WRITES[:1])
+
+    assert result.alone == [] and [p.confirmed for p in result.waiting] == [False]
+    pa.print_confirmation(result)
+    out = capsys.readouterr().out
+    assert "(approvals.four_eyes is on)" in out
+    assert ("papaia-ctl pairing approve --client=papaia-me --audience=papaia-prefs "
+            "--effects=rw") in out
+
+
+def test_a_write_pairing_still_waiting_is_approved_by_its_requester_once_four_eyes_is_off(
+    tmp_path
+):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+    _confirm(config, CORE_WRITES[:1])  # four eyes on: it waits
+    _four_eyes(config, "off")
+
+    again = _confirm(config, CORE_WRITES[:1])
+    other = _confirm(config, CORE_WRITES[:1], person="host:bert")
+
+    assert [(p.requested_by, p.confirmed_by) for p in again.alone] == [("host:anna",) * 2]
+    assert other.confirmed == [] and other.why == {}
+    (pairing,), _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert pairing.confirmed and pairing.self_approved
+
+
+def test_a_write_pairing_another_account_requested_is_not_approved_by_the_list(tmp_path):
+    config = _config(tmp_path)
+    _profiles(config, "me")
+    _confirm(config, CORE_WRITES[:1], person="host:bert")
+    _four_eyes(config, "off")
+
+    result = _confirm(config, CORE_WRITES[:1])
+
+    assert result.alone == [] and result.confirmed == []
+    (pairing,), _ = rs.counted_pairings(config, REGISTER, REPO)
+    assert not pairing.confirmed and pairing.requested_by == "host:bert"

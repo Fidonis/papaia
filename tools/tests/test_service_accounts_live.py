@@ -139,6 +139,9 @@ def test_a_token_carries_only_the_declared_audience_and_roles(realm):
     assert claims["aud"] == "mcp-paperless"
     assert claims["azp"] == "svc-flow-events"
     assert "sid" not in claims
+    # never named as a person as well (a token with person_id and client_id is refused)
+    assert "person_id" not in claims
+    assert claims["client_id"] == "svc-flow-events"
     assert not (claims.get("realm_access") or {}).get("roles")
     status, error = _token(keys, "svc-flow-events", scope="aud-mcp-qdrant")
     assert status == 400 and error["error"] == "invalid_scope"

@@ -140,7 +140,25 @@ def cmd_pki_issue(args: argparse.Namespace) -> int:
             "does not carry them over.",
             file=sys.stderr,
         )
+    if result.ca or changed or result.removed:
+        _copy_module_cas(config_dir, repo_root)
     return _issue_edge(config_dir, repo_root, args.force)
+
+
+def _copy_module_cas(config_dir: Path, repo_root: Path) -> None:
+    """The module CAs of Mein Bereich follow the certificates just issued (lib/me_area.py):
+    the render before ran too early for an add-on whose certificate this run issued for the
+    first time, and a renewal or a new CA changes `ca.crt`. Only after a run that changed
+    something: otherwise the render of the same command saw the files as they are. Writes
+    only what changed and nothing without the profile `me`. A failure leaves the
+    certificates issued; the next render (`start`) copies them."""
+    from . import me_area  # it imports realm_sync, which imports the render path
+
+    try:
+        me_area.render(config_dir, repo_root)
+    except (me_area.rs.RealmSyncError, OSError) as exc:
+        print(f"WARNING: Mein Bereich: the module CAs were not copied: {exc}. "
+              "'papaia-ctl start' copies them.", file=sys.stderr)  # fmt: skip
 
 
 def cmd_pki_status(args: argparse.Namespace) -> int:

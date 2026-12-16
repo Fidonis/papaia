@@ -3769,7 +3769,7 @@ def check_edge_app_origin(ctx: Context) -> CheckResult:
     return CheckResult(
         name,
         PASS,
-        f"writes from {', '.join(bases)} are refused and every platform cookie is host-only"
+        f"writes from {', '.join(bases)} are refused and no platform cookie covers them"
         + counted,
         details,
     )

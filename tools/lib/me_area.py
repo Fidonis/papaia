@@ -12,7 +12,15 @@ While the profile is on:
 - `personal-settings/module-ca/<module>.pem`: for a module whose endpoint is `https`, the
   public CA certificate the platform PKI issued its endpoint service with
   (`pki/<module>/<service>/ca.crt`). `me-web` trusts it for that module alone. A file that
-  holds anything but certificates is never copied.
+  holds anything but certificates is never copied. The render runs before the PKI issues
+  the certificates of an add-on that starts for the first time, so `pki-issue` runs it
+  again once it has issued (lib/cli_pki.py, Fidonis/papaia#746): the copy follows every
+  issue, renewal and new CA of `setup`, `start`, `addon start`, `addon upgrade`, `addon
+  rollback` and `pki renew`.
+  `me-web` reads a module's CA once, when it first calls the module, and keeps it while
+  it runs. So these commands restart a running `me-web` on one host when `module-ca/`
+  changed after it started (`reload_due`, `_me_web_reload_module_ca` in
+  lib/sh/lifecycle.sh): never fatal, and a second run finds nothing to do.
 - `security/azp/azp-allowlist.json`, the `azp` allow-list of `prefs` (kit format
   `{"version": 1, "audiences": {"papaia-prefs": {"<azp>": [effects]}}}`): the clients of
   the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
@@ -88,6 +96,10 @@ _MODULE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SERVICE_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----\r?\n?"
+)
+# `State.StartedAt` of `docker inspect`: RFC 3339 with up to nine fractional digits.
+_STARTED_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
 )
 
 
@@ -455,3 +467,51 @@ def render(config_dir: Path, repo_root: Path) -> bool:
             os.close(cfd)
         written = ensure_allowlist(config_dir, audit) or written
     return written
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# whether a running me-web has to read the module CAs again
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def module_ca_changed_ns(config_dir: Path) -> int | None:
+    """When `module-ca/` last changed, in nanoseconds since the epoch: the newest
+    modification time of the folder (a file written into place or removed) and of its
+    files. None without the folder."""
+    folder = config_dir / REGISTRY_DIR / MODULE_CA_DIR
+    try:
+        newest = os.lstat(folder).st_mtime_ns
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.endswith(".pem"):
+                    newest = max(newest, entry.stat(follow_symlinks=False).st_mtime_ns)
+    except FileNotFoundError:
+        return None
+    return newest
+
+
+def started_ns(value: str) -> int | None:
+    """`State.StartedAt` of a container in nanoseconds since the epoch; None when it is
+    not of that form."""
+    from datetime import datetime
+
+    match = _STARTED_RE.match(value.strip())
+    if match is None:
+        return None
+    stamp, fraction, zone = match.groups()
+    try:
+        whole = datetime.fromisoformat(stamp + ("+00:00" if zone == "Z" else zone))
+    except ValueError:
+        return None
+    return int(whole.timestamp()) * 1_000_000_000 + int((fraction or "0").ljust(9, "0"))
+
+
+def reload_due(config_dir: Path, started_at: str) -> bool | None:
+    """Whether a `me-web` that started at `started_at` (`State.StartedAt`) has to start
+    again to trust the module CAs as they are now: `module-ca/` changed after it started.
+    None when the time cannot be read."""
+    started = started_ns(started_at)
+    if started is None:
+        return None
+    changed = module_ca_changed_ns(config_dir)
+    return changed is not None and changed > started

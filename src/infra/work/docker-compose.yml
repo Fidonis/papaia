@@ -111,11 +111,14 @@ services:
       # like this profile): language, appearance and time zone of the person, read and
       # written with the person's token exchanged for the audience papaia-prefs. Reading
       # needs the pairing papaia-work -> papaia-prefs, the forms of the footer and the
-      # account menu its effect w, which a second host account approves; until then they
+      # account menu its effect w, a write pairing (ADR 0042); until it is approved they
       # answer "not set up". The values in work-db fill in while prefs cannot be read.
-      # pk_ui stays a host-only cookie of the workplace, like every cookie of the core
-      # (Fidonis/papaia#716), so the workplace reads prefs again after a minute.
       WORK_PREFS_URL: http://prefs:8080
+      # The domain of the frame cookies pk_ui and pk_sidebar (setup derives it, empty: the
+      # workplace's own host only), so a change in one module reaches the others at their
+      # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
+      # host of WORK_PUBLIC_URL, so without that address there is none.
+      WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}

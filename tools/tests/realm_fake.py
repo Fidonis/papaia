@@ -496,6 +496,17 @@ class FakeRealm:
             if name not in self.roles:
                 raise NotFound(path)
             return self._role_rep(name)
+        if m and method == "PUT":
+            # Keycloak's update: name and description from the body; a body with
+            # attributes replaces the whole attribute map.
+            name = urllib.parse.unquote(m.group(1))
+            if name not in self.roles:
+                raise NotFound(path)
+            role = self.roles[name]
+            role["description"] = body.get("description")
+            if body.get("attributes") is not None:
+                role["attributes"] = copy.deepcopy(body["attributes"])
+            return None
         m = re.fullmatch(r"/roles/([^/]+)/composites/realm", route)
         if m and method == "GET":
             name = urllib.parse.unquote(m.group(1))
@@ -638,9 +649,10 @@ class FakeRealm:
         m = re.fullmatch(r"/clients/([^/]+)/protocol-mappers/models/([^/]+)", route)
         if m and method == "DELETE":
             client = self.clients[m.group(1)]
-            client["protocolMappers"] = [
-                x for x in client["protocolMappers"] if x["id"] != m.group(2)
-            ]
+            kept = [x for x in client["protocolMappers"] if x["id"] != m.group(2)]
+            if len(kept) == len(client["protocolMappers"]):
+                raise AssertionError(f"{client['clientId']} has no mapper {m.group(2)} (404)")
+            client["protocolMappers"] = kept
             return None
         m = re.fullmatch(r"/clients/([^/]+)/roles", route)
         if m and method == "GET":
