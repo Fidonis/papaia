@@ -233,7 +233,7 @@ The whole installation of a server; the core takes seven commands, and each modu
 row 6 of the question round takes one `addon install` more:
 
 ```bash
-git clone --branch v1.10.0 https://github.com/Fidonis/papaia.git papaia   # 1
+git clone --branch v1.13.0 https://github.com/Fidonis/papaia.git papaia   # 1
 cd papaia && tools/papaia-ctl hostnames                                    # 2  DNS names to create
 tools/papaia-ctl doctor                                                    # 3  host check (size profile)
 tools/papaia-ctl setup                                                     # 4  question round
@@ -391,9 +391,12 @@ than the profile, the kernel's share of a host sold with that much.
 **1. Clone the repository**
 
 ```bash
-git clone https://github.com/Fidonis/papaia.git
+git clone --branch v1.13.0 https://github.com/Fidonis/papaia.git
 cd papaia
 ```
+
+Install a release tag, not `main`: the bill of materials of a release names the images of
+that release, and `main` may already pin newer ones, which `start` then refuses.
 
 Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
 contains the checkout) and the default backup target from it only under that name, and the
