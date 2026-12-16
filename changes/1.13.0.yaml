@@ -4,12 +4,13 @@ version: 1.13.0
 entries:
   - id: core.restore-points-without-sequence
     kind: known_gap
-    title: Restore points of 1.12.x replay erasures by time
+    title: A restore does not apply later erasures to accounts, chat and model gateway
     explanation: >
-      From 1.13.0 on, a restore re-applies the erasures of the core journals that came after
-      the restore point, by their sequence numbers. Restore points written by 1.12.x or
-      earlier carry no sequence numbers: after a restore to one of them the erasures are
-      re-applied by time, with a warning. Run the check after such a restore.
+      A restore brings back the accounts, the chat and the model gateway as they were at the
+      restore point; erasures recorded after it are not applied to them again. The check runs
+      after every restore and keeps the start gate closed while a deleted account is back; it
+      does not look into the chat and the model gateway. After a restore, erase every person
+      again who was erased since the restore point (`papaia-ctl person erase`).
     applies_to: {profiles: [lifecycle]}
     check: {ctl: [person, verify-erasures], timeout: 300}
   - id: core.guided-upgrades
