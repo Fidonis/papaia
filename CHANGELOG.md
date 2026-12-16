@@ -37,6 +37,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- Distributed installations with Keycloak on another node than the controller: people can
+  sign in to Mein Bereich and to the workplace. The role sync runs on Keycloak's node and
+  skipped their two clients, because only the controller had the secrets; they now travel in
+  that node's bundle, in the same file as the secrets of the other clients. The next `start`
+  sets them in the realm. A single host is not affected
+  ([#756](https://github.com/Fidonis/papaia/issues/756)).
 - Administrators can use Paperless right after the add-on starts for the first time. The
   realm sync wrote the name list of the Paperless gate before it put the new role
   `paperless-admin` into `papaia-admin`, so the gate answered `paperless_unknown_user` until

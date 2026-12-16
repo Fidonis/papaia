@@ -94,8 +94,10 @@ PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
 # Sign-in clients of a core profile that the realm template does not ship: the realm sync
 # owns their settings, but cannot hand them a secret (it never writes one). They are
 # created here, with the secret `setup` generated into the profile's `.env`, before the
-# realm sync adopts them, and their secret is aligned on every start. Profile ->
-# (client id, node of the profile's .env, secret key).
+# realm sync adopts them, and their secret is aligned on every start. Where Keycloak runs
+# on another node than the profile, the secret comes from Keycloak's `.env` in that node's
+# bundle (sign_in_secrets_elsewhere). Profile -> (client id, node of the profile's .env,
+# secret key).
 CORE_PROFILE_SIGN_IN: dict[str, tuple[str, str, str]] = {
     "me": ("papaia-me", "infra/me", "ME_OIDC_CLIENT_SECRET"),
     "work": ("papaia-work", "infra/work", "WORK_OIDC_CLIENT_SECRET"),
@@ -651,17 +653,35 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     return clients
 
 
+def sign_in_secrets_elsewhere(tree: EnvTree, env_dirs: list[str]) -> dict[str, str]:
+    """The secrets of the active core profiles' sign-in clients (CORE_PROFILE_SIGN_IN) whose
+    `.env` is not among `env_dirs`, the ones of Keycloak's node. The projection puts them
+    into Keycloak's `.env` of that node's bundle, beside the secrets of the template's
+    clients, where core_profile_clients reads them. A secret that is not generated yet is
+    left out."""
+    profiles = common.cluster_profiles(tree.get("", {}))
+    found = {}
+    for profile, (_, node, key) in CORE_PROFILE_SIGN_IN.items():
+        raw = tree.get(node, {}).get(key, "")
+        if profile in profiles and node not in env_dirs and not _unset(_compose_value(raw)):
+            found[key] = raw
+    return found
+
+
 def core_profile_clients(tree: EnvTree) -> list[dict]:
     """The sign-in clients of the active core profiles (CORE_PROFILE_SIGN_IN), each with
-    the secret from its profile's `.env`; a profile whose secret is not generated yet has
-    none (the next start creates it). Only what a confidential sign-in client needs; the
-    realm sync sets the rest (owner, scopes, PKCE, redirect URIs)."""
+    the secret from its profile's `.env`, or from Keycloak's where the profile runs on
+    another node (sign_in_secrets_elsewhere); a profile whose secret is not generated yet
+    has none (the next start creates it). Only what a confidential sign-in client needs;
+    the realm sync sets the rest (owner, scopes, PKCE, redirect URIs)."""
     profiles = common.cluster_profiles(tree.get("", {}))
     clients = []
     for profile, (client_id, node, key) in CORE_PROFILE_SIGN_IN.items():
         if profile not in profiles:
             continue
         secret = _compose_value(tree.get(node, {}).get(key, ""))
+        if _unset(secret):
+            secret = _compose_value(tree.get(_KEYCLOAK_NODE, {}).get(key, ""))
         if _unset(secret):
             print(f"  client skipped, its secret is not generated yet: {client_id}",
                   file=sys.stderr, flush=True)

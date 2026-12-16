@@ -52,7 +52,9 @@ never has the second key, and `common.cluster_profiles` falls back to the first.
 `.env` files and rendered configuration of the services placed there, the certificates
 they need and the core overrides. Secrets of services placed elsewhere are left out --
 also the ones in the root `.env`, which are blanked unless a Compose file of the node's
-own services references them. The local CA key and the SSH keys never enter a bundle.
+own services references them. The one exception is what Keycloak itself holds: the secrets
+of the clients it signs in, also of Mein Bereich and the workplace on the controller, are in
+its `.env`. The local CA key and the SSH keys never enter a bundle.
 """
 
 from __future__ import annotations
@@ -69,7 +71,15 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import backup, common, compat, envtree, paperless_gate, render_core
+from . import (
+    backup,
+    common,
+    compat,
+    envtree,
+    keycloak_role_sync,
+    paperless_gate,
+    render_core,
+)
 from . import deployment as deployment_module
 
 SINGLE = "single"
@@ -1507,9 +1517,13 @@ def project_node(
         if rel_dir not in tree:
             continue
         template = repo_root / "src" / rel_dir / ".env.example"
+        values = dict(tree[rel_dir])
+        if rel_dir == keycloak_role_sync._KEYCLOAK_NODE:
+            # The role sync creates and aligns these clients on this node.
+            values.update(keycloak_role_sync.sign_in_secrets_elsewhere(tree, env_dirs))
         common.write_env_file(
             staging / rel_dir / ".env",
-            tree[rel_dir],
+            values,
             template_path=template if template.is_file() else None,
         )
 

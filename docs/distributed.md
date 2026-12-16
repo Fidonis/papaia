@@ -378,7 +378,10 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
   controller's configuration directory and run `node sync --all`. Every gateway restarts,
   which interrupts the streams through it.
 - **What a node holds:** its own services' env files, configuration and certificates, its link
-  certificate and key. No secret of a service on another node, no CA key, no SSH key.
+  certificate and key. No secret of a service on another node, no CA key, no SSH key. The
+  node of Keycloak also holds the secrets of the clients that sign in there, in
+  `infra/keycloak/.env` of its bundle, as Keycloak's own database does: with Keycloak at the
+  edge those of Mein Bereich and the workplace too, which the role sync sets in the realm.
 
 ## Recovering the controller
 
