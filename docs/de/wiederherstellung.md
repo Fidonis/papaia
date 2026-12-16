@@ -128,6 +128,17 @@ höchstens 60 Minuten.
   erneut ausführen. Ablauf und Grenzen:
   [docs/lifecycle.md](../lifecycle.md#the-erasure-journal-identity), Absatz *The modules'
   journals*.
+- **Konten nach einem Start mit leerem Dienst-Volume** (Profil `lifecycle`, nach
+  `--restart-clean` und nach dem Verlust des Hosts). `papaia-lifecycle` hat dann keinen
+  eigenen Stand und wendet das Löschjournal der Konten neu an. Die Sicherung merkt sich
+  dafür den Stand des Journals, und `restore` gibt dem Dienst vor dem Start mit,
+  was der Punkt schon enthält. Deaktiviert werden nur Konten mit einer Änderung nach dem
+  Punkt: geändertes Kennwort, entzogene Rolle, Deaktivierung. Löschungen und entzogene Gruppen
+  werden immer alle nachgeholt, und alle Personen werden abgemeldet. Meldet `restore` „The
+  start gate replays the whole erasure journal“, enthält der Punkt diese Angabe nicht (Punkte
+  von vor 1.14.0) oder das Journal passt nicht dazu. Dann sind auch Konten deaktiviert, deren
+  Änderung länger zurückliegt: weiter unter
+  [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben).
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
@@ -556,7 +567,8 @@ Konten, sobald das Profil nach dem Rückweg wieder an ist.
 
 **Wen es trifft.** Nur Installationen, bei denen das Profil `lifecycle` beim Upgrade an blieb und
 die von 1.14.0 auf 1.13.0 zurückgehen. Ein Upgrade ohne Rückweg ist nicht betroffen. Dasselbe
-geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts.
+geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts, wenn `restore` meldet
+„The start gate replays the whole erasure journal“.
 
 **Was geschieht.** Der Rückweg läuft mit dem Code von 1.13.0. Dessen `papaia-lifecycle` beginnt
 mit leerem Volume und wendet das ganze Löschjournal der Konten erneut an. Deaktiviert ist danach

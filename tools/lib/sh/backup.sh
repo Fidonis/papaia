@@ -1043,6 +1043,13 @@ cmd_restore() {
         done <<< "$marked"
         py_cli state-epoch-confirm --backup-dir="$backup_dir" --by=restore > /dev/null \
             || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
+        # Before anything starts, and only when every archive was written: what the point
+        # already holds must not lock its persons out.
+        if [ -z "$only" ]; then
+            local seed=0
+            [ "$result" = "ok" ] && seed=1
+            _restore_seed_startgate "$backup_dir" "$restore_id" "$seed"
+        fi
         _restore_open "$backup_dir" "$op" "$restore_id" "$result" "$details" "$since" "$started"
     fi
 
@@ -1721,6 +1728,48 @@ fi'
 _RESTORE_VOLUME='src="/backup/$ARCHIVE"; [ "$ARCHIVE" = - ] && src=-
 rm -rf /volume/..?* /volume/.[!.]* /volume/* 2>/dev/null
 tar xzf "$src" -C /volume'
+
+# The start gate's own state for this restore (lib/startgate_seed.py), written into its
+# volume while that is empty: after --restart-clean and after the loss of the host. A volume
+# in use keeps its state. Whatever goes wrong leaves the volume empty, and the gate then
+# replays the whole journal. $1 backup dir, $2 restore point, $3 1 to write the state
+_restore_seed_startgate() {
+    local backup_dir="$1" point="$2" write="$3" volume="" out="" rc=0 archive
+    volume="$(py_cli startgate-seed --restore-point="$point" | tr -d '\r' | cut -f2)" || return 0
+    [ -n "$volume" ] || return 0
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+        # A state an earlier restore wrote and the gate has not replayed yet belongs to the
+        # point of that restore only.
+        _docker_run -v "$volume:/volume" "$BACKUP_IMAGE" sh -c "$_RESTORE_SEED_UNUSED" \
+            >/dev/null 2>&1 || return 0
+        if ! docker volume rm "$volume" >/dev/null; then
+            error "The volume $volume holds the state another restore prepared and cannot be"
+            error "removed; the stack was not started again. Remove it, then run the restore again."
+            exit 3
+        fi
+    fi
+    [ "$write" -eq 1 ] || return 0
+    archive="$(mktemp)"
+    _BACKUP_TMPFILES+=("$archive")
+    out="$(py_cli startgate-seed --backup-dir="$backup_dir" --restore-point="$point" \
+        --output="$archive" | tr -d '\r')" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        warn "The start gate replays the whole erasure journal: accounts whose password or role"
+        warn "ever changed may be deactivated, see docs/de/wiederherstellung.md."
+        return 0
+    fi
+    if docker volume create "$volume" >/dev/null \
+            && _docker_run -i -v "$volume:/volume" "$BACKUP_IMAGE" \
+                sh -c 'tar xf - -C /volume' < "$archive"; then
+        info "$(awk -F'\t' '$1 == "SEED" { printf "Start gate: %s entries of the erasure journal are replayed, %s are older than the point.", $2, $3 }' <<< "$out")"
+        return 0
+    fi
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+    warn "The state of the start gate could not be written; it replays the whole erasure journal."
+}
+# Exit 0 for a state _restore_seed_startgate wrote and papaia-lifecycle has not replayed yet.
+_RESTORE_SEED_UNUSED='[ -f /volume/startgate-seed ] &&
+grep -q "\"pending_core\":true" /volume/startgate-state.json'
 
 # The plain tar.gz stream of an encrypted archive, for `docker run -i` to unpack: the key
 # goes in on standard input, the archive never lies on disk in clear.

@@ -20,6 +20,7 @@ setup/render commands.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -2737,6 +2738,8 @@ def cmd_backup_dir(args: argparse.Namespace) -> int:
 
 
 def cmd_backup_plan(args: argparse.Namespace) -> int:
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
     config_dir = Path(args.config_dir)
     try:
         backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
@@ -2771,6 +2774,7 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
             backup.read_volume_sizes(Path(args.volume_sizes) if args.volume_sizes else None),
             shutil.disk_usage(backup_dir).free,
         )
+        plan.journal = startgate_seed.mark(config_dir, Path(args.repo_root), backup_dir)
         common.ensure_dir(plan.snapshot / "volumes")
         common.ensure_dir(plan.snapshot / "binds")
         backup.write_plan(plan)
@@ -2864,6 +2868,8 @@ def cmd_rollback_key(args: argparse.Namespace) -> int:
 
 
 def cmd_backup_finish(args: argparse.Namespace) -> int:
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
     snapshot = Path(args.snapshot)
     try:
         backup_dir = _resolve_backup_dir(Path(args.config_dir), args.backup_dir)
@@ -2873,6 +2879,8 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
             plan,
             backup.read_results(snapshot),
             papaia_version=envtree.resolve_platform_version(Path(args.repo_root)),
+            sign_journal=functools.partial(
+                startgate_seed.sign, Path(args.config_dir), Path(args.repo_root)),
         )
         # Unencrypted, next to the archives: the release to check out on a new host (RE-88).
         host_restore.write_release(
@@ -3454,6 +3462,37 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
         return 3
     if generation is not None:
         print(generation)
+    return 0
+
+
+def cmd_startgate_seed(args: argparse.Namespace) -> int:
+    """The start gate's state for a restore into an empty volume (lib/startgate_seed.py):
+    `VOLUME` with the name, nothing without the lifecycle profile. With --output also
+    `SEED`, the entries still due and those the point holds; exit 4 with the reason when
+    the state cannot be prepared."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    config_dir = Path(args.config_dir)
+    try:
+        volume = startgate_seed.volume_name(config_dir)
+        if volume is None:
+            return 0
+        print(f"VOLUME\t{volume}")
+        if args.output is None:
+            return 0
+        seed = startgate_seed.prepare(
+            config_dir, Path(args.repo_root),
+            _resolve_backup_dir(config_dir, args.backup_dir), args.restore_point,
+        )
+        startgate_seed.write(seed, Path(args.output))
+        startgate_seed.record(
+            config_dir, args.restore_point, seed, module_actions.env_correlation())
+    except startgate_seed.SeedError as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
+        return 4
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    print(f"SEED\t{seed.due}\t{seed.contained}")
     return 0
 
 
@@ -5384,6 +5423,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_epoch_confirm.add_argument("--backup-dir", default=None)
     p_epoch_confirm.add_argument("--by", choices=["recover-snapshot", "restore"], required=True)
     p_epoch_confirm.set_defaults(func=cmd_state_epoch_confirm)
+
+    p_seed = sub.add_parser("startgate-seed")
+    p_seed.add_argument("--backup-dir", default=None)
+    p_seed.add_argument("--restore-point", required=True)
+    p_seed.add_argument("--output", default=None)
+    p_seed.set_defaults(func=cmd_startgate_seed)
 
     p_recover_record = sub.add_parser("recover-snapshot-record")
     p_recover_record.add_argument("--result", choices=["ok", "failed"], required=True)

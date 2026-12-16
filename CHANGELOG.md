@@ -114,6 +114,10 @@ based on merged pull requests; this file mirrors the published releases.
   The documentation now also names what a restore brings back and nobody replays: changed
   passwords, removed roles, revoked pairings and replaced secrets
   (docs/de/wiederherstellung.md).
+- `papaia-ctl restore --restart-clean` and a restore after the loss of the host (profile
+  `lifecycle`) no longer deactivate every account whose password or role ever changed, only
+  those with a change after the restore point. The backup records the state of the
+  erasure journal for that, so it works with restore points of 1.14.0 and newer.
 
 ### Known issue: some add-ons do not start after a rollback to 1.13.0
 
@@ -134,8 +138,7 @@ With the profile `lifecycle` (off by default), `papaia-ctl rollback` from 1.14.0
 the code of 1.13.0. It starts with an empty volume and applies the whole erasure journal of the
 accounts again. Every account whose password ever changed, that ever lost a role assigned
 directly or that was ever deactivated is deactivated afterwards, administrators and the
-break-glass account included, however old the entry. The same happens after
-`restore --restart-clean` and after the loss of the host. No data is lost. Switch the profile off
+break-glass account included, however old the entry. No data is lost. Switch the profile off
 before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
 release them after the rollback with the administrator of Keycloak's `master` realm, which is
 never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
