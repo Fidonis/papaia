@@ -171,8 +171,9 @@ höchstens 60 Minuten.
     `papaia-ctl pairing revoke` und `papaia-ctl addon chat revoke`. Auch eine Freigabe durch
     zwei Personen gilt wieder wie zum Zeitpunkt des Punkts.
   - getauschte Schlüssel von Dienstkonten (`papaia-ctl service-account rotate`), das
-    Notfallkonto (`papaia-ctl breakglass rotate`) und jedes andere seither ersetzte
-    Geheimnis der Konfiguration, zum Beispiel `LITELLM_MASTER_KEY`,
+    Notfallkonto (`papaia-ctl breakglass rotate`, auf einer üblichen Installation erst ab
+    1.14.1, siehe Fidonis/papaia#805) und jedes andere seither ersetzte Geheimnis der
+    Konfiguration, zum Beispiel `LITELLM_MASTER_KEY`,
   - Schlüssel, die jemand in der Oberfläche von LiteLLM selbst angelegt und seither gelöscht
     hat: dort erneut löschen.
 
@@ -370,8 +371,33 @@ ls -l "$PAPAIA_BACKUP_DIR/erasure-journal/identity.jsonl"
   gelten nur die [drei Schritte](#profil-nie-an-drei-schritte).
 - Sonst gilt [Profil an: vor dem Upgrade ausschalten](#profil-an-vor-dem-upgrade-ausschalten).
 
-Unabhängig vom Profil ist nach dem Rückweg zu tun:
+Unabhängig vom Profil ist zu tun:
 
+- **Freigaben der Module.** Der Rückweg setzt sie auf R0 zurück. Vor dem Rückweg die Liste sichern:
+
+  ```sh
+  tools/papaia-ctl pairing list | grep -F '[confirmed' | sort > freigaben-vorher.txt
+  ```
+
+  Nach dem Rückweg vergleichen:
+
+  ```sh
+  tools/papaia-ctl pairing list | grep -F '[confirmed' | sort | diff freigaben-vorher.txt -
+  ```
+
+  - `<`: seit dem Upgrade erteilt, fehlt jetzt. Was auf 1.13.0 weiter gebraucht wird, neu erteilen,
+    zum Beispiel für `papaia-me -> flow (r)`:
+    `tools/papaia-ctl pairing approve --client=papaia-me --audience=flow --effects=r`. Nennt die
+    Zeile `roles:`, diese Rollen mit `--roles=` angeben. Enthält die Klammer `w` oder `d`, gilt die
+    Freigabe erst, wenn ein zweites Konto des Hosts sie mit
+    `sudo tools/papaia-ctl pairing approve --client=… --audience=…` bestätigt, auf 1.13.0 immer.
+  - `>`: seit dem Upgrade entzogen, gilt jetzt wieder. Erneut entziehen:
+    `tools/papaia-ctl pairing revoke --client=<Client> --audience=<Ziel>`.
+  - Zeilen mit `papaia-chat-relay` sind Freigaben für den Chat; dafür gilt
+    `tools/papaia-ctl addon chat allow <Add-on>` oder `addon chat revoke <Add-on>`.
+
+  Zum Schluss `tools/papaia-ctl realm sync` und `tools/papaia-ctl realm sync --check` ausführen,
+  erwartet ist „Realm check: ok (0 deviation(s))“.
 - **Dateisuche im Chat.** Auf 1.13.0 sendet sie wieder Text der Dateien und den Schlüssel des
   Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
   wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis
@@ -389,7 +415,8 @@ aktiv, und papaia-flow, papaia-data und papaia-studio starten nicht: `rollback` 
 und „erasure-replay of add-on … failed“. Was Personen seit dem Upgrade in Add-ons gelöscht haben,
 ist wieder da.
 
-**Vor dem Rückweg**, solange die Plattform läuft, drei Dinge festhalten. Später geht es nicht mehr:
+**Vor dem Rückweg**, solange die Plattform läuft, neben den Freigaben der Module (oben) drei Dinge
+festhalten. Später geht es nicht mehr:
 
 - **Konten.** Die Verwaltung des Anmeldedienstes öffnen (Schritt 1 unter
   [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)), dann:
@@ -412,6 +439,10 @@ ist wieder da.
 
   Der Rückweg löscht diese Dateien. Sie nennen jede Löschung mit Zeitpunkt und Kennung, ohne Inhalt
   und ohne Namen. Die Kopien aufbewahren, auch wenn der Rückweg gelungen ist.
+
+  Mit einer echten Datei ist dieser Weg noch nicht erprobt: Beim Testlauf war in papaia-flow nichts
+  gelöscht, und der Befehl fand richtig keine Datei. Deshalb vor dem Rückweg mit
+  `wc -l papaia-*.jsonl` nachsehen, ob jede Kopie Zeilen enthält.
 
 **1. Wieder aktive Konten sperren.** Die Verwaltung des Anmeldedienstes erneut öffnen und die
 Listen vergleichen:
@@ -450,12 +481,16 @@ tools/papaia-ctl addon start papaia-flow
 und papaia-assist. Sie können es nicht selbst nachholen, denn ihre Aufzeichnung ist mit dem Rückweg
 gelöscht. Was zu wiederholen ist, steht in den gesicherten Kopien: alle Zeilen, deren `at` (UTC)
 nach R0 liegt. `object_ref` nennt den Gegenstand, in papaia-flow zum Beispiel `run:42` für einen Lauf und
-`notifications` für die Benachrichtigungen einer Person. Vollmachten gelten nach dem Rückweg nicht
-mehr, auch die älteren nicht: Einen Widerruf wiederholen Sie nicht, die Personen erteilen sie neu.
+`notifications` für die Benachrichtigungen einer Person.
+
+Vollmachten beendet papaia-flow, sobald es in Schritt 2 wieder startet, auch die älteren. Bis dahin
+stehen sie in seiner Datenbank noch als aktiv. Einen Widerruf wiederholen Sie nicht, die Personen
+erteilen ihre Vollmachten neu.
+
 Zum Schluss die Listen entfernen:
 
 ```sh
-rm -f konten-vorher.csv konten-nachher.csv
+rm -f konten-vorher.csv konten-nachher.csv freigaben-vorher.txt
 ```
 
 **Danach** das Profil an lassen. Nach jedem späteren `restore` Schritt 3 noch einmal ausführen, für
