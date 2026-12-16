@@ -154,3 +154,34 @@ deletes). Only warning (the loss shows much later, when the directory is deleted
 
 - [ADR 0002](0002-addon-core-compatibility-gating.md) — the compatibility gate that runs first.
 - `papaia-ctl backup --only` and `restore-scoped` — the add-on scoped restore point.
+
+## Amendment 2 (2026-12-16): images named in the `.env`
+
+The text above stands, except that "an upgrade only adds keys" has one exception.
+
+**Context.** papaia-flow, papaia-assist and papaia-data ship their images as active values of
+`.env.example`. `addon install` copies them into the bundle, where values are sticky, and the
+compose file reads `${PAPAIA_FLOW_IMAGE:-...}`. An upgrade put the new compose file in place,
+reported success, and the containers ran the images of the old version (#784).
+
+**Decision.** An image value of the bundle that still is what an installed version shipped (the
+registered one or the one `previous` names, in `.env.example` or as the default of the compose
+file) follows the new version: it gets the value of the new `.env.example`, or is removed when
+that does not set the key. Every other value was set by the operator, stays, and is named in a
+warning. Only image references count: a key a compose file takes a whole image from, or a
+shipped value with a digest. The values of before the upgrade are recorded in `previous`
+(`image_pins`), and `addon rollback` puts them back. The image check lists the images with the
+moved values. `addon install --path=DIR` for an installed add-on follows the same rule
+(`lib/addon_image_pins.py`).
+
+**Why.** The bundle cannot tell a copied value from a chosen one, but the shipped files can: an
+equal value was not chosen. Keeping it silently runs old software under a new version number.
+
+**Alternatives considered.**
+
+- **Change the add-ons only**, so that `.env.example` names no image. Rejected as the only
+  measure: installed bundles keep the values, and third-party add-ons may ship them.
+- **Refuse the upgrade until the operator has edited the `.env`.** Rejected: every installation
+  with the shipped values would stop at a step that has one right answer.
+- **Let every changed default follow.** Rejected: for settings other than images an unchanged
+  value may be a choice, and the plan already names them.

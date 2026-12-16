@@ -150,6 +150,13 @@ Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Images in der `.env` eines Moduls (Flow, Data, Assist).** Diese Module nennen ihre Images in
+`$PAPAIA_CONFIG_DIR/addons/<modul>/.env`. `addon upgrade` stellt einen Wert, der noch der Vorgabe
+der installierten Version entspricht, auf die neue Version um. Einen selbst gesetzten Wert, etwa
+ein Image aus einer eigenen Registry, lässt es stehen und nennt ihn in einer Warnung: Die neue
+Version läuft dann mit diesem Image. `addon rollback` stellt die alten Werte wieder her. Der Plan
+(`--dry-run`) zeigt alle Änderungen.
+
 **Daten im Ordner einer Version (Paperless).** Ohne `MEDIA_DIRECTORY`, `EXPORT_DIRECTORY` und
 `CONSUME_DIRECTORY` liegen die Dokumente von Paperless im Ordner der installierten Version. Die
 nächste Version ist ein anderer Ordner und würde ohne sie starten; wer den alten Ordner löscht,
