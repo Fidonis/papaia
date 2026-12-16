@@ -40,6 +40,11 @@ jobs:
       matrix:
         image: ${{ fromJson(needs.list-images.outputs.images) }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner's sign-in to Docker Hub
+        run: .github/scripts/check-docker-hub-sign-in.sh
       - name: Name the report
         id: report
         env:
