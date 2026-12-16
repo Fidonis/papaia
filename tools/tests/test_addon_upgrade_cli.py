@@ -65,6 +65,7 @@ py_cli() {
         addon-rollback-apply) return @ROLLBACK_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
+        pki-issue) return @PKI_RC@ ;;
         *) ;;
     esac
 }
@@ -94,6 +95,8 @@ _verify_images() {
 # lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
 _core_overrides() { CORE_OVERRIDES=(); }
 source "@ADDON@"
+# The restart of me-web for a changed module CA (test_me_module_ca.py).
+_me_web_reload_module_ca() { echo "me-web-reload" >> "@LOG@"; }
 """
 
 _DEFAULTS = {
@@ -105,6 +108,7 @@ _DEFAULTS = {
     "RUNNING": "1",
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
+    "PKI_RC": "0",
     "ROLLBACK_RC": "0",
     "IMAGES_REFUSE": "",
     "CID": "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b",
@@ -285,10 +289,12 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
         *_IMAGE_CHECK,  # again, with the .env the switch wrote
+        "py_cli pki-issue",  # the certificates of the new version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
         "docker compose",  # up
         "py_cli addon-upgrade-record",
+        "me-web-reload",  # a module CA the issue changed reaches me-web
     ]
     v2 = (tmp_path / "v2" / "paperless").as_posix()
     first_env = next(c for c in calls if c.startswith("py_cli addon-image-env"))
@@ -301,7 +307,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
     up = next(c for c in calls if " up " in c)
     assert " up -d --remove-orphans" in up
     assert "-p paperless" in up
-    assert calls[-1] == (
+    assert calls[-2] == (
         f"py_cli addon-upgrade-record --name=paperless --path={v2} --correlation-id={cid}"
         " --outcome=completed"
     )
@@ -426,7 +432,9 @@ def test_an_add_on_that_was_not_running_is_not_started(tmp_path: Path) -> None:
     # Nothing is recreated: `addon start` checks the images, as before.
     assert not any(c.startswith("image-verify") for c in calls)
     assert "was not running" in done.stdout
-    assert calls[-1].endswith("--outcome=completed")
+    # Its certificates are issued by `addon start`, like its images checked.
+    assert "py_cli pki-issue" not in calls
+    assert calls[-2].endswith("--outcome=completed") and calls[-1] == "me-web-reload"
 
 
 def test_no_restart_leaves_the_containers_alone(tmp_path: Path) -> None:
@@ -434,7 +442,17 @@ def test_no_restart_leaves_the_containers_alone(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any(c.startswith(("docker", "image-verify")) for c in calls)
-    assert calls[-1].endswith("--outcome=completed")
+    assert "py_cli pki-issue" not in calls
+    assert calls[-2].endswith("--outcome=completed") and calls[-1] == "me-web-reload"
+
+
+def test_certificates_that_cannot_be_issued_are_a_warning(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", PKI_RC="3")
+
+    assert done.returncode == 0, done.stderr
+    assert "'papaia-ctl pki renew'" in done.stderr
+    assert any(" up " in c for c in calls)
+    assert "OK: addon upgrade complete: paperless" in done.stdout
 
 
 def test_a_failed_up_is_reported_with_the_way_back_and_not_rolled_back(
@@ -460,6 +478,8 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert calls[-1].endswith("--outcome=rolled-back")
     assert "moved back" in done.stderr
     assert "OK: addon upgrade complete" not in done.stdout
+    # The containers of the old version still run: their certificates stay as they are.
+    assert "py_cli pki-issue" not in calls
 
 
 def test_a_failed_move_back_is_reported_as_a_failed_recreate(tmp_path: Path) -> None:
@@ -503,11 +523,13 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-image-mirror",
         "docker compose",  # config --images
         "image-verify addon-rollback",
+        "py_cli pki-issue",  # the certificates of the old version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
         "docker compose",  # up
+        "me-web-reload",
     ]
-    assert " up -d --remove-orphans" in calls[-1]
+    assert " up -d --remove-orphans" in calls[-2]
     assert "Its data is not touched" in done.stdout
     assert "--restore-data" in done.stdout
     assert not any(c.startswith("cmd_restore_scoped") for c in calls)
@@ -524,6 +546,9 @@ def test_a_rollback_with_data_restores_the_recorded_point_after_repointing(
     assert verbs.index("py_cli restore-resolve") < verbs.index("py_cli addon-rollback-apply")
     restore_at = verbs.index("cmd_restore_scoped --only=addon:paperless")
     assert verbs.index("py_cli addon-rollback-apply") < restore_at
+    # The certificates of the version it goes back to, before restore-scoped starts it.
+    assert verbs.index("py_cli addon-rollback-apply") < verbs.index("py_cli pki-issue") \
+        < restore_at
     restore = next(c for c in calls if c.startswith("cmd_restore_scoped"))
     assert "--restore-point=2026-10-25_10-00-00" in restore
     assert restore.endswith("-y")

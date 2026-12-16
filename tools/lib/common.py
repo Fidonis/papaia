@@ -294,6 +294,31 @@ def atomic_write(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> N
     os.replace(tmp_path, path)
 
 
+def write_if_changed(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> bool:
+    """atomic_write, but a regular file that already holds `content` is left in place:
+    only its mode is set to `mode` when it differs. Returns whether the file was written.
+
+    A container that mounts a single file (a bind mount, or a Compose secret with `file:`)
+    holds the file it found at its start. atomic_write gives the path a new file, so a
+    running container keeps the old one, which on some hosts (Docker Desktop) is gone
+    from under it: the next read fails with FileNotFoundError until the container is
+    recreated. A render that runs while the stack is up must therefore not replace a file
+    whose content stays the same. A symbolic link, a directory or a file that cannot be
+    read is replaced as atomic_write does."""
+    data = content.encode("utf-8")
+    try:
+        st = os.lstat(path)
+        same = stat.S_ISREG(st.st_mode) and path.read_bytes() == data
+    except OSError:
+        same = False
+    if not same:
+        atomic_write(path, content, mode=mode)
+        return True
+    if stat.S_IMODE(st.st_mode) != mode:
+        os.chmod(path, mode)
+    return False
+
+
 def share_tree(top: Path) -> None:
     """Give `top` and every folder below it read and search for everyone (SHARED_DIR_BITS
     added to the mode it has): a container that mounts the folder and runs as an account of

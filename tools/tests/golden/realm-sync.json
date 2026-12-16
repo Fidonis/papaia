@@ -74,6 +74,14 @@
     "operation": "add_composite"
    },
    {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "flow-admin",
+    "operation": "mark_admin_composite"
+   },
+   {
     "action": "created",
     "effect": "write",
     "event": "exchange_right_changed",
@@ -649,7 +657,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "flow-console": {
@@ -683,7 +705,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "mcp-paperless": {
@@ -723,7 +759,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-flow-me": {
@@ -763,7 +813,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-prefs": {
@@ -903,6 +967,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -922,6 +999,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "mcp-paperless",
         "introspection.token.claim": "true"
@@ -938,6 +1028,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -1264,7 +1367,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "flow-console": {
@@ -1298,7 +1415,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "aud-mcp-paperless",
       "offline_access"
@@ -1336,7 +1467,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-flow-me": {
@@ -1398,7 +1543,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-studio-gateway": {
@@ -1416,7 +1575,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "aud-flow",
       "aud-mcp-paperless"
@@ -1506,6 +1679,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -1526,6 +1712,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -1826,12 +2025,28 @@
     "operation": "add_composite"
    },
    {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "flow-admin",
+    "operation": "mark_admin_composite"
+   },
+   {
     "action": "studio-admin added to the composite",
     "effect": "write",
     "event": "config_changed",
     "kind": "role",
     "name": "papaia-admin",
     "operation": "add_composite"
+   },
+   {
+    "action": "marked as a member of papaia-admin",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "role",
+    "name": "studio-admin",
+    "operation": "mark_admin_composite"
    },
    {
     "action": "created",
@@ -2246,7 +2461,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "flow-console": {
@@ -2280,7 +2509,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "aud-mcp-paperless",
       "offline_access"
@@ -2312,7 +2555,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-flow-me": {
@@ -2374,7 +2631,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-studio-gateway": {
@@ -2392,7 +2663,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "aud-flow",
       "aud-mcp-paperless"
@@ -2482,6 +2767,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "id.token.claim": "false",
         "included.client.audience": "flow",
         "introspection.token.claim": "true"
@@ -2498,6 +2796,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -2897,7 +3208,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "flow-console": {
@@ -2931,7 +3256,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "offline_access"
      ]
@@ -2962,7 +3301,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-flow-me": {
@@ -3024,7 +3377,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": []
     },
     "papaia-studio-gateway": {
@@ -3042,7 +3409,21 @@
       "roles",
       "web-origins"
      ],
-     "mappers": [],
+     "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "person_id",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "user.attribute": "id",
+        "userinfo.token.claim": "false"
+       },
+       "name": "person_id",
+       "protocolMapper": "oidc-usermodel-property-mapper"
+      }
+     ],
      "optional": [
       "aud-flow"
      ]
@@ -3128,6 +3509,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "roles",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "userinfo.token.claim": "true"
+       },
+       "name": "roles",
+       "protocolMapper": "oidc-usermodel-realm-role-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",

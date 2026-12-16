@@ -42,7 +42,7 @@ services:
 
   work-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-web:0.2.0@sha256:a863074554c3a28084325325b7c21314123a756a1d09015f2ca868d58fdc3286
+    image: ghcr.io/fidonis/papaia-work-web:0.3.0@sha256:4d93226fc4f418321084ca3b0d159f38a7db749a48124a4f5e97c309ec11f905
     restart: unless-stopped
     depends_on:
       papaia-work-bff:
@@ -67,7 +67,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-bff:0.2.0@sha256:53e9d0e40c55f611be84f7961c57a3efeddd3c60b9f5e9bad4adf173aebfc6b3
+    image: ghcr.io/fidonis/papaia-work-bff:0.3.0@sha256:dd4791019526623b48d23077df36d61ad4858d64bd14cbfa8bdf8af8dd3b6972
     restart: unless-stopped
     depends_on:
       work-db:
@@ -107,6 +107,18 @@ services:
       WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}
       WORK_TIME_ZONE: ${WORK_TIME_ZONE:-Europe/Berlin}
       WORK_ME_URL: ${ME_PUBLIC_URL}
+      # The preference store of Mein Bereich (profile me, mandatory and on the controller
+      # like this profile): language, appearance and time zone of the person, read and
+      # written with the person's token exchanged for the audience papaia-prefs. Reading
+      # needs the pairing papaia-work -> papaia-prefs, the forms of the footer and the
+      # account menu its effect w, a write pairing (ADR 0042); until it is approved they
+      # answer "not set up". The values in work-db fill in while prefs cannot be read.
+      WORK_PREFS_URL: http://prefs:8080
+      # The domain of the frame cookies pk_ui and pk_sidebar (setup derives it, empty: the
+      # workplace's own host only), so a change in one module reaches the others at their
+      # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
+      # host of WORK_PUBLIC_URL, so without that address there is none.
+      WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}

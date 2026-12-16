@@ -90,8 +90,10 @@ def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
     """The audiences the active add-ons and core profiles (CORE_PROFILES) declare in
     `exposes`, each with its module.
 
-    A manifest that cannot be read, or an entry without a well-formed audience, adds
-    nothing here; the catalog and the realm sync refuse such a declaration themselves."""
+    A manifest that cannot be read, an entry without a well-formed audience, or one whose
+    audience the naming register gives the core or another module
+    (`realm_sync.audience_claim_refusal`), adds nothing here; the catalog and the add-on
+    commands refuse such a declaration themselves."""
     found: dict[str, str] = {}
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     for profile, (module, directory) in CORE_PROFILES.items():
@@ -105,7 +107,12 @@ def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
             audience = entry.get("audience") if isinstance(entry, dict) else None
             if _is_audience(audience):
                 found.setdefault(audience, module)
-    for addon in deployment.active_addons(deployment.load(config_dir) or {}):
+    from . import catalog  # it imports the render path
+
+    deployed = deployment.load(config_dir) or {}
+    register = rs.load_register()
+    modules = catalog.module_names(repo_root, deployed)
+    for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not isinstance(name, str) or not addon.get("path"):
             continue
@@ -117,7 +124,11 @@ def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
             continue
         for entry in exposes:
             audience = entry.get("audience") if isinstance(entry, dict) else None
-            if _is_audience(audience):
+            # An audience the register gives the core or another module never maps to
+            # this add-on: no allow-list and no network join follow from it.
+            if _is_audience(audience) and rs.audience_claim_refusal(
+                register, name, audience, modules - {name}
+            ) is None:
                 found.setdefault(audience, name)
     return dict(sorted(found.items()))
 
