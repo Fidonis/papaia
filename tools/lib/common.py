@@ -135,7 +135,8 @@ def parse_env_text(text: str) -> dict[str, str]:
 
 
 def write_env_file(
-    path: Path, values: dict[str, str], *, template_path: Path | None = None
+    path: Path, values: dict[str, str], *, template_path: Path | None = None,
+    mode: int | None = None,
 ) -> None:
     """Write a .env file, preserving comments/blank lines/ordering from
     `template_path` (or the existing file at `path` if no template is given)
@@ -145,6 +146,8 @@ def write_env_file(
 
     This preserves byte-identical output for unchanged keys across repeated
     runs, which is what makes render/setup idempotent at the file level.
+
+    The file gets `mode`; the default is the one of atomic_write.
     """
     source = template_path if template_path is not None and template_path.is_file() else path
     existing_lines: list[str] = []
@@ -176,7 +179,8 @@ def write_env_file(
         for key in missing:
             out_lines.append(f"{key}={values[key]}")
 
-    atomic_write(path, "\n".join(out_lines) + "\n")
+    atomic_write(path, "\n".join(out_lines) + "\n",
+                 mode=SHARED_FILE_MODE if mode is None else mode)
 
 
 def ensure_dir(path: Path) -> None:
@@ -292,6 +296,12 @@ def atomic_write(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> N
     if path.is_dir():
         shutil.rmtree(path)
     os.replace(tmp_path, path)
+
+
+def kept_mode(path: Path) -> int:
+    """The `mode` for rewriting a file that may hold secrets, such as an add-on's `.env`:
+    the one it has, and 0600 for a new file."""
+    return stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
 
 
 def write_if_changed(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> bool:

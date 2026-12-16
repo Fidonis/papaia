@@ -192,7 +192,8 @@ def edited(text: str, values: Mapping[str, str | None]) -> str:
 def apply(env_file: Path, pins: Pins) -> None:
     """Write the changes into the bundle `.env`; without one the file stays untouched."""
     if pins.changes:
-        common.atomic_write(env_file, edited(env_file.read_text(encoding="utf-8"), pins.values()))
+        common.atomic_write(env_file, edited(env_file.read_text(encoding="utf-8"), pins.values()),
+                            mode=common.kept_mode(env_file))
 
 
 def describe(changes: Iterable[Change]) -> list[str]:

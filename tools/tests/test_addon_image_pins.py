@@ -8,6 +8,8 @@ command line of lib/cli.py, as papaia-ctl calls it.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from lib import addon_image_pins as image_pins
-from lib import catalog, cli, common, envtree
+from lib import addons, catalog, cli, common, envtree, keycloak_role_sync
 
 SCHEMA = json.loads(
     (Path(__file__).resolve().parents[1] / "schemas" / "addon-upgrade.schema.json").read_text(
@@ -430,3 +432,94 @@ def test_a_record_that_is_none_is_treated_as_missing(recorded):
 
 def test_a_malformed_record_changes_nothing():
     assert image_pins.plan_back({"A": "x", "B": None}, {"C": "d"}) == image_pins.Pins()
+
+
+# ── the mode of the file ─────────────────────────────────────────────────────
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.fixture
+def with_new_keys(world) -> Path:
+    """A version that also ships keys the installed one does not have."""
+    return _version(
+        world["tmp"], 4,
+        example={"FLOW_IMAGE": APP3, "FLOW_DB_IMAGE": DB3, "FLOW_TOKEN": "GENERATE_ME",
+                 "FLOW_REGION": "CHANGE_ME"},
+        images={"app": f"${{FLOW_IMAGE:-{APP3}}}", "db": f"${{FLOW_DB_IMAGE:-{DB3}}}"},
+    )
+
+
+def _upgrade_with_answer(world: dict, path: Path) -> int:
+    answers = world["tmp"] / "answers.env"
+    answers.write_text("FLOW_REGION=north\n", "utf-8")
+    return _run(world, "addon-upgrade-apply", f"--path={path}", f"--answers-file={answers}")
+
+
+posix_modes = pytest.mark.skipif(os.name == "nt", reason="no POSIX file modes")
+
+
+@posix_modes
+def test_install_creates_the_env_for_the_owner_only(world):
+    assert _mode(_env_file(world)) == 0o600
+
+
+@posix_modes
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_upgrade_and_rollback_keep_the_mode(world, with_new_keys, mode):
+    _env_file(world).chmod(mode)
+
+    assert _upgrade_with_answer(world, with_new_keys) == 0
+    assert _images(world) == (APP3, DB3)
+    assert _env(world)["FLOW_REGION"] == "north" and _env(world)["FLOW_TOKEN"]
+    assert _mode(_env_file(world)) == mode
+
+    assert _run(world, "addon-rollback-apply") == 0
+    assert _images(world) == (APP1, DB1)
+    assert _mode(_env_file(world)) == mode
+
+
+@posix_modes
+def test_a_refused_switch_keeps_the_mode(world, with_new_keys, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise catalog.CatalogError("clash")
+
+    _env_file(world).chmod(0o600)
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog, "check", refuse)
+        assert _upgrade_with_answer(world, with_new_keys) == 2
+    assert _images(world) == (APP1, DB1)
+    assert _mode(_env_file(world)) == 0o600
+
+    assert _upgrade(world, "v2") == 0
+    monkeypatch.setattr(catalog, "check", refuse)
+    assert _run(world, "addon-rollback-apply") == 2
+    assert _mode(_env_file(world)) == 0o600
+
+
+@posix_modes
+def test_install_over_a_registration_keeps_the_mode(world, with_new_keys, monkeypatch):
+    monkeypatch.setattr(addons, "prompt_change_me_vars", lambda *_args: {"FLOW_REGION": "north"})
+    _env_file(world).chmod(0o600)
+
+    assert _run(world, "addon-install", f"--path={with_new_keys}") == 0
+
+    assert _images(world) == (APP3, DB3)
+    assert _env(world)["FLOW_REGION"] == "north"
+    assert _mode(_env_file(world)) == 0o600
+
+
+@posix_modes
+def test_a_generated_client_secret_keeps_the_mode(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("FLOW_OIDC_SECRET=CHANGE_ME\n", "utf-8")
+    env.chmod(0o600)
+    manifest = {"integration": {"keycloak": {
+        "clients": ["flow.json"],
+        "client_secrets": {"flow.json": {"secret_env": "FLOW_OIDC_SECRET"}},
+    }}}
+
+    assert keycloak_role_sync.fill_client_secrets(manifest, env, NAME) == ["FLOW_OIDC_SECRET"]
+    assert _mode(env) == 0o600

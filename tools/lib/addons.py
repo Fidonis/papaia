@@ -73,7 +73,8 @@ def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) 
     for k, v in new_pairs:
         lines.append(f"{k}={v}")
 
-    common.atomic_write(env_path, existing_content + "\n".join(lines) + "\n")
+    common.atomic_write(env_path, existing_content + "\n".join(lines) + "\n",
+                        mode=common.kept_mode(env_path))
 
 
 _CHANGE_ME = "CHANGE_ME"
