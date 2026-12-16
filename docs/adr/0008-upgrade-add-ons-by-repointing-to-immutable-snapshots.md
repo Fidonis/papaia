@@ -136,25 +136,6 @@ than a refusal, and a share that points at the old folder would break unnoticed)
 absolute path over into the new version's `.env` (the data would stay in a directory the caller
 deletes). Only warning (the loss shows much later, when the directory is deleted).
 
-## Alternatives considered
-
-- **Replace the files in place and re-run `install`** (what the manager did) — the gate runs
-  after the damage, and there is nothing to roll back to.
-- **`--ref` and `git archive` inside the CLI** — the CLI has no catalogue concept, and
-  overwriting a checkout the operator manages would be destructive.
-- **Stop, swap the directory, start** — more downtime for no gain: Compose recreates changed
-  services by itself, and `--remove-orphans` removes the services a newer version dropped.
-- **Roll back automatically when the new containers fail** — see above; `upgrade` makes the
-  same choice.
-- **Fold the listing into `addon components`** — that verb answers what software runs inside
-  an add-on, for registered add-ons only; the listing also needs the path, the verdict and
-  `previous`.
-
-## References
-
-- [ADR 0002](0002-addon-core-compatibility-gating.md) — the compatibility gate that runs first.
-- `papaia-ctl backup --only` and `restore-scoped` — the add-on scoped restore point.
-
 ## Amendment 2 (2026-12-16): images named in the `.env`
 
 The text above stands, except that "an upgrade only adds keys" has one exception.
@@ -177,7 +158,7 @@ moved values. `addon install --path=DIR` for an installed add-on follows the sam
 **Why.** The bundle cannot tell a copied value from a chosen one, but the shipped files can: an
 equal value was not chosen. Keeping it silently runs old software under a new version number.
 
-**Alternatives considered.**
+**Alternatives considered for it.**
 
 - **Change the add-ons only**, so that `.env.example` names no image. Rejected as the only
   measure: installed bundles keep the values, and third-party add-ons may ship them.
@@ -185,3 +166,22 @@ equal value was not chosen. Keeping it silently runs old software under a new ve
   with the shipped values would stop at a step that has one right answer.
 - **Let every changed default follow.** Rejected: for settings other than images an unchanged
   value may be a choice, and the plan already names them.
+
+## Alternatives considered
+
+- **Replace the files in place and re-run `install`** (what the manager did) — the gate runs
+  after the damage, and there is nothing to roll back to.
+- **`--ref` and `git archive` inside the CLI** — the CLI has no catalogue concept, and
+  overwriting a checkout the operator manages would be destructive.
+- **Stop, swap the directory, start** — more downtime for no gain: Compose recreates changed
+  services by itself, and `--remove-orphans` removes the services a newer version dropped.
+- **Roll back automatically when the new containers fail** — see above; `upgrade` makes the
+  same choice.
+- **Fold the listing into `addon components`** — that verb answers what software runs inside
+  an add-on, for registered add-ons only; the listing also needs the path, the verdict and
+  `previous`.
+
+## References
+
+- [ADR 0002](0002-addon-core-compatibility-gating.md) — the compatibility gate that runs first.
+- `papaia-ctl backup --only` and `restore-scoped` — the add-on scoped restore point.

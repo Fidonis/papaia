@@ -2103,17 +2103,17 @@ The steps, in this order:
 5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
    when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
    the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
-   completed with the keys of the new `.env.example`, its images moved to the new version. A refusal exits 2 before the
-   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
-   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
-   next `addon start`.
+   completed with the keys of the new `.env.example`, its images moved to the new version. A
+   refusal exits 2 before the confirmation, the restore point or any write, with one audit row
+   (`addon_upgrade`, `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the
+   check to the next `addon start`.
 6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
 7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change, except
-   the images the installed version shipped), the registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
-   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+   the images the installed version shipped), the registered `path` and `version` are updated, the
+   old ones are kept as `previous`, the core configuration is re-rendered, and the bundle's `.env`
+   is copied into the new directory. The switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
 8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
    with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
    directory. When that second check refuses, no container of the new version has started: the
@@ -2190,8 +2190,7 @@ nothing), and start it again.
 
 `addon rollback` runs the same pipeline backwards: the gate against the current core, then the
 registration and the bundle's `.env`, with the images it names, move back to `previous`, and the
-add-on is recreated. It says
-whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
+add-on is recreated. It says whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
 with `restore-scoped` (the add-on is taken down, its volumes are replaced, and it comes back up);
 data written since is lost. It cannot be combined with `--no-restart`, and it refuses, before
 anything changes, when no restore point was recorded or the point is gone. Files the newer version
