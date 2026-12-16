@@ -431,9 +431,9 @@ Sperre gegen dieses Konto.
 
 ## Datenklasse der Modell-Routen
 
-Jeder Alias des Modell-Gateways (`papaia-chat`, `papaia-structured`, `papaia-embed` und
-eigene Aliasse im Overlay) trägt die höchste Datenklasse, die über ihn an das Modell gehen
-darf. Ohne Entscheidung des Betreibers ist das `intern` (`internal`). Die Klasse wird so
+Jeder Modellname des Modell-Gateways (`papaia-chat`, `papaia-structured`, `papaia-embed` und
+jeder Name, unter dem der Betreiber im Overlay ein Modell einträgt, auch ohne Präfix
+`papaia-`) trägt die höchste Datenklasse, die über ihn an das Modell gehen darf. Ohne Entscheidung des Betreibers ist das `intern` (`internal`). Die Klasse wird so
 festgelegt:
 
 - für alle Aliasse in der Root-`.env` mit `PAPAIA_MODEL_MAX_CLASS=<klasse>`;
@@ -446,9 +446,16 @@ auch in anderer Schreibweise oder leer, lässt `papaia-ctl start` mit dem Alias 
 abbrechen. Ein extern gehostetes Testmodell erhält nie mehr als `internal`. Ein Wert aus
 einem Add-on wird nicht übernommen und gemeldet.
 
-Nach `papaia-ctl start` steht die Klasse im Katalog der Plattform (Block `models`) und in
-der Routendatei `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json`; jede geänderte Klasse ist
-eine Zeile im Audit-Log. Die Module lesen die Klasse aus dem Katalog und lehnen Inhalte
+Ein Modellname beginnt mit einem Buchstaben oder einer Ziffer und enthält danach nur
+Buchstaben, Ziffern, `.`, `_`, `:`, `/` und `-`, höchstens 128 Zeichen. Ein anderer Name,
+etwa eine Platzhalter-Route mit `*`, bekommt keine Route; das Gateway lehnt jede
+Modulanfrage an ihn mit `route_class_unknown` ab.
+
+Nach `papaia-ctl start` steht die Klasse in der Routendatei
+`$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` und für die Namen mit Präfix `papaia-` im
+Katalog der Plattform (Block `models`); jede geänderte Klasse ist eine Zeile im Audit-Log.
+Namen ohne Präfix fehlen im Katalog, bis alle Module der Suite ihn mit einem Kit lesen, das
+solche Namen annimmt. Die Module lesen die Klasse aus dem Katalog und lehnen Inhalte
 oberhalb der Klasse ab.
 
 `papaia-ctl addon start <modul>` warnt, wenn ein Modul für einen Alias eine höhere Klasse
@@ -493,7 +500,7 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 |---|---|
 | Klasse der Anfrage über der Klasse der Route oder über der angegebenen Klasse des Moduls | `403`, `class_exceeded` |
 | Kopf ungültig (leer, Liste, zu lang, nicht ASCII, Steuerzeichen, nicht auf der Skala) | `400`, `invalid_data_class` |
-| Routendatei fehlt, ist unlesbar oder nennt den Alias nicht | `503`, `route_class_unknown` |
+| Routendatei fehlt, ist unlesbar oder nennt den Modellnamen nicht | `503`, `route_class_unknown` |
 
 Bei aktivem Not-Halt kommt zuerst `platform_halt`. Die Antwort trägt den Fehlercode im Kopf
 `x-papaia-error-code` und die Korrelationskennung in `x-papaia-correlation-id`. Anfragen

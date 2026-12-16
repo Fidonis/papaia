@@ -381,7 +381,7 @@ def _check_need(need: object) -> str:
     _unknown(need, _NEED_FIELDS, "models.needs")
     alias = need.get("alias")
     if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
-        raise ModelGatewayError(f"models.needs: {alias!r} is not an alias (papaia-<purpose>)")
+        raise ModelGatewayError(f"models.needs: {alias!r} is not a model name of the gateway")
     if "features" in need:
         features = need["features"]
         if not isinstance(features, list) or not all(
@@ -750,7 +750,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     correlation = new_correlation(correlation)
     for alias in aliases:
         if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
-            raise ModelGatewayError(f"{alias!r} is not an alias")
+            raise ModelGatewayError(f"{alias!r} is not a model name of the gateway")
     wanted = sorted(set(aliases))
     classes = _check_need_classes(need_classes, wanted)
     current = _current_key(config_dir, module)
