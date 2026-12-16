@@ -64,3 +64,26 @@ entries:
       person_id, by which modules recognise the person of an exchanged token. Clients of
       service accounts never get it. Until the first start or sync after the update,
       `papaia-ctl realm sync --check` reports one deviation per such client.
+  - id: core.rollback-by-hand
+    kind: info
+    title: A rollback to 1.13.0 needs steps by hand; copy the guide before this upgrade
+    explanation: >
+      After a rollback from 1.14.0 to 1.13.0, accounts deactivated since the upgrade are
+      active again, and papaia-flow, papaia-data and papaia-studio do not start at first when
+      the profile lifecycle is off (the default). docs/de/wiederherstellung.md of 1.14.0
+      ("Rückweg von 1.14.0 auf 1.13.0") says what to write down before the rollback and what
+      to do after it. The checkout then holds the guide of 1.13.0 without these steps, so
+      keep a copy.
+  - id: core.rollback-accounts
+    kind: info
+    title: Switch the profile lifecycle off before this upgrade
+    explanation: >
+      With the profile on, a rollback from 1.14.0 to 1.13.0 deactivates every account whose
+      password ever changed, that ever lost a role assigned directly or that was ever
+      deactivated, administrators and the break-glass account included. Stop here, switch the
+      profile off as docs/de/wiederherstellung.md of 1.14.0 describes ("Profil an: vor dem
+      Upgrade ausschalten") and start the upgrade again. Switch it on once a rollback is out
+      of the question, never between the upgrade and a rollback. Erase no person while it is
+      off. If it has to stay on, write down the active accounts now; the guide has the
+      commands to release them, also without a working administrator.
+    applies_to: {profiles: [lifecycle]}

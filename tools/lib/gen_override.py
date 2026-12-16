@@ -136,13 +136,11 @@ def generate_override(
         # Without an MCP server in the add-on's compose file (`addon_path` given) there is
         # no front network, and those services are not attached at all.
         front = front_network_name(name, config_dir)
-        has_front = addon_path is None or bool(_front_services(name, addon_path))
         services = {}
         for service in attach:
-            if service in paperless_gate.PROXY_SERVICES:
-                services[service] = {"networks": [app_network]}
-            elif has_front:
-                services[service] = {"networks": [front]}
+            network = attach_network(name, service, app_network, config_dir, addon_path)
+            if network is not None:
+                services[service] = {"networks": [network]}
             else:
                 print(
                     f"WARNING: addon '{name}': '{service}' is not attached; the add-on has"
@@ -245,6 +243,19 @@ def _serves_ingress(addon_manifest: dict, config_dir: Path) -> bool:
         return False
     provider = common.parse_env_file(config_dir / ".env").get("REVERSE_PROXY_PROVIDER")
     return (provider or "internal_nginx") == "internal_nginx"
+
+
+def attach_network(
+    name: str, service: str, app_network: str, config_dir: Path, addon_path: Path | None = None
+) -> str | None:
+    """The network on which the core service `service` of `networks.attach` reaches the
+    add-on `name`: its app network (resolved), or its front network; None when the add-on
+    has no service there, so the service is not attached."""
+    if name not in paperless_gate.FRONT_SERVICES or service in paperless_gate.PROXY_SERVICES:
+        return app_network
+    if addon_path is None or _front_services(name, addon_path):
+        return front_network_name(name, config_dir)
+    return None
 
 
 def front_network_name(name: str, config_dir: Path) -> str:

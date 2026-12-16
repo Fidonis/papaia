@@ -3018,7 +3018,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         read_epoch,
     )
 
-    from . import erasure_mirror, module_actions
+    from . import erasure_mirror, erasure_targetless, module_actions
 
     name = "state_epoch"
     if not ctx.configured:
@@ -3042,21 +3042,46 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                      if "erasure-replay" in a)
         if due:
             details["behind"] = due
-            fails.append(f"{', '.join(due)}: erasure journal not applied yet. {sentence}")
+        behind = []
+        for module in due:
+            try:
+                if erasure_targetless.find_target(ctx.config_dir, module) == \
+                        erasure_targetless.KEPT:
+                    behind.append(module)
+                else:
+                    fails.append(f"{module}: its deletions since the last restore are not applied "
+                                 f"again yet. Run 'papaia-ctl addon start {module}'")
+            except erasure_targetless.TargetRefused as exc:
+                fails.append(erasure_targetless.refusal(ctx.config_dir, module, exc))
+        if behind:
+            fails.append(f"{', '.join(behind)}: erasure journal not applied yet. {sentence}")
+
+    try:
+        not_applied = erasure_targetless.load(ctx.config_dir)
+    except ValueError as exc:
+        warns.append(str(exc))
+    else:
+        if not_applied:
+            details["not_applied"] = sorted(not_applied)
+        for module, records in sorted(not_applied.items()):
+            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
+                         f"{erasure_targetless.advice(module)}")
 
     epoch = None
+    kept = lifecycle_on or (target.parent.is_dir()
+                            and erasure_targetless.ever_kept(ctx.config_dir))
     try:
-        epoch = read_epoch(target)
+        epoch = read_epoch(target) if kept else None
     except JournalUnavailableError:
-        if not lifecycle_on and not target.parent.is_dir():
-            return CheckResult(name, SKIP, "no erasure journal on this installation")
         warns.append(f"the erasure journal at the backup target {target} is not reachable; "
                      "the comparison is provisional (see doctor lifecycle)")
     except JournalError:
         fails.append(f"{target}/epoch is damaged; the start gate stays closed")
     if epoch is None and not warns and not fails and not lifecycle_on:
         return CheckResult(name, SKIP,
-                           "no erasure journal epoch yet (the lifecycle profile is off)")
+                           "no erasure journal epoch yet (the lifecycle profile is off)" if kept
+                           else "no erasure journal on this installation (the lifecycle profile "
+                                "is off)")
 
     if lifecycle_on:
         found = _lifecycle_container(ctx)
@@ -3452,35 +3477,37 @@ def _network_members(ctx: Context, network: str) -> set[str] | None:
 
 
 def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]]:
-    """One item per attached core service: is it on the add-on's app network (PLT-42-A2)?"""
+    """One item per attached core service: is it on the add-on's network the core attaches it
+    to (PLT-42-A2)? That is the app network, for Paperless also the front network."""
     items: list[dict[str, Any]] = []
     reachable = ctx.status_report().docker.reachable
     for service in addon.attach:
-        item: dict[str, Any] = {"neighbour": service, "network": addon.network}
+        network = addon.network_of(service)
+        item: dict[str, Any] = {"neighbour": service, "network": network}
         found = _core_container(ctx, service) if reachable else None
         if not reachable:
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
-        elif addon.network is None:
+        elif network is None:
             item.update(status=FAIL, text=f"attaches {service} but declares no app network")
         elif found is None:
             item.update(status=WARN, text=f"neighbour {service} does not run on this host")
         elif found[0] is None or found[1] != "running":
             item.update(status=FAIL, text=f"neighbour {service} is {found[1] or 'not created'}")
         else:
-            members = _network_members(ctx, addon.network)
+            members = _network_members(ctx, network)
             if members is None:
                 item.update(
                     status=FAIL,
-                    text=f"network {addon.network} does not exist; no network path to {service}",
+                    text=f"network {network} does not exist; no network path to {service}",
                 )
             elif found[0] not in members:
                 item.update(
                     status=FAIL,
                     text=f"no network path to neighbour {service}: {found[0]} is not on "
-                         f"network {addon.network}",
+                         f"network {network}",
                 )
             else:
-                item.update(status=PASS, text=f"{service} reachable on {addon.network}")
+                item.update(status=PASS, text=f"{service} reachable on {network}")
         items.append(item)
     return items
 

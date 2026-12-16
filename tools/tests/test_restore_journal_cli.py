@@ -198,7 +198,9 @@ def _stack(tmp_path: Path) -> dict:
     config = tmp_path / "papaia-config"
     config.mkdir()
     (config / "notes.txt").write_text("canary-config-5521\n", encoding="utf-8")
-    (config / ".env").write_text("COMPOSE_PROJECT_NAME=papaia\n", encoding="utf-8")
+    (config / ".env").write_text(
+        "COMPOSE_PROJECT_NAME=papaia\nCOMPOSE_PROFILES=lifecycle\n", encoding="utf-8"
+    )
     (config / "deployment.yaml").write_text(
         yaml.safe_dump({"addons": [{"name": "flow", "path": str(addon), "active": True}]}),
         encoding="utf-8",
@@ -509,7 +511,8 @@ def test_a_failing_replay_keeps_the_module_down_and_the_step_pending(tmp_path):
     assert [(r["detail"]["action"], r["result"], r["detail"]["exit_code"]) for r in failed] == [
         ("erasure-replay", "error", 7)
     ]
-    assert "module_actions=pending" in (stack["target"] / "backup.log").read_text()
+    log = (stack["target"] / "backup.log").read_text()
+    assert "result=partial" in log and "module_actions=pending" in log
 
     # The next start of the add-on runs both before it comes up.
     (tmp_path / "fail-action").unlink()

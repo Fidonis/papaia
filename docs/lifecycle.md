@@ -314,6 +314,61 @@ its entries in its local copy until the profile is switched on. A directory Dock
 in place of the key (an add-on that started before the key existed) is replaced by the
 key when it is empty; one with content stops `render`.
 
+### Restore without the lifecycle profile
+
+With the profile off there is no journal at the backup target: a module has only its own copy,
+in a volume no backup holds. A plain `restore` leaves that volume alone. `restore
+--restart-clean`, and so `rollback`, deletes it with every other named volume: the copy is
+`missing` afterwards. Each of them and `recover-snapshot` leave the module's `erasure-replay`
+due as ever, and the core decides what that comes to when the add-on starts (`start`, `addon
+start`). This also settles a step an earlier core left due.
+
+| At the backup target | What happens |
+|---|---|
+| Profile on | The module applies its journal at the target. A failure keeps the add-on down. |
+| Profile off, no journal of the add-on was ever there | The action runs with `PAPAIA_ERASURE_TARGET=none`; see below. |
+| Profile off, entries of the add-on: in its journal, counted in `epoch`, at the target recorded in `security/erasure-journal-target`, or in the mirror | The add-on stays down, the action does not run. Add `lifecycle` to `COMPOSE_PROFILES`, then `papaia-ctl start` and `papaia-ctl addon start <name>`. |
+| Profile off, nobody can tell: the target or the mirror is not reachable, the folder cannot be read or was there once and is gone, `epoch` is damaged | The add-on stays down, the action does not run. Make it readable, then `papaia-ctl addon start <name>`. |
+
+What the module answers to `PAPAIA_ERASURE_TARGET=none`:
+
+| The module | Exit code and row | Result |
+|---|---|---|
+| Has the label `de.fidonis.erasure.local-copy: "1"` on the service of the action in its `docker-compose.yml`: it applies its own copy | 0, and its row `erasure_replayed` (JSON line on stdout, with `by_kind` and the `PAPAIA_CORRELATION_ID` of the run) has `detail.source: "local_copy"` and `detail.local_copy: "complete"` | Applied, the add-on starts |
+| | 0, `detail.local_copy: "behind"` (the copy ends before the restore point) or `"missing"` (there is none) | The add-on starts with a warning |
+| | 0 without that row, or any other exit code | The step stays due, the add-on down |
+| Has no label | 0 | Applied, the add-on starts; with a warning when the row has `detail.journal_behind: true` |
+| | 1 to 124 | This version cannot apply deletions without the target: the add-on starts with a warning |
+| | 125 and above (Docker or a signal ended it) | The step stays due, the add-on down |
+
+After `recover-snapshot` the warning always comes: the module's own copy came back with the
+snapshot and does not know what was deleted since.
+
+`post-restore` runs in every case: no delegation is valid after a restore, so a revoked one does
+not come back either.
+
+**A warning means that what was deleted in the add-on itself since the restore point may be
+back** (papaia-flow: a run, notifications). Repeat it there. Erasures of persons are not among
+it: `papaia-ctl person erase` refuses without the journal folder.
+
+The audit trail names these objects where the add-on records them (papaia-flow: `run.erased`,
+with the id of the run as object). A whole restore takes the audit database back to the restore
+point as well; what came later is only in an export or your SIEM. A restore of one add-on
+(`--only=addon:<name>`) leaves it alone.
+
+Then confirm it: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` (without
+`--confirm` it only says what is open). It writes one audit row (`accept_loss`). Until then
+`doctor state_epoch` warns; the open cases are in `state/erasure-not-applied.json`, which no
+restore replaces. The run itself is the audit row `module_action_run` with `detail.target:
+"none"` and `detail.not_applied` (`omitted`, `behind`, `missing`, `snapshot` or null); a step
+that was left out has the error code `erasure_replay_omitted`.
+
+With the profile on, none of this is needed: switch it on before you rely on restores.
+`recover-snapshot` needs the journal at the target; where there never was one it changes
+nothing and ends with exit code 3.
+
+### The journals of the core
+
 The writer also accepts the core sources `core-chat` (`erase`, `erase_subject`) and
 `model-gateway` (`erase`, `erase_subject`, `key_revoke`) in their own files; the deletion
 of a person in chat and model gateway and the revocation of gateway keys write them.

@@ -20,6 +20,13 @@ based on merged pull requests; this file mirrors the published releases.
   so the image of the release before can open it again. Do not run
   `ALTER EXTENSION vector UPDATE` by hand as long as that way back may be needed: after it,
   only a restore point leads back.
+- A rollback from 1.14.0 to 1.13.0 needs steps by hand. Read `docs/de/wiederherstellung.md`,
+  "Rückweg von 1.14.0 auf 1.13.0", before the upgrade and keep a copy (see the known issues
+  below). With the profile `lifecycle` on (it is off by default), switch it off before the
+  upgrade and on again once a rollback is out of the question. Otherwise a rollback deactivates
+  every account whose password ever changed, that ever lost a role assigned directly or that was
+  ever deactivated, often all administrators. Never switch the profile between the upgrade and a
+  rollback.
 
 ### Added
 
@@ -64,6 +71,31 @@ based on merged pull requests; this file mirrors the published releases.
   chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
   refused that address. It uses the chat's public address now. A single host is not affected
   ([#754](https://github.com/Fidonis/papaia/issues/754)).
+
+### Known issue: some add-ons do not start after a rollback to 1.13.0
+
+This concerns the profile `lifecycle` off (the default) at the time of the upgrade.
+
+- Accounts deactivated since the upgrade are active again. `docs/de/wiederherstellung.md`,
+  "Rückweg von 1.14.0 auf 1.13.0", says what to write down before the rollback and how to find them
+  after it.
+- papaia-flow, papaia-data and papaia-studio refuse to start, also after every `restore` on
+  1.13.0: the step `erasure-replay` finds no erasure journal at the backup target. Add `lifecycle`
+  to `COMPOSE_PROFILES`, then run `papaia-ctl start --no-addons` and
+  `papaia-ctl addon start <name>`. Runs and notifications that persons deleted in papaia-flow since
+  the upgrade are back and have to be deleted again.
+
+### Known issue: a rollback to 1.13.0 deactivates accounts
+
+With the profile `lifecycle` (off by default), `papaia-ctl rollback` from 1.14.0 to 1.13.0 runs
+the code of 1.13.0. It starts with an empty volume and applies the whole erasure journal of the
+accounts again. Every account whose password ever changed, that ever lost a role assigned
+directly or that was ever deactivated is deactivated afterwards, administrators and the
+break-glass account included, however old the entry. The same happens after
+`restore --restart-clean` and after the loss of the host. No data is lost. Switch the profile off
+before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
+release them after the rollback with the administrator of Keycloak's `master` realm, which is
+never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
 
 ## [1.13.0] - 2026-12-14
 

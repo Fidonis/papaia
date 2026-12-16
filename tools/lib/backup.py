@@ -1274,6 +1274,46 @@ class Selection:
     addons: list[str] = field(default_factory=list)
 
 
+def moved_dir_notes(
+    artifacts: list[Artifact], config_dir: Path, repo_root: Path
+) -> list[str]:
+    """One warning per add-on whose folder a scoped restore puts where the add-on no longer
+    reads it: the point names the path from before a move, the `.env` in use, which a scoped
+    restore leaves alone, the new one."""
+    notes: list[str] = []
+    root_env = common.parse_env_file(config_dir / ".env")
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        name = str(entry.get("name") or "")
+        held = {Path(a.source) for a in artifacts
+                if a.kind == "binddir" and a.owner == f"addon:{name}" and not a.node}
+        if not held:
+            continue
+        addon_path = deployment.resolve_addon_path(entry, repo_root)
+        if not (addon_path / "docker-compose.yml").is_file():
+            continue
+        try:
+            env = addon_core_env.interpolation_env(
+                root_env,
+                common.parse_env_file(config_dir / "addons" / name / ".env"),
+                common.parse_env_file(addon_path / ".env"),
+            )
+            reads = {bind.path for bind in addon_bind_sources(addon_path, env, config_dir)}
+        except (OSError, ValueError, yaml.YAMLError):  # a hint, never a reason to stop
+            continue
+        old = sorted(str(path) for path in held if path.resolve() not in reads)
+        if not old:
+            continue
+        new = sorted(str(path) for path in reads - held)
+        now = f" It reads {', '.join(new)} now." if new else ""
+        notes.append(
+            f"Add-on {name} no longer reads {', '.join(old)}.{now} This restore puts the data"
+            " back at the old path only, where the add-on does not see it. Use a restore point"
+            " from after the move, or restore the whole point: that brings the old setting back"
+            " as well."
+        )
+    return notes
+
+
 def resolve_selection(manifest: dict, raw: str) -> Selection:
     """Filter a manifest's artifacts to a selection, and work out what has to
     be bounced for it.
