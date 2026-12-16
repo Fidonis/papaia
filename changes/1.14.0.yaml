@@ -36,12 +36,15 @@ entries:
       with the role attribute papaia.admin-composite. A role removed from papaia-admin in
       Keycloak is no longer added back on the next start; `papaia-ctl realm sync --check`
       names it in a note, and adding it back in Keycloak makes it a member again. The
-      first sync after the update marks every admin role that is in papaia-admin at that
-      moment; until then `realm sync --check` reports one deviation per such role. The
-      core's own members of papaia-admin (librechat-admin, litellm-admin, manager-admin,
-      npm-admin and the others, and the realm-management rights of the manager's Users
-      page) are marked the same way by `papaia-ctl keycloak-role-sync` and stay out of
-      papaia-admin once removed there by hand.
+      first sync after the update marks every module admin role that is in papaia-admin
+      at that moment; until then `realm sync --check` reports one deviation per such role.
+      The core's own members of papaia-admin stay out once removed there by hand as well:
+      every start (`papaia-ctl keycloak-role-sync`) marks the realm roles
+      (librechat-admin, litellm-admin, manager-admin, npm-admin and the others) the same
+      way, lists the realm-management rights of the manager's Users page in the attribute
+      papaia.admin-composite-client-roles of papaia-admin, and names a removed member in a
+      note. `realm sync --check` does not compare these members and reports no deviation
+      for them.
   - id: core.addon-audiences
     kind: info
     title: An add-on serves only audiences of its own
