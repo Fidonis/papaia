@@ -445,6 +445,16 @@ def _bom_withholds(name: str, repo_root: Path,
     return True
 
 
+def _anchored(args: argparse.Namespace) -> tuple[Path, str, str | None] | None:
+    """The test trust anchor `_gate_refuses` reads the bill of materials with, or None for
+    the pinned release key. The option is checked where it is used: a release core refuses
+    it (lib/prerelease_anchor.py)."""
+    key_file = getattr(args, "test_trust_anchor", None)
+    if key_file is None:
+        return None
+    return Path(args.config_dir), key_file, getattr(args, "correlation_id", None)
+
+
 def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
@@ -834,9 +844,7 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             print(f"ERROR: {refusal}", file=sys.stderr)
             return 2
 
-    anchor = getattr(args, "test_trust_anchor", None)
-    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
-    if _gate_refuses(name, addon_path, repo_root, anchored):
+    if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
         return 2
 
     node = getattr(args, "node", None)
@@ -1403,7 +1411,7 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root)):
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
         return None
     return deployed, candidate
 
@@ -1656,7 +1664,7 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, target, repo_root):
+    if _gate_refuses(args.name, target, repo_root, _anchored(args)):
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,

@@ -22,9 +22,10 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from lib import cli, cli_addon, deployment, module_offer, suite
+from lib import cli, cli_addon, deployment, module_offer, prerelease_anchor, suite
 from tests.test_addon_install_checks import _args, _paperless, _plain_addon, _setup
 from tests.test_ctl_standalone_commands import BASH, needs_bash
+from tests.test_images import _audit_rows
 from tests.test_suite import BOM_SCHEMA, _bom, _sign, keypair  # noqa: F401 (fixture)
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -445,3 +446,109 @@ def test_rollback_refuses_a_previous_version_without_its_gate(
     assert rc == 2
     assert "brings no gate" in capsys.readouterr().err
     assert (config_dir / "deployment.yaml").read_bytes() == before
+
+
+# ── addon upgrade and addon rollback with a test trust anchor (ADR 0030, amendment 5) ──
+
+CID = "0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11"
+
+
+def _candidate_core(repo_root: Path, keypair, *, scope: str = "test",  # noqa: F811
+                    gate: bool = True) -> Path:
+    """The synthetic checkout becomes a release candidate: a pre-release VERSION and a bill
+    of materials of `scope` signed with a key that is not pinned. Returns the key file."""
+    private, public = keypair
+    version = (repo_root / "VERSION").read_text("utf-8").strip()
+    (repo_root / "VERSION").write_text(f"{version}-rc.1\n", encoding="utf-8")
+    (repo_root / "compat").mkdir(exist_ok=True)
+    doc = _bom(public.read_text("ascii"))
+    doc["suite"], doc["scope"] = version, scope
+    if gate:
+        _with_gate(doc)
+    path = repo_root / "compat" / f"suite-{version}.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    _sign(private, path)
+    return public
+
+
+def _offer_rows(config_dir: Path) -> list[tuple[str, str, str]]:
+    return [(row["operation"], row["result"], row["correlation_id"])
+            for row in _audit_rows(config_dir) if row["event"] == prerelease_anchor.EVENT]
+
+
+_STEPS = ("upgrade-plan", "upgrade-apply", "rollback-plan", "rollback-apply")
+
+
+@pytest.fixture
+def step(gated, repo_root, config_dir, tmp_path, capsys):
+    """Runs one step of `addon upgrade` or `addon rollback` of Paperless as papaia-ctl calls
+    it; the add-on is at its second version first when it is a rollback. `prepare` returns
+    the key file of the anchor, or None."""
+    target = _paperless_version(tmp_path, "v2", gate=True)
+
+    def call(name: str, *extra: str) -> int:
+        of_upgrade = [f"--path={target}", f"--answers-file={_answers(tmp_path)}"]
+        return cli.main(["--repo-root", str(repo_root), "--config-dir", str(config_dir),
+                         f"addon-{name}", "--name=paperless",
+                         *(of_upgrade if name.startswith("upgrade") else []), *extra])
+
+    def run(name: str, prepare, *extra: str) -> int:
+        if name.startswith("rollback"):
+            assert call("upgrade-apply") == 0
+        key = prepare()
+        anchored = [] if key is None else [f"--test-trust-anchor={key}",
+                                           f"--correlation-id={CID}"]
+        capsys.readouterr()
+        return call(name, *anchored, *extra)
+
+    return run
+
+
+@pytest.mark.parametrize("name", _STEPS)
+def test_a_candidate_core_reads_the_offer_with_the_anchor(
+    step, repo_root, config_dir, keypair, name  # noqa: F811
+):
+    assert step(name, lambda: _candidate_core(repo_root, keypair)) == 0
+    assert _offer_rows(config_dir) == [("module-offer", "allowed", CID)]
+
+
+@pytest.mark.parametrize("name", _STEPS)
+def test_the_anchor_does_not_let_paperless_through_without_its_gate_in_the_bill(
+    step, repo_root, config_dir, keypair, capsys, name  # noqa: F811
+):
+    state: dict = {}
+
+    def prepare():
+        state["before"] = (config_dir / "deployment.yaml").read_bytes()
+        return _candidate_core(repo_root, keypair, gate=False)
+
+    assert step(name, prepare) == 2
+    assert "does not list its gate 'paperless-gate'" in capsys.readouterr().err
+    assert (config_dir / "deployment.yaml").read_bytes() == state["before"]
+
+
+@pytest.mark.parametrize("name", _STEPS)
+@pytest.mark.parametrize("case", ["release-core", "no-option", "delivery"])
+def test_outside_a_candidate_run_the_offer_keeps_the_release_key(
+    step, repo_root, config_dir, keypair, capsys, name, case  # noqa: F811
+):
+    """A release core refuses the anchor, a test bill without the option is refused, and a
+    delivery bill is not taken with the test key."""
+    state: dict = {}
+
+    def prepare():
+        version = (repo_root / "VERSION").read_text("utf-8")
+        state["before"] = (config_dir / "deployment.yaml").read_bytes()
+        key = _candidate_core(repo_root, keypair,
+                              scope="delivery" if case == "delivery" else "test")
+        if case == "release-core":
+            (repo_root / "VERSION").write_text(version, encoding="utf-8")
+        return None if case == "no-option" else key
+
+    assert step(name, prepare, "--force") == 2
+    err = capsys.readouterr().err
+    assert "cannot be trusted" in err
+    if case == "release-core":
+        assert "pre-release" in err
+        assert _offer_rows(config_dir) == []
+    assert (config_dir / "deployment.yaml").read_bytes() == state["before"]
