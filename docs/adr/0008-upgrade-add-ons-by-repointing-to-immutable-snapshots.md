@@ -99,6 +99,74 @@ which is the first place the compatibility gate runs.
   than the registered one starts over and forgets `previous`: that entry belongs to the upgrade
   it came from.
 
+## Amendment 1 (2026-12-16): data in the directory of a version
+
+The text above stands, except for one statement under "Negative" that was wrong: that the
+catalogue's add-ons keep their data in named volumes and mount their own directory read-only.
+
+**Context.** Paperless mounts `${MEDIA_DIRECTORY:-./data/media}`,
+`${EXPORT_DIRECTORY:-./data/export}` and `${CONSUME_DIRECTORY:-./data/consume}`. With these
+defaults its documents are in the directory of the version. After an `addon upgrade` every older
+document answered 404, and the files were lost as soon as someone deleted the old directory,
+which a caller has to do at some point (see "Negative"). No other add-on of the catalogue has a
+writable folder there.
+
+**Decision.**
+
+- The registration does not move while the installed version uses a folder inside its own
+  directory, or one the compose file names by a relative path that the new directory resolves to
+  another place. `addon upgrade` and `addon install --path=DIR` for a registered add-on refuse
+  before anything changes, and `--force` does not get past it. An empty folder counts, because a
+  network share or a scanner may write to it. An upgrade in the registered directory itself is
+  not affected.
+- The refusal names each folder, the variable of the compose file that moves it, and the steps to
+  a fixed place outside the directory. The suggested place is
+  `PAPAIA_WORKSPACE_DIR/addon-data/<name>`: papaia-manager mounts that directory, so its backups
+  hold the data.
+- Nothing is moved or copied by the command. The folders can be large, belong to the user of the
+  container, or be shared on the network.
+- A folder no variable names is compared with the new version: when every file of it is there as
+  well, it is configuration the version ships (or data already copied) and does not block.
+- Files an earlier upgrade left in `previous` are named by the upgrade plan and by `doctor`
+  (`addon_data`). `addon rollback` names the files of the version it leaves and goes on: the way
+  back from a version that does not work stays open.
+
+**Rejected.** Moving the folders automatically (a half-finished move of a large archive is worse
+than a refusal, and a share that points at the old folder would break unnoticed). Carrying the old
+absolute path over into the new version's `.env` (the data would stay in a directory the caller
+deletes). Only warning (the loss shows much later, when the directory is deleted).
+
+## Amendment 2 (2026-12-16): images named in the `.env`
+
+The text above stands, except that "an upgrade only adds keys" has one exception.
+
+**Context.** papaia-flow, papaia-assist and papaia-data ship their images as active values of
+`.env.example`. `addon install` copies them into the bundle, where values are sticky, and the
+compose file reads `${PAPAIA_FLOW_IMAGE:-...}`. An upgrade put the new compose file in place,
+reported success, and the containers ran the images of the old version (#784).
+
+**Decision.** An image value of the bundle that still is what an installed version shipped (the
+registered one or the one `previous` names, in `.env.example` or as the default of the compose
+file) follows the new version: it gets the value of the new `.env.example`, or is removed when
+that does not set the key. Every other value was set by the operator, stays, and is named in a
+warning. Only image references count: a key a compose file takes a whole image from, or a
+shipped value with a digest. The values of before the upgrade are recorded in `previous`
+(`image_pins`), and `addon rollback` puts them back. The image check lists the images with the
+moved values. `addon install --path=DIR` for an installed add-on follows the same rule
+(`lib/addon_image_pins.py`).
+
+**Why.** The bundle cannot tell a copied value from a chosen one, but the shipped files can: an
+equal value was not chosen. Keeping it silently runs old software under a new version number.
+
+**Alternatives considered for it.**
+
+- **Change the add-ons only**, so that `.env.example` names no image. Rejected as the only
+  measure: installed bundles keep the values, and third-party add-ons may ship them.
+- **Refuse the upgrade until the operator has edited the `.env`.** Rejected: every installation
+  with the shipped values would stop at a step that has one right answer.
+- **Let every changed default follow.** Rejected: for settings other than images an unchanged
+  value may be a choice, and the plan already names them.
+
 ## Alternatives considered
 
 - **Replace the files in place and re-run `install`** (what the manager did) — the gate runs

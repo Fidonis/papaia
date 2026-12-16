@@ -180,7 +180,8 @@ def test_a_dry_run_asks_for_the_plan_only_after_checking_the_images(tmp_path: Pa
     env_calls = [c for c in calls if c.startswith("py_cli addon-image-env")]
     assert all("--for=install" in c and f"--path={v2}" in c for c in env_calls)
     assert calls[-1] == (
-        f"py_cli addon-upgrade-plan --name=paperless --path={v2} --json --images=verified"
+        f"py_cli addon-upgrade-plan --name=paperless --path={v2} "
+        f"--correlation-id={_DEFAULTS['CID']} --json --images=verified"
     )
     # Only the document goes to standard output with --json.
     assert done.stdout.strip() == "PLAN"
@@ -225,7 +226,8 @@ def test_a_dry_run_hands_the_gate_override_on(tmp_path: Path) -> None:
 
     # A directory that is not there is the plan's to name; its images are not checked.
     assert calls[-1] == (
-        "py_cli addon-upgrade-plan --name=paperless --path=/v2/p --force --images=not-checked"
+        "py_cli addon-upgrade-plan --name=paperless --path=/v2/p --force "
+        f"--correlation-id={_DEFAULTS['CID']} --images=not-checked"
     )
 
 
@@ -480,6 +482,81 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert "OK: addon upgrade complete" not in done.stdout
     # The containers of the old version still run: their certificates stay as they are.
     assert "py_cli pki-issue" not in calls
+
+
+# ── --test-trust-anchor=FILE (ADR 0030, amendment 5; trust.sh sets the variables) ──
+
+_ANCHORED = ('TEST_TRUST_ANCHOR="/keys/test.pub"; '
+             'IMAGES_CORRELATION_ID="7d0f4c1e-3f0a-4f36-9a4e-0d0c5a7d1e11"; ')
+_ANCHOR_FLAGS = ("--test-trust-anchor=/keys/test.pub "
+                 "--correlation-id=7d0f4c1e-3f0a-4f36-9a4e-0d0c5a7d1e11")
+
+
+def _python_steps(calls: list[str], *verbs: str) -> list[str]:
+    return [c for c in calls if c.startswith(tuple(f"py_cli {v}" for v in verbs))]
+
+
+def test_upgrade_hands_the_anchor_and_its_correlation_id_to_the_plan_and_the_switch(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ -y")
+
+    assert done.returncode == 0, done.stderr
+    steps = _python_steps(calls, "addon-upgrade-plan", "addon-upgrade-apply")
+    assert len(steps) == 2 and all(_ANCHOR_FLAGS in c for c in steps)
+    # The rows of the command carry the id the banner names.
+    assert "py_cli new-correlation-id" not in calls
+    (record,) = _python_steps(calls, "addon-upgrade-record")
+    assert _ANCHOR_FLAGS.split()[1] in record and "--test-trust-anchor" not in record
+
+
+def test_a_dry_run_hands_the_anchor_to_the_plan(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ --dry-run --json")
+
+    assert done.returncode == 0, done.stderr
+    assert _ANCHOR_FLAGS in calls[-1] and calls[-1].endswith("--json --images=verified")
+
+
+def test_the_move_back_after_refused_images_reads_the_offer_with_the_anchor(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ -y",
+                       IMAGES_REFUSE="[2]")
+
+    assert done.returncode == 3
+    assert calls[-2] == f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"
+
+
+def test_rollback_hands_the_anchor_to_the_plan_and_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_rollback paperless -y")
+
+    assert done.returncode == 0, done.stderr
+    steps = _python_steps(calls, "addon-rollback-plan", "addon-rollback-apply")
+    assert steps == [f"py_cli addon-rollback-plan --name=paperless {_ANCHOR_FLAGS}",
+                     f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"]
+
+
+@pytest.mark.parametrize("call", ["cmd_addon_upgrade paperless --path=@V2@ -y",
+                                  "cmd_addon_rollback paperless -y"])
+def test_without_the_option_no_step_gets_an_anchor(tmp_path: Path, call: str) -> None:
+    done, calls = _run(tmp_path, call)
+
+    assert done.returncode == 0, done.stderr
+    assert not any("--test-trust-anchor" in c for c in calls)
+
+
+@pytest.mark.parametrize("call", [
+    "cmd_addon_upgrade paperless --path=@V2@ --no-restart --insecure-images -y",
+    "cmd_addon_upgrade paperless --path=@V2@ --dry-run --insecure-images",
+    "cmd_addon_rollback paperless --no-restart --insecure-images -y",
+])
+def test_the_anchor_does_not_go_with_insecure_images(tmp_path: Path, call: str) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + call)
+
+    assert done.returncode == 2
+    assert "--insecure-images" in done.stderr
+    assert calls == []
 
 
 def test_a_failed_move_back_is_reported_as_a_failed_recreate(tmp_path: Path) -> None:

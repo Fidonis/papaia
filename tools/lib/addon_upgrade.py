@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import (
     addon_core_env,
+    addon_image_pins,
     addons,
     common,
     compat,
@@ -76,6 +78,23 @@ class Candidate:
     current_manifest: dict
     new_path: Path
     new_manifest: dict
+    # The version before the installed one, when `previous` names one.
+    previous_path: Path | None = None
+
+    def image_pins(self, config_dir: Path) -> addon_image_pins.Pins:
+        """What the move does to the images the bundle `.env` names."""
+        bundle = common.parse_env_file(config_dir / "addons" / self.name / ".env")
+        return addon_image_pins.plan(
+            self.current_path, self.new_path, bundle, self.previous_path
+        )
+
+
+def previous_path(entry: dict, repo_root: Path) -> Path | None:
+    """The directory of the version before the registered one, when the entry names it."""
+    previous = entry.get("previous")
+    if not isinstance(previous, dict) or not previous.get("path"):
+        return None
+    return deployment.resolve_addon_path(previous, repo_root)
 
 
 def registered_entry(deployed: dict, name: str) -> dict:
@@ -128,7 +147,8 @@ def prepare(deployed: dict, repo_root: Path, name: str, new_path: Path) -> Candi
     if current_manifest is None:
         raise UpgradeError(f"cannot read the installed version: {error}")
     new_manifest = _load_manifest(new_path, name, "the new version at")
-    return Candidate(name, entry, current_path, current_manifest, new_path, new_manifest)
+    return Candidate(name, entry, current_path, current_manifest, new_path, new_manifest,
+                     previous_path(entry, repo_root))
 
 
 def manifest_version(manifest: dict) -> str | None:
@@ -173,6 +193,7 @@ def _env_delta(
     new_example: dict[str, str],
     bundle_env: dict[str, str],
     core_env: dict[str, str],
+    image_keys: Collection[str] = (),
 ) -> dict:
     manifest = candidate.new_manifest
     prompts = manifest.get("env_prompts") or {}
@@ -203,11 +224,12 @@ def _env_delta(
         new_keys.append(item)
     return {
         "new": new_keys,
-        "removed": [k for k in current_example if k not in new_example],
+        "removed": [k for k in current_example if k not in new_example and k not in image_keys],
         "default_changed": [
             {"key": k, "from": current_example[k], "to": v}
             for k, v in new_example.items()
             if k in current_example
+            and k not in image_keys
             and not addon_core_env.owned(k)
             and current_example[k] != v
             and _classify(k, v, manifest) == KEY_LITERAL
@@ -285,13 +307,18 @@ def plan_upgrade(
     new_example: dict[str, str],
     bundle_env: dict[str, str],
     core_env: dict[str, str],
+    pins: addon_image_pins.Pins | None = None,
+    env_file: Path = Path(".env"),
 ) -> dict:
     """What moving to the candidate changes. Pure: reads nothing, writes nothing.
 
     Values in the configuration bundle are sticky -- an upgrade only ever adds
     keys -- so a key is "new" when the bundle lacks it, whichever example it
-    came from."""
-    env = _env_delta(candidate, current_example, new_example, bundle_env, core_env)
+    came from. The one exception are the images the bundle names (`pins`,
+    lib/addon_image_pins.py): those an installed version shipped follow the new one."""
+    pins = pins or addon_image_pins.Pins()
+    # What happens to the images is `image_pins` of the plan, not a key that stays.
+    env = _env_delta(candidate, current_example, new_example, bundle_env, core_env, pins.keys)
     old_version = manifest_version(candidate.current_manifest)
     new_version = manifest_version(candidate.new_manifest)
     needs_input = [
@@ -310,18 +337,21 @@ def plan_upgrade(
         "components": _component_delta(candidate.current_manifest, candidate.new_manifest),
         "manifest": _manifest_delta(candidate.current_manifest, candidate.new_manifest),
         "needs_input": needs_input,
+        "image_pins": addon_image_pins.to_json(pins, env_file, new_version),
     }
 
 
 def build_plan(candidate: Candidate, config_dir: Path) -> dict:
     """`plan_upgrade` fed from the files on disk."""
-    name = candidate.name
+    env_file = config_dir / "addons" / candidate.name / ".env"
     return plan_upgrade(
         candidate,
         current_example=common.parse_env_file(candidate.current_path / ".env.example"),
         new_example=common.parse_env_file(candidate.new_path / ".env.example"),
-        bundle_env=common.parse_env_file(config_dir / "addons" / name / ".env"),
+        bundle_env=common.parse_env_file(env_file),
         core_env=addons.core_values(config_dir, candidate.new_manifest),
+        pins=candidate.image_pins(config_dir),
+        env_file=env_file,
     )
 
 
@@ -399,21 +429,24 @@ def apply_upgrade(
     config_dir: Path,
     restore_point: str | None,
 ) -> dict:
-    """Seed the new keys, take the answers, repoint the entry. Returns the new entry.
+    """Seed the new keys, take the answers, move the images the bundle names, repoint the
+    entry. Returns the new entry.
 
     The caller saves `deployed` afterwards and renders; the bundle and the
     checkout `.env` are written here because they must exist before either."""
     name = candidate.name
     entry = candidate.entry
+    bundle_env_path = config_dir / "addons" / name / ".env"
+    pins = candidate.image_pins(config_dir)  # before the seeding: it adds what is missing
+    addon_image_pins.apply(bundle_env_path, pins)
     addons.seed_addon_env(candidate.new_path, config_dir)
 
-    bundle_env_path = config_dir / "addons" / name / ".env"
     chosen = dict(answers)
     for item in plan["env"]["new"]:
         if item["class"] == KEY_CHANGE_ME and item["key"] not in chosen and item["default"]:
             chosen[item["key"]] = item["default"]
     if chosen:
-        common.write_env_file(bundle_env_path, chosen)
+        common.write_env_file(bundle_env_path, chosen, mode=common.kept_mode(bundle_env_path))
     # A managed Keycloak client whose secret is still a placeholder gets one now, before the
     # checkout copy is written: the containers recreated after this must not start with it.
     keycloak_role_sync.fill_client_secrets(candidate.new_manifest, bundle_env_path, name)
@@ -433,6 +466,7 @@ def apply_upgrade(
         }
         if restore_point:
             previous["restore_point"] = restore_point
+        previous[addon_image_pins.RECORD_KEY] = addon_image_pins.record(pins)
         entry["previous"] = {k: v for k, v in previous.items() if v}
     entry["path"] = str(candidate.new_path)
     if new_version is not None:
@@ -481,9 +515,29 @@ def rollback_target(deployed: dict, repo_root: Path, name: str) -> tuple[dict, P
     return entry, target, _load_manifest(target, name, "the previous version at")
 
 
-def apply_rollback(entry: dict, target: Path, manifest: dict, *, config_dir: Path) -> dict:
-    """Repoint the entry at the previous version and forget it. Returns the new entry."""
+def rollback_image_pins(
+    entry: dict, current_path: Path, target: Path, config_dir: Path
+) -> addon_image_pins.Pins:
+    """What going back does to the images the bundle names: what the upgrade recorded, or,
+    for an upgrade by a core that recorded nothing, the rule of an upgrade the other way."""
+    bundle = common.parse_env_file(config_dir / "addons" / entry["name"] / ".env")
+    pins = addon_image_pins.plan_back(
+        entry["previous"].get(addon_image_pins.RECORD_KEY), bundle)
+    if pins is None:
+        pins = addon_image_pins.Pins(
+            addon_image_pins.plan(current_path, target, bundle).changes)
+    return pins
+
+
+def apply_rollback(
+    entry: dict, target: Path, manifest: dict, *, config_dir: Path,
+    pins: addon_image_pins.Pins | None = None,
+) -> dict:
+    """Repoint the entry at the previous version and forget it. `pins` (rollback_image_pins)
+    puts the images the bundle names back. Returns the new entry."""
     name = entry["name"]
+    if pins is not None:
+        addon_image_pins.apply(config_dir / "addons" / name / ".env", pins)
     addons.seed_addon_env(target, config_dir)
     addons.materialize_addon_env(config_dir, target, name)
     entry["path"] = entry["previous"]["path"]
@@ -529,6 +583,16 @@ def format_plan(plan: dict) -> str:
         lines.append(
             f"Default changed, your value stays: {item['key']}: {item['from']} -> {item['to']}"
         )
+    pins = plan["image_pins"]
+    moved = [f"{p['key']}: {p['from']} -> {p['to']}" for p in pins["replaced"]]
+    moved += [f"{p['key']}: {p['from']} -> removed, the default of the compose file applies"
+              for p in pins["removed"]]
+    if moved:
+        lines.append(f"Images your .env names, moved to the new version ({len(moved)}):")
+        lines += [f"  {line}" for line in moved]
+    if pins["kept"]:
+        lines.append("Images your .env names that stay as you set them (see the warning): "
+                     + ", ".join(p["key"] for p in pins["kept"]))
 
     delta = plan["components"]
     if delta["added"] or delta["removed"] or delta["changed"]:
@@ -551,6 +615,12 @@ def format_plan(plan: dict) -> str:
         )
     if plan["needs_input"]:
         lines.append("Needs a value before it can run: " + ", ".join(plan["needs_input"]))
+    blocking = (plan.get("data") or {}).get("blocking")
+    if blocking:
+        lines.append(
+            f"Data in the directory of the installed version ({len(blocking)} folder(s)):"
+            " REFUSED (see below)"
+        )
     images = plan.get("images")
     if images:
         lines.append("Images of the new version: " + {
