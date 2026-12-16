@@ -27,6 +27,18 @@ based on merged pull requests; this file mirrors the published releases.
   every account whose password ever changed, that ever lost a role assigned directly or that was
   ever deactivated, often all administrators. Never switch the profile between the upgrade and a
   rollback.
+- If somebody uploaded a file for the file search in the chat, replace `LITELLM_MASTER_KEY`
+  after the upgrade (see Security below; the steps are in the advisory GHSA-5m6g-c2fr-4v95). Files
+  uploaded for the file search in a conversation before have to be uploaded again; files kept
+  as knowledge in the chat's builder are found as before.
+
+### Security
+
+- The file search of the chat works through the model gateway now. Up to 1.13.0 its RAG API
+  called an address outside the installation instead, and sent text of the uploaded file and
+  the key of the gateway there (advisory GHSA-5m6g-c2fr-4v95).
+- The RAG API checks the token of the chat and keeps the files per person. Before, it answered
+  every call from the internal network `papaia-net` (advisory GHSA-8vfh-qmqx-4cqj).
 
 ### Added
 

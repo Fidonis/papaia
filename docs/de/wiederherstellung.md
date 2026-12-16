@@ -347,6 +347,13 @@ ls -l "$PAPAIA_BACKUP_DIR/erasure-journal/identity.jsonl"
   gelten nur die [drei Schritte](#profil-nie-an-drei-schritte).
 - Sonst gilt [Profil an: vor dem Upgrade ausschalten](#profil-an-vor-dem-upgrade-ausschalten).
 
+Unabhängig vom Profil ist nach dem Rückweg zu tun:
+
+- **Dateisuche im Chat.** Auf 1.13.0 sendet sie wieder Text der Dateien und den Schlüssel des
+  Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
+  wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis
+  GHSA-5m6g-c2fr-4v95 anlegen, dann den Schlüssel erneut tauschen.
+
 #### Profil nie an: drei Schritte
 
 Der Rückweg setzt alles auf R0 zurück. Danach sind seit dem Upgrade deaktivierte Konten wieder
