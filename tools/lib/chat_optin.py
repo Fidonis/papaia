@@ -12,10 +12,13 @@ chat relay `papaia-chat-relay`, and only after the operator allowed that add-on:
   allowed.
 - The opt-in is a pairing of `papaia-chat-relay` with the add-on's audience in
   `security/pairings.yaml`, with the effects of the declared tools (`read`, `check` as
-  `r`; `write`, `send` as `w`; `delete` as `d`). A write opt-in, and every opt-in while
-  `approvals.four_eyes` is on, waits for a second host account, who runs the same
-  command; the same account is refused. `papaia-ctl pairing approve` and `pairing revoke`
-  refuse the relay, so this is the only path.
+  `r`; `write`, `send` as `w`; `delete` as `d`). While `approvals.four_eyes` is on (always
+  in profile kritis) every opt-in waits for a second host account, who runs the same
+  command, and the same account is refused. While it is off (the default) the host
+  account that asks allows it at once; a write opt-in is then audited as
+  `selbstfreigabe` and waits for a second person again once the setting is on (ADR 0047).
+  `papaia-ctl pairing approve` and `pairing revoke` refuse the relay, so this is the only
+  path.
 - `addon chat revoke` removes the pairing in any state, `addon uninstall` removes it with
   the add-on. Either way the relay's list is written at once, so the relay refuses the
   add-on from that moment; the next realm sync removes the scope from the relay's client.
@@ -302,7 +305,7 @@ def _relay_pairings(
 ) -> list[rs.Pairing]:
     """The relay's opt-ins as the realm sync counts them (`realm_sync.counted_pairings`)."""
     try:
-        counted, _ = rs.counted_pairings(config_dir, register, repo_root)
+        counted, _ = rs.counted_pairings(config_dir, register)
     except rs.RealmSyncError as exc:
         raise OptInError("pairings", str(exc)) from None
     return [p for p in counted if p.client == RELAY]
@@ -417,6 +420,7 @@ def _row(
     effect: str = "write",
     catalog_id: str | None = None,
     data_class: str | None = None,
+    detail: dict | None = None,
 ) -> None:
     audit.append({
         "role": "caller",
@@ -437,7 +441,7 @@ def _row(
         "result": result,
         "error_code": error_code,
         "client_ip": None,
-        "detail": None,
+        "detail": detail,
         "event": EVENT,
     })
 
@@ -451,6 +455,7 @@ def _decision(
     *,
     error_code: str | None = None,
     effect: str = "write",
+    detail: dict | None = None,
 ) -> None:
     _row(
         audit,
@@ -461,6 +466,7 @@ def _decision(
         effect=effect,
         catalog_id=candidate.catalog_id if candidate else None,
         data_class=candidate.data_class_max if candidate else None,
+        detail=detail,
     )
 
 
@@ -693,10 +699,14 @@ def allow(
                 f"{''.join(existing.effects)}, the add-on now declares "
                 f"{''.join(candidate.effects)}; revoke it and allow it again",
             ), candidate) from None
-        if existing is not None and existing.confirmed:
+        # A self-approval made while four eyes was off waits for a second person once it is on.
+        if existing is not None and existing.confirmed and not (
+            existing.self_approved and four_eyes
+        ):
             return "unchanged"
+        detail = None
         if existing is None or existing.requested_by is None:
-            if writes or four_eyes:
+            if four_eyes:
                 updated = rs.Pairing(RELAY, candidate.audience, candidate.effects, False,
                                      requested_by=person)
                 outcome = "waiting"
@@ -704,7 +714,14 @@ def allow(
                 updated = rs.Pairing(RELAY, candidate.audience, candidate.effects, True,
                                      requested_by=person, confirmed_by=person)
                 outcome = "allowed"
+                detail = {"selbstfreigabe": True} if writes else None
             operation = "allow"
+        elif person == existing.requested_by and not four_eyes:
+            # Waiting since four eyes were on; with the setting off the requester allows it.
+            updated = rs.Pairing(RELAY, candidate.audience, candidate.effects, True,
+                                 person, person)
+            operation, outcome = "approve", "allowed"
+            detail = {"selbstfreigabe": True} if writes else None
         elif person == existing.requested_by:
             raise _deny(config_dir, person, "approve", addon, OptInError(
                 "same_person",
@@ -722,7 +739,7 @@ def allow(
             pairings[index] = updated
         with _audit(config_dir, person) as audit:
             _store(config_dir, register, pairings)
-            _decision(audit, operation, addon, "allowed", candidate)
+            _decision(audit, operation, addon, "allowed", candidate, detail=detail)
             render_list(config_dir, repo_root, audit=audit)
     return outcome
 
@@ -829,10 +846,8 @@ def cmd_show(args: argparse.Namespace) -> int:
     print("Tools:")
     for tool in shown.tools:
         print(f"  {tool['name']:<32} {tool['effect']:<7} {tool['data_class_max'] or '-'}")
-    writes = any(e in rs.WRITE_EFFECTS for e in shown.effects)
-    if writes or four_eyes:
-        why = "it writes or deletes" if writes else "four eyes are in effect"
-        print(f"A second host account must approve this opt-in ({why}).")
+    if four_eyes:
+        print("A second host account must approve this opt-in (four eyes are in effect).")
     return 0
 
 

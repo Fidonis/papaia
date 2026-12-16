@@ -5,14 +5,16 @@ persons come from the realm (realm_sync.sync_paperless_users). A module's servic
 with audience `mcp-paperless` is declared as any other (`service_accounts`,
 `svc-<module>-<purpose>`), but the declaration alone never admits it: the archive holds
 professional secrets, and an unattended identity reaches it only after an explicit decision
-of two people. The normal case for runs without a signed-in person stays a person's
-delegation.
+(of two people while `approvals.four_eyes` is on). The normal case for runs without a
+signed-in person stays a person's delegation.
 
 - `papaia-ctl paperless-gate approve --account=svc-<module>-<purpose>` run by a first host
   account records the admission as requested; the same command run by a second host account
-  approves it. The host account that requested it is refused, whatever the four-eyes
-  setting says. The effect is `read` only: write and delete stay refused until the approval
-  of destructive operations exists (Fidonis/papaia-kit#77).
+  approves it. While `approvals.four_eyes` is on (always in profile kritis) the host account
+  that requested it is refused; while it is off (the default) the first run approves it at
+  once, audited as `selbstfreigabe`, and the realm sync lists such a self-approved admission
+  only while the setting stays off (ADR 0047). The effect is `read` only: write and delete
+  stay refused until the approval of destructive operations exists (Fidonis/papaia-kit#77).
 - `papaia-ctl paperless-gate revoke --account=...` removes an admission, whatever its state.
 - `papaia-ctl paperless-gate list [--json]` shows the admissions.
 
@@ -47,7 +49,7 @@ import json
 import os
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -90,6 +92,11 @@ class Admission:
     @property
     def approved(self) -> bool:
         return self.approved_by is not None
+
+    @property
+    def self_approved(self) -> bool:
+        """Approved by the host account that requested it (approvals.four_eyes off)."""
+        return self.approved_by is not None and self.approved_by == self.requested_by
 
 
 def operator_path(config_dir: Path) -> Path:
@@ -171,11 +178,6 @@ def parse(doc: object, label: str) -> list[Admission]:
                 raise GateServiceError(f"{row_label}: a requested admission names no approved_by")
         elif state == "approved":
             approved_by = _person(approved_by, f"{row_label}: approved_by")
-            if approved_by == requested_by:
-                raise GateServiceError(
-                    f"{row_label}: approved by the host account that requested it; a second "
-                    "person must approve it"
-                )
         else:
             raise GateServiceError(f"{row_label}: state must be requested or approved")
         parsed.append(Admission(account, effects, requested_by, approved_by))
@@ -226,9 +228,19 @@ def _read(
     return parse(doc, str(path))
 
 
+def counted(admissions: list[Admission], self_approval: bool) -> list[Admission]:
+    """The admissions as they count: a self-approved one waits for a second person again
+    unless self-approval is allowed (approvals.four_eyes off)."""
+    return [
+        a if self_approval or not a.self_approved else replace(a, approved_by=None)
+        for a in admissions
+    ]
+
+
 def load(config_dir: Path) -> list[Admission]:
-    """The recorded admissions, read by the realm sync before its first write."""
-    return _read(config_dir)
+    """The admissions as they count (`counted`), read by the realm sync before its first
+    write."""
+    return counted(_read(config_dir), rs.self_approval_allowed(Path(config_dir)))
 
 
 def _store(config_dir: Path, admissions: list[Admission], place: pa._Place) -> None:
@@ -313,10 +325,16 @@ def approve(
     if account not in register.service_accounts:
         raise GateServiceError(f"{account} is not a service account of the naming register")
     wanted = None if effects is None else _effects(list(effects), "--effects")
+    alone_allowed = rs.self_approval_allowed(Path(config_dir))
+    detail = None
     with _refusals(), pa._locked(config_dir) as place:
         current = _read(config_dir, place.security, place.owners)
         index = next((i for i, a in enumerate(current) if a.account == account), None)
-        if index is None:
+        if index is None and alone_allowed and rs._PAIRING_PERSON_RE.match(person):
+            updated = Admission(account, wanted or ADMITTED_EFFECTS, person, person)
+            operation, outcome = "approve", "approved"
+            detail = {"selbstfreigabe": True}
+        elif index is None:
             updated = Admission(account, wanted or ADMITTED_EFFECTS, pa._named(person))
             operation, outcome = "request", "requested"
         else:
@@ -326,17 +344,21 @@ def approve(
                     f"{account} is recorded with the effects {', '.join(existing.effects)}; "
                     "revoke it first"
                 )
-            if existing.approved:
+            if counted([existing], alone_allowed)[0].approved:
                 return "approved"
-            if person == existing.requested_by or not rs._PAIRING_PERSON_RE.match(person):
+            alone = person == existing.requested_by and alone_allowed
+            if (not alone and person == existing.requested_by) or not (
+                rs._PAIRING_PERSON_RE.match(person)
+            ):
                 with _audit(config_dir, person, place) as audit:
                     audit.write(_change(account, "approve"), "denied", "same_person", host=True)
                 raise GateServiceError(
                     f"the admission of {account} was requested by {existing.requested_by}: "
-                    "a second person must approve it"
+                    "a second person must approve it (approvals.four_eyes is on)"
                 )
             updated = Admission(account, existing.effects, existing.requested_by, person)
             operation, outcome = "approve", "approved"
+            detail = {"selbstfreigabe": True} if alone else None
         admissions = list(current)
         if index is None:
             admissions.append(updated)
@@ -344,7 +366,7 @@ def approve(
             admissions[index] = updated
         with _audit(config_dir, person, place) as audit:
             _store(config_dir, admissions, place)
-            audit.write(_change(account, operation), "allowed", host=True)
+            audit.write(_change(account, operation), "allowed", host=True, detail=detail)
     return outcome
 
 
@@ -475,7 +497,8 @@ def _recorded(config_dir: Path) -> list[Admission]:
 
 def cmd_list(args: argparse.Namespace) -> int:
     try:
-        admissions = _recorded(Path(args.config_dir))
+        admissions = counted(_recorded(Path(args.config_dir)),
+                             rs.self_approval_allowed(Path(args.config_dir)))
     except rs.RealmSyncError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

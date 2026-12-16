@@ -61,7 +61,7 @@ def test_the_rule_is_applied_in_one_place():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# the readers: a self-approval to data class confidential counts nowhere
+# the readers: a self-approval counts only while four eyes is off, everywhere
 # ─────────────────────────────────────────────────────────────────────────
 
 ALONE = {"client": "papaia-manager", "audience": "papaia-prefs", "effects": ["r", "w"],
@@ -70,8 +70,8 @@ ALONE = {"client": "papaia-manager", "audience": "papaia-prefs", "effects": ["r"
 
 @pytest.fixture
 def config(tmp_path):
-    """Four eyes off (the default) and a self-approved write pairing to prefs; the class
-    of prefs is what each test sets."""
+    """Four eyes off (the default) and a self-approved write pairing to prefs; whether
+    self-approval counts is what each test sets."""
     config = tmp_path / "config"
     (config / "security").mkdir(parents=True, mode=0o700)
     (config / ".env").write_text("COMPOSE_PROFILES=keycloak,audit,me\n", encoding="utf-8")
@@ -82,16 +82,15 @@ def config(tmp_path):
     return config
 
 
-def _classes(monkeypatch, data_class):
-    monkeypatch.setattr(rs, "audience_classes", lambda *_a, **_k: {"papaia-prefs": data_class})
+def _allowed(monkeypatch, counts):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _config_dir: counts)
 
 
-@pytest.mark.parametrize(("data_class", "counts"), [("personal", True),
-                                                    ("confidential", False), (None, False)])
+@pytest.mark.parametrize("counts", [True, False])
 def test_the_checklist_of_an_external_provider_counts_as_the_realm_sync(
-    config, monkeypatch, data_class, counts
+    config, monkeypatch, counts
 ):
-    _classes(monkeypatch, data_class)
+    _allowed(monkeypatch, counts)
 
     (line,) = reporting._prefs_pairing_lines(config, REPO)
 
@@ -99,11 +98,11 @@ def test_the_checklist_of_an_external_provider_counts_as_the_realm_sync(
     assert ("waits for its confirmation" in line) is not counts
 
 
-@pytest.mark.parametrize(("data_class", "counts"), [("personal", True), ("special", False)])
+@pytest.mark.parametrize("counts", [True, False])
 def test_the_permission_report_lists_a_self_approval_only_where_it_counts(
-    config, monkeypatch, data_class, counts
+    config, monkeypatch, counts
 ):
-    _classes(monkeypatch, data_class)
+    _allowed(monkeypatch, counts)
     tree = {"": {"COMPOSE_PROFILES": "keycloak,audit"}}
 
     path = rs.write_report_inputs(FakeRealm().call, tree, config, REPO)
@@ -113,10 +112,7 @@ def test_the_permission_report_lists_a_self_approval_only_where_it_counts(
                and "w" in r["effects"] for r in rows) is counts
 
 
-def test_mein_bereich_declares_prefs_below_confidential(config):
-    # The real declaration: the pairings of the bill of materials to prefs stay
-    # self-approvable while four eyes is off.
-    (pairing,), notes = rs.counted_pairings(config, REGISTER, REPO)
+def test_with_four_eyes_off_a_self_approval_to_prefs_counts(config):
+    (pairing,), notes = rs.counted_pairings(config, REGISTER)
 
-    assert rs.audience_classes(config, REPO)["papaia-prefs"] == "personal"
     assert pairing.confirmed and notes == []

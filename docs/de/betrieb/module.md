@@ -59,8 +59,8 @@ dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getaus
 Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
 Formulare in Fußzeile und Kontomenü schreiben und brauchen auch `w`. Solange
 `approvals.four_eyes` aus ist (Vorgabe, nie im Profil `kritis`), gibt das anfragende Konto diese
-Kopplung selbst frei (im Audit als `selbstfreigabe` vermerkt, ADR 0042), sonst ein zweites Konto
-des Hosts. Bis dahin antworten sie mit „nicht eingerichtet“. Hat die Installation die Kopplung mit
+Kopplung selbst frei (im Audit als `selbstfreigabe` vermerkt, ADR 0042, ADR 0047), sonst ein
+zweites Konto des Hosts. Bis dahin antworten sie mit „nicht eingerichtet“. Hat die Installation die Kopplung mit
 `r` bestätigt und nennt eine spätere Stückliste sie mit `rw`, bleibt die bestätigte Kopplung, wie
 sie ist; `papaia-ctl pairing list` zeigt sie als `confirmed with r` und nennt die Befehle, mit
 denen Sie ihr die neue Wirkung geben:
@@ -130,14 +130,15 @@ bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst geset
 `CONNECT_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
-Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Weil sie löscht, braucht sie nach der
-Bestätigung die Freigabe durch ein zweites Konto des Hosts, auch wenn `approvals.four_eyes` aus
-ist, denn das Register hält Daten der Klasse `vertraulich` (ADR 0042):
+Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
+(Vorgabe), gibt die Bestätigung der Stückliste sie mit frei (im Audit als `selbstfreigabe`).
+Ist die Einstellung an (im Profil `kritis` immer), braucht sie danach die Freigabe durch ein
+zweites Konto des Hosts (ADR 0042, ADR 0047):
 
 ```sh
 papaia-ctl pairing list
 papaia-ctl pairing confirm --approve-pairings=<sha256>
-# als zweites Konto des Hosts, nicht dasselbe wie oben, mit sudo:
+# nur bei approvals.four_eyes an: als zweites Konto des Hosts, nicht dasselbe wie oben, mit sudo:
 sudo papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
 # wieder als Eigentümer des Konfigurationsverzeichnisses:
 papaia-ctl start
@@ -233,7 +234,8 @@ papaia-ctl start
 ```
 
 - Die Rollen gehören zur Kopplung und brauchen dieselbe Freigabe: Schreibt oder löscht die
-  Kopplung, bestätigt ein zweites Konto des Hosts sie samt Rollen. Andere Rollen für eine
+  Kopplung, bestätigt sie samt Rollen ein zweites Konto des Hosts, solange
+  `approvals.four_eyes` an ist, sonst das anfragende Konto selbst. Andere Rollen für eine
   eingetragene Kopplung lehnt `pairing approve` ab; die Kopplung wird dann zuerst entzogen und
   neu freigegeben.
 - Ein Token trägt eine genannte Rolle nur, wenn die Person sie hat; die Kopplung fügt keine
