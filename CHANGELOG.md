@@ -35,6 +35,14 @@ based on merged pull requests; this file mirrors the published releases.
 - Qdrant (profile `rag`) no longer sends usage statistics to its vendor:
   `QDRANT__TELEMETRY_DISABLED` is set to `true`.
 
+### Fixed
+
+- Persons can delete files of the file search in the chat. LibreChat 0.8.9 refused it,
+  because it deletes such a file only with two settings, `retainedFileCleanup` and
+  `vectorOwnershipTrackingStart` under `fileConfig` in `librechat.yaml`, which now ship. The
+  upgrade takes them over, also in an installation whose overlay has its own `fileConfig`.
+  They cover files uploaded from 16 December 2026 on; LibreChat still refuses older ones.
+
 ## [1.13.0] - 2026-12-14
 
 Release of suite 1.13.0: upgrades walk through the change manifests of the core and the
