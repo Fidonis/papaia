@@ -1211,6 +1211,12 @@ Archives the complete installation into a timestamped subdirectory of the backup
   data. An add-on that only talks to an existing external instance owns no volumes, so that
   external instance is never pulled into the backup.
 
+  papaia-manager runs a backup in a container that sees `PAPAIA_WORKSPACE_DIR`,
+  `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` only. A data folder elsewhere on the host is not in
+  such a restore point: the run warns and names it, its manifest and the catalogue list it under
+  `missing_dirs`, and [`doctor`](#doctor) (`addon_data`) reports it. The result stays `ok`. Keep
+  data folders below `PAPAIA_WORKSPACE_DIR`, or start the backup on the host.
+
 Never archived, whatever a manifest says: the delegation keys of the assistant and of flow
 (`assist-delegation-key`, `flow-delegation-key`), the signing key of the revocation list
 (`papaia-lifecycle-key`), the local copy of the erasure journal (`papaia-erasure`), the rollback
@@ -1449,8 +1455,14 @@ restores, but only as a whole.
 
 The config directory is restored into the config directory currently in use, not the path
 recorded at backup time, so a snapshot can be replayed onto a host that keeps its bundle
-elsewhere. A bind-mount directory whose add-on is no longer installed is skipped with a warning
-rather than recreated.
+elsewhere. A bind-mount directory of an installed add-on that is missing, as on a new host, is
+created and restored with its owner and mode. The `deployment.yaml` of the restore point decides
+whether the add-on is installed; with `--only`, the one in use. The directory of an add-on that is
+not installed is skipped with a warning. A directory that cannot be created counts as a failed
+artifact and is named. A restore point holds each directory at the path it had then: one from
+before the directory was moved puts it back at the old path. **With `--only`, the add-on then
+does not see that data**: its `.env` is not restored and names the new path. `restore` warns about
+it before it asks. Take a new backup after the move, or restore the whole point.
 
 In a distributed installation, `restore` stops only what it replaces. `--only=node:NAME` puts
 back the data of one node, stops and starts only the services there whose data it replaces,
@@ -1498,6 +1510,15 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 (`module_action_run`, with add-on, action, trigger, restore point and exit code) in the host's
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
 (accounts, chat, model gateway) are applied by the core start gate, not here.
+
+**Without the `lifecycle` profile** there is no journal at the backup target. The module then
+applies the copy it keeps itself, if its version can. Otherwise the add-on starts and
+`papaia-ctl` warns that what was deleted in it since the restore point may be back; `doctor`
+repeats it until you confirm with
+`papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. After `--restart-clean` and
+`rollback` that is always so: they delete the module's copy as well. An add-on whose journal
+does lie at the target stays down until the profile is on. See
+[docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
 
 **Each module reaches its own journal alone.** With the `lifecycle` profile, the core creates
 `<module>.jsonl` for every active add-on that writes a journal (empty, mode 0600, owned by the
@@ -1557,7 +1578,9 @@ read. A scoped restore checks the selected add-ons only. The journals of the cor
 (`identity`, `core-chat`, `model-gateway`) are listed only: a person erased since the point is
 back in the core until you erase that person again (`papaia-ctl person erase`). One line
 per module (`erasure probe: <module> pass|fail|core (<n> journaled since the point): <reason>`),
-one audit row `erasure_probe` and `erasure_probe=pass|fail` in `backup.log`; when it fails,
+one audit row `erasure_probe` and `erasure_probe=pass|open|fail` in `backup.log`. `open` names an
+add-on that started without its deletions applied (see above); it does not fail the restore.
+When the probe fails,
 `restore` exits with code 3. With `--no-restart` the probe does not run.
 
 **Erasure check.** After the probe, and after `rollback` and `recover-snapshot`, the restore
@@ -1573,7 +1596,8 @@ Run it by hand at any time; see
 
 **How long it took.** `restore` prints `Restore took N s` (from the confirmation to the stack
 being up again: the measured recovery time), logs `duration=Ns` and
-`module_actions=ok|pending|none` in `backup.log`, and writes one audit row `restore_applied`
+`module_actions=ok|pending|none` in `backup.log` (with `result=partial` when the stack or an
+add-on did not start again, although everything was written), and writes one audit row `restore_applied`
 with `duration_s`, the result, the artifact count and the state of `post-restore` and of the
 module actions.
 
@@ -2075,13 +2099,18 @@ The steps, in this order:
 2. **Compatibility gate** against the current core (`--force` demotes INCOMPATIBLE to a warning).
    Nothing is changed up to and including step 5: `deployment.yaml`, the configuration bundle
    and the containers stay as they were.
+   An installed version with data in its own directory is refused here as well, and `--force` does
+   not change that (see [below](#data-in-the-directory-of-a-version)).
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
-   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
+   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the images
+   the add-on's `.env` names (see [below](#images-named-in-the-env-of-an-add-on)), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
    new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
    and stops; `--dry-run --json` prints it for machines
    ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
-   image check under `images`), also when the gate or the image check refuses
+   image check under `images`, data in the version's directory under `data`, the images of the
+   `.env` under `image_pins`), also when the
+   gate, the image check or the data check refuses
    (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
    when the real run would recreate nothing, it leaves the images unchecked
    (`"status": "not-checked"`).
@@ -2092,17 +2121,17 @@ The steps, in this order:
 5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
    when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
    the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
-   completed with the keys of the new `.env.example`. A refusal exits 2 before the
-   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
-   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
-   next `addon start`.
+   completed with the keys of the new `.env.example`, its images moved to the new version. A
+   refusal exits 2 before the confirmation, the restore point or any write, with one audit row
+   (`addon_upgrade`, `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the
+   check to the next `addon start`.
 6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
-7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
-   registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
-   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change, except
+   the images the installed version shipped), the registered `path` and `version` are updated, the
+   old ones are kept as `previous`, the core configuration is re-rendered, and the bundle's `.env`
+   is copied into the new directory. The switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
 8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
    with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
    directory. When that second check refuses, no container of the new version has started: the
@@ -2117,12 +2146,73 @@ Without `-y` an upgrade asks for confirmation on a terminal and refuses to run w
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
 `install`.
 
+##### Images named in the `.env` of an add-on
+
+Some add-ons ship their images as active values of `.env.example`, for example
+`PAPAIA_FLOW_IMAGE=ghcr.io/fidonis/papaia-flow:0.1.0@sha256:…`. `addon install` copies them into
+`$PAPAIA_CONFIG_DIR/addons/<name>/.env`, where they win over the default of the compose file. An
+upgrade moves them, so that the new version does not run with the images of the old one:
+
+| Value in the `.env` | What the upgrade does |
+| --- | --- |
+| Still what the installed version shipped (or the one before it) | Replaced by the value of the new `.env.example`, or removed when that does not set the key, so that the default of the compose file applies |
+| Anything else, for example an image from a registry of your own | Stays. The containers of the new version run it, and a warning names the key, your value and what the new version ships |
+
+Only image references are touched: keys a compose file takes a whole image from, and values with
+a digest. The plan and `--dry-run` list every change. `addon rollback` puts the old values back,
+unless you changed them after the upgrade. `addon install --path=DIR` for an installed add-on
+follows the same rule.
+
+After an upgrade from before this rule, an add-on may still run the images of the version before:
+`docker ps` shows them. The next upgrade moves these values too. To do it at once, run
+`addon upgrade` with the directory the add-on is registered at; there is no way back from that.
+
+##### Data in the directory of a version
+
+A compose file can mount a folder by a relative path. Paperless does, unless the variables are set:
+`${MEDIA_DIRECTORY:-./data/media}`, and the same for `EXPORT_DIRECTORY` and `CONSUME_DIRECTORY`. The
+folder is then in the directory of the version. The next version is another directory and would
+start without the documents, and whoever deletes the old directory deletes them.
+
+So `addon upgrade`, and `addon install --path=DIR` for an installed add-on, refuse while there is
+such a folder, an empty one too: a network share or a scanner may still write to it. Nothing is
+moved automatically. The message names each folder and its variable with these steps:
+
+1. `papaia-ctl addon stop paperless`
+2. Move each folder to a fixed place below `PAPAIA_WORKSPACE_DIR`, with its owner and mode:
+
+   ```bash
+   sudo install -d -m 755 /srv/papaia/workspace/addon-data/paperless
+   sudo mv -T /srv/snapshots/4b1d7e90/paperless/data/media /srv/papaia/workspace/addon-data/paperless/media
+   ```
+
+   The same for `export` and `consume`. Not below `PAPAIA_CONFIG_DIR`, where a backup of the
+   add-on leaves folders out, and not elsewhere on the host, where papaia-manager cannot see them.
+   `-T` refuses a target that holds files; on macOS leave it out and check that the target does
+   not exist.
+3. Set the absolute paths in `$PAPAIA_CONFIG_DIR/addons/paperless/.env`, for example
+   `MEDIA_DIRECTORY=/srv/papaia/workspace/addon-data/paperless/media`.
+4. `papaia-ctl addon start paperless`, check that existing documents open, and take a new backup.
+   A restore point from before the move puts the folders back in their old place.
+5. Point network shares and scanners at the new folders.
+6. Repeat the upgrade.
+
+The place stays the same for every later version. No command deletes it: after `addon uninstall
+--purge-data`, delete it by hand.
+
+After an upgrade from before this check, the documents of that time are in the directory of the
+version before. The upgrade plan and `doctor` (`addon_data`) name the folder as long as that
+version is recorded as `previous`. Do not delete it: stop the add-on, bring its files to the
+folders the add-on uses now (`sudo cp -a -n <old>/. <new>/` adds what is missing and overwrites
+nothing), and start it again.
+
 `addon rollback` runs the same pipeline backwards: the gate against the current core, then the
-registration and the bundle's `.env` move back to `previous`, and the add-on is recreated. It says
-whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
+registration and the bundle's `.env`, with the images it names, move back to `previous`, and the
+add-on is recreated. It says whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
 with `restore-scoped` (the add-on is taken down, its volumes are replaced, and it comes back up);
 data written since is lost. It cannot be combined with `--no-restart`, and it refuses, before
-anything changes, when no restore point was recorded or the point is gone.
+anything changes, when no restore point was recorded or the point is gone. Files the newer version
+keeps in its own directory stay there; the command names them before it asks and goes on.
 
 `deployment.yaml` records the step back:
 
@@ -2252,6 +2342,7 @@ raw values behind its summary in `details`.
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
+| `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
@@ -2264,7 +2355,7 @@ raw values behind its summary in `details`.
 | `source_protection` | Only with a SQL Server source (`mssql-mcp-rbac` add-on): the SQL Server version and the encryption in effect per database, as the server's own commissioning check reports them (`docker exec` of `selftest` in its container; it reads, it changes nothing). | `fail` for an unsupported version, weaker encryption than required, a failed login or a server container that does not run; `warn` for what the server reports as a warning (for example no TDS 8.0 on SQL Server 2019); `skip` without a SQL Server source |
 | `lifecycle` | Only while the `lifecycle` profile is on: the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md)), read with `docker exec`: the age of its last reconciliation independent of events, deactivated accounts still holding a consent, the revocation list, gap revokes and accounts it could not revoke. | `fail` when the last reconciliation is older than 2 h or none has run, a deactivated account holds a consent, the list is old, missing or does not verify, or the service does not run; `warn` for a gap revoke in the last 7 days, a parked event or an account outside the group of persons; `skip` while the profile is off or where the service runs on another node |
 | `startgate` | Only while the `lifecycle` profile is on: the core start gate from the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md#core-start-gate)): whether the edge is open, whether the state is behind the erasure journal, a failed replay, an override and accounts the replay deactivated. | `fail` while the gate is closed (checking, behind, target unreachable, replay failed) or a person of an override was locked afterwards (until `papaia-ctl startgate acknowledge`); `warn` while an override is in effect and for accounts deactivated by the replay (`credential_replay`, `role_replay`); `skip` while the profile is off or where the service runs on another node |
-| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
+| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
@@ -4326,12 +4417,18 @@ same correlation id.
 pre-release part, for example `1.10.0-rc.1`) can be tested end to end against a bill of
 materials of candidate images signed with a local test key. `start`, `upgrade`, `pairing
 list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, `addon
-install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
-`cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
-reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images when they
-recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
-upgrade --no-restart` and start it with the option.
+install`, `addon start`, `addon upgrade` and `addon rollback` take
+`--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
+In the four `addon` commands the option reaches only the checks of the add-on's images and,
+except in `addon start`, the offer check (Paperless only when the bill of materials lists
+its gate):
+
+```bash
+papaia-ctl addon upgrade paperless --path=/opt/addons/paperless-1.7.0-rc.1 --test-trust-anchor=/path/to/test-key.pub
+papaia-ctl addon rollback paperless --test-trust-anchor=/path/to/test-key.pub
+```
+
+With the option, `addon upgrade --dry-run` writes the journal rows below too.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
 post-restore step, the images of each restored add-on before it starts and, for a whole
@@ -4342,8 +4439,7 @@ the steps that read the bill of materials: the modules on offer in the question 
 (`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
 --digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
 terminal, `pairing confirm`) and the module offer after it; every other step of setup is
-unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
-bill of materials lists its gate).
+unchanged.
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;

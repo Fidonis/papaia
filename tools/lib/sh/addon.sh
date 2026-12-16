@@ -49,7 +49,7 @@ cmd_addon_install() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     # One correlation id for the check, the registration and the acceptance.
-    IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+    _addon_correlation_id
     # The add-on's images before it is registered: listed with digest and signature
     # in the bill of materials, or shown and, with --accept-unlisted-images, kept in a
     # pending file. Without --path the registered directory; an add-on that is neither
@@ -382,25 +382,37 @@ _verify_addon_images() {
 # (`post-restore`), each as `docker compose run --rm` of the service the add-on declares,
 # which starts its databases first and no other service. A failed or unreadable step keeps
 # the add-on down and stays due for its next start. Returns 0 when nothing is due.
+# Without an erasure journal at the backup target the module is told so and may apply its
+# own copy; what cannot be applied then is a warning (lib/erasure_targetless.py).
 _module_actions_before_up() {
     local addon_name="$1" addon_path="$2"
     local marker="$CONFIG_DIR/module-actions.pending"
     [ -e "$marker" ] || [ -L "$marker" ] || return 0
     local plan="" rc=0
     plan="$(py_cli module-actions-pending --name="$addon_name")" || rc=$?
+    if [ "$rc" -eq 4 ]; then
+        error "Add-on $addon_name was not started (see above)."
+        return 3
+    fi
     if [ "$rc" -ne 0 ]; then
         error "Add-on $addon_name was not started: the steps a restore left due before its"
         error "start cannot be read ($marker)."
         return 3
     fi
     [ -n "$plan" ] || return 0
-    local trigger="" cid="" action status output recorded
-    local -a parts=() piped=()
+    local trigger="" cid="" target="" action status output recorded kind text
+    local -a parts=() piped=() run_flags=() done_flags=()
     while IFS=$'\t' read -r -a parts; do
         case "${parts[0]:-}" in
             TRIGGER) trigger="${parts[1]:-}"; cid="${parts[2]:-}" ;;
+            TARGET) target="${parts[1]:-}" ;;
             ACTION)
                 action="${parts[1]}"
+                run_flags=() done_flags=()
+                if [ "$action" = erasure-replay ] && [ -n "$target" ]; then
+                    run_flags=(-e "PAPAIA_ERASURE_TARGET=$target")
+                    done_flags=(--target="$target")
+                fi
                 info "  addon $addon_name: $action of the $trigger before it starts"
                 status=0
                 # Standard input closed: the step reads nothing from the operator, and the
@@ -409,21 +421,31 @@ _module_actions_before_up() {
                 output="$(mktemp)"
                 if ! _addon_compose run "$addon_name" "$addon_path" --rm -T \
                         -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
+                        ${run_flags[@]+"${run_flags[@]}"} \
                         "${parts[@]:2}" < /dev/null | tee "$output"; then
                     piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
                     status="${piped[0]:-1}"
                 fi
-                recorded=""
-                if ! recorded="$(py_cli module-actions-done --name="$addon_name" \
-                        --action="$action" --exit-code="$status" --output="$output")"; then
-                    rm -f "$output"
+                recorded="" rc=0
+                recorded="$(py_cli module-actions-done --name="$addon_name" --action="$action" \
+                    --exit-code="$status" --output="$output" \
+                    ${done_flags[@]+"${done_flags[@]}"})" || rc=$?
+                rm -f "$output"
+                if [ "$rc" -eq 4 ]; then
+                    error "Add-on $addon_name was not started (see above). The step stays due:"
+                    error "'papaia-ctl addon start $addon_name' runs it again first."
+                    return 3
+                elif [ "$rc" -ne 0 ]; then
                     error "Could not record $action of add-on $addon_name; it was not started."
                     return 3
                 fi
-                rm -f "$output"
-                case "$recorded" in
-                    COUNT$'\t'*) info "  addon $addon_name: ${recorded#COUNT$'\t'}" ;;
-                esac
+                while IFS=$'\t' read -r kind text; do
+                    case "$kind" in
+                        COUNT) info "  addon $addon_name: $text" ;;
+                        WARN) warn "  $text" ;;
+                        SETTLED) status=0 ;;
+                    esac
+                done <<< "$recorded"
                 if [ "$status" -ne 0 ]; then
                     error "$action of add-on $addon_name failed (exit $status); the add-on was"
                     error "not started. The step stays due: 'papaia-ctl start --addons' or"
@@ -1040,15 +1062,20 @@ cmd_addon_upgrade() {
         error "--json only goes with --dry-run."
         exit 2
     fi
+    _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    # One correlation id for the image check, the switch and its outcome in the audit journal.
-    IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+    # One correlation id for the checks, the switch and its outcome in the audit journal.
+    _addon_correlation_id
 
     local -a target=(--name="$addon_name" --path="$new_path")
     [ "$force" -eq 1 ] && target+=(--force)
-    local -a record=(--name="$addon_name" --path="$new_path")
-    [ -n "$IMAGES_CORRELATION_ID" ] && record+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    # The offer check (Paperless) reads the bill of materials with the same anchor as the
+    # image check.
+    [ -n "${TEST_TRUST_ANCHOR:-}" ] && target+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+    local -a correlated=()
+    [ -n "$IMAGES_CORRELATION_ID" ] && correlated+=(--correlation-id="$IMAGES_CORRELATION_ID")
+    local -a record=(--name="$addon_name" --path="$new_path" ${correlated[@]+"${correlated[@]}"})
 
     if [ "$dry_run" -eq 1 ]; then
         local -a extra=()
@@ -1056,6 +1083,7 @@ cmd_addon_upgrade() {
         # The image check the real run makes, before the plan, so the plan reports it
         # (and `blocked` with --json, whose document alone goes to standard output). A
         # dry run writes no audit row: --insecure-images leaves the images unchecked here.
+        # Only a check with --test-trust-anchor writes one (ADR 0030: every such check).
         local images=verified
         if [ "$insecure_images" -eq 1 ]; then
             images=not-checked
@@ -1069,7 +1097,8 @@ cmd_addon_upgrade() {
             _addon_upgrade_images "$addon_name" "$new_path" 0 || images=refused
         fi
         extra+=(--images="$images")
-        py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} ${extra[@]+"${extra[@]}"}
+        py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} \
+            ${correlated[@]+"${correlated[@]}"} ${extra[@]+"${extra[@]}"}
         return 0
     fi
 
@@ -1082,13 +1111,13 @@ cmd_addon_upgrade() {
 
     local -a plan_extra=(--answers-out="$answers_out")
     [ -n "$answers_file" ] && plan_extra+=(--answers-file="$answers_file")
-    py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} ${plan_extra[@]+"${plan_extra[@]}"}
+    py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} \
+        ${correlated[@]+"${correlated[@]}"} ${plan_extra[@]+"${plan_extra[@]}"}
 
     # The images of the new version, before the confirmation, the restore point or any
     # write, as stage 0 of the core's upgrade checks them: a refusal changes nothing. Only
     # when the containers are recreated from the new version (they run, no --no-restart);
-    # otherwise the next `addon start` checks them, as before (with --test-trust-anchor
-    # for a candidate, which this command does not take).
+    # otherwise the next `addon start` checks them.
     local was_running=0
     _addon_upgrade_recreates "$addon_name" "$no_restart" && was_running=1
     if [ "$was_running" -eq 1 ] &&
@@ -1121,8 +1150,8 @@ cmd_addon_upgrade() {
 
     local -a apply_extra=(--answers-file="$answers_out")
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
-    [ -n "$IMAGES_CORRELATION_ID" ] && apply_extra+=(--correlation-id="$IMAGES_CORRELATION_ID")
-    py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
+    py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} \
+        ${correlated[@]+"${correlated[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
 
     if [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
@@ -1138,6 +1167,23 @@ cmd_addon_upgrade() {
     fi
     _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
+}
+
+# The correlation id of one add-on command: the one the banner of --test-trust-anchor names
+# (lib/sh/trust.sh), otherwise a new one.
+_addon_correlation_id() {
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ] && [ -n "$IMAGES_CORRELATION_ID" ]; then
+        return 0
+    fi
+    IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+}
+
+# --insecure-images ($1 is 1) and --test-trust-anchor exclude each other. The image check
+# says so too, but a run that recreates no container has none.
+_addon_one_trust_option() {
+    [ "$1" -eq 1 ] && [ -n "${TEST_TRUST_ANCHOR:-}" ] || return 0
+    error "--test-trust-anchor does not go with --insecure-images."
+    exit 2
 }
 
 # Whether `addon upgrade` of add-on $1 recreates its containers ($2 1 for --no-restart):
@@ -1168,6 +1214,9 @@ _addon_upgrade_failed() {
     shift 2
     local -a record=("$@") back=(--name="$addon_name")
     [ "$force" -eq 1 ] && back+=(--force)
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        back+=(--test-trust-anchor="$TEST_TRUST_ANCHOR" --correlation-id="$IMAGES_CORRELATION_ID")
+    fi
     error "The containers of $addon_name could not be recreated from the new version."
     if [ "$ADDON_RECREATE_STEP" = images ]; then
         if py_cli addon-rollback-apply ${back[@]+"${back[@]}"}; then
@@ -1212,11 +1261,15 @@ cmd_addon_rollback() {
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
     fi
+    _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
 
     local -a target=(--name="$addon_name")
     [ "$force" -eq 1 ] && target+=(--force)
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        target+=(--test-trust-anchor="$TEST_TRUST_ANCHOR" --correlation-id="$IMAGES_CORRELATION_ID")
+    fi
 
     local plan from="" to="" to_path="" restore_point="" key value
     plan="$(py_cli addon-rollback-plan ${target[@]+"${target[@]}"} | tr -d '\r')"

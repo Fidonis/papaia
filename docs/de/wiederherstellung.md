@@ -51,7 +51,17 @@ bei gleicher Adresse).
    Schlüssel einfügen, dann Strg-D. Ein vorheriges `setup` ist nicht nötig: die Konfiguration
    kommt aus dem Punkt. Im neuen Checkout baut `restore` zuerst die Laufzeitumgebung von
    `papaia-ctl` (`tools/.runtime/`); dafür braucht es den Paketindex oder einen Spiegel
-   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`).
+   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`). Fehlende Datenordner der installierten Add-ons, etwa die
+   Dokumente von Paperless, legt `restore` an und füllt sie. Lässt sich ein Ordner nicht anlegen,
+   nennt `restore` ihn und endet mit `restore completed with errors`: den Ordner mit
+   `sudo mkdir -p` anlegen, dann noch einmal wiederherstellen. Eigentümer und Rechte kommen aus
+   dem Backup.
+
+   **Nach dem Umzug eines Datenordners ein neues Backup anlegen.** Ein älterer Punkt legt die
+   Daten an den alten Ort zurück. Bei `restore --only` zeigt die `.env` des Add-ons aber weiter
+   auf den neuen Ort: Das Add-on sieht die zurückgespielten Daten dann nicht, und es gibt zwei
+   Ablagen. `restore` warnt davor, bevor es fragt. Abhilfe: einen Punkt von nach dem Umzug nehmen
+   oder den ganzen Punkt zurückspielen.
 4. `tools/papaia-ctl doctor`.
 
 Ohne Einrichtung verlangt `restore` den Schalter `--from` und stellt nur den ganzen Punkt
@@ -73,6 +83,26 @@ höchstens 60 Minuten.
   `post-restore` der Vollmachtshalter. Erst dann startet das Modul. Scheitert ein Schritt,
   bleibt das Modul aus; der nächste `start --addons` oder `addon start <name>` wiederholt den
   Schritt zuerst.
+- **Ohne Profil `lifecycle` gibt es am Sicherungsziel kein Löschjournal.** Dann spielt das
+  Modul seine eigene Kopie ein, wenn seine Version das kann. Kann sie es nicht, startet das
+  Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
+  gelöscht wurde, kann wieder da sein (bei papaia-flow ein Lauf, Benachrichtigungen). Nach
+  `rollback` und `restore --restart-clean` ist das immer so, denn sie löschen auch die eigene
+  Kopie. Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
+  ist dann zu tun:
+  1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im
+     Audit. Ein ganzes Zurückspielen setzt auch die Audit-Datenbank zurück; das Audit vor dem
+     Zurückspielen exportieren.
+  2. Bestätigen: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. Bis dahin
+     meldet `papaia-ctl doctor state_epoch` `warn`.
+
+  Löschanträge von Personen sind nicht betroffen: `papaia-ctl person erase` verweigert ohne
+  den Ordner des Löschjournals.
+
+  Liegt am Sicherungsziel doch ein Löschjournal des Add-ons, bleibt es aus, bis das Profil
+  eingeschaltet ist: `lifecycle` in `COMPOSE_PROFILES` eintragen, dann `papaia-ctl start` und
+  `papaia-ctl addon start <name>`. Wer sich auf das Zurückspielen verlassen will, schaltet das Profil vorher ein.
+  Einzelheiten: [docs/lifecycle.md](../lifecycle.md#restore-without-the-lifecycle-profile).
 - **Jedes Modul schreibt nur sein eigenes Löschjournal.** Ein Modul sieht am Sicherungsziel
   nur seine eigene Datei `erasure-journal/<modul>.jsonl`; `epoch`, die Journale des Kerns und
   die anderer Module erreicht es nicht. So kann kein Modul Einträge eines anderen entfernen
@@ -107,6 +137,8 @@ höchstens 60 Minuten.
   Journal einspielt, das Add-on kein `erasure-replay` kennt, das Einspielen fehlte oder
   scheiterte oder das Journal unlesbar ist. Die Ausgabe nennt je Modul `pass`, `fail` oder
   `core` (Journale des Kerns: Konten, Chat, Modell-Gateway; nur aufgeführt, nicht geprüft).
+  Startete ein Add-on ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen, warnt die
+  Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
@@ -215,7 +247,8 @@ als die Sicherungspunkte. Nach jedem Zurückspielen, bevor die Personen wieder a
 Scheitert das Einspielen eines Add-ons, bleibt es aus, `recover-snapshot` endet mit Ausgang 3,
 und ein erneuter Aufruf wiederholt die offenen Schritte. Ist das Löschjournal am
 Sicherungsziel oder der Spiegel nicht erreichbar, ändert `recover-snapshot` nichts und endet
-mit Ausgang 3. Einspielen geschieht nur über `restore`, `rollback` und `recover-snapshot`;
+mit Ausgang 3; ebenso, wenn die Installation nie ein Löschjournal hatte (Profil `lifecycle`
+aus). Einspielen geschieht nur über `restore`, `rollback` und `recover-snapshot`;
 `addon run` bietet die Schritte nicht an.
 
 `doctor state_epoch`:
@@ -223,7 +256,7 @@ mit Ausgang 3. Einspielen geschieht nur über `restore`, `rollback` und `recover
 | Ergebnis | Bedeutung | Was tun |
 |---|---|---|
 | `fail` | Ein Add-on hat sein Löschjournal noch nicht eingespielt, die Startsperre ist im Rückstand oder ihr Nachspielen scheiterte, oder `epoch` am Ziel ist beschädigt. Satz: „Datenstand älter als das Löschjournal (z. B. nach Rückspielen einer VM-Sicherung). Ausführen: papaia-ctl recover-snapshot“. | `papaia-ctl recover-snapshot`; bei beschädigtem `epoch` das Sicherungsziel prüfen. Hält die letzte Löschprüfung die Startsperre: erneut löschen und `papaia-ctl person verify-erasures`, oder `--ack --reason=<Text>`. |
-| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`. |
+| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen, oder ein Add-on startete ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`; Löschungen wiederholen und mit `accept-loss` bestätigen (siehe oben). |
 | `pass` | Kein Add-on und kein Kerndienst steht hinter dem Löschjournal. | – |
 
 ## Kopien außer Haus

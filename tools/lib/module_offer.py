@@ -22,10 +22,11 @@ well (`install_refusal`). So neither a release without the gate nor an add-on ve
 without it reaches Paperless by another route.
 
 On a pre-release core, `setup --test-trust-anchor=FILE` hands the anchor to the offer (in
-the question round and after the pairing step) and `addon install --test-trust-anchor=FILE`
-to its offer check: the bill of materials of scope `test` is then read against that key,
-refused on a release core and audited as `module-offer` (lib/prerelease_anchor.py, ADR
-0030, amendment 4). Nothing else of the offer changes.
+the question round and after the pairing step), and `addon install`, `addon upgrade` and
+`addon rollback` with that option to their offer check: the bill of materials of scope
+`test` is then read against that key, refused on a release core and audited as
+`module-offer` (lib/prerelease_anchor.py, ADR 0030, amendments 4 and 5). Nothing else of
+the offer changes.
 """
 
 from __future__ import annotations
@@ -121,11 +122,12 @@ def load_for(repo_root: Path, config_dir: Path | None, key_file: object | None,
 def install_refusal(name: str, repo_root: Path, config_dir: Path | None = None,
                     key_file: object | None = None,
                     correlation: str | None = None) -> str | None:
-    """Why `addon install <name>` is refused by the bill of materials, or None.
+    """Why `addon install <name>` (or `addon upgrade`, `addon rollback`) is refused by the
+    bill of materials, or None.
 
     Only a module that needs a component is checked, and only when the checkout carries a
     bill of materials; without one the add-on's own files are checked instead. With a test
-    trust anchor (`key_file`, `addon install --test-trust-anchor=FILE` on a pre-release
+    trust anchor (`key_file`, `--test-trust-anchor=FILE` of these commands on a pre-release
     core) the bill of materials of scope `test` is read against it."""
     needed = REQUIRED_COMPONENTS.get(name)
     if needed is None:

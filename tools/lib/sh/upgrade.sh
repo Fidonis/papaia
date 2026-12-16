@@ -1292,6 +1292,13 @@ cmd_rollback() {
     warn "Rollback of the upgrade $from → $to: the checkout goes back to v$from, restore point"
     warn "$point is restored with --restart-clean (named volumes are deleted first) and the"
     warn "stack starts again."
+    # Without a journal at the target nothing applies the add-ons' own deletions again: their
+    # local copies go with the volumes (lib/erasure_targetless.py).
+    if [ -n "$(py_cli active-addons 2>/dev/null)" ] \
+            && [ "$(py_cli erasure-journal-kept | tr -d '\r')" = "no" ]; then
+        warn "What was deleted in the add-ons themselves since $point is back afterwards and"
+        warn "has to be deleted there again (docs/lifecycle.md)."
+    fi
     if [ "$finished" != "-" ] && [ "$accept_loss" -eq 0 ]; then
         warn "The upgrade finished at $finished and the installation accepted writes since"
         warn "then. They are lost: the installation goes back to the state before the upgrade."

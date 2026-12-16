@@ -4,9 +4,9 @@
 #
 # `--test-trust-anchor=FILE` lets one command (start, upgrade, pairing confirm, pairing list,
 # suite verify, setup in its question round, pairing step and module offer, restore and
-# restore-scoped in their image checks, addon install in its image and offer checks and
-# addon start in its image check) accept a bill of materials of scope `test` signed with
-# the public key in FILE. Only the command line sets it:
+# restore-scoped in their image checks, addon install, addon upgrade and addon rollback in
+# their image and offer checks and addon start in its image check) accept a bill of
+# materials of scope `test` signed with the public key in FILE. Only the command line sets it:
 # TEST_TRUST_ANCHOR is reset whenever this file is sourced and never taken from the
 # environment, a configuration file or stored state.
 
@@ -23,12 +23,9 @@ _test_anchor_command() {
                 confirm|list) echo "pairing-$2" ;;
             esac
             ;;
-        # The image check before the add-on is registered or started. `addon upgrade` and
-        # `addon rollback` check only after the switch to the other version, so they do
-        # not take the option (ADR 0030, amendment 3).
         addon)
             case "${2:-}" in
-                install|start) echo "addon-$2" ;;
+                install|start|upgrade|rollback) echo "addon-$2" ;;
             esac
             ;;
         suite)
@@ -67,8 +64,9 @@ _dispatch_with_test_anchor() {
     if [ -z "$label" ]; then
         error "--test-trust-anchor is accepted by start, upgrade, pairing confirm, pairing list,"
         error "suite verify, setup (its question round, pairing step and module offer),"
-        error "restore, restore-scoped, addon install and addon start (their image checks;"
-        error "addon install also in its offer check) only."
+        error "restore, restore-scoped, addon install, addon start, addon upgrade and addon"
+        error "rollback (their image checks; the last two and addon install also in their offer"
+        error "check) only."
         exit 2
     fi
     if [ "$seen" -ne 1 ] || [ -z "$file" ]; then
