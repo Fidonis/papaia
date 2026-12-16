@@ -4966,16 +4966,20 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         from . import topology  # through render_core it imports this module
 
         admin_hosts = topology.admin_hosts_value(config_dir, root)
+        chat = chat_servers.chat_on(root)
+        librechat = rh.chat_settings(tree, config_dir)
         plan.hardening = rh.with_declared(
             rh.load(
                 {**root, **keycloak, **({topology.ADMIN_HOSTS_KEY: admin_hosts}
                                         if admin_hosts else {})},  # fmt: skip
-                tree.get("ai/librechat", {}),
+                librechat,
                 lifetime=delegation_lifetime.stored(config_dir),
-                chat=chat_servers.chat_on(root),
+                chat=chat,
             ),
             plan.client_addresses,
         )
+        if chat and librechat is None:
+            plan.hardening.notes.append(rh.CHAT_ADDRESS_UNKNOWN)
         from . import sign_in  # through ingress and gen_override it imports this module
 
         plan.hardening.sign_in_clients = sign_in.client_ids()

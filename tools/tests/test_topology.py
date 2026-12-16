@@ -21,10 +21,13 @@ from lib import (
     envtree,
     keycloak_role_sync,
     npm_provision,
+    realm_hardening,
+    realm_sync,
     secrets,
     topology,
 )
 from lib.topology import Node, Topology
+from tests.test_realm_sync import connected  # noqa: F401  (fixture)
 
 # Every service switched on, public URLs on subdomains: what a distributed installation
 # behind the bundled proxy looks like.
@@ -753,6 +756,63 @@ def test_root_secrets_are_blanked_where_no_service_uses_them(full: Installation)
 def test_every_node_knows_the_librechat_url(full: Installation):
     project(full, dmz_split())
     assert bundle_env(full, "edge")["LIBRECHAT_PUBLIC_URL"] == "https://chat.example.org"
+
+
+def _sync_on(inst: Installation, node: str) -> int:
+    """The realm sync as the node runs it: with its bundle as the configuration."""
+    bundle = topology.bundle_dir(inst.config, node)
+    return realm_sync.sync(envtree.load_config_dir_tree(bundle, inst.repo), bundle, inst.repo)
+
+
+def _chat_client(redirects: list[str], origins: list[str], logout: str) -> dict:
+    return {
+        "clientId": "librechat",
+        "standardFlowEnabled": True,
+        "redirectUris": redirects,
+        "webOrigins": origins,
+        "attributes": {"post.logout.redirect.uris": logout},
+    }
+
+
+def _chat_addresses(realm) -> tuple[list[str], list[str], str]:
+    client = realm.by_client_id("librechat")
+    return (
+        client["redirectUris"],
+        client["webOrigins"],
+        client["attributes"]["post.logout.redirect.uris"],
+    )
+
+
+def test_the_realm_sync_on_keycloaks_node_uses_the_public_address_of_the_chat(
+    full: Installation, connected, capsys  # noqa: F811
+):
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    assert not (bundle / "ai/librechat/.env").exists(), "the chat runs on the other node"
+    connected.call("POST", "/clients", _chat_client([], [], ""))
+    assert _sync_on(full, "edge") == 0
+    host = "https://chat.example.org"
+    assert _chat_addresses(connected) == ([f"{host}/*"], [host], f"{host}/*")
+    assert "public address is not known" not in capsys.readouterr().out
+
+
+def test_without_an_address_of_the_chat_the_realm_sync_leaves_its_client_and_says_so(
+    full: Installation, connected, capsys  # noqa: F811
+):
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    common.write_env_file(bundle / ".env", {"LIBRECHAT_PUBLIC_URL": ""})
+    host = "https://chat.example.org"
+    connected.call("POST", "/clients", _chat_client([f"{host}/*"], [host], f"{host}/*"))
+    assert _sync_on(full, "edge") == 0
+    assert _chat_addresses(connected) == ([f"{host}/*"], [host], f"{host}/*")
+    assert "librechat: its public address is not known here" in capsys.readouterr().out
+
+
+def test_on_a_single_host_the_chats_own_settings_decide(full: Installation):
+    tree = envtree.load_config_dir_tree(full.config, full.repo)
+    tree[""]["LIBRECHAT_PUBLIC_URL"] = "https://other.example.org"
+    assert realm_hardening.chat_settings(tree, full.config) == tree["ai/librechat"]
 
 
 def test_a_removed_node_loses_its_bundle(full: Installation):
