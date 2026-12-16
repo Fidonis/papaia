@@ -401,11 +401,16 @@ def _probe_links(ctx: Context) -> list[dict]:
     ]
 
 
+# Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
+# environment, which a node does not have (it has PyYAML only).
+DOCTOR_SKIP = ("addon_compat", "ctl_runtime", "state_epoch")
+
+
 def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=["addon_compat"])
+    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP)
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(
