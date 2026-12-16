@@ -775,16 +775,27 @@ def test_containers_that_do_not_start_leave_the_core_alone(tmp_path: Path, switc
     assert _steps(calls) == []
 
 
-@pytest.mark.parametrize("setting", [{"CORE_RUNNING": "0"}, {"MODE": "distributed"}])
 @pytest.mark.parametrize("switch", _SWITCHES)
-def test_the_next_start_connects_it_when_the_command_cannot(
-    tmp_path: Path, switch: str, setting: dict[str, str]
-) -> None:
-    done, calls = _run(tmp_path, _SWITCHES[switch], **setting)
+def test_with_the_core_down_the_next_start_connects_it(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], CORE_RUNNING="0")
 
     assert done.returncode == 0, done.stderr
     assert _steps(calls) == []
-    assert "next 'papaia-ctl start' connects paperless" in done.stdout
+    assert "the next 'papaia-ctl start' connects paperless" in done.stdout
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_a_distributed_installation_is_left_to_the_next_start(
+    tmp_path: Path, switch: str
+) -> None:
+    # `upgrade` and `rollback` recreate nothing there: the add-on runs on its node.
+    done, calls = _run(tmp_path, _SWITCHES[switch], MODE="distributed")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    expected = ("The next 'papaia-ctl start' connects paperless" if "data" in switch
+                else "addon start paperless" if switch == "upgrade" else "complete")
+    assert expected in done.stdout
 
 
 # ── list ─────────────────────────────────────────────────────────────────────
