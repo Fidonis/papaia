@@ -50,7 +50,7 @@ services:
 
   papaia-audit-db:
     logging: *papaia-logging
-    image: postgres:17.12-alpine3.24@sha256:4d7624c35de186e00bff1f2f8af971310fb6f9e4e2ca2bdc370c33012839cf22
+    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
     restart: unless-stopped
     environment:
       POSTGRES_DB: audit

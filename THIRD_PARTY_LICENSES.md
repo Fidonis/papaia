@@ -33,7 +33,7 @@ their images there; the table below covers the Core only.
 | `haproxy` | 3.2.26-alpine | GPL-2.0 | `infra/link-gateway` | mTLS link gateway between the nodes of a distributed installation (profile `link-gateway`, not in the include list); its include files are LGPL-2.1; used as network service |
 | `ghcr.io/fidonis/papaia-manager` | 1.11.0 | MIT | `manager` | Fidonis-maintained add-on management UI |
 | `ghcr.io/fidonis/papaia-me` | 0.2.1 | MIT | `infra/me` | Fidonis-maintained personal area `me-web` and preference store `prefs` (profile `me`, ADR 0020); the store's database is the `postgres` image listed above |
-| `ghcr.io/fidonis/papaia-connect` | 0.1.0 | MIT | `infra/connect` | Fidonis-maintained connection registry `connect` and its migration step `connect-migrate` (profile `connect`, ADR 0021); its database is the `postgres` image listed above |
+| `ghcr.io/fidonis/papaia-connect` | 0.1.1 | MIT | `infra/connect` | Fidonis-maintained connection registry `connect` and its migration step `connect-migrate` (profile `connect`, ADR 0021); its database is the `postgres` image listed above |
 | `ghcr.io/fidonis/papaia-work-web` | 0.3.0 | MIT | `infra/work` | Fidonis-maintained workplace interface `work-web` (profile `work`) |
 | `ghcr.io/fidonis/papaia-work-bff` | 0.3.0 | MIT | `infra/work` | Fidonis-maintained workplace backend `papaia-work-bff`: sign-in, conversations, tools and model calls (profile `work`); its database is the `postgres` image `18.3-alpine` listed above |
 | `ghcr.io/fidonis/papaia-egress` | 1.13.0 | MIT | `infra/egress` | own image of the core (`compat/own-images.yaml`): the egress proxy on `python:3.12.16-slim-trixie`; CPython is PSF-2.0, the Debian packages keep their copyright files in the image; notice files under `/usr/share/licenses/papaia-egress/` |
@@ -57,9 +57,9 @@ their images there; the table below covers the Core only.
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.3 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
 | `qdrant/qdrant` | v1.20.3 | Apache-2.0 | `ai/rag` | vector database |
-| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.1 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
-| `ghcr.io/fidonis/qdrant-ingest` | 1.1.2 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |
-| `ghcr.io/fidonis/papaia-knowledge-map` | 0.3.0 | MIT | `ai/knowledge-map` | Fidonis-maintained role-trimmed MCP directory of knowledge sources |
+| `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.3 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
+| `ghcr.io/fidonis/qdrant-ingest` | 1.1.3 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |
+| `ghcr.io/fidonis/papaia-knowledge-map` | 0.3.1 | MIT | `ai/knowledge-map` | Fidonis-maintained role-trimmed MCP directory of knowledge sources |
 | `docker.io/apache/tika` | 4.2.0-1 | Apache-2.0 | `ai/rag` | text extraction for qdrant-ingest |
 | `ghcr.io/speaches-ai/speaches` | 0.8.3-cpu (digest-pinned) | MIT | `ai/voice` | speech-to-text (profile `voice`); the image bundles piper-tts, phonemizer and espeak-ng (GPL-3.0) plus Ubuntu's ffmpeg build (GPL), used as network service; the shipped default model `deepdml/faster-whisper-large-v3-turbo-ct2` is MIT |
 | `ghcr.io/devnen/chatterbox-tts-server` | sha-915ae28-cpu (digest-pinned; accelerator tags `-cu128`/`-rocm` of the same commit selectable via `--voice-variant`) | MIT | `ai/voice` | text-to-speech (profile `voice`); Chatterbox model code and the multilingual weights (Resemble AI) are MIT, the embedded Perth watermarker is MIT |
