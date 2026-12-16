@@ -240,6 +240,11 @@ class Addon:
     manifest: dict
     network: str | None  # resolved networks.app_network
     attach: tuple[str, ...]
+    # The network each attached service joins, where it is not `network`.
+    attach_networks: tuple[tuple[str, str], ...] = ()
+
+    def network_of(self, service: str) -> str | None:
+        return dict(self.attach_networks).get(service, self.network)
 
 
 def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
@@ -259,13 +264,21 @@ def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
         network = (
             gen_override.resolve_app_network(raw, config_dir) if isinstance(raw, str) else None
         )
+        network = network if network and _NETWORK.match(network) else None
+        services = tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) \
+            else ()
+        joined = {} if network is None else {
+            s: gen_override.attach_network(str(entry["name"]), s, network, config_dir, path)
+            for s in services
+        }
         found.append(
             Addon(
                 str(entry["name"]),
                 deployment.addon_project(entry, repo_root),
                 manifest,
-                network if network and _NETWORK.match(network) else None,
-                tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) else (),
+                network,
+                services,
+                tuple((s, n) for s, n in joined.items() if n not in (None, network)),
             )
         )
     return found

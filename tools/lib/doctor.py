@@ -3366,35 +3366,37 @@ def _network_members(ctx: Context, network: str) -> set[str] | None:
 
 
 def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]]:
-    """One item per attached core service: is it on the add-on's app network (PLT-42-A2)?"""
+    """One item per attached core service: is it on the add-on's network the core attaches it
+    to (PLT-42-A2)? That is the app network, for Paperless also the front network."""
     items: list[dict[str, Any]] = []
     reachable = ctx.status_report().docker.reachable
     for service in addon.attach:
-        item: dict[str, Any] = {"neighbour": service, "network": addon.network}
+        network = addon.network_of(service)
+        item: dict[str, Any] = {"neighbour": service, "network": network}
         found = _core_container(ctx, service) if reachable else None
         if not reachable:
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
-        elif addon.network is None:
+        elif network is None:
             item.update(status=FAIL, text=f"attaches {service} but declares no app network")
         elif found is None:
             item.update(status=WARN, text=f"neighbour {service} does not run on this host")
         elif found[0] is None or found[1] != "running":
             item.update(status=FAIL, text=f"neighbour {service} is {found[1] or 'not created'}")
         else:
-            members = _network_members(ctx, addon.network)
+            members = _network_members(ctx, network)
             if members is None:
                 item.update(
                     status=FAIL,
-                    text=f"network {addon.network} does not exist; no network path to {service}",
+                    text=f"network {network} does not exist; no network path to {service}",
                 )
             elif found[0] not in members:
                 item.update(
                     status=FAIL,
                     text=f"no network path to neighbour {service}: {found[0]} is not on "
-                         f"network {addon.network}",
+                         f"network {network}",
                 )
             else:
-                item.update(status=PASS, text=f"{service} reachable on {addon.network}")
+                item.update(status=PASS, text=f"{service} reachable on {network}")
         items.append(item)
     return items
 
