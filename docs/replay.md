@@ -54,9 +54,10 @@ the accounts last. A run that fails half-way finds the account again when it is 
 The service signs in with SCRAM-SHA-256 through its own minimal client of the database's
 wire protocol (Python standard library, no driver).
 
-**Not covered by this version.** Uploaded files on the chat's file volumes and the chat's
-search index (`librechat-meilisearch`) are not touched: the documents in the database go,
-the stored file bytes and the index entries of the person's messages stay until LibreChat
+**Not covered by this version.** Uploaded files on the chat's file volumes, their text
+sections in the file search (`librechat-vectordb`) and the chat's search index
+(`librechat-meilisearch`) are not touched: the documents in the database go, the stored file
+bytes, the text sections and the index entries of the person's messages stay until LibreChat
 or the operator removes them. Shared assistants a person built in the chat are kept,
 since others may use them.
 

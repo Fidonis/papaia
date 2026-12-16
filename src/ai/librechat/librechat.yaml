@@ -125,6 +125,15 @@ fileConfig:
   # Maximum tokens from text files before truncation
   fileTokenLimit: 100000
 
+  # LibreChat 0.8.9 deletes a file of the file search only with both settings: it removes
+  # the stored text sections first, then the file. Without them it refuses, and the file
+  # stays. The time says from when on every LibreChat that writes to the database records
+  # who owns these sections (the core ships such a version since 1.10.0); LibreChat still
+  # refuses files uploaded before it. Do not set it to an earlier time, and keep the quotes:
+  # LibreChat accepts it only as text.
+  retainedFileCleanup: true
+  vectorOwnershipTrackingStart: "2026-12-16T00:00:00Z"
+
   # How an attachment reaches the model. LibreChat sends it as a file part of the
   # request by default, and for a custom endpoint it cannot tell whether the real
   # provider reads one. The model gateway and LocalAI drop that part, so the model

@@ -126,9 +126,9 @@ checked the case enables the account again; the service does not disable it a se
 out. Chat, model gateway and identity provider are included through the core paths
 ([below](#the-core-services)); `papaia-lifecycle` (its tombstone stays as long as the
 erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence), the
-contents of uploaded chat files, the gateway's usage rows and the container logs of chat
-and gateway are listed as not included, with the reason
-([what the core paths do not reach](#the-core-services)).
+contents of uploaded chat files with their text sections in the file search, the gateway's
+usage rows and the container logs of chat and gateway are listed as not included, with the
+reason ([what the core paths do not reach](#the-core-services)).
 
 ## The core services
 
@@ -349,7 +349,8 @@ know it offers it as a plain action, which only reads.
   there, the manager calls the routes above.
 - The pseudonymous extract of the audit trail and the entries of `papaia-lifecycle`; they
   are listed as not included.
-- The contents of uploaded chat files on the chat's file volume and the chat's search
+- The contents of uploaded chat files on the chat's file volume, the text sections of them
+  in the database of the chat's file search (`librechat-vectordb`) and the chat's search
   index (the file records are erased); listed as not included.
 - The gateway's per-request usage rows and daily usage sums under the chat account id; listed
   as not included and in the erasure proof as `not erased`, until an erase path for them is
