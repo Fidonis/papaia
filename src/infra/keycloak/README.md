@@ -166,8 +166,11 @@ The admin role of every installed module (`<module>-admin`, add-ons such as
 administration, remove that role from the composite of `papaia-admin` in Keycloak: the
 mark stays, the sync leaves the role out and `papaia-ctl realm sync --check` names it in a
 note. Adding it back makes it a member again. The members the realm template gives
-`papaia-admin` (the table below, `realm-management` rights included) are marked the same
-way by `papaia-ctl keycloak-role-sync` and stay out once taken out by hand; without the
+`papaia-admin` (the table below) stay out once taken out by hand as well:
+`papaia-ctl keycloak-role-sync`, which every start runs, marks the realm roles the same
+way, lists the `realm-management` rights in the attribute
+`papaia.admin-composite-client-roles` of `papaia-admin` (Keycloak refuses any update of
+those built-in roles) and names a member that was taken out in a note. Without the
 `realm-management` rights the manager's Users page no longer works for `papaia-admin`.
 
 | Role | Description |
