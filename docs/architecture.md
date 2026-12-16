@@ -1613,8 +1613,14 @@ the real run will do ([`tools/schemas/addon-upgrade.schema.json`](../tools/schem
 
 The restore point is `backup --only=addon:NAME`: the add-on's volumes and writable data
 directories, never the configuration directory. Rolling back with `--restore-data` replaces them
-through `restore-scoped`. An add-on that keeps writable data in its own directory instead of a named
-volume does not carry that data to the new directory.
+through `restore-scoped`.
+
+An add-on that keeps writable data in its own directory instead of a named volume does not carry
+that data to the new directory. `tools/lib/addon_data.py` finds such folders from the compose file
+and the `.env` the version runs with, and `addon upgrade` and `addon install --path` refuse while
+there is one (plan: `data`, not forcible). For an add-on outside the catalogue: put data in a named
+volume, or name the folder with a variable (`${DATA_DIRECTORY:-./data}:/data`) so that it can be
+moved.
 
 ### Config bundle seeding at `addon install`
 

@@ -25,6 +25,17 @@ Das gilt für Upgrades, deren erste Phase aus 1.12.0 oder neuer läuft. Beim ers
 noch `--exclude-volume` (unbekannte Option, Exit-Code 2). Führen Sie vorher `papaia-ctl backup`
 aus und fahren Sie nur fort, wenn es ohne `backup completed with errors` endet.
 
+## Datenordner, die die Sicherung nicht sieht
+
+Der Manager sichert aus einem Container heraus, der nur `PAPAIA_WORKSPACE_DIR`,
+`PAPAIA_CONFIG_DIR` und `PAPAIA_BACKUP_DIR` sieht. Liegt ein Datenordner eines Add-ons woanders
+auf dem Host (zum Beispiel `MEDIA_DIRECTORY` von Paperless), fehlt er in jeder Sicherung, die der
+Manager startet, auch in der geplanten. Die Sicherung nennt ihn am Ende der Ausgabe, führt ihn im
+Manifest und im Katalog unter `missing_dirs`, und `papaia-ctl doctor` meldet ihn in der Prüfung
+`addon_data`. Das Ergebnis bleibt `ok`. Legen Sie Datenordner deshalb unter
+`PAPAIA_WORKSPACE_DIR` ab (vorgeschlagen: `addon-data/<add-on>`) oder starten Sie die Sicherung
+auf dem Host.
+
 ## Sicherung durch den Hypervisor
 
 Eine VM- oder Volume-Sicherung durch den Hypervisor ist zulässig, aber kein Ersatz für
