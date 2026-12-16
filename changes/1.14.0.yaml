@@ -1,0 +1,63 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.14.0
+entries:
+  - id: core.pairing-networks
+    kind: info
+    title: Realm sync joins core services to the add-on networks of their pairings
+    explanation: >
+      From this release on, a confirmed pairing of papaia-me or papaia-work with an
+      add-on's audience puts me-web or the workplace's backend into that add-on's network,
+      and a revoked pairing or a removed add-on takes it out again. `papaia-ctl
+      keycloak-role-sync` and `papaia-ctl realm sync` apply this right away and recreate
+      the running core services whose rendered definition changed, also changes still
+      pending from a `setup` without a following `start`. After a `docker compose up` by
+      hand without the override files, run `papaia-ctl keycloak-role-sync` again.
+  - id: core.pairing-self-approval
+    kind: info
+    title: Write pairings follow the four-eyes setting, except from data class vertraulich
+    explanation: >
+      From this release on, the host account that asked for a write pairing approves it
+      itself while `approvals.four_eyes` is off (the default; never in profile kritis),
+      flagged `selbstfreigabe` in the audit row (ADR 0042); confirming the list of the bill of
+      materials in `setup` or `pairing confirm` approves them the same way, also those that
+      waited since an earlier confirmation by the same account. A write pairing whose audience
+      serves data class vertraulich (confidential) or above, or whose class cannot be
+      determined, still needs a second host account; so do the pairings of the bill of
+      materials with papaia-connect, papaia-work-me, mcp-paperless and mcp-qdrant. To keep
+      the second person for every write pairing, run `papaia-ctl settings set
+      approvals.four_eyes on`.
+  - id: core.admin-composite-by-hand
+    kind: info
+    title: A module admin role taken out of papaia-admin by hand stays out
+    explanation: >
+      From this release on, the realm sync adds the admin role of a module (add-ons such
+      as espocrm-admin and paperless-admin included) to papaia-admin once and marks it
+      with the role attribute papaia.admin-composite. A role removed from papaia-admin in
+      Keycloak is no longer added back on the next start; `papaia-ctl realm sync --check`
+      names it in a note, and adding it back in Keycloak makes it a member again. The
+      first sync after the update marks every admin role that is in papaia-admin at that
+      moment; until then `realm sync --check` reports one deviation per such role. The
+      core's own members of papaia-admin (librechat-admin, litellm-admin, manager-admin,
+      npm-admin and the others, and the realm-management rights of the manager's Users
+      page) are marked the same way by `papaia-ctl keycloak-role-sync` and stay out of
+      papaia-admin once removed there by hand.
+  - id: core.addon-audiences
+    kind: info
+    title: An add-on serves only audiences of its own
+    explanation: >
+      From this release on, an add-on whose `exposes` names an audience of the core, of
+      another module or of a tool server that other add-ons ship (mcp-paperless, mcp-qdrant,
+      mcp-qdrant-ingest, mcp-espocrm) is refused by `addon install` and `addon start`, and
+      the platform catalog is not rendered while it is active. The add-ons of the catalog are
+      not affected. Before the upgrade, give an add-on of your own that names such an audience
+      one of its own, or deactivate it.
+  - id: core.person-id-claim
+    kind: info
+    title: Exchanged tokens name the person
+    explanation: >
+      From this release on, the realm sync gives every managed client that signs persons in
+      or exchanges their tokens, such as papaia-me and papaia-work, a mapper for the claim
+      person_id, by which modules recognise the person of an exchanged token. Clients of
+      service accounts never get it. Until the first start or sync after the update,
+      `papaia-ctl realm sync --check` reports one deviation per such client.

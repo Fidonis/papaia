@@ -339,6 +339,22 @@ def test_data_never_re_exchanges_a_console_or_me_token(synced):
         assert status == 400, (client_id, result["claims"])
 
 
+def test_a_token_me_exchanged_for_flow_names_the_person_by_person_id(synced):
+    """Fidonis/papaia#748: a standard token exchange maps the claims of the exchanging
+    client; `papaia-me` maps `person_id` itself, so Flow finds the person."""
+    key, *_, password = synced
+    own = _person_token(key, "papaia-me", password)["access_token"]
+    subject = _claims(own)
+    assert subject["person_id"] == subject["sub"]
+    status, result = _exchange(key, "papaia-me", own, "aud-flow", "flow")
+    assert status == 200, result["error"]
+    claims = result["claims"]
+    assert (claims["aud"], claims["azp"]) == ("flow", "papaia-me")
+    assert claims["person_id"] == subject["sub"]
+    # a person, never also a service
+    assert "client_id" not in claims
+
+
 def test_the_console_reaches_no_connection(synced):
     """(c): no aud-mcp-* scope at the console."""
     key, *_, password = synced

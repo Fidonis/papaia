@@ -6,11 +6,15 @@ on a realm that doesn't exist yet, so an existing installation never picks up
 new roles, composites, clients or protocol mappers shipped by a newer
 papaia-realm.json template on its own. This module reconciles the live realm
 against the rendered template instead: additive only, it never deletes
-anything and never overwrites a role, a composite edge, a protocol mapper or a
-user's existing role mapping. A composite member is a realm role or a role of a
-client; `papaia-admin` carries the `realm-management` roles that let it
-administer the realm's accounts (the manager's Users page acts with the
-signed-in account's own token), and an existing realm gets them from here.
+anything and never overwrites a role (apart from the mark below), a composite
+edge, a protocol mapper or a user's existing role mapping. A composite member
+is a realm role or a role of a client; `papaia-admin` carries the
+`realm-management` roles that let it administer the realm's accounts (the
+manager's Users page acts with the signed-in account's own token), and an
+existing realm gets them from here.
+Members of `papaia-admin` are marked `papaia.admin-composite=added` (the attribute
+lib/realm_sync.py sets on module admin roles); a marked member missing from the
+composite was taken out by hand and is not added again.
 
 Clients are handled only for the Compose profiles that need them
 (PROFILE_CLIENTS), so an installation that never enables such a profile keeps
@@ -64,6 +68,13 @@ _KEYCLOAK_NODE = "infra/keycloak"
 _REALM = "papaia"
 _LEGACY_ADMIN_ROLE = "admin"
 _MIGRATION_TARGET_ROLE = "papaia-admin"
+ADMIN_ROLE = "papaia-admin"
+# On a member role of papaia-admin: a sync added it to the composite (or found it there).
+# A marked role missing from the composite was taken out by hand and is not added again
+# (#749). This sync marks the members the realm template names; lib/realm_sync.py the
+# admin roles of modules.
+ADMIN_COMPOSITE = "papaia.admin-composite"
+ADMIN_COMPOSITE_ADDED = "added"
 
 # Clients the realm template ships for an optional Compose profile. A fresh
 # install gets them from the realm import; an existing realm gets them from
@@ -297,6 +308,29 @@ def _client_role(base_url, ctx, token, client_uuid: str, name: str) -> dict | No
         raise
 
 
+def admin_marked(role: dict | None) -> bool:
+    """Whether a role carries `papaia.admin-composite=added`."""
+    value = ((role or {}).get("attributes") or {}).get(ADMIN_COMPOSITE)
+    return value == ADMIN_COMPOSITE_ADDED or value == [ADMIN_COMPOSITE_ADDED]
+
+
+def with_admin_mark(role: dict, marked: bool) -> dict:
+    """The body of a role update that sets or clears the mark. Keycloak sets the
+    description from the body and replaces the whole attribute map, so the role's own
+    description and attributes go along."""
+    attributes = {
+        k: v if isinstance(v, list) else [v]
+        for k, v in (role.get("attributes") or {}).items()
+        if k != ADMIN_COMPOSITE
+    }
+    if marked:
+        attributes[ADMIN_COMPOSITE] = [ADMIN_COMPOSITE_ADDED]
+    body = {"name": role["name"], "attributes": attributes}
+    if role.get("description") is not None:
+        body["description"] = role["description"]
+    return body
+
+
 def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
     """Add the composite members the template names and a role does not have yet.
 
@@ -304,7 +338,12 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
     (`composites.client`, a map of client id -> role names), which is how
     `papaia-admin` carries Keycloak's own user-administration rights. A client
     or a client role that cannot be found is a warning: the rest of the sync
-    still has to run."""
+    still has to run.
+
+    Members of `papaia-admin` (realm and client roles alike) are marked
+    `papaia.admin-composite=added` when added or found there. A marked member that
+    is missing was taken out by hand and stays out; a note names it. The members of
+    other composites are added as before."""
     added = 0
     client_uuids: dict[str, str | None] = {}
     for role in realm_def.get("roles", {}).get("realm", []):
@@ -323,10 +362,25 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
 
         reps: list[dict] = []
         labels: list[str] = []
+        # (path of the member role, its full representation): marked after the POST.
+        to_mark: list[tuple[str, dict]] = []
+        admin = name == ADMIN_ROLE
         for member in wanted_realm:
-            if member not in current_realm:
-                reps.append(_api(base_url, ctx, token, "GET", f"/roles/{member}"))
-                labels.append(member)
+            path = f"/roles/{urllib.parse.quote(member, safe='')}"
+            if member in current_realm:
+                if admin:
+                    rep = _api(base_url, ctx, token, "GET", path)
+                    if rep and not admin_marked(rep):
+                        to_mark.append((path, rep))
+                continue
+            rep = _api(base_url, ctx, token, "GET", path)
+            if admin and admin_marked(rep):
+                _taken_out(member)
+                continue
+            reps.append(rep)
+            labels.append(member)
+            if admin:
+                to_mark.append((path, rep))
 
         for client_id, members in wanted_client.items():
             if client_id not in client_uuids:
@@ -340,25 +394,49 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
                 )
                 continue
             for member in members:
-                if (uuid, member) in current_client:
+                present = (uuid, member) in current_client
+                if present and not admin:
                     continue
                 rep = _client_role(base_url, ctx, token, uuid, member)
+                path = f"/clients/{uuid}/roles/{urllib.parse.quote(member, safe='')}"
                 if rep is None:
-                    print(
-                        f"  composite of {name} skipped: client {client_id} has no role {member}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    if not present:
+                        print(
+                            f"  composite of {name} skipped: client {client_id} has no role "
+                            f"{member}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    continue
+                if present:
+                    if not admin_marked(rep):
+                        to_mark.append((path, rep))
+                    continue
+                if admin and admin_marked(rep):
+                    _taken_out(f"{client_id}/{member}")
                     continue
                 reps.append(rep)
                 labels.append(f"{client_id}/{member}")
+                if admin:
+                    to_mark.append((path, rep))
 
-        if not reps:
-            continue
-        _api(base_url, ctx, token, "POST", f"/roles/{name}/composites", reps)
-        added += len(reps)
-        print(f"  composites added to {name}: {labels}", flush=True)
+        if reps:
+            _api(base_url, ctx, token, "POST", f"/roles/{name}/composites", reps)
+            added += len(reps)
+            print(f"  composites added to {name}: {labels}", flush=True)
+        # After the POST: a mark without the membership would read as taken out by hand.
+        for path, rep in to_mark:
+            _api(base_url, ctx, token, "PUT", path, with_admin_mark(rep, True))
+            print(f"  {rep['name']} marked as a member of {ADMIN_ROLE}", flush=True)
     return added
+
+
+def _taken_out(label: str) -> None:
+    print(
+        f"  note: {label} was taken out of {ADMIN_ROLE} by hand; the sync leaves it out "
+        "(add it back in Keycloak to make it a member again)",
+        flush=True,
+    )
 
 
 def _active_profile_clients(root: dict[str, str]) -> set[str]:

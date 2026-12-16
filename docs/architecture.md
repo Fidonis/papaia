@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.12.0 |
-| **Manager** | papaia-manager 1.10.0 |
-| **Date** | 2026-12-13 |
-| **Status** | Active — describes the 1.12.0 release as built |
+| **Version** | 1.13.0 |
+| **Manager** | papaia-manager 1.11.0 |
+| **Date** | 2026-12-14 |
+| **Status** | Active — describes the 1.13.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |
@@ -522,7 +522,9 @@ generation 18 (`client_addresses`) in [`client-addresses.md`](client-addresses.m
 generation 20 (azp allow lists, module audit certificates and suite mode) under "azp
 allow lists of the add-on servers" below and in [`audit.md`](audit.md), generation 22
 (`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md),
-generation 23 (`events`) in [`events.md`](events.md).
+generation 23 (`events`) in [`events.md`](events.md). Generation 24 adds no manifest key:
+an add-on that declares one of its roles lists `requires.addon_api: [24]`, because the
+realm sync of an older core stops at a role its register does not name.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -549,6 +551,7 @@ generation 23 (`events`) in [`events.md`](events.md).
 | 21 | Soft docking onto the chat: an add-on that attaches a service of the profile `librechat` stays compatible while the profile is off, without a warning; what it brings for the chat (its network, tool server entry, chat content and audience mappers) lies unused until the profile is switched on; `papaia-work-bff` (profile `work`, the workplace) attachable | — |
 | 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
 | 23 | Event signing secrets: `events.send` and `events.receive`; the core keeps one secret per provider entry and receiver (`security/events/<entry>/<consumer>/`) and renders it with the receiver's address into both bundles | — |
+| 24 | Module roles of the papaia-kit 0.4.0 register: an add-on may declare `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in `exposes[].roles`, and the realm sync creates them; the tool server client `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same register; every exchange scope carries the flat `roles` claim, so a tool server can check the module role of an exchanged token; every `mcp-*` audience of the register is an audit source | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -674,6 +677,38 @@ An override whose network does not exist yet — the add-on has never been start
 is skipped rather than failing the Core start. `papaia-ctl start --addons` brings
 the add-ons up first, so the networks exist by the time the overrides are applied.
 
+**Services of confirmed pairings.** A pairing lets a core client exchange a person's token
+for an add-on's audience, so the client's own service has to reach the add-on's server.
+The same override therefore also lists, next to `attach:`, the service of every pairing the
+realm sync counts (confirmed; a self-approved write pairing only while four eyes are off)
+whose client is a sign-in client of a core profile that is on — `papaia-me` → `me-web`,
+`papaia-work` → `papaia-work-bff` — and whose audience an active add-on declares in
+`exposes`. Such a service joins like an attached one: the add-on's `app_network`, or the
+front network of Paperless. The chat relay is not among them; it follows the chat opt-in
+(`docker-compose.chat-relay-<addon>.override.yml`). A pairings file the realm sync would
+refuse adds no service (the render warns; the realm sync fails on it).
+
+**Joins are declarative.** The core never connects a container to an add-on network by
+hand: the networks are part of the service definitions `docker compose` gets, so every
+`up` that recreates a core service with the core's override files (`start`, `addon start`,
+`upgrade`, a restore) puts the service back on them. The override is written again at
+every render (`setup`, `start`, `addon install`/`start`/`upgrade`) and removed by
+`addon stop`/`remove`, and the realm sync's commands write it again from the pairings as
+they stand:
+
+- `addon start` recreates the running core services its override names, then runs
+  `npm-provision` and the role and realm sync.
+- `keycloak-role-sync` and `realm sync` (not `--check`) write the overrides of the active
+  add-ons again and bring the running core services named in one of them, before or after,
+  up with every usable core override (after the image check `start` runs). Compose
+  recreates only a service whose networks differ from its container's: one paired since the
+  last render joins, one whose pairing was revoked leaves, one recreated without the
+  override files gets its networks back. On one host only; a distributed installation
+  does it at the next `start`.
+- A core service recreated by a plain `docker compose up` without the override files
+  loses the add-on networks until one of these commands runs; recreate core services with
+  `papaia-ctl start` (or run `papaia-ctl keycloak-role-sync` afterwards).
+
 The optional mail relay is attachable like any other core service. An add-on that lists
 `smtp-relay` under `attach:` can send mail to `smtp-relay:587` — plain SMTP, no login, no
 TLS, from an address in the configured sender domain — and needs no credentials of its own.
@@ -788,14 +823,32 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
 - Confirming the list (the question, or `setup --approve-pairings=<sha256>`, also
   `papaia-ctl pairing confirm --approve-pairings=<sha256>`) confirms every read pairing
   (no `w`, no `d`) and records every write pairing as `pending`, with the confirming host
-  account as `requested_by`. A digest of another list confirms nothing.
+  account as `requested_by`. While `approvals.four_eyes` is `off` it approves instead, as
+  that account (`requested_by` and `confirmed_by`, audit `detail.selbstfreigabe`), each
+  write pairing of the list whose audience serves no data class from `confidential` up,
+  also one it requested before that still waits; the others wait, and `setup` and
+  `pairing confirm` print the `pairing approve` command of each for the second person.
+  A digest of another list confirms nothing.
 - `-y` never confirms: `setup -y` without `--approve-pairings` completes, assigns nothing
   of the list and prints the command with the digest.
 - A pairing the file already holds is left as it is, in whatever state; a second
-  confirmation of the same list changes nothing. The realm sync assigns only confirmed
+  confirmation of the same list changes nothing. That holds as well where the list gives
+  the pair other effects than the file (a later suite that adds `w` to a pair confirmed
+  for `r`): replacing the pairing would take away what is confirmed until a second person
+  approves. `pairing list` shows such a pair with its recorded effects (`confirmed with r`,
+  `recorded_effects` in `--json`), and `pairing list` and `pairing confirm` name the
+  `pairing revoke` and `pairing approve --effects=...` that give it the listed ones. The
+  realm sync assigns only confirmed
   pairings, so a write pairing of the bill of materials reaches no client until
   `papaia-ctl pairing approve` is run by another host account than the one that
-  requested it. The same person is refused, whatever `approvals.four_eyes` says.
+  requested it. The same person is refused while `approvals.four_eyes` is `on` (always
+  in profile `kritis`); while it is `off` (the default) the person who asked approves it, flagged `detail.selbstfreigabe` ([ADR 0042](adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+  Never alone, whatever the setting: a write pairing whose audience serves data class
+  `confidential` (`vertraulich`) or above, or whose class cannot be determined from the
+  active declarations (the highest `data_class_max` of the audience's operations).
+  The realm sync honours such a self-approval only while both hold; otherwise
+  it waits for a second person again and `pairing list` shows it as waiting. Every reader
+  of `pairings.yaml` counts it the same way (`realm_sync.counted_pairings`).
 - `pairing approve --client --audience --effects` for a pairing outside the bill of
   materials: a read pairing is confirmed, a write pairing is recorded as `pending` with
   the caller as `requested_by` and needs a second person as well. `pairing revoke`
@@ -845,8 +898,10 @@ the account that owns the configuration directory ([ADR 0034](adr/0034-let-a-sec
   the running user or root): only the pairing commands trust the owner as root.
 - The decision rules do not change: a write pairing is confirmed only by another named host
   account than the one that requested it (as root, `SUDO_USER`, believed only then); the
-  same person is refused and audited (`same_person`); the realm sync refuses a confirmed
-  write pairing without two different accounts. The audit row of the approval names the
+  same person is refused and audited (`same_person`) while `approvals.four_eyes` is on
+  (ADR 0042); the realm sync refuses a confirmed write pairing that does not name both
+  accounts and honours one naming the same account twice only while four eyes is off and
+  its audience serves no data class from `confidential` up. The audit row of the approval names the
   second account.
 
 The limit of the control: the account that owns the configuration directory holds the
@@ -898,14 +953,23 @@ host account like any other write. `prefs` lists the manager with the union of b
 accounts that declare the audience `papaia-prefs` while it is installed are listed with the
 effect `read` and no other, whatever effects they declare; they never write preferences.
 
+The workplace (profile `work`, papaia-work 0.3.0 and later) reads and writes a person's
+language, appearance and time zone at `prefs` as well, at `http://prefs:8080`. It has no
+platform pairing: `papaia-work` -> `papaia-prefs` is a pairing of the bill of materials. Suite
+1.12.0 lists it with `r`, so the workplace only reads; its footer and account menu write,
+which is the effect `w` and waits for a second host account. A bill of materials that lists
+the pair with `r` and `w` records it as waiting on a new installation, so the workplace reads
+nothing at `prefs` until the second person approves; an installation that confirmed `r`
+keeps that pairing until the operator revokes it and approves `rw` (see "Pairing approval").
+
 What the sync manages:
 
 | Object | Rule |
 |---|---|
 | Clients | Every register client of an installed module and the resource-server client of each registered audience a module declares. Attribute `papaia.managed=true` (a fixed value, no wildcard), `papaia.owner=<module>`, `fullScopeAllowed: false`, no implicit flow, no password grant; `standard.token.exchange.enabled` only where the register grants it; PKCE S256 on every managed client (the client policy `papaia-hardening` refuses an update of a managed client without it). Resource servers are bearer-only. A client-level mapper that adds an audience (audience mapper, audience resolve, any mapper writing `aud`) is removed: audiences come only from `aud-*` scopes. So is a client-level mapper that adds a role whatever the token scope says (hardcoded role, role name mapper, script mappers, any other mapper writing `roles`, `realm_access` or `resource_access`); Keycloak's own realm and client role mappers stay, they only show roles already in the token scope. Keycloak puts a client's own client roles, with their composites, into its token scope whatever `fullScopeAllowed` says; module roles are realm roles, so a client role of a managed client may include only other roles of that client, and every other composite (a realm role, a `realm-management` role) is removed, one audit row each. |
-| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. `aud-assist-api` also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): the assistant's API reads module roles only from that claim, and its tokens come from clients without `papaia-person`. Any other mapper of an exchange scope is removed. An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. Every exchange scope (sign-in scopes such as `aud-assist-api` and `aud-flow` and the scopes of service accounts included) also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): a server running the kit's check chain, the assistant's API among them, reads a person's module roles only from that claim, and its tokens come from clients without `papaia-person` (a sign-in client asking for the scope, or `papaia-me` and `papaia-work` exchanging for it). The claim names exactly the roles `realm_access` names and the mapper maps no role, so no token gets a role it would not have had. A scope an earlier core created without the mapper gets it on the next sync (one row `mapper roles set`, event `exchange_right_changed`); a changed `roles` mapper is removed and set again. Any other mapper of an exchange scope is removed. An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
 | `offline_access` | Only `flow-engine` and `assist-gate`, and only while Flow (`flow.*`) or the assistant (`assist.*`) is installed and declares `delegation` with purposes of its own. It is removed from every other client that can obtain a token, including a holder client whose module is not installed, and from the realm's default scopes for new clients. A manifest of any other module that declares `delegation`, or a purpose of the other holder, is refused. |
-| Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`; `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it. |
+| Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`, add-on roles such as `espocrm-admin` and `paperless-admin` included, and is marked with the role attribute `papaia.admin-composite=added` (one audit row, operation `mark_admin_composite`); a role already in the composite without the mark gets it. A marked role that is not in the composite was taken out by hand: the sync leaves it out and `realm sync` and `--check` name it in a note (no deviation); added back in Keycloak, it is a member again and kept ([ADR 0003](adr/0003-per-service-admin-roles.md), addendum). `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it, marked or not; the sync clears the mark of an admin role it takes out, so the module's admin role joins again when the module is installed again. |
 | Token scope | A sign-in client's token carries its module's roles, every existing role of a `visible_for_roles` and `papaia-confirm`. `papaia-admin` never enters a module client's scope (it is a composite of every module's admin role and of `realm-management` roles); an admin gets the module's own admin role through it. A role whose composite reaches outside that set or into client roles is left out and named in a note, and client roles are removed from a module client's scope, so an admin's token of a module client carries nothing of `realm-management` and no other module's admin role. A `visible_for_roles` entry of a module that is not installed waits until its role exists. |
 | Shared scopes | Keycloak's default scopes (`basic`, `acr`, `profile`, `email`, `roles`, `web-origins`) and `offline_access`, which every managed client gets, map no role; `offline_access` maps only its own role, and that role is no composite. Any other role mapping, a composite of `offline_access`, a role-adding mapper and a mapper that adds an audience (audience mapper, any mapper writing `aud`; event `exchange_right_changed`) on these scopes are removed: they would put the role or a fixed audience into the token of every managed client, also an exchanged one. Keycloak's own audience resolve mapper of `roles` stays: it only adds clients whose client roles are in the token, and no client role reaches a managed client's token scope. Clients of the realm template share these scopes; apart from the realm hardening their own settings are not changed. |
 | Exactly one audience | Per pair `(x, y)` of `aud-*` scopes that one managed client holds, a realm client policy `papaia-one-aud-<x>-<y>` (`x < y`): conditions `client-scopes` (type Optional) `aud-<x>` and `client-scopes` (type Optional) `aud-<y>`, no grant-type condition, profile `papaia-reject` with Keycloak's `reject-request` executor. A sign-in (authorization request, code, refresh, client credentials) or an exchange that asks for two or three `aud-*` scopes, with or without `audience`, is refused; a single one passes. With the task sources this gives (`aud-flow`, `aud-papaia-data`), (`aud-flow`, `aud-papaia-studio`) and (`aud-papaia-data`, `aud-papaia-studio`). The set is derived from the confirmed pairings on every run: missing policies are added, those of a revoked pairing removed (before its scope), at most 12 scopes per client (66 policies). The `scope` claim of an exchanged token is no source of rights; servers check `aud` only. `downscope-assertion-grant-enforcer` is not used. |
@@ -913,8 +977,9 @@ What the sync manages:
 | Data's own interface | `papaia-data-ui` signs persons in for Data's own interface (code flow with PKCE S256): confidential, client authentication `private_key_jwt` (Keycloak's `client-jwt`; the public key comes from Data's `client_keys` file, see "Client keys"; without a declaration the sync leaves a registered key in place), token exchange only for its own tokens, never an audience, no `offline_access`, no `aud-*` default scope. The policy `data-self` (conditions: token exchange, `papaia.owner=data`, and not `papaia.chain-holder=true`) admits as subject token only one with `azp` = `papaia-data-ui` whose `scope` carries no `aud-*` scope: its own session token, exchanged in one hop to `aud-mcp-*` or `aud-papaia-studio`; a token it got from an exchange and a token it received are refused. With a pairing on `aud-papaia-studio`, `data-handover` (conditions: token exchange, `papaia.owner=data`, `client-scopes` `aud-papaia-studio`) admits the handover to Studio only with a subject token of `papaia-data-ui`. The chain holder never re-exchanges a token of `papaia-data-ui`. Should the holder's attribute be missing, both Data clients fall under `data-self` and the chain is refused (fails closed). |
 | Person-only audiences | Data (`papaia-data`), the knowledge map (`mcp-knowledge-map`), every module API for Me (`kind: me`) and every audience whose entry declares `identity: [person]`. Two policies each, condition `client-scopes` of type Any (also a default scope): `papaia-person-<a>-client-credentials` (`client_credentials` → `reject-request`) and `papaia-person-<a>-exchange` (token exchange → `jwt-claim-enforcer` `sid` present; service tokens carry no `sid`). Both have mode STRICT: a condition that abstains counts as not met. `grant-type` abstains on the code-to-token request and on every token response, where in the default mode `client-scopes` alone would decide, so a person's own code-flow sign-in with `aud-<a>` would be refused (`invalid_grant`); with STRICT the two policies apply only to a `client_credentials` request and a token exchange, and a sign-in or refresh with the scope passes. A policy whose mode differs is replaced. A manifest that lists `service` for Data, the knowledge map or a Me module API is refused; `identity` must be distinct values out of `person`, `service`. |
 | Flow's console | `flow-console` signs persons in (code flow, PKCE S256) and exchanges only its own tokens: it is never an audience, so a token issued for `flow` by another client cannot be exchanged with its credentials (403 `access_denied`). Client authentication `private_key_jwt` (`clientAuthenticatorType: client-jwt`); the key pair is Flow's. Declared in Flow's `client_keys`, the sync registers the public keys of Flow's key file (see "Client keys"); without a declaration it leaves a registered key in place. Its sign-in addresses come from Flow's `client_addresses` (see "Sign-in addresses"); without a declaration the sync sets none. Its default scopes are `papaia-person` and Keycloak's `roles`: Flow reads module roles from `realm_access`, which only `roles` writes (no client role reaches the console's token scope, so `resource_access` and the audience resolve mapper add nothing). `aud-flow` is an optional scope it asks for at sign-in, assigned from the declaration while Flow serves `flow` (no pairing); its other optional scopes are its task-source pairings. |
-| The assistant's API | `assist-api` signs persons in (code flow) and is its own audience: the assistant's session check accepts only a token whose `aud` is `assist-api`. `aud-assist-api` is an optional scope it asks for at sign-in, assigned from the declaration while the assistant serves `assist-api` (no pairing); it is never a default scope. `assist-api` exchanges no token, so it holds no other `aud-*` scope and no pair policy applies; as a person-only audience it has the two `papaia-person-assist-api-*` policies, in mode STRICT, so its own code-flow sign-in with `aud-assist-api` passes. The `azp` allow-list of `assist-api` still names only the clients of confirmed pairings. Because `aud-assist-api` also writes the flat claim `roles`, the assistant's role check sees the person's module roles after its own sign-in and in a token that `papaia-me` exchanged for it; those are the roles of the asking client's token scope, the same ones `realm_access` names. |
+| The assistant's API | `assist-api` signs persons in (code flow) and is its own audience: the assistant's session check accepts only a token whose `aud` is `assist-api`. `aud-assist-api` is an optional scope it asks for at sign-in, assigned from the declaration while the assistant serves `assist-api` (no pairing); it is never a default scope. `assist-api` exchanges no token, so it holds no other `aud-*` scope and no pair policy applies; as a person-only audience it has the two `papaia-person-assist-api-*` policies, in mode STRICT, so its own code-flow sign-in with `aud-assist-api` passes. The `azp` allow-list of `assist-api` still names only the clients of confirmed pairings. Because `aud-assist-api`, like every exchange scope, also writes the flat claim `roles`, the assistant's role check sees the person's module roles after its own sign-in and in a token that `papaia-me` exchanged for it; those are the roles of the asking client's token scope, the same ones `realm_access` names. |
 | `papaia-person` | The shared person claims, a default scope of `flow-console` beside `roles`: `sub`, `auth_time` (Keycloak's `basic` mappers), `person_id` (= `sub`), `roles` (the realm roles of the token scope, flat), `groups` (full paths), `email`, `email_verified`; Keycloak adds `sid` itself, so the person-only policies accept the console's tokens. Exactly these mappers and no role mapping: any other mapper is removed (event `exchange_right_changed` if it adds an audience or takes claims from the request, `config_changed` otherwise), a changed one is replaced. Group ids (`group_ids`) have no Keycloak mapper and are not set. |
+| `person_id` | Modules name the person of a token by `person_id`, the Keycloak user id (Flow answers 403 without it). A standard token exchange maps the claims of the exchanging client (its own mappers and default scopes), not those of the subject token, so every managed client that issues tokens for persons (the sign-in clients, the public `flow-cli`, the exchange-only `papaia-data` and `papaia-chat-relay`) carries one client mapper `person_id`: user property `id`, claim `person_id`, String, in the access token and the introspection answer, not in the id token or userinfo. A token that `papaia-me` exchanges for `papaia-flow-me` therefore names the person. `flow-console` gets the claim from `papaia-person` and carries no such mapper. No other managed client carries a mapper that writes the claim, whatever its name: bearer-only clients issue no token, and a declared service account's token would name the account's own user and carry `client_id` as well, which a module refuses as both person and service. No managed client but a declared service account has a service account. A missing mapper is added, a different one replaced, a misplaced one removed (event `config_changed`); `--check` reports each first. An installation synced by an earlier core gets the mapper on the next realm sync, which `papaia-ctl start` and `papaia-ctl keycloak-role-sync` run. Clients of the realm template (`librechat`, `papaia-manager`, `oauth2-proxy`, `litellm`, `localai`) are not changed, so their tokens carry no `person_id`: the manager exchanges only for the core audiences `papaia-audit` and `papaia-prefs`, and the chat reaches the tool servers of add-ons outside the suite through the chat relay, whose client maps it. |
 | `aud-*` default scopes | No client with token exchange holds an `aud-*` scope as a default scope: a managed client gets none, a declaration that would plan one is refused, and the scope is removed from every other client with `standard.token.exchange.enabled` (bearer-only included); `--check` reports it as `fail`. |
 | Never an audience | No exchange client of the register but `papaia-data` is an audience: a client scope `aud-<client>` (for example `aud-flow-engine` or `aud-flow-console`) is removed, and so is every audience mapper naming such a client, on any client scope and any unmanaged client. LibreChat's fixed audience mappers on resource servers stay. |
 | Claims parameter | A `oidc-claims-param-token-mapper` takes claims from the caller's request; on a managed client or a shared scope it is removed (event `exchange_right_changed`). |
@@ -1380,11 +1445,16 @@ read-only; the core is their only writer.
   with `state` (`running` or `stopped`), `trust` (`platform` for core profiles and
   for add-ons of the suite matrix, otherwise `addon`), the resolved internal address,
   the public URL of each user interface (`<HOST_KEY>_HOST`, https only; without the
-  key the address the core gives the add-on's `integration.nginx` entry) and a
+  key the address the core gives the add-on's `integration.nginx` entry, else the
+  add-on's own https `<NAME>_PUBLIC_URL` from its `.env`, such as Paperless'
+  `PAPERLESS_PUBLIC_URL`; an entry whose interface has none of them is left out with a
+  warning, and the render goes on) and a
   `content_hash` (sha256 over the RFC 8785 form of the entry). Branding comes from
   the overlay file `platform/branding.yaml` (`name`, `suffix`, `contact`; logo
   `platform/brand-logo`, a PNG, JPEG or WebP image that each module serves under
-  `/_kit/brand/logo`), `approvals.four_eyes` from `platform/approvals.yaml` (default
+  `/_kit/brand/logo`); without a `name` there the catalog carries the product name
+  `papAIa` with the suffix `by Fidonis GmbH`, unless the overlay sets a suffix.
+  `approvals.four_eyes` from `platform/approvals.yaml` (default
   `off`, always `on` in security profile `kritis`); `papaia-ctl settings` writes both
   and renders the catalog. `platform_notices` carries the test-mode notice. A
   stopped add-on stays listed with `state: stopped`; its hash changes, and the
@@ -1463,7 +1533,7 @@ No Core changes required.
 | `papaia-ctl restore [--restore-point=ID] [--list] [--only=SEL[,SEL]]` | Restore a catalogued restore point. Containers are removed and recreated around the restore, not merely stopped. `--only` (`module:`, `addon:` or `volume:` selectors) scopes both the teardown and the restart to the selected units, leaving everything else running; it reads the `version: 2` manifest and is refused with `--restart-clean`, a config-directory selection, or the `manager` profile. |
 | `papaia-ctl uninstall [--clean-up] [--addons]` | Core `down` → permanently delete `$PAPAIA_CONFIG_DIR`. With `--clean-up`: also delete volumes. With `--addons`: also stop active add-on containers. Warning + confirmation required. |
 | `papaia-ctl npm-provision` | Provision the bundled Nginx Proxy Manager's proxy hosts from the rendered configuration |
-| `papaia-ctl keycloak-role-sync` | Reconcile the bundled Keycloak's realm roles, composites and protocol mappers against the rendered realm template, and grant `papaia-admin` to every holder of the legacy `admin` role, then run the realm sync. Runs on every `start`; no-op with an external OIDC provider |
+| `papaia-ctl keycloak-role-sync` | Reconcile the bundled Keycloak's realm roles, composites and protocol mappers against the rendered realm template (additive; a member of `papaia-admin` is marked `papaia.admin-composite=added` and, once taken out by hand, stays out), and grant `papaia-admin` to every holder of the legacy `admin` role, then run the realm sync. Runs on every `start`; no-op with an external OIDC provider. As a command on one host, it then writes the core overrides of the active add-ons again and recreates the running core services whose add-on networks changed (Seam 1) |
 | `papaia-ctl catalog render` | Write `platform/services.json` from the `exposes` declarations of the installed add-ons and the active core profiles (see "Platform catalog"). Every render does it as well. Exit 3 when the catalog cannot be rendered; the previous file stays |
 | `papaia-ctl settings show\|set\|unset` | Contact point, brand and the four-eyes rule `approvals.four_eyes` in `overlay/platform/` (README, `settings`). Each change is audited (`four_eyes_changed` with old and new value for the rule) and renders the catalog. Exit 1 when profile `kritis` refuses switching four eyes off |
 | `papaia-ctl privacy-pack [--out=DIR] [--check]` | Write the records of processing `docs/de/datenschutz/vvt/<module>.md` from the `storage` declarations of the core profiles; only the part between the `privacy-pack` markers is generated, text around it is kept. `--check` writes nothing and exits 1 when a generated part differs from the declarations, a module file is missing or stale, a generated table has an empty cell, or a claim of a technical lock in the package names no acceptance criterion (a test runs it in CI). An entry without a `storage` declaration is listed as such and warned about |
@@ -1474,8 +1544,8 @@ No Core changes required.
 | `papaia-ctl person status\|run\|handover REQUEST`, `papaia-ctl person sweep` | The state of a request; the run of a confirmed request (`person-export` of every module into one archive in `state/person-export/` encrypted to the passphrase of the confirmation, or `transfer-ownership` then `person-erase` with the check of the erasure journal), with one audit row per module call and the request id as correlation id, exit 1 partial, 2 refused; the deletion of an archive after its hand-over or after 14 days |
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
-| `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml`, their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
-| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval. Exit 2 for another list; nothing is changed then |
+| `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
+| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves those below data class `confidential` as the confirming account (ADR 0042) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Exit 2 when refused (same person, other effects or roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
 | `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |
@@ -1485,7 +1555,7 @@ No Core changes required.
 | `papaia-ctl addon install <name> --path=` | Seed config bundle → register in `deployment.yaml` → generate override → render Core → print Keycloak checklist. **Starts nothing.** |
 | `papaia-ctl addon components [<name>] [--json]` | Read-only. List the software each registered add-on bundles (the manifest's `components`: name, version, role, image variable), with the tag the add-on's `.env` pins instead of the catalog's marked as overridden. |
 | `papaia-ctl addon check [--target-core=PATH]` | Evaluate all active add-ons against the current — or a candidate — Core and print OK / INCOMPATIBLE / UNKNOWN. Exit 2 if any are incompatible. |
-| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` → on one host with the core running: recreate the running core services the add-on attaches (after the image check) → `npm-provision` → `keycloak-role-sync` (each failure a warning) |
+| `papaia-ctl addon start <name>` | Copy `.env` from config bundle into checkout → render Core → `docker compose up -d` → on one host with the core running: recreate the running core services the add-on attaches and those of confirmed pairings with its audiences (after the image check) → `npm-provision` → `keycloak-role-sync` (each failure a warning) |
 | `papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]]` | Move the add-on to the version in `DIR`: preconditions → compatibility gate → plan (`--dry-run` stops here) → values for new `CHANGE_ME` keys → add-on scoped restore point → seed the new keys, repoint `path`/`version`, keep the old ones as `previous` → render → `docker compose up -d --remove-orphans` if it was running. Nothing changes before the restore point; a failed start is not rolled back. |
 | `papaia-ctl addon rollback <name> [--restore-data]` | Repoint to `previous` (the gate runs against the current core), forget it, recreate the add-on. With `--restore-data`: also restore the restore point the upgrade took (`restore-scoped`). |
 | `papaia-ctl addon list [--json]` | Read-only. Every registered add-on with path, version, components, compatibility verdict and `previous`. |

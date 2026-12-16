@@ -52,15 +52,15 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     print(f"  {MODEL_OUTSIDE_NOTICE}")
 
 
-def _prefs_pairing_lines(config_dir: Path) -> list[str]:
+def _prefs_pairing_lines(config_dir: Path, repo_root: Path) -> list[str]:
     """One line per pairing with `papaia-prefs` in `security/pairings.yaml`, for the
     checklist of an external provider (Fidonis/papaia#448): the confirmed ones are on the
     allow-list of prefs and need the token exchange in the provider; the others wait."""
     from . import me_area, realm_sync  # both import the render path, which imports this
 
     try:
-        pairings = realm_sync.load_pairings(
-            realm_sync.pairings_path(config_dir), realm_sync.load_register()
+        pairings, _ = realm_sync.counted_pairings(
+            config_dir, realm_sync.load_register(), repo_root
         )
     except (realm_sync.RealmSyncError, OSError) as exc:
         return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
@@ -79,9 +79,12 @@ def _prefs_pairing_lines(config_dir: Path) -> list[str]:
     return lines or ["(no pairing yet; 'papaia-ctl pairing list' shows the requested ones)"]
 
 
-def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> None:
+def print_external_oidc_checklist(
+    config_dir: Path, tree: envtree.EnvTree, repo_root: Path | None = None
+) -> None:
     """Print a step-by-step operator checklist for completing an external OIDC
-    setup. Called after persist_tree so all resolved values are available."""
+    setup. Called after persist_tree so all resolved values are available. `repo_root`:
+    the checkout whose declarations decide which pairings count (default: this one)."""
     root = tree.get("", {})
     librechat = tree.get("ai/librechat", {})
     litellm = tree.get("ai/litellm", {})
@@ -177,7 +180,9 @@ def print_external_oidc_checklist(config_dir: Path, tree: envtree.EnvTree) -> No
         print("     approve' by a second person); papaia-ctl writes that list on setup, start")
         print("     and the add-on commands (security/azp/azp-allowlist.json). For each")
         print("     confirmed pairing, allow the token exchange in the provider as well:")
-        for line in _prefs_pairing_lines(config_dir):
+        for line in _prefs_pairing_lines(
+            config_dir, repo_root or Path(__file__).resolve().parents[2]
+        ):
             print(f"     {line}")
         print("     The manager ('papaia-manager', read only) is on the list without a")
         print("     pairing: allow its exchange to 'papaia-prefs' too if it shows a person's")

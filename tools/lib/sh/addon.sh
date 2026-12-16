@@ -588,8 +588,10 @@ _addon_connect_core() {
     fi
     _addon_attach_core "$addon_name" "$insecure" ${core_args[@]+"${core_args[@]}"}
     local step
+    # The steps themselves, not their commands: step 1 has just brought the core services
+    # onto the add-on's networks, which `keycloak-role-sync` as a command would do again.
     for step in npm-provision keycloak-role-sync; do
-        if ! ( cmd_"${step//-/_}" --config-dir="$CONFIG_DIR" ); then
+        if ! ( _provisioning_step "$step" --config-dir="$CONFIG_DIR" ); then
             case "$step" in
                 npm-provision) warn "npm-provision did not finish: the proxy may not serve the host names of $addon_name yet." ;;
                 *) warn "keycloak-role-sync did not finish: the realm may lack the clients, scopes and pairings of $addon_name." ;;
@@ -650,6 +652,63 @@ _addon_attach_core() {
     fi
 }
 
+# After the realm sync as a command (`keycloak-role-sync`, `realm-sync`) on one host with
+# the core running: the core override of every active add-on is written again with the
+# services of the pairings as they stand now (lib/gen_override.py, `paired_services`),
+# and the running core services named in one of them, before or after, are brought up
+# with the core's override files after the image check `start` runs. Compose recreates
+# only a service whose definition differs from its container: a service paired since the
+# last render (me-web for `papaia-me -> mcp-paperless`) joins the add-on's network, one
+# whose pairing was revoked leaves it, and one recreated without the override files gets
+# its networks back. A core service that does not run stays off. Never fatal: the message
+# names `papaia-ctl start`, which does the same.
+_core_rejoin_addon_networks() {
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    local listed
+    if ! listed="$(py_cli addon-core-joins)"; then
+        warn "The add-on networks of the core services could not be written again;"
+        warn "'papaia-ctl start' does it."
+        return 0
+    fi
+    [ -n "$listed" ] || return 0
+    _core_compose_args 0
+    local -a core_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+    local service
+    local -a services=()
+    while IFS= read -r service; do
+        service="${service//$'\r'/}"
+        [ -z "$service" ] && continue
+        # Naming a service to `up` would start it even with its profile off.
+        if [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+                --quiet "$service" 2>/dev/null)" ]; then
+            services+=("$service")
+        fi
+    done <<< "$listed"
+    [ "${#services[@]}" -gt 0 ] || return 0
+    info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"
+    local list verified=0
+    list="$(mktemp)"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            config --images ${services[@]+"${services[@]}"} > "$list"; then
+        verified=1
+    else
+        ( _verify_images start "$REPO_ROOT" "$list" 0 0 ) || verified=$?
+    fi
+    rm -f "$list"
+    if [ "$verified" -ne 0 ]; then
+        warn "The images of ${services[*]} did not pass the check; they keep their networks"
+        warn "until the next 'papaia-ctl start'."
+        return 0
+    fi
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} \
+            up -d --no-deps ${services[@]+"${services[@]}"}; then
+        warn "${services[*]} did not take the networks of the add-ons; run 'papaia-ctl start'"
+        warn "to complete it."
+    fi
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -676,7 +735,8 @@ cmd_addon_start() {
     # render. Gates on compatibility -- a non-zero exit (set -e) must
     # abort here, before _addon_compose_up brings containers up.
     py_cli addon-start --name="$addon_name" ${extra[@]+"${extra[@]}"}
-    # The add-on's certificates from its `pki:` request, before it starts.
+    # The add-on's certificates from its `pki:` request, before it starts; the module CA
+    # of Mein Bereich follows them.
     py_cli pki-issue || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
@@ -686,6 +746,7 @@ cmd_addon_start() {
     _egress_attach "$addon_name"
     _docker_gate_refresh "$addon_name" start "$insecure_images"
     _addon_connect_core "$addon_name" "$insecure_images"
+    _me_web_reload_module_ca
     success "addon start complete: $addon_name"
 }
 
@@ -923,12 +984,27 @@ _addon_recreate() {
     ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
     ADDON_RECREATE_STEP=up
+    _addon_switch_certificates "$addon_name"
     info "Recreating addon $addon_name from $addon_path..."
     local up_flags=(-d --remove-orphans)
     if _pull_quietly; then
         up_flags+=(--quiet-pull)
     fi
     _addon_compose up "$addon_name" "$addon_path" ${up_flags[@]+"${up_flags[@]}"}
+}
+
+# After `addon upgrade` or `addon rollback` switched add-on $1 to another version and its
+# images passed the check: the certificates of the `pki:` request of that version, before
+# its containers start again, as `addon start` issues them; the module CA of Mein Bereich
+# follows (lib/cli_pki.py). Not after a refused check, which moves the registration back:
+# the containers of the old version still run with their certificates. Not fatal: the
+# switch is done, and `addon start` or `pki renew` issues them later. An add-on that was
+# not running gets them at its `addon start`.
+_addon_switch_certificates() {
+    if ! py_cli pki-issue; then
+        warn "The platform PKI could not issue the certificates of $1 (see above); run"
+        warn "'papaia-ctl pki renew' once the cause is fixed."
+    fi
 }
 
 # Move an installed add-on to another version of itself (a directory of its
@@ -1060,6 +1136,7 @@ cmd_addon_upgrade() {
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
+    _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
 }
 
@@ -1191,7 +1268,8 @@ cmd_addon_rollback() {
 
     if [ "$restore_data" -eq 1 ]; then
         # Brings the add-on down, restores its volumes and starts it again from
-        # the directory it is registered at now.
+        # the directory it is registered at now, with the certificates of that version.
+        _addon_switch_certificates "$addon_name"
         local -a restore_flags=(--only="addon:$addon_name" --restore-point="$restore_point"
             --config-dir="$CONFIG_DIR" -y)
         [ "$insecure_images" -eq 1 ] && restore_flags+=(--insecure-images)
@@ -1204,6 +1282,7 @@ cmd_addon_rollback() {
             exit 3
         fi
     fi
+    _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
 }
 

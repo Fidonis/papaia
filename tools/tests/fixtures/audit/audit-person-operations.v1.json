@@ -1,0 +1,1591 @@
+{
+  "format": "papaia.vectors.audit-person-operations/1",
+  "schema": "audit.v1.schema.json#/$defs/person_operations_page",
+  "description": "Person route GET /v1/me/operations of papaia-audit (contract/audit.md, Person route). selection: the stored rows, the sub of the token and the operations the route answers for it, in order; pages of page_size split these operations in order. valid and invalid: answers checked against the schema.",
+  "selection": {
+    "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+    "rows": [
+      {
+        "name": "note_added_at_server",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T09:00:00.000Z",
+          "source": "paperless",
+          "seq": 41,
+          "source_seq": 41,
+          "prev_hash": "sha256:046ffa53700dea53b53f7624e0d9ed83eb6a983ea5fc0244b146518b99f59dca",
+          "hash": "sha256:2709bec5c8364fb009e51fa4284559d3efcbc938fc066a1bddb3f4bd29e68882",
+          "correlation_id": "c1-note",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "add_note",
+          "effect": "write",
+          "result": "allowed",
+          "event": "operation",
+          "object_ref": {
+            "type": "document",
+            "id": "42"
+          },
+          "data_class": "confidential"
+        }
+      },
+      {
+        "name": "note_added_at_caller",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T08:59:59.900Z",
+          "source": "papaia-work",
+          "seq": 880,
+          "source_seq": 880,
+          "prev_hash": "sha256:04d0c3944cfa48bedb7519b548424b939d06d999a21b3668eaa29dac4e09b7d3",
+          "hash": "sha256:ae3b4a58dc56a75b37d79ca5ff6f3af23739e6a7def8f0b826488014ed003645",
+          "correlation_id": "c1-note",
+          "writer": "papaia-work",
+          "role": "caller",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "add_note",
+          "effect": "write",
+          "result": "allowed",
+          "event": "operation"
+        }
+      },
+      {
+        "name": "delete_denied_at_server",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T10:00:00.000Z",
+          "source": "paperless",
+          "seq": 42,
+          "source_seq": 42,
+          "prev_hash": "sha256:9331419a2aaf64c43ab847a591e5452854713c74784c2d4d3f441ba961ca61be",
+          "hash": "sha256:f9a9e32587317070a3fe81fdaf52e0da1435cec7403d7028c796c75462315e9c",
+          "correlation_id": "c2-delete",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "delete_document",
+          "effect": "delete",
+          "result": "denied",
+          "event": "operation",
+          "error_code": "PK-AUTH-002"
+        }
+      },
+      {
+        "name": "mail_sent_same_time_other_source",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T09:00:00.000Z",
+          "source": "crm",
+          "seq": 7,
+          "source_seq": 7,
+          "prev_hash": "sha256:d5f2c85a0a8d5b9ea67daba90d821db0f52d7af33694c03a8e0d80abb5e83143",
+          "hash": "sha256:57992322f54bf2a50421a42464d361297b7360b616eb50d1d3a53db19a0972be",
+          "correlation_id": "c3-send",
+          "writer": "crm",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "crm.api",
+          "operation": "send_offer",
+          "effect": "send",
+          "result": "allowed",
+          "event": "operation",
+          "data_class": "partner_contact"
+        }
+      },
+      {
+        "name": "rows_written_with_detail",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T08:00:00.000Z",
+          "source": "papaia-data",
+          "seq": 3,
+          "source_seq": 3,
+          "prev_hash": "sha256:1c5b3d9eeac9102d4a1d684878993a8c9dfaac870e80ed05845eb977fe800612",
+          "hash": "sha256:6f3ed3f2ba9a06f02a392246fd2296942795fa61a44a122d7e2d95871a5e191a",
+          "correlation_id": "c4-sql",
+          "writer": "papaia-data",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "data.sql",
+          "operation": "update_rows",
+          "effect": "write",
+          "result": "allowed",
+          "event": "operation",
+          "detail": {
+            "rows": 3,
+            "duration_ms": 12
+          }
+        }
+      },
+      {
+        "name": "read_refused",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T11:00:00.000Z",
+          "source": "paperless",
+          "seq": 43,
+          "source_seq": 43,
+          "prev_hash": "sha256:c30d24dad426bf8c16e6db6e58b0a027061e6b7dd55536dbfa378bf536a463de",
+          "hash": "sha256:aaab86867a5e5a97ba01642ce2478e22139917fe6f0c570d0280e604dfe1b961",
+          "correlation_id": "c5-read",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "get_document",
+          "effect": "read",
+          "result": "denied",
+          "event": "operation",
+          "error_code": "PK-AUTH-002"
+        }
+      },
+      {
+        "name": "check_answered",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T11:01:00.000Z",
+          "source": "paperless",
+          "seq": 44,
+          "source_seq": 44,
+          "prev_hash": "sha256:eed06770a95a87e3b5dc58dddc6144257bd04cc9282ee88f9c5bc87ccc88e28c",
+          "hash": "sha256:a16a98abca154a47e106aa7851f0ff7a0b6cea5c966c03962d03002d773c11a4",
+          "correlation_id": "c6-check",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "check_access",
+          "effect": "check",
+          "result": "allowed",
+          "event": "operation"
+        }
+      },
+      {
+        "name": "write_of_another_person",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T11:02:00.000Z",
+          "source": "paperless",
+          "seq": 45,
+          "source_seq": 45,
+          "prev_hash": "sha256:98ca87eade52412969cda5193a77b2893e85410d872aaa17f6183c002a581845",
+          "hash": "sha256:e8d4b2e07a0c1f8fd0220ae29c9b0b04c0ee4ecc2d30e8ad7c8aac2a8153cb11",
+          "correlation_id": "c7-other",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "7d1e2f3a-4b5c-4d6e-8f70-112233445566",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "catalog_id": "paperless.documents",
+          "operation": "add_note",
+          "effect": "write",
+          "result": "allowed",
+          "event": "operation"
+        }
+      },
+      {
+        "name": "write_under_a_service_account",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T11:03:00.000Z",
+          "source": "paperless",
+          "seq": 46,
+          "source_seq": 46,
+          "prev_hash": "sha256:dac1afd17aec46ce7e24be5aa114f0096141f8b1ecc372f52bb989374a29c6d5",
+          "hash": "sha256:d49ad5a5e45338c63660ba8d362127c75e529b304ae5661bac9965e2b0c4ed1e",
+          "correlation_id": "c8-svc",
+          "writer": "paperless",
+          "role": "server",
+          "sub": "svc-flow-runner",
+          "identity_kind": "service",
+          "azp": "svc-flow-runner",
+          "catalog_id": "paperless.documents",
+          "operation": "add_note",
+          "effect": "write",
+          "result": "allowed",
+          "event": "operation",
+          "service_account": "svc-flow-runner"
+        }
+      },
+      {
+        "name": "four_eyes_change_by_the_person",
+        "row": {
+          "format": "papaia.audit/1",
+          "time": "2026-12-01T11:04:00.000Z",
+          "source": "papaia-core",
+          "seq": 9,
+          "source_seq": 9,
+          "prev_hash": "sha256:4f332d3f063397db1f0b6a6f71642cd79023fd30938059f1cb4ac923adbc6540",
+          "hash": "sha256:a5acdaf2fb99dba43f2817e9dd96d56a091f7870483b4e811dbe7df8bc8b6ea4",
+          "correlation_id": "c9-setting",
+          "writer": "papaia-core",
+          "role": "server",
+          "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+          "identity_kind": "person",
+          "azp": "papaia-work",
+          "result": "allowed",
+          "event": "four_eyes_changed",
+          "detail": {
+            "four_eyes_old": "off",
+            "four_eyes_new": "on"
+          }
+        }
+      }
+    ],
+    "page_size": 2,
+    "operations": [
+      {
+        "time": "2026-12-01T10:00:00.000Z",
+        "catalog_id": "paperless.documents",
+        "operation": "delete_document",
+        "effect": "delete",
+        "result": "denied",
+        "correlation_id": "c2-delete"
+      },
+      {
+        "time": "2026-12-01T09:00:00.000Z",
+        "catalog_id": "paperless.documents",
+        "operation": "add_note",
+        "effect": "write",
+        "result": "allowed",
+        "correlation_id": "c1-note",
+        "object_type": "document",
+        "data_class": "confidential"
+      },
+      {
+        "time": "2026-12-01T09:00:00.000Z",
+        "catalog_id": "crm.api",
+        "operation": "send_offer",
+        "effect": "send",
+        "result": "allowed",
+        "correlation_id": "c3-send",
+        "data_class": "partner_contact"
+      },
+      {
+        "time": "2026-12-01T08:00:00.000Z",
+        "catalog_id": "data.sql",
+        "operation": "update_rows",
+        "effect": "write",
+        "result": "allowed",
+        "correlation_id": "c4-sql"
+      }
+    ]
+  },
+  "valid": [
+    {
+      "name": "page of the selection",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T10:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "delete_document",
+            "effect": "delete",
+            "result": "denied",
+            "correlation_id": "c2-delete"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "crm.api",
+            "operation": "send_offer",
+            "effect": "send",
+            "result": "allowed",
+            "correlation_id": "c3-send",
+            "data_class": "partner_contact"
+          },
+          {
+            "time": "2026-12-01T08:00:00.000Z",
+            "catalog_id": "data.sql",
+            "operation": "update_rows",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c4-sql"
+          }
+        ],
+        "next_page_token": null
+      }
+    },
+    {
+      "name": "empty last page",
+      "page": {
+        "operations": [],
+        "next_page_token": null
+      }
+    },
+    {
+      "name": "page with a page token",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T10:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "delete_document",
+            "effect": "delete",
+            "result": "denied",
+            "correlation_id": "c2-delete"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": "1764579600000.paperless.41"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "object id",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential",
+            "object_ref": {
+              "type": "document",
+              "id": "42"
+            }
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "the route never answers the id of an object"
+    },
+    {
+      "name": "detail",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential",
+            "detail": {
+              "rows": 3
+            }
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "no detail of the row"
+    },
+    {
+      "name": "error code",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential",
+            "error_code": "PK-AUTH-002"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "error codes stay in the trail"
+    },
+    {
+      "name": "subject",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential",
+            "sub": "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "the item never names a person"
+    },
+    {
+      "name": "read",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "read",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "reads are not part of the activity"
+    },
+    {
+      "name": "check",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "check",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "checks are not part of the activity"
+    },
+    {
+      "name": "missing correlation id",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "required field"
+    },
+    {
+      "name": "null catalog id",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": null,
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "every item names its catalog entry"
+    },
+    {
+      "name": "page token with a slash",
+      "page": {
+        "operations": [],
+        "next_page_token": "a/b"
+      },
+      "reason": "the page token is opaque, out of [A-Za-z0-9._-] only"
+    },
+    {
+      "name": "page token too long",
+      "page": {
+        "operations": [],
+        "next_page_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "reason": "at most 256 characters"
+    },
+    {
+      "name": "missing next_page_token",
+      "page": {
+        "operations": []
+      },
+      "reason": "next_page_token is null on the last page, never left out"
+    },
+    {
+      "name": "too many operations",
+      "page": {
+        "operations": [
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          },
+          {
+            "time": "2026-12-01T09:00:00.000Z",
+            "catalog_id": "paperless.documents",
+            "operation": "add_note",
+            "effect": "write",
+            "result": "allowed",
+            "correlation_id": "c1-note",
+            "object_type": "document",
+            "data_class": "confidential"
+          }
+        ],
+        "next_page_token": null
+      },
+      "reason": "at most 100 operations per page"
+    },
+    {
+      "name": "unknown top-level field",
+      "page": {
+        "operations": [],
+        "next_page_token": null,
+        "total": 4
+      },
+      "reason": "no counts beyond the page"
+    },
+    {
+      "name": "items instead of operations",
+      "page": {
+        "items": [],
+        "next_page_token": null
+      },
+      "reason": "the list is named operations, as the other me routes name theirs"
+    }
+  ]
+}

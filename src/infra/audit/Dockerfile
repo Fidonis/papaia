@@ -11,9 +11,10 @@
 # on any host and without emulation. The final stage only copies files.
 #
 # Alpine security fixes the pinned base does not carry yet:
-# - krb5-libs 1.22.3-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
+# - krb5-libs 1.22.4-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
 #   CVE-2026-118380, CVE-2026-119079, CVE-2026-40355, CVE-2026-40356, CVE-2026-71199,
-#   CVE-2026-71200);
+#   CVE-2026-71200, fixed from 1.22.3-r0 on); 1.22.4-r0 is the version the repositories of
+#   the base serve;
 # - libcrypto3 and libssl3 3.5.10-r0: the base carries 3.5.9-r0 with CVE-2026-124709 (a
 #   denial of service in the QUIC server of OpenSSL), fixed from 3.5.9-r2 on; 3.5.10-r0 is
 #   the version the repositories of the base serve.
@@ -42,7 +43,7 @@ RUN set -eu; \
     esac; \
     test "$(cat /target/etc/apk/arch)" = "$arch"; \
     apk add --root=/target --arch="$arch" --no-scripts --no-cache --no-interactive \
-        "krb5-libs=1.22.3-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
+        "krb5-libs=1.22.4-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
         "busybox=1.37.0-r32" "busybox-binsh=1.37.0-r32" "ssl_client=1.37.0-r32" \
         "sqlite-libs=3.54.1-r0"; \
     mkdir /out; \

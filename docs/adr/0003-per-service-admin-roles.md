@@ -109,6 +109,52 @@ reverse-proxy configuration.
 - **Invent a `localai-admin` role.** Rejected — LocalAI has no OIDC
   role/group-based admin promotion to wire it into; it would be a no-op.
 
+## Addendum (2026-12-15): module admin roles taken out by hand (#749)
+
+`papaia-ctl realm sync` adds the admin role of every installed module
+(`<module>-admin`, add-on roles such as `espocrm-admin` and `paperless-admin`
+included) to `papaia-admin`. Until now it did so on every run, so an operator
+who removed one of them from the composite in Keycloak, for example to keep
+platform administrators out of the CRM's administration, lost that change on
+the next `papaia-ctl start`.
+
+- The default stays: a platform administrator is administrator everywhere,
+  and a new module admin role joins `papaia-admin`.
+- When the sync adds a module admin role to the composite, or finds it there,
+  it sets the role attribute `papaia.admin-composite=added` on that role (one
+  audited write). The state lives in Keycloak, next to the role, and survives
+  a restore of the realm.
+- A role that carries the mark but is not in the composite was taken out by
+  hand. The sync leaves it out; `realm sync` and `realm sync --check` name it
+  in a note. It is not a deviation, so `--check` still passes.
+- Adding the role back in Keycloak makes it a member again; the sync keeps it.
+- Unchanged: `papaia-auditor`, `papaia-operator` and `papaia-legal-hold` are
+  always removed from the composite (separation of duties), and the admin role
+  of a module that is gone is removed as before. When the sync removes such a
+  role it clears the mark, so the role joins again when its module is
+  installed again; a role an operator took out stays out across an uninstall.
+- Existing installations: the first sync after the update marks every module
+  admin role that is in the composite at that moment. Until then
+  `realm sync --check` reports one deviation per unmarked role.
+- The core's own members of `papaia-admin` follow the same rule. The Keycloak
+  role sync (`papaia-ctl keycloak-role-sync`, run on every start) used to add
+  every member the realm template names on every run. It now marks each
+  member of `papaia-admin` with the same attribute when it adds it or finds it
+  there: the realm roles (`librechat-admin`, `litellm-admin`, `manager-admin`,
+  `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`) and
+  the `realm-management` rights of the manager's Users page alike. A marked
+  member that is missing stays out and is named in a note. Both syncs read and
+  write the one attribute and neither adds back a marked role; only the realm
+  sync clears a mark, on a stale managed module admin role it removes itself,
+  which a template member never is. The other composites of the
+  template (`librechat-admin` with `librechat-user`) stay additive: the mark
+  records membership in `papaia-admin`, and a role may sit in several
+  composites, so one attribute cannot carry them.
+
+The permission report does not name such a role yet: papaia-audit builds it
+from direct role mappings and from an inputs file it reads strictly, so naming
+it there needs a new field in that file and a new papaia-audit image.
+
 ## References
 
 - `src/infra/keycloak/README.md` — Realm Roles table

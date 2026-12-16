@@ -28,6 +28,7 @@ from lib import (
     compat,
     gen_override,
     ingress,
+    me_area,
     model_gateway,
     modules,
     resolve,
@@ -38,10 +39,15 @@ from lib import realm_hardening as rh
 from lib.compat import CoreTarget
 from tests.test_catalog import NOW, ROOT_ENV, _install, _services, _write_env
 from tests.test_me_setup import _profiles, _setup, real_repo  # noqa: F401  (fixture)
+from tests.test_me_sign_in import _config as _me_config
+from tests.test_me_sign_in import _pairings as _me_pairings
+from tests.test_me_sign_in import _plan as _me_plan
+from tests.test_me_sign_in import _tree as _me_tree
 from tests.test_model_gateway import CORRELATION, FakeLiteLLM
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 WORK_COMPOSE = REAL_REPO / "src" / "infra" / "work" / "docker-compose.yml"
+ME_COMPOSE = REAL_REPO / "src" / "infra" / "me" / "docker-compose.yml"
 URL = "https://work.papaia.test"
 BACKCHANNEL = "http://papaia-work-bff:8000/auth/backchannel-logout"
 
@@ -264,6 +270,56 @@ def test_the_compose_file_mounts_the_folder_the_list_is_written_to():
     assert allowlist == "/run/papaia/security/azp/" + addon_azp.allowlist_path(
         Path("."), "papaia-work-me"
     ).name
+
+
+# ── language and appearance at prefs ─────────────────────────────────────────
+
+
+def test_the_workplace_reaches_prefs_where_mein_bereich_does():
+    work = yaml.safe_load(WORK_COMPOSE.read_text(encoding="utf-8"))["services"][
+        "papaia-work-bff"
+    ]
+    me = yaml.safe_load(ME_COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert work["environment"]["WORK_PREFS_URL"] == "http://prefs:8080"
+    assert work["environment"]["WORK_PREFS_URL"] == me["me-web"]["environment"]["ME_PREFS_URL"]
+    # One network, one host: both profiles are mandatory and run on the controller only, so
+    # the fixed address holds wherever the workplace runs.
+    assert "papaia-net" in work["networks"] and "papaia-net" in me["prefs"]["networks"]
+    assert me["prefs"]["profiles"] == ["me"]
+    assert modules.MODULES["me"].mandatory and modules.MODULES["work"].mandatory
+    assert {"me", "work"} <= set(topology.CONTROLLER_ONLY)
+
+
+PREFS_READ = ("papaia-work", "papaia-prefs", ["r"], "confirmed", "host:anna", "host:anna")
+PREFS_WRITE_WAITING = (
+    "papaia-work", "papaia-prefs", ["r", "w"], "pending", "host:anna", "host:anna"
+)
+PREFS_WRITE = ("papaia-work", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:dora")
+
+
+@pytest.mark.parametrize(
+    ("row", "released"),
+    [
+        (PREFS_READ, ["read"]),
+        # A write pairing assigns nothing while it waits, not even the read.
+        (PREFS_WRITE_WAITING, None),
+        (PREFS_WRITE, ["read", "write"]),
+    ],
+)
+def test_prefs_releases_the_workplace_with_the_effects_of_its_pairing(tmp_path, row, released):
+    profiles = "keycloak,audit,me,work"
+    config_dir = _me_config(tmp_path, profiles)
+    tree = _me_tree(profiles)
+    pairings = _me_pairings(row)
+    plan = _me_plan(config_dir, pairings, tree)
+    assert ("aud-papaia-prefs" in plan.clients["papaia-work"].optional_scopes) is bool(released)
+
+    platform = me_area.platform_pairings(tree)
+    doc = me_area.allowlist(plan, pairings + platform)
+    assert doc["audiences"]["papaia-prefs"].get("papaia-work") == released
+    # The manager reads by a platform pairing; the workplace has none, only its own.
+    assert doc["audiences"]["papaia-prefs"]["papaia-manager"] == ["read"]
+    assert all(p.client != "papaia-work" for p in platform)
 
 
 # ── the platform catalog ─────────────────────────────────────────────────────
