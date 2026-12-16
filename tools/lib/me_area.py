@@ -427,9 +427,25 @@ def _https_service(section: dict) -> str | None:
 def _module_ca(config_dir: Path, module: str, service: str) -> bytes | None:
     """The public CA certificate the platform PKI issued `service` of `module` with;
     None when there is none or the file holds anything but certificates."""
-    path = config_dir / "pki" / module / service / "ca.crt"
+    return _certificates(config_dir / "pki" / module / service / "ca.crt", module)
+
+
+def module_ca(config_dir: Path, module: str) -> str | None:
+    """What `module-ca/<module>.pem` holds, the CA `me-web` trusts for that module alone:
+    a copy the render made, or the module's own CA when its add-on writes the file itself
+    (papaia-flow 0.1.0). None when there is none or it holds anything but certificates."""
+    if not _MODULE_RE.match(module):
+        return None
+    found = _certificates(config_dir / REGISTRY_DIR / MODULE_CA_DIR / f"{module}.pem", module)
+    return found.decode("ascii") if found is not None else None
+
+
+def _certificates(path: Path, module: str) -> bytes | None:
+    """The PEM certificates in `path`; None for a link, anything but a regular file, a
+    file that is too large or one that holds more than certificates."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        # Not blocking: an add-on can write into `module-ca/`, and a pipe would never open.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:
