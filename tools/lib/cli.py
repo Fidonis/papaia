@@ -36,6 +36,7 @@ import yaml
 
 from . import (
     access_report,
+    addon_data,
     audit,
     backup,
     backup_crypt,
@@ -2748,6 +2749,9 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         return _fail(exc)
     for name in plan.skipped:
         print(f"WARNING: declared volume does not exist, skipping: {name}", file=sys.stderr)
+    workspace = common.parse_env_file(config_dir / ".env").get("PAPAIA_WORKSPACE_DIR", "")
+    for addon, paths in backup.missing_by_addon(plan.missing_dirs).items():
+        print(f"WARNING: {addon_data.missing_warning(addon, paths, workspace)}", file=sys.stderr)
     for entry in plan.excluded:
         if entry["reason"] == backup.OPERATOR_EXCLUSION:
             print(
@@ -2855,6 +2859,8 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
     print(f"ID\t{entry['id']}")
     print(f"SIZE_MB\t{entry['size_mb']}")
     print(f"ARTIFACTS\t{entry['artifacts']}")
+    for missing in plan.missing_dirs:
+        print(f"MISSING_DIR\t{missing['path']} ({missing['addon']})")
     return 0
 
 

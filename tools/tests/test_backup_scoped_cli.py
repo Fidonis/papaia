@@ -218,3 +218,31 @@ def test_the_scoped_teardown_skips_an_addon_whose_files_are_gone(tmp_path: Path)
     assert done.returncode == 0, done.stderr
     assert not any(c.startswith("docker compose") for c in calls)
     assert "RESTORE-STEP\tteardown\taddon:paperless\tmissing" in done.stdout
+
+
+def test_a_data_folder_out_of_reach_is_the_last_word_and_not_a_failure(tmp_path: Path) -> None:
+    snapshot = tmp_path / "backups" / "2026-10-25_10-00-00"
+    snapshot.mkdir(parents=True)
+    py_cli = f"""
+    case "$1" in
+        backup-plan)
+            printf 'SNAPSHOT\\t{snapshot.as_posix()}\\n'
+            printf 'volume\\tvolumes/paperless_pgdata.tar.gz\\t'
+            printf 'paperless_pgdata\\taddon:paperless\\n'
+            ;;
+        backup-finish)
+            printf 'ID\\t2026-10-25_10-00-00\\nSIZE_MB\\t1.5\\nARTIFACTS\\t1\\n'
+            printf 'MISSING_DIR\\t/srv/media (paperless)\\nMISSING_DIR\\t/srv/in (paperless)\\n'
+            ;;
+    esac
+    """
+
+    done, _ = _run(tmp_path, "cmd_backup --only=addon:paperless", py_cli=py_cli)
+
+    assert done.returncode == 0, done.stderr
+    assert "OK: backup complete" in done.stdout
+    last = done.stderr.splitlines()[-2:]
+    assert "NOT in this restore point" in last[0]
+    assert "/srv/media (paperless), /srv/in (paperless)" in last[0]
+    log = (tmp_path / "backups" / "backup.log").read_text(encoding="utf-8")
+    assert "missing_dirs=2" in log

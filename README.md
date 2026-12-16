@@ -1211,6 +1211,12 @@ Archives the complete installation into a timestamped subdirectory of the backup
   data. An add-on that only talks to an existing external instance owns no volumes, so that
   external instance is never pulled into the backup.
 
+  papaia-manager runs a backup in a container that sees `PAPAIA_WORKSPACE_DIR`,
+  `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` only. A data folder elsewhere on the host is not in
+  such a restore point: the run warns and names it, its manifest and the catalogue list it under
+  `missing_dirs`, and [`doctor`](#doctor) (`addon_data`) reports it. The result stays `ok`. Keep
+  data folders below `PAPAIA_WORKSPACE_DIR`, or start the backup on the host.
+
 Never archived, whatever a manifest says: the delegation keys of the assistant and of flow
 (`assist-delegation-key`, `flow-delegation-key`), the signing key of the revocation list
 (`papaia-lifecycle-key`), the local copy of the erasure journal (`papaia-erasure`), the rollback
@@ -2075,13 +2081,16 @@ The steps, in this order:
 2. **Compatibility gate** against the current core (`--force` demotes INCOMPATIBLE to a warning).
    Nothing is changed up to and including step 5: `deployment.yaml`, the configuration bundle
    and the containers stay as they were.
+   An installed version with data in its own directory is refused here as well, and `--force` does
+   not change that (see [below](#data-in-the-directory-of-a-version)).
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
    secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
    new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
    and stops; `--dry-run --json` prints it for machines
    ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
-   image check under `images`), also when the gate or the image check refuses
+   image check under `images`, data in the version's directory under `data`), also when the
+   gate, the image check or the data check refuses
    (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
    when the real run would recreate nothing, it leaves the images unchecked
    (`"status": "not-checked"`).
@@ -2117,12 +2126,52 @@ Without `-y` an upgrade asks for confirmation on a terminal and refuses to run w
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
 `install`.
 
+##### Data in the directory of a version
+
+A compose file can mount a folder by a relative path. Paperless does, unless the variables are set:
+`${MEDIA_DIRECTORY:-./data/media}`, and the same for `EXPORT_DIRECTORY` and `CONSUME_DIRECTORY`. The
+folder is then in the directory of the version. The next version is another directory and would
+start without the documents, and whoever deletes the old directory deletes them.
+
+So `addon upgrade`, and `addon install --path=DIR` for an installed add-on, refuse while there is
+such a folder, an empty one too: a network share or a scanner may still write to it. Nothing is
+moved automatically. The message names each folder and its variable with these steps:
+
+1. `papaia-ctl addon stop paperless`
+2. Move each folder to a fixed place below `PAPAIA_WORKSPACE_DIR`, with its owner and mode:
+
+   ```bash
+   sudo install -d -m 755 /srv/papaia/workspace/addon-data/paperless
+   sudo mv -T /srv/snapshots/4b1d7e90/paperless/data/media /srv/papaia/workspace/addon-data/paperless/media
+   ```
+
+   The same for `export` and `consume`. Not below `PAPAIA_CONFIG_DIR`, where a backup of the
+   add-on leaves folders out, and not elsewhere on the host, where papaia-manager cannot see them.
+   `-T` refuses a target that holds files; on macOS leave it out and check that the target does
+   not exist.
+3. Set the absolute paths in `$PAPAIA_CONFIG_DIR/addons/paperless/.env`, for example
+   `MEDIA_DIRECTORY=/srv/papaia/workspace/addon-data/paperless/media`.
+4. `papaia-ctl addon start paperless`, check that existing documents open, and take a new backup.
+   A restore point from before the move puts the folders back in their old place.
+5. Point network shares and scanners at the new folders.
+6. Repeat the upgrade.
+
+The place stays the same for every later version. No command deletes it: after `addon uninstall
+--purge-data`, delete it by hand.
+
+After an upgrade from before this check, the documents of that time are in the directory of the
+version before. The upgrade plan and `doctor` (`addon_data`) name the folder as long as that
+version is recorded as `previous`. Do not delete it: stop the add-on, bring its files to the
+folders the add-on uses now (`sudo cp -a -n <old>/. <new>/` adds what is missing and overwrites
+nothing), and start it again.
+
 `addon rollback` runs the same pipeline backwards: the gate against the current core, then the
 registration and the bundle's `.env` move back to `previous`, and the add-on is recreated. It says
 whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
 with `restore-scoped` (the add-on is taken down, its volumes are replaced, and it comes back up);
 data written since is lost. It cannot be combined with `--no-restart`, and it refuses, before
-anything changes, when no restore point was recorded or the point is gone.
+anything changes, when no restore point was recorded or the point is gone. Files the newer version
+keeps in its own directory stay there; the command names them before it asks and goes on.
 
 `deployment.yaml` records the step back:
 
@@ -2252,6 +2301,7 @@ raw values behind its summary in `details`.
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
+| `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |

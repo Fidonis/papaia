@@ -150,6 +150,19 @@ Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Daten im Ordner einer Version (Paperless).** Ohne `MEDIA_DIRECTORY`, `EXPORT_DIRECTORY` und
+`CONSUME_DIRECTORY` liegen die Dokumente von Paperless im Ordner der installierten Version. Die
+nächste Version ist ein anderer Ordner und würde ohne sie starten; wer den alten Ordner löscht,
+löscht die Dokumente. `addon upgrade` lehnt deshalb ab, bevor es etwas ändert, und nennt je
+Ordner die Variable und die Schritte: Add-on stoppen, Ordner nach
+`<PAPAIA_WORKSPACE_DIR>/addon-data/paperless` verschieben (Eigentümer und Rechte bleiben
+erhalten), die absoluten Pfade in `$PAPAIA_CONFIG_DIR/addons/paperless/.env` eintragen, Add-on
+starten und prüfen, neu sichern, Netzfreigaben und Scanner umstellen, Upgrade wiederholen.
+Wurde Paperless schon früher so aktualisiert, liegen die älteren Dokumente noch im Ordner der
+vorigen Version: nicht löschen. `papaia-ctl doctor` nennt ihn in der Prüfung `addon_data`;
+zurückholen lassen sie sich wie in der README unter „Data in the directory of a version“
+beschrieben.
+
 **Eigener Proxy (`external_proxy`) beim Sprung über 1.10.** Bis 1.9 veröffentlichten die
 Kerndienste je einen Port (`KEYCLOAK_EXT_PORT`, `MANAGER_EXT_PORT` und so fort), auf den ein
 eigener Proxy auf demselben oder einem anderen Rechner weiterleitete. Ab 1.10 veröffentlicht
