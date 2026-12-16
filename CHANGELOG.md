@@ -37,6 +37,10 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- Administrators can use Paperless right after the add-on starts for the first time. The
+  realm sync wrote the name list of the Paperless gate before it put the new role
+  `paperless-admin` into `papaia-admin`, so the gate answered `paperless_unknown_user` until
+  the next sync. It now compares the list again after a run that changed the realm.
 - Persons can delete files of the file search in the chat. LibreChat 0.8.9 refused it,
   because it deletes such a file only with two settings, `retainedFileCleanup` and
   `vectorOwnershipTrackingStart` under `fileConfig` in `librechat.yaml`, which now ship. The

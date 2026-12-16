@@ -98,7 +98,9 @@ What it manages:
   users.json`: the user names of the active persons (no service account) that hold a
   role of the module serving `mcp-paperless`, directly, through a group or through a
   composite. It is rewritten when the realm changes, so an account that is deleted,
-  deactivated or loses the role is gone after the next run, and removed when no module
+  deactivated or loses the role is gone after the next run, and compared again after a
+  run that changed the realm: a new role of the module joins `papaia-admin` in that run,
+  and the administrators are on the list right after it. It is removed when no module
   serves `mcp-paperless` any more. Keycloak's accounts are read with the master admin
   (the sync account holds no `view-users`); the list is the only thing that reads them.
   With an external identity provider the list follows the names the operator keeps in
@@ -5052,8 +5054,19 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
                 keys=keystore(config_dir),
                 master=MasterAdmin(base_url, ctx, admin_password).call,
             )
-            changes += reconciler.run()
+            realm_changes = reconciler.run()
+            changes += realm_changes
             skipped += reconciler.skipped
+            if realm_changes and not check:
+                # The name list once more: the run may have put a new role into
+                # papaia-admin (or taken one out), so others hold a Paperless role now.
+                changes += sync_paperless_users(
+                    MasterAdmin(base_url, ctx, admin_password).call,
+                    plan,
+                    config_dir,
+                    apply=True,
+                    audit=audit,
+                )
             # The azp allow-list of prefs after the realm: a pairing is released at prefs
             # only once its scope is assigned (and withdrawn on the same run it is revoked).
             changes += me_area.sync_allowlist(

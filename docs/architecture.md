@@ -1137,8 +1137,10 @@ names on a list that the realm sync writes on every run, also on every `start`:
   separator, more than 255 characters) is left out and named in a note by account id.
 - When it changes: an account that is deleted, deactivated or loses the role is gone
   from the list after the next run. The list is compared before the clients are
-  reconciled, so a reconcile that stops does not keep a removed account on it. An
-  unchanged list is not rewritten; `--check` reports a stale list as
+  reconciled, so a reconcile that stops does not keep a removed account on it. After a
+  run that changed the realm it is compared once more: when an add-on brings a new role,
+  that run puts it into `papaia-admin`, and the administrators are on the list right
+  after it. An unchanged list is not rewritten; `--check` reports a stale list as
   `fail: file security/paperless-gate/users.json: ...`.
 - A Paperless module that declares no role leaves the list empty (the gate then admits
   no name) and the run says so in a note. When no module serves `mcp-paperless` any
