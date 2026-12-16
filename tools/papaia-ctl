@@ -264,10 +264,11 @@
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
 # start, upgrade, pairing list, pairing confirm, suite verify, setup (its pairing step and
 # module offer), restore and restore-scoped (their image checks), addon install and addon
-# start (their image checks) accepts a bill of materials of scope test signed with the
-# public key in FILE; banner and audit row, refused on a release core (ADR 0030). The
-# module offer is read with it in the question round of setup and in the offer check of
-# addon install too (amendment 4). Never read from the environment or a file. Likewise
+# start (their image checks), addon upgrade and addon rollback accepts a bill of materials
+# of scope test signed with the public key in FILE; banner and audit row, refused on a
+# release core (ADR 0030). The module offer is read with it in the question round of setup
+# and in the offer check of addon install, addon upgrade and addon rollback too. Never read
+# from the environment or a file. Likewise
 # --test-password-file=FILE on breakglass create and rotate also writes the new password
 # to that new file (mode 0600), for a test without a terminal; banner and audit row,
 # refused on a release core.

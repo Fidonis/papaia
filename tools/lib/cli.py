@@ -4752,6 +4752,10 @@ def build_parser() -> argparse.ArgumentParser:
     # The result of the image check of the new version that bash ran for a dry run.
     p_addon_upgrade_plan.add_argument("--images", default=None,
                                       choices=("verified", "refused", "not-checked"))
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_upgrade_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                      default=None)
+    p_addon_upgrade_plan.add_argument("--correlation-id", default=None)
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -4761,6 +4765,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--answers-file", default=None)
     p_addon_upgrade_apply.add_argument("--restore-point", default=None)
     p_addon_upgrade_apply.add_argument("--correlation-id", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_upgrade_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                       default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
 
     p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
@@ -4775,11 +4782,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
     p_addon_rollback_plan.add_argument("--force", action="store_true")
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_rollback_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                       default=None)
+    p_addon_rollback_plan.add_argument("--correlation-id", default=None)
     p_addon_rollback_plan.set_defaults(func=cli_addon.cmd_addon_rollback_plan)
 
     p_addon_rollback_apply = sub.add_parser("addon-rollback-apply")
     p_addon_rollback_apply.add_argument("--name", required=True)
     p_addon_rollback_apply.add_argument("--force", action="store_true")
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_rollback_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                        default=None)
+    p_addon_rollback_apply.add_argument("--correlation-id", default=None)
     p_addon_rollback_apply.set_defaults(func=cli_addon.cmd_addon_rollback_apply)
 
     p_addon_list = sub.add_parser("addon-list")
