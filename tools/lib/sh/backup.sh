@@ -311,13 +311,17 @@ cmd_backup() {
         exit 3
     fi
 
-    local backup_id="" size_mb="" artifacts=""
+    local backup_id="" size_mb="" artifacts="" missing_dirs="" missing_count=0
     local key value
     while IFS=$'\t' read -r key value; do
         case "$key" in
             ID) backup_id="$value" ;;
             SIZE_MB) size_mb="$value" ;;
             ARTIFACTS) artifacts="$value" ;;
+            MISSING_DIR)
+                missing_dirs="${missing_dirs:+$missing_dirs, }$value"
+                missing_count=$((missing_count + 1))
+                ;;
         esac
     done <<< "$summary"
 
@@ -329,7 +333,7 @@ cmd_backup() {
     LAST_BACKUP_FAILED="$failed"
 
     _backup_log "$backup_dir" backup "$backup_id" "$result" \
-        "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}"
+        "artifacts=$artifacts/$total size_mb=$size_mb duration=$((SECONDS - started))s${scope:+ scope=$scope}${missing_dirs:+ missing_dirs=$missing_count}"
 
     if [ -n "$keep" ]; then
         info "Applying retention: keeping the $keep newest restore points..."
@@ -363,6 +367,12 @@ cmd_backup() {
             ;;
         failed)  error "backup failed: $backup_id (no artifact could be written)"; exit 3 ;;
     esac
+    # Last, so it is what stays on the screen. The result and the exit code do not change:
+    # everything that could be reached was written.
+    if [ -n "$missing_dirs" ]; then
+        warn "  NOT in this restore point, not reachable from here: $missing_dirs"
+        warn "  (data folders of add-ons; the warning above says what to do)"
+    fi
 }
 
 # backup of a distributed installation: one restore point on this controller, every node's

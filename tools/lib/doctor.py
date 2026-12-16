@@ -54,6 +54,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    addon_core_env,
+    addon_data,
     audit_outbox,
     backup,
     catalog,
@@ -2080,6 +2082,90 @@ def check_addon_compat(ctx: Context) -> CheckResult:
     return CheckResult(
         name, overall, summary, {"mode": mode, "addons": items, "missing_joins": joins}
     )
+
+
+def check_addon_data(ctx: Context) -> CheckResult:
+    """Data an add-on can lose with the directory of a version, or that a backup does not
+    hold (lib/addon_data.py): folders inside the directory of the installed version, files
+    an upgrade left in the one before, and data folders the newest restore point lacks."""
+    name = "addon_data"
+    deployed = deployment.load(ctx.config_dir)
+    if not deployed:
+        return _not_set_up(name)
+    topo = topology.load(deployed)
+    # On another node the add-on has one directory for every version, and the controller
+    # does not see it.
+    entries = [
+        entry for entry in deployment.active_addons(deployed)
+        if not topo.distributed or topology.addon_node(topo, entry) == topo.controller
+    ]
+    if not entries:
+        return CheckResult(name, PASS, "no active add-ons")
+    root_env = common.parse_env_file(ctx.config_dir / ".env")
+    workspace = root_env.get("PAPAIA_WORKSPACE_DIR", "")
+    lacking = _data_missing_in_backups(root_env)
+    problems: list[str] = []
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        addon = str(entry.get("name"))
+        path = deployment.resolve_addon_path(entry, ctx.repo_root)
+        previous = entry.get("previous")
+        previous_path = (
+            deployment.resolve_addon_path(previous, ctx.repo_root)
+            if isinstance(previous, dict) and previous.get("path") else None
+        )
+        kept = addon_data.kept_in_version(addon, path, ctx.config_dir)
+        found = [addon_data.kept_warning(addon, kept)] if kept else []
+        found += addon_data.warnings(
+            addon, entry, path, previous_path, ctx.config_dir, blocked=kept
+        )
+        missing = [
+            str(p) for p in backup.addon_unreachable_dirs(
+                path,
+                addon_core_env.interpolation_env(
+                    root_env,
+                    common.parse_env_file(ctx.config_dir / "addons" / addon / ".env"),
+                    common.parse_env_file(path / ".env"),
+                ),
+                ctx.config_dir,
+            )
+        ]
+        if missing:
+            found.append(addon_data.missing_warning(addon, missing, workspace))
+        elif addon in lacking:
+            found.append(addon_data.missing_in_backup_warning(addon, *lacking[addon]))
+        problems += found
+        items.append({
+            "name": addon,
+            "in_version_directory": [folder.to_json() for folder in kept],
+            "not_reachable": missing,
+            "warnings": found,
+        })
+    if problems:
+        return CheckResult(name, WARN, " ".join(problems), {"addons": items})
+    return CheckResult(
+        name, PASS, "no add-on keeps data in the directory of its version", {"addons": items}
+    )
+
+
+def _data_missing_in_backups(root_env: dict[str, str]) -> dict[str, tuple[str, list[str]]]:
+    """Add-on -> (restore point, data folders it lacks), for each add-on whose newest
+    restore point could not reach one of its data folders."""
+    target = root_env.get("PAPAIA_BACKUP_DIR", "")
+    if common.is_placeholder(target):
+        return {}
+    try:
+        entries = backup.load_index(Path(target)).get("backups") or []
+    except (backup.BackupError, OSError):
+        return {}
+    newest: dict[str, tuple[str, list[str]]] = {}
+    for point in sorted(entries, key=lambda b: str(b.get("created_at", "")), reverse=True):
+        if point.get("result") == "failed":
+            continue
+        missing = backup.missing_by_addon(point.get("missing_dirs"))
+        for addon in point.get("addons") or []:
+            newest.setdefault(str(addon), (str(point.get("id", "")), missing.get(str(addon), [])))
+    return {addon: found for addon, found in newest.items() if found[1]}
 
 
 def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, str]]:
@@ -4635,6 +4721,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("smtp", check_smtp),
     ("mail_answer_file", check_mail_answer_file),
     ("addon_compat", check_addon_compat),
+    ("addon_data", check_addon_data),
     ("container_health", check_container_health),
     ("model_gateway", check_model_gateway),
     ("model_ready", check_model_ready),

@@ -1608,6 +1608,12 @@ the real run will do ([`tools/schemas/addon-upgrade.schema.json`](../tools/schem
   `REPLACE_WITH_*` or a key under `env_replace_secrets` is a Keycloak client secret to copy in
   after the client is imported, and anything else is copied as shipped. Values already in the
   bundle are never changed; keys that disappeared stay.
+- **Images named in the bundle.** The exception to the rule above (`tools/lib/addon_image_pins.py`,
+  plan: `image_pins`): an image value that still is what an installed version shipped follows the
+  new version, or is removed when the new `.env.example` does not set it. A value the operator set
+  stays, with a warning. For an add-on outside the catalogue: name an image only as the default of
+  the compose file (`image: ${WIKI_IMAGE:-ghcr.io/example/wiki:1.2@sha256:…}`) and as a comment in
+  `.env.example`.
 - **Components and manifest.** The `components` delta by id, and the changes in `version`,
   `requires.addon_api`, `networks.attach`, new `env_replace_secrets` and new Keycloak clients and
   mappers.
@@ -1616,8 +1622,14 @@ the real run will do ([`tools/schemas/addon-upgrade.schema.json`](../tools/schem
 
 The restore point is `backup --only=addon:NAME`: the add-on's volumes and writable data
 directories, never the configuration directory. Rolling back with `--restore-data` replaces them
-through `restore-scoped`. An add-on that keeps writable data in its own directory instead of a named
-volume does not carry that data to the new directory.
+through `restore-scoped`.
+
+An add-on that keeps writable data in its own directory instead of a named volume does not carry
+that data to the new directory. `tools/lib/addon_data.py` finds such folders from the compose file
+and the `.env` the version runs with, and `addon upgrade` and `addon install --path` refuse while
+there is one (plan: `data`, not forcible). For an add-on outside the catalogue: put data in a named
+volume, or name the folder with a variable (`${DATA_DIRECTORY:-./data}:/data`) so that it can be
+moved.
 
 ### Config bundle seeding at `addon install`
 
@@ -1986,6 +1998,10 @@ addons:
       path: ../snapshots/5d07e8c4/paperless
       version: 0.9.0
       restore_point: 2026-10-25_10-00-00   # absent when no restore point was taken
+      image_pins:                   # images of the add-on's .env the upgrade moved, if any
+        PAPERLESS_IMAGE:
+          from: ghcr.io/example/paperless:2.0@sha256:…   # absent: was not set
+          to: ghcr.io/example/paperless:2.1@sha256:…     # absent: was removed
   - name: qdrant-rbac
     path: ../papaia-addons/qdrant-rbac
     version: 0.1.0
