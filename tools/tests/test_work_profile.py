@@ -332,7 +332,7 @@ def test_its_declaration_finds_its_address_and_audience_in_the_catalog(tmp_path)
     declared = yaml.safe_load(WORK_SETTINGS.read_text(encoding="utf-8"))["personal_settings"]
     assert (entry["id"], entry["kind"]) == (declared["exposes"], "me")
     assert entry["address"] == "http://papaia-work-bff:8000/api/me/settings"
-    # The categories are those the records of processing erase through the same API.
+    # What the person sees in Mein Bereich is recorded as kept data of the workplace.
     offer = next(
         e
         for e in yaml.safe_load((WORK_SETTINGS.parent / "exposes.yaml").read_text("utf-8"))[

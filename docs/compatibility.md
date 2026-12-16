@@ -482,11 +482,14 @@ python -m lib.me_profile check && python -m lib.connect_env check \
 tools/check-image-pins check --mode=release
 ```
 
-For papaia-work (`papaia-work-web`, `papaia-work-bff`), take over two declarations of the
-module from a checkout at the released tag as well, both in `src/work-bff/work_bff/me/`:
-`personal-settings.yaml` unchanged to `src/infra/work/personal-settings.yaml` (what Mein
-Bereich shows of the workplace), and the changes of `exposes.yaml` into
-`src/infra/work/exposes.yaml`.
+For papaia-work (`papaia-work-web`, `papaia-work-bff`), also copy
+`src/work-bff/work_bff/me/personal-settings.yaml` from a checkout at the released tag,
+unchanged, to `src/infra/work/personal-settings.yaml`: what Mein Bereich shows of the
+workplace, and what persons export and delete there themselves. Leave
+`src/infra/work/exposes.yaml` as it is about erasure and export on a person request: the
+module's file promises both, with an erasure journal, but the core does not call them for
+the workplace yet ([#521](https://github.com/Fidonis/papaia/issues/521)), and the record of
+processing is made from this file.
 
 `python -m lib.connect_env check` fails when the registry reads a variable that the
 compose file neither sets nor keeps at the image's default with a recorded reason

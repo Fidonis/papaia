@@ -3664,10 +3664,10 @@ changes, so the gateway's class guard judges every call
 `work-db` is never attachable. Persons with `work-admin` approve each server and its tools.
 
 **Mein Bereich.** The workplace's personal settings appear in Mein Bereich through its module
-API (audience `papaia-work-me`), and so do the person's conversations, analyses and mailboxes
-under "Meine Daten", with their export and their deletion
-(`src/infra/work/personal-settings.yaml`, the workplace's own declaration). Mein Bereich may
-read, write and delete them only through the
+API (audience `papaia-work-me`). Under "Meine Daten" persons see their own conversations,
+analyses and mailboxes, export them and delete them themselves
+(`src/infra/work/personal-settings.yaml`, the workplace's own declaration); `papaia-ctl person`
+does not cover the workplace yet. Mein Bereich may read, write and delete them only through the
 pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
 azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
 
