@@ -14,15 +14,16 @@
 #
 # Debian security fixes the pinned base does not carry yet: CVE-2026-124851 (libzstd1),
 # CVE-2026-85091 (zlib1g), CVE-2026-107494 and CVE-2026-124709 (OpenSSL: libssl3t64,
-# openssl, openssl-provider-legacy) and CVE-2026-136270 (glibc: libc6, libc-bin). The
-# packages come in exactly the fixed versions from the Debian sources of the base (apt
-# checks the archive signature and the hash of each package); dpkg installs them into a
-# copy of the target base without running any of its programs, and only the files the
-# upgrade changes reach the final stage. dpkg keeps the records of a package under its
-# architecture only for a package that can be installed once per architecture (libzstd1,
-# zlib1g, libssl3t64, libc6); openssl, openssl-provider-legacy and libc-bin have them
-# under the bare name. Remove the two stages and the COPY from debian-fixes once the base
-# digest carries these versions.
+# openssl, openssl-provider-legacy), CVE-2026-136270 (glibc: libc6, libc-bin) and
+# CVE-2026-150246 (shadow: passwd, login.defs). The packages come in exactly the fixed
+# versions from the Debian sources of the base (apt checks the archive signature and the
+# hash of each package); dpkg installs them into a copy of the target base without running
+# any of its programs, and only the files the upgrade changes reach the final stage. dpkg
+# keeps the records of a package under its architecture only for a package that can be
+# installed once per architecture (libzstd1, zlib1g, libssl3t64, libc6); openssl,
+# openssl-provider-legacy, libc-bin, passwd and login.defs have them under the bare name.
+# login.defs is the same package for every architecture. Remove the two stages and the
+# COPY from debian-fixes once the base digest carries these versions.
 FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS debian-base
 
 FROM --platform=$BUILDPLATFORM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS debian-fixes
@@ -41,11 +42,13 @@ RUN set -eu; \
         "openssl:$TARGETARCH=3.5.10-1~deb13u1" \
         "openssl-provider-legacy:$TARGETARCH=3.5.10-1~deb13u1" \
         "libc6:$TARGETARCH=2.41-12+deb13u6" \
-        "libc-bin:$TARGETARCH=2.41-12+deb13u6"; \
+        "libc-bin:$TARGETARCH=2.41-12+deb13u6" \
+        "passwd:$TARGETARCH=1:4.17.5-0+deb13u1" \
+        "login.defs=1:4.17.5-0+deb13u1"; \
     dpkg --root=/target --force-script-chrootless --install /debs/*.deb; \
     for pkg in "libzstd1:$TARGETARCH" "zlib1g:$TARGETARCH" "libssl3t64:$TARGETARCH" \
             "openssl:$TARGETARCH" "openssl-provider-legacy:$TARGETARCH" "libc6:$TARGETARCH" \
-            "libc-bin:$TARGETARCH"; do \
+            "libc-bin:$TARGETARCH" "passwd:$TARGETARCH" login.defs; do \
         dpkg-query --admindir=/target/var/lib/dpkg --listfiles "$pkg" > "/debs/$pkg.files"; \
         while read -r path; do \
             if [ -L "/target$path" ] || [ -f "/target$path" ]; then cp -a --parents "/target$path" /out/; fi; \
