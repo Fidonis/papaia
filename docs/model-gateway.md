@@ -321,11 +321,20 @@ Before LiteLLM deletes a key, the core writes one entry of kind `key_revoke` int
 erasure journal `model-gateway` (`$PAPAIA_BACKUP_DIR/erasure-journal/model-gateway.jsonl`,
 local copy in `$PAPAIA_CONFIG_DIR/state/erasure-journal/`), in the format of the journal
 `identity` (see [lifecycle](./lifecycle.md)). The entry names the key by its id, the
-SHA-256 LiteLLM stores, never by the key itself. A database brought back from an older
-backup therefore cannot hand out a revoked key unnoticed: the journal lists what has to be
-deleted again. A journal that cannot take the entry stops the revocation (and the
-uninstall) while everything is still in place. The journal exists with the `lifecycle`
-profile; without it, keys are revoked without an entry.
+SHA-256 LiteLLM stores, never by the key itself. A journal that cannot take the entry
+stops the revocation (and the uninstall) while everything is still in place. The journal
+exists with the `lifecycle` profile; without it, keys are revoked without an entry.
+
+A database brought back from an older restore point or snapshot knows a revoked key as a
+valid one, and the `.env` from the same point names it. Every `papaia-ctl start`, and so
+the start after `restore`, `rollback` and `recover-snapshot`, therefore deletes every key
+the journal names before it checks the modules' keys; a module whose key is gone that way
+gets a new one and is started again. The journal is read at the backup target and in the
+local copy. Each key that was back is one audit row (`model_key_revoked`, reason
+`journal_replay`). Until `start` reaches this step, such a key still answers. Without the
+`lifecycle` profile nothing names the revoked keys: after a restore, take the key out of
+the `.env` of every module (the next `start` revokes the old key and makes a new one), and
+delete the keys of modules uninstalled since the restore point in LiteLLM.
 
 When LiteLLM does not answer during an uninstall, the entry is journaled, the key leaves
 the add-on's `.env`, and the deletion waits in
@@ -333,10 +342,9 @@ the add-on's `.env`, and the deletion waits in
 key) until the next `papaia-ctl start`. All audit rows of one command run share one
 correlation id.
 
-Remaining risk: the management calls use LiteLLM's master key inside its container. The
-replay of journaled revocations after a restored snapshot runs in `papaia-replay`
-([replay.md](replay.md)), which deletes the key again over `/key/delete`. No management
-key of the pinned LiteLLM limited to the deletion routes has been verified, so
+Remaining risk: the management calls use LiteLLM's master key inside its container.
+`papaia-replay` ([replay.md](replay.md)) deletes in the gateway as well. No management key
+of the pinned LiteLLM limited to the deletion routes has been verified, so
 `papaia-replay` holds the master key (a copy in
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.

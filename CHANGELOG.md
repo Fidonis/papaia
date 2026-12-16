@@ -83,6 +83,13 @@ based on merged pull requests; this file mirrors the published releases.
   chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
   refused that address. It uses the chat's public address now. A single host is not affected
   ([#754](https://github.com/Fidonis/papaia/issues/754)).
+- A module key of the model gateway that was revoked stays revoked after a restore. The
+  restored database and the restored `.env` agreed on the old key, so it was valid again and
+  back in use. Every `start` now deletes the keys the erasure journal `model-gateway` names
+  as revoked and gives the modules new ones (profile `lifecycle`; docs/model-gateway.md).
+  The documentation now also names what a restore brings back and nobody replays: changed
+  passwords, removed roles, revoked pairings and replaced secrets
+  (docs/de/wiederherstellung.md).
 
 ### Known issue: some add-ons do not start after a rollback to 1.13.0
 

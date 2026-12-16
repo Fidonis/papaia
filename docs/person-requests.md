@@ -326,8 +326,8 @@ erasure journal. With findings it prints the next step and holds the core start 
 (papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
 `CORE-STARTGATE-ERASURE-HOLD`) until
 
-- the erasure is repeated (the start gate replays the journal after a restore; what remains
-  is deleted in Keycloak or with the add-on) and `person verify-erasures` runs clean; a run
+- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
+  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
   by hand checks from the point in time of the run that set the hold, or
 - an administrator acknowledges with `--ack --reason=<text>`: one audit row
   `erasure_verify_acknowledged` with the reason.

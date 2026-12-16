@@ -1516,7 +1516,14 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 `addon run` neither lists nor runs these two actions. Each run is one row
 (`module_action_run`, with add-on, action, trigger, restore point and exit code) in the host's
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
-(accounts, chat, model gateway) are applied by the core start gate, not here.
+(accounts, chat, model gateway) are not applied here. The core start gate applies them when
+its own state is older than they are: after a snapshot, on a new host and with
+`--restart-clean`. A restore without that flag leaves its state as it is, so it applies
+nothing; `person verify-erasures` then reports deleted and deactivated accounts and removed
+groups that are back, and `start` deletes revoked module keys again
+([docs/model-gateway.md](docs/model-gateway.md#revocation-and-the-erasure-journal)).
+Passwords, roles, pairings and secrets changed since the point are back as they were; repeat
+those changes.
 
 **Without the `lifecycle` profile** there is no journal at the backup target. The module then
 applies the copy it keeps itself, if its version can. Otherwise the add-on starts and

@@ -155,6 +155,29 @@ höchstens 60 Minuten.
   `papaia-ctl person verify-erasures` sauber durchläuft oder eine Administratorin mit
   `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigt (ein Audit-Eintrag).
   `restore` selbst endet trotzdem erfolgreich.
+- **Widerrufene Modulschlüssel bleiben widerrufen.** Jeder `start` löscht am Modell-Gateway
+  alle Schlüssel, die das Journal `model-gateway` als widerrufen führt, und stellt den
+  betroffenen Modulen neue aus. Ohne das Profil `lifecycle` gibt es dieses Journal nicht:
+  dann nach dem Restore die Modulschlüssel von Hand ersetzen
+  ([model-gateway.md](../model-gateway.md#revocation-and-the-erasure-journal)).
+- **Was seit dem Punkt entzogen oder ersetzt wurde, gilt sonst wieder.** Der Punkt enthält
+  Anmeldedienst und Konfiguration, wie sie damals waren. Nach dem Restore deshalb wiederholen,
+  was seither geschah:
+  - geänderte Passwörter und entfernte zweite Faktoren, vor allem nach einem Verdacht auf
+    Missbrauch: Das alte Passwort gilt wieder. Zugangsdaten der Person neu setzen.
+    `person verify-erasures` nennt nur die Anzahl (`not comparable`).
+  - entzogene Rollen, die nicht an einer Gruppe hingen (dieselbe Zeile nennt die Anzahl),
+  - aufgehobene Kopplungen und Chat-Freigaben: `papaia-ctl pairing list` prüfen, dann
+    `papaia-ctl pairing revoke` und `papaia-ctl addon chat revoke`. Auch eine Freigabe durch
+    zwei Personen gilt wieder wie zum Zeitpunkt des Punkts.
+  - getauschte Schlüssel von Dienstkonten (`papaia-ctl service-account rotate`), das
+    Notfallkonto (`papaia-ctl breakglass rotate`) und jedes andere seither ersetzte
+    Geheimnis der Konfiguration, zum Beispiel `LITELLM_MASTER_KEY`,
+  - Schlüssel, die jemand in der Oberfläche von LiteLLM selbst angelegt und seither gelöscht
+    hat: dort erneut löschen.
+
+  Das Audit auf diesem Host steht nach einem ganzen Restore ebenfalls auf dem Stand des
+  Punkts. Was seither geschah, zeigen ein angeschlossenes SIEM oder die eigenen Unterlagen.
 - **Dauer.** `restore` gibt „Restore took N s“ aus und schreibt die Dauer in `backup.log`
   (`duration=`) und in das Audit (`restore_applied`, `duration_s`). Das ist die gemessene
   Wiederherstellungszeit; Ziel sind höchstens 60 Minuten.
@@ -353,6 +376,11 @@ Unabhängig vom Profil ist nach dem Rückweg zu tun:
   Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
   wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis
   GHSA-5m6g-c2fr-4v95 anlegen, dann den Schlüssel erneut tauschen.
+- **Modulschlüssel.** Ein seit dem Upgrade widerrufener Schlüssel des Modell-Gateways gilt
+  wieder, und 1.13.0 löscht ihn nicht von selbst. In `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`
+  die Zeile `PAPAIA_MODEL_KEY=` entfernen, dann `tools/papaia-ctl addon start <modul>`: Das
+  Modul bekommt einen neuen, der alte wird gelöscht. Ein seit dem Upgrade deinstalliertes
+  Add-on ist wieder installiert; erneut deinstallieren.
 
 #### Profil nie an: drei Schritte
 

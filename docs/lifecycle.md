@@ -578,9 +578,10 @@ value; the running service publishes it within a second and writes the audit row
 up to 20 s for the published list and says when it has not appeared yet.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
-`papaia-ctl backup` leaves out. After a restore the service makes a new key, so an old
-key from a backup can never sign lists again. Modules that keep a copy of the public key
-must take the new one then.
+`papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
+new host and after `restore --restart-clean` the service makes a new key, and modules that
+keep a copy of the public key must take the new one; a restore without that flag keeps the
+volume and the key.
 
 The revocation list does not cover what a restore point brings back from before it: the
 realm's sessions and the consents behind delegations. `restore` runs `papaia-ctl
