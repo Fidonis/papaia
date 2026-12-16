@@ -47,6 +47,9 @@ services:
       AUTH_PROVIDER:        ${AUTH_PROVIDER}
       MANAGER_OIDC_CLIENT_ID: papaia-manager
       MANAGER_HOST:         ${MANAGER_PUBLIC_URL}
+      # The domain of the frame cookie pk_ui after a change (setup derives it, empty:
+      # the manager's own host only), so the other modules follow (Fidonis/papaia#716).
+      PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}
       PAPAIA_CONFIG_DIR:    ${PAPAIA_CONFIG_DIR}
       PAPAIA_WORKSPACE_DIR: ${PAPAIA_WORKSPACE_DIR}
       PAPAIA_BACKUP_DIR:    ${PAPAIA_BACKUP_DIR}

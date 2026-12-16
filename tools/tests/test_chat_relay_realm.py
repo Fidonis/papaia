@@ -175,8 +175,8 @@ def test_the_relay_is_never_paired_as_an_audience():
         _opt_in(RELAY)
 
 
-def test_an_opt_in_with_two_persons_is_the_only_way_to_write():
-    with pytest.raises(rs.RealmSyncError, match="second person"):
+def test_a_write_opt_in_names_who_asked_and_who_confirmed():
+    with pytest.raises(rs.RealmSyncError, match="who asked and who confirmed"):
         _pairings((RELAY, "mcp-paperless", ["r", "w"], "confirmed"))
 
 

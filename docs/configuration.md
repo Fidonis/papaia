@@ -105,6 +105,7 @@ next to it, even when it has an inline `:-` default.
 | `QDRANT_PUBLIC_URL` | Browser-facing Qdrant URL — the dashboard lives under `/dashboard` |
 | `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`) with direct port access only, on `127.0.0.1`; the ingester has no web interface, papaia-manager manages it |
 | `WORK_PUBLIC_URL` | Browser-facing URL of the workplace (`work-web`, profile `work`), derived by setup as `work.<domain>` on the edge and behind an external proxy; never a port address, since `work-web` publishes no port. Without an https address the platform catalog leaves the workplace out of the module switcher; the profile's own settings are under [Workplace variables](#workplace-variables) |
+| `PAPAIA_COOKIE_DOMAIN` | Domain of the frame cookies `pk_ui` (language, appearance, etag of `prefs`) and `pk_sidebar`, always derived by setup as the common parent domain of `MANAGER_PUBLIC_URL`, `ME_PUBLIC_URL` and `WORK_PUBLIC_URL` (for example `papaia.example.org`), so a change in one module reaches the others at their next page. Every `setup` writes it again; a value set by hand is replaced. Empty, and every module keeps a cookie for its own host, with fewer than two different host names, without one common parent of at least two labels (not `localhost`), for an address, for a registry suffix such as `co.uk` or `duckdns.org`, when it is or lies inside `INGRESS_APP_DOMAIN`, or while Studio's apps share the platform's site (`INGRESS_APP_SINGLE_SITE=true` without a second domain). The manager reads it as `PREFS_COOKIE_DOMAIN` and the workplace as `WORK_COOKIE_DOMAIN`; Mein Bereich (`ME_COOKIE_DOMAIN`) receives it with the image that reads it; the cookies carry no person and no secret ([#716](https://github.com/Fidonis/papaia/issues/716)) |
 
 The `OIDC_*` endpoint variables are provider-independent: they apply to
 `AUTH_PROVIDER=external_oidc` exactly as they do to the bundled Keycloak. Do not
@@ -305,11 +306,12 @@ Set in the compose file, not in `.env`:
   `http://prefs:8080` (`WORK_PREFS_URL`, the address `me-web` uses; papaia-work 0.3.0 and
   later read it), with the person's token exchanged for `papaia-prefs`. Reading needs the
   pairing `papaia-work` -> `papaia-prefs`; the language and appearance forms of its footer
-  and account menu need its effect `w` as well, approved by a second host account
+  and account menu need its effect `w` as well, a write pairing
   ([README](../README.md#workplace-work)). While `prefs` cannot be read, the values in
-  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. No cookie domain is set
-  (`WORK_PREFS_COOKIE_DOMAIN`, Fidonis/papaia#716): the workplace names its changes to the
-  other modules with a cookie of its own host and reads `prefs` again after a minute.
+  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. `WORK_COOKIE_DOMAIN` takes
+  `PAPAIA_COOKIE_DOMAIN` while `WORK_PUBLIC_URL` is set, so a change in the workplace or in
+  the manager reaches the other at its next page. Empty, the workplace names its changes
+  with a cookie of its own host and reads `prefs` again after a minute.
 - With an external identity provider, the override of the local CA clears
   `WORK_OIDC_CA_FILE`, so the sign-in trusts the system's roots.
 

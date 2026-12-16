@@ -226,7 +226,8 @@ _macos_edge_tls_steps() {
 # issues and renews on its own; `renew` is for a daily timer, `--force` issues every leaf
 # again; `rotate-ca` stages a new CA (made here, or one of the company PKI with
 # --cert/--key/--chain) and, run again, makes it the active one; `purge` deletes the
-# issued files (and with --ca the CA) while the stack is stopped.
+# issued files (and with --ca the CA) while the stack is stopped. `renew` and `rotate-ca`
+# restart a running me-web whose module CAs they changed (_me_web_reload_module_ca).
 cmd_pki() {
     local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" yes=0 ca=0
     shift || true
@@ -251,8 +252,8 @@ cmd_pki() {
     _require_setup_done
     case "$sub" in
         status)    py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
-        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
-        rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"} ;;
+        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
+        rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
         purge)
             if [ "$yes" -ne 1 ]; then
                 if ! is_tty; then
@@ -289,7 +290,7 @@ cmd_certs() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     case "$sub" in
-        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
+        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
         status) py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
         *) error "Unknown 'certs' subcommand: '${sub:-<none>}'. Valid: renew, status."; exit 2 ;;
     esac

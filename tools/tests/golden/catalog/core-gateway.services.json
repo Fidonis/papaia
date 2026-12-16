@@ -54,7 +54,8 @@
     }
   ],
   "branding": {
-    "name": "papAIa"
+    "name": "papAIa",
+    "suffix": "by Fidonis GmbH"
   },
   "approvals": {
     "four_eyes": "off"

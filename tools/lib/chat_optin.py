@@ -290,14 +290,22 @@ def _by_audience(
 
 
 def _load(config_dir: Path, register: rs.Register) -> list[rs.Pairing]:
+    """The pairings as recorded, for the writers below (under the lock of the file)."""
     try:
         return rs.load_pairings(rs.pairings_path(config_dir), register)
     except rs.RealmSyncError as exc:
         raise OptInError("pairings", str(exc)) from None
 
 
-def _relay_pairings(config_dir: Path, register: rs.Register) -> list[rs.Pairing]:
-    return [p for p in _load(config_dir, register) if p.client == RELAY]
+def _relay_pairings(
+    config_dir: Path, register: rs.Register, repo_root: Path
+) -> list[rs.Pairing]:
+    """The relay's opt-ins as the realm sync counts them (`realm_sync.counted_pairings`)."""
+    try:
+        counted, _ = rs.counted_pairings(config_dir, register, repo_root)
+    except rs.RealmSyncError as exc:
+        raise OptInError("pairings", str(exc)) from None
+    return [p for p in counted if p.client == RELAY]
 
 
 def _store(config_dir: Path, register: rs.Register, pairings: list[rs.Pairing]) -> None:
@@ -331,7 +339,7 @@ def allowed(config_dir: Path, repo_root: Path) -> list[Candidate]:
     declared effects still match, sorted by audience. Empty without any opt-in (the
     catalog is then not read)."""
     register = rs.load_register()
-    confirmed = [p for p in _relay_pairings(config_dir, register) if p.confirmed]
+    confirmed = [p for p in _relay_pairings(config_dir, register, repo_root) if p.confirmed]
     if not confirmed:
         return []
     offered = _by_audience(config_dir, repo_root, register)
@@ -362,7 +370,7 @@ def chat_entries(candidates: list[Candidate]) -> list[ChatServer]:
 def listing(config_dir: Path, repo_root: Path) -> list[dict]:
     """Every opt-in of the relay with its state, sorted by audience."""
     register = rs.load_register()
-    pairings = _relay_pairings(config_dir, register)
+    pairings = _relay_pairings(config_dir, register, repo_root)
     if not pairings:
         return []
     offered = _by_audience(config_dir, repo_root, register)
