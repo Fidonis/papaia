@@ -465,7 +465,10 @@ LibreChat, LiteLLM, LocalAI, papaia-manager and oauth2-proxy are computed from
 `DOMAIN_CLIENT` / `DOMAIN_SERVER`, `LITELLM_PUBLIC_URL`, `LOCALAI_PUBLIC_URL`,
 `MANAGER_PUBLIC_URL`, and `OAUTH2_PROXY_PUBLIC_URL` (with direct port access
 `PAPAIA_HOST:OAUTH2_PROXY_EXT_PORT`) and `NPM_ADMIN_HOST` (exact `/oauth2/callback`): `<URL>/*`, never `*` or `+`. Any other client keeps only entries with
-a fully named host and a wildcard at most as the last character of the path. A client
+a fully named host and a wildcard at most as the last character of the path. On a node
+without LibreChat's own `.env` (Keycloak's node in a distributed installation) the address
+of LibreChat is `LIBRECHAT_PUBLIC_URL` of the root `.env`, which the render writes into
+every node's bundle; without it the client keeps its addresses and the sync says so. A client
 policy `papaia-hardening` enforces PKCE and rejects the password grant and the implicit
 flow at every client with `papaia.managed=true`; Keycloak then refuses an update of such a
 client that does not name its switches and its PKCE method (send the whole client). A

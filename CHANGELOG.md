@@ -53,6 +53,11 @@ based on merged pull requests; this file mirrors the published releases.
   exist. The next `setup`, `start` or `upgrade` lists it. A person request of the operator
   (`papaia-ctl person export` and `person erase`) still does not cover the workplace
   ([#521](https://github.com/Fidonis/papaia/issues/521)).
+- Distributed installations with Keycloak and LibreChat on different nodes: the realm sync
+  set the chat's client to the address of the shipped example file on every `start`, so the
+  chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
+  refused that address. It uses the chat's public address now. A single host is not affected
+  ([#754](https://github.com/Fidonis/papaia/issues/754)).
 
 ## [1.13.0] - 2026-12-14
 
