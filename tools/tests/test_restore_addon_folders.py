@@ -141,6 +141,44 @@ def test_a_point_from_before_the_folder_was_moved_puts_it_back_at_the_old_place(
     assert _read(moved) == _TEXT
 
 
+def _ask(tmp_path: Path, stack: dict, point: str):
+    """A scoped restore that stops at the question."""
+    return _run(tmp_path, stack, _SETUP_GATE + _REGISTRATION
+                + f'cmd_restore --identity="{stack["key"]}" --restore-point={point} '
+                + _scoped(stack))[0]
+
+
+def test_a_scoped_restore_to_a_place_the_add_on_left_warns_before_it_asks(tmp_path, stack):
+    _document(stack["media"])
+    before = _backup(tmp_path, stack)
+    moved = tmp_path / "workspace" / "media"
+    moved.parent.mkdir()
+    stack["media"].rename(moved)
+    bundle = stack["config"] / "addons" / "flow"
+    bundle.mkdir(parents=True)
+    (bundle / ".env").write_text(f"MEDIA_DIRECTORY={moved}\n", encoding="utf-8")
+
+    asked = _ask(tmp_path, stack, before)
+
+    assert asked.returncode == 2 and "without confirmation" in asked.stderr, asked.stderr
+    assert f"Add-on flow no longer reads {stack['media']}. It reads {moved} now." in asked.stderr
+
+    # The check `addon rollback` makes before it moves the version back says nothing.
+    checked, _calls = _run(tmp_path, stack, "py_cli restore-resolve --only=addon:flow "
+                           f'--identity="{stack["key"]}" --backup-dir="{stack["target"]}"')
+    assert checked.returncode == 0 and "no longer reads" not in checked.stderr, checked.stderr
+
+
+def test_a_folder_that_is_only_missing_is_no_move(tmp_path, stack):
+    _document(stack["media"])
+    point = _backup(tmp_path, stack)
+    shutil.rmtree(stack["media"])
+
+    asked = _ask(tmp_path, stack, point)
+
+    assert "without confirmation" in asked.stderr and "no longer reads" not in asked.stderr
+
+
 def test_a_scoped_restore_creates_a_folder_that_was_deleted(tmp_path, stack):
     _document(stack["media"])
     _backup(tmp_path, stack)

@@ -56,6 +56,12 @@ bei gleicher Adresse).
    nennt `restore` ihn und endet mit `restore completed with errors`: den Ordner mit
    `sudo mkdir -p` anlegen, dann noch einmal wiederherstellen. Eigentümer und Rechte kommen aus
    dem Backup.
+
+   **Nach dem Umzug eines Datenordners ein neues Backup anlegen.** Ein älterer Punkt legt die
+   Daten an den alten Ort zurück. Bei `restore --only` zeigt die `.env` des Add-ons aber weiter
+   auf den neuen Ort: Das Add-on sieht die zurückgespielten Daten dann nicht, und es gibt zwei
+   Ablagen. `restore` warnt davor, bevor es fragt. Abhilfe: einen Punkt von nach dem Umzug nehmen
+   oder den ganzen Punkt zurückspielen.
 4. `tools/papaia-ctl doctor`.
 
 Ohne Einrichtung verlangt `restore` den Schalter `--from` und stellt nur den ganzen Punkt

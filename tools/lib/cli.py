@@ -3110,13 +3110,16 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
             warnings.extend(backup.operator_exclusion_notes(manifest, entry.get("id")))
         # The release and the installation of the point, before the key is asked for and
         # before anything is touched (BE-18a, RE-88).
-        # `restore` asks for the comparison; the key check of `rollback` runs before the
-        # rollback moves the checkout back and does not.
+        # `restore` asks for the comparison; the key checks of `rollback` and `addon
+        # rollback` run before the version is moved back and do not.
         release = host_restore.point_release(snapshot)
         host_restore.check_point_target(backup_dir, release, required=args.host_loss)
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        if selection is not None and args.check_release:
+            warnings.extend(backup.moved_dir_notes(
+                selection.artifacts, config_dir, Path(args.repo_root)))
         identities = backup_crypt.read_identities(args.identity) if args.identity else None
         encrypted = backup_crypt.require_key(manifest, identities)
         if encrypted:
