@@ -132,10 +132,10 @@ def test_the_image_notice_lists_the_runtime_components():
 
 # Debian security fixes the pinned trixie base does not carry yet (CVE-2026-124851 in
 # libzstd1, CVE-2026-85091 in zlib1g, CVE-2026-107494 and CVE-2026-124709 in OpenSSL,
-# CVE-2026-136270 in glibc; the base carries OpenSSL 3.5.7-1~deb13u3 and glibc
-# 2.41-12+deb13u4): every Debian-based own image takes them in these exact versions. The
-# live test (test_own_images_registry.py) reads them back from the built image on both
-# platforms.
+# CVE-2026-136270 in glibc, CVE-2026-150246 in shadow; the base carries OpenSSL
+# 3.5.7-1~deb13u3 and glibc 2.41-12+deb13u4): every Debian-based own image takes them in
+# these exact versions. The live test (test_own_images_registry.py) reads them back from
+# the built image on both platforms.
 DEBIAN_FIXES = {
     "libzstd1": "1.5.7+dfsg-1+deb13u1",
     "zlib1g": "1:1.3.dfsg+really1.3.1-1+deb13u1",
@@ -144,7 +144,11 @@ DEBIAN_FIXES = {
     "openssl-provider-legacy": "3.5.10-1~deb13u1",
     "libc6": "2.41-12+deb13u6",
     "libc-bin": "2.41-12+deb13u6",
+    "passwd": "1:4.17.5-0+deb13u1",
+    "login.defs": "1:4.17.5-0+deb13u1",
 }
+# One package for every architecture: fetched under its bare name.
+DEBIAN_ARCH_ALL = {"login.defs"}
 DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-egress",
     "ghcr.io/fidonis/papaia-lifecycle",
@@ -183,11 +187,13 @@ def test_every_debian_own_image_takes_the_fixed_packages():
         assert fixes[0][0].startswith("FROM --platform=$BUILDPLATFORM ")
         run = " ".join(i for i in fixes[0] if i.startswith("RUN "))
         for package, version in DEBIAN_FIXES.items():
-            assert f'"{package}:$TARGETARCH={version}"' in run, (
+            arch = "" if package in DEBIAN_ARCH_ALL else ":$TARGETARCH"
+            assert f'"{package}{arch}={version}"' in run, (
                 f"{image.dockerfile}: {package} is not fetched in version {version}"
             )
         # Only these packages are upgraded, and the final stage only copies the result.
-        assert run.count(":$TARGETARCH=") == len(DEBIAN_FIXES)
+        fetched = run.split("apt-get download ", 1)[1].split(";", 1)[0]
+        assert len(fetched.split()) == len(DEBIAN_FIXES)
         assert "COPY --from=debian-fixes /out/target/ /" in final
         assert not any(i.startswith("RUN ") for i in final)
     assert debian == DEBIAN_IMAGES

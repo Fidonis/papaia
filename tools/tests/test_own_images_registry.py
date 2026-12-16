@@ -44,7 +44,13 @@ import live_names
 import pytest
 import yaml
 from test_images import _bom, _new_keypair, _sign_bytes
-from test_own_images import ALPINE_FIXES, ALPINE_IMAGES, DEBIAN_FIXES, DEBIAN_IMAGES
+from test_own_images import (
+    ALPINE_FIXES,
+    ALPINE_IMAGES,
+    DEBIAN_ARCH_ALL,
+    DEBIAN_FIXES,
+    DEBIAN_IMAGES,
+)
 
 from lib import cli, images, own_images, suite
 
@@ -324,7 +330,7 @@ def test_own_images_round_trip_through_a_registry(
                      for m in index["manifests"]}
         assert platforms == {("linux", "amd64"), ("linux", "arm64")}
 
-    # The Debian-based images carry the fixed zstd, zlib, OpenSSL and glibc on both
+    # The Debian-based images carry the fixed zstd, zlib, OpenSSL, glibc and shadow on both
     # platforms.
     for name in sorted(DEBIAN_IMAGES):
         served = f"{prefix}{name}@{built[name]['digest']}"
@@ -333,7 +339,9 @@ def test_own_images_round_trip_through_a_registry(
                 status = _dpkg_status(served, f"linux/{arch}")
                 for package, fixed in DEBIAN_FIXES.items():
                     entry = status[package]
-                    assert entry["Architecture"] == arch
+                    assert entry["Architecture"] == (
+                        "all" if package in DEBIAN_ARCH_ALL else arch
+                    )
                     assert entry["Status"] == "install ok installed"
                     assert _at_least(served, entry["Version"], fixed), (
                         f"{name} ({arch}): {package} {entry['Version']} is older than {fixed}"

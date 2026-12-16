@@ -547,10 +547,11 @@ its programs, and the final stage copies only the changed files and the dpkg
 records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851),
 `zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091), the OpenSSL
 packages `libssl3t64`, `openssl` and `openssl-provider-legacy` `3.5.10-1~deb13u1`
-(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, and the
-glibc packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base
-carries `2.41-12+deb13u4`. No other package is upgraded, and no exception is written
-for a finding that has a fix.
+(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, the glibc
+packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base carries
+`2.41-12+deb13u4`, and the shadow packages `passwd` and `login.defs`
+`1:4.17.5-0+deb13u1` (CVE-2026-150246): the base carries `1:4.17.4-2`. No other
+package is upgraded, and no exception is written for a finding that has a fix.
 Once a digest of the base tag carries these versions, the pin moves to it and
 the stage goes. A fixed version that the Debian archive no longer serves fails
 the build loudly rather than silently taking another one.
