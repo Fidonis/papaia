@@ -7,7 +7,7 @@ no backup holds. A plain `restore` leaves that volume alone; `restore --restart-
 `erasure-replay` due, and a module that takes the journal at the target for the only complete
 one refuses then: the add-on would never start again.
 
-What can be missing then is only what was deleted or revoked in the module itself:
+What can be missing then is only what was deleted in the module itself:
 `papaia-ctl person erase` refuses without the journal folder.
 
 What is decided here, when the add-on is about to start, so that a step an earlier core left
@@ -313,7 +313,7 @@ def of_run(config_dir: Path, correlation_id: str) -> dict[str, dict]:
 def describe(module: str, record: dict) -> str:
     since = "the returned snapshot" if record["trigger"] == "recover-snapshot" \
         else f"restore point {record['restore_point']}"
-    return (f"{module}: what was deleted or revoked in it since {since} may be back, because "
+    return (f"{module}: what was deleted in it since {since} may be back, because "
             f"{REASONS[record['reason']]}")
 
 

@@ -76,9 +76,10 @@ höchstens 60 Minuten.
 - **Ohne Profil `lifecycle` gibt es am Sicherungsziel kein Löschjournal.** Dann spielt das
   Modul seine eigene Kopie ein, wenn seine Version das kann. Kann sie es nicht, startet das
   Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
-  gelöscht oder widerrufen wurde, kann wieder da sein (bei papaia-flow ein Lauf,
-  Benachrichtigungen, eine Vollmacht). Nach `rollback` und `restore --restart-clean` ist das
-  immer so, denn sie löschen auch die eigene Kopie. Das ist dann zu tun:
+  gelöscht wurde, kann wieder da sein (bei papaia-flow ein Lauf, Benachrichtigungen). Nach
+  `rollback` und `restore --restart-clean` ist das immer so, denn sie löschen auch die eigene
+  Kopie. Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
+  ist dann zu tun:
   1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im
      Audit. Ein ganzes Zurückspielen setzt auch die Audit-Datenbank zurück; das Audit vor dem
      Zurückspielen exportieren.

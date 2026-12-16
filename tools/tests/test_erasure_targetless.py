@@ -398,8 +398,7 @@ def test_a_module_that_needs_the_target_starts_with_a_warning(tmp_path):
     assert [a["action"] for a in _actions(tmp_path)] == ["erasure-replay", "post-restore"]
     assert _index(calls, "flow-migrate post-restore") < _index(calls, "compose up flow")
     assert module_actions.load(stack["config"]) is None
-    assert f"flow: what was deleted or revoked in it since restore point {point} may be back" \
-        in done.stderr
+    assert f"flow: what was deleted in it since restore point {point} may be back" in done.stderr
     assert "accept-loss --module=flow --confirm" in done.stderr
     assert "nothing deleted since" not in done.stdout
     row = _replay_row(stack)
@@ -513,7 +512,7 @@ def test_a_returned_snapshot_is_never_called_complete(tmp_path):
     assert done.returncode == 0, done.stderr + done.stdout
     assert _actions(tmp_path)[0] == {"action": "erasure-replay", "target": "none",
                                      "trigger": "recover-snapshot"}
-    assert "deleted or revoked in it since the returned snapshot may be back" in done.stderr
+    assert "what was deleted in it since the returned snapshot may be back" in done.stderr
     assert erasure_targetless.load(stack["config"])["flow"][0]["reason"] == "snapshot"
     assert "the erasure journal is applied in every add-on" not in done.stdout
     _index(calls, "compose up flow")

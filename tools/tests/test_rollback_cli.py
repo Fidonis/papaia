@@ -315,7 +315,7 @@ def test_deletions_in_the_add_ons_are_named_before_the_confirmation(clone, addon
 
     assert asked.returncode == 2, asked.stdout + asked.stderr
     assert "without confirmation" in asked.stderr
-    assert ("deleted or revoked in the add-ons themselves" in asked.stderr) is said
+    assert ("deleted in the add-ons themselves" in asked.stderr) is said
     assert _head(clone) == _tag(clone, "1.11.0")
 
 

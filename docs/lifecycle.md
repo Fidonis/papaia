@@ -344,16 +344,17 @@ What the module answers to `PAPAIA_ERASURE_TARGET=none`:
 After `recover-snapshot` the warning always comes: the module's own copy came back with the
 snapshot and does not know what was deleted since.
 
-`post-restore` runs in every case, so delegations end.
+`post-restore` runs in every case: no delegation is valid after a restore, so a revoked one does
+not come back either.
 
-**A warning means that what was deleted or revoked in the add-on itself since the restore point
-may be back** (papaia-flow: a run, notifications, a delegation). Repeat it there. Erasures of
-persons are not among it: `papaia-ctl person erase` refuses without the journal folder.
+**A warning means that what was deleted in the add-on itself since the restore point may be
+back** (papaia-flow: a run, notifications). Repeat it there. Erasures of persons are not among
+it: `papaia-ctl person erase` refuses without the journal folder.
 
-The audit trail names these objects where the add-on records them (papaia-flow: `run.erased`
-and `run_delegation.revoked`, with the id as object). A whole restore takes the audit database
-back to the restore point as well; what came later is only in an export or your SIEM. A restore
-of one add-on (`--only=addon:<name>`) leaves it alone.
+The audit trail names these objects where the add-on records them (papaia-flow: `run.erased`,
+with the id of the run as object). A whole restore takes the audit database back to the restore
+point as well; what came later is only in an export or your SIEM. A restore of one add-on
+(`--only=addon:<name>`) leaves it alone.
 
 Then confirm it: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` (without
 `--confirm` it only says what is open). It writes one audit row (`accept_loss`). Until then

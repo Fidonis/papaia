@@ -1296,8 +1296,8 @@ cmd_rollback() {
     # local copies go with the volumes (lib/erasure_targetless.py).
     if [ -n "$(py_cli active-addons 2>/dev/null)" ] \
             && [ "$(py_cli erasure-journal-kept | tr -d '\r')" = "no" ]; then
-        warn "What was deleted or revoked in the add-ons themselves since $point is back"
-        warn "afterwards and has to be repeated there (docs/lifecycle.md)."
+        warn "What was deleted in the add-ons themselves since $point is back afterwards and"
+        warn "has to be deleted there again (docs/lifecycle.md)."
     fi
     if [ "$finished" != "-" ] && [ "$accept_loss" -eq 0 ]; then
         warn "The upgrade finished at $finished and the installation accepted writes since"
