@@ -252,6 +252,10 @@ papaia-ctl startgate open --unverified --reason="<Grund>" \
 Den Ablauf mit frischer Anmeldung beschreibt
 [Wiederherstellung](../wiederherstellung.md#zurückgesetzter-server-vm--oder-volume-schnappschuss).
 
+Sind nach `papaia-ctl rollback` auf 1.13.0 viele Konten oder alle Administratoren deaktiviert,
+sind deaktivierte Konten wieder aktiv, oder startet ein Add-on mit „erasure-replay … failed“ nicht:
+[Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
+
 **Rückkehr.** `papaia-ctl doctor startgate` und `papaia-ctl doctor state_epoch` melden `pass`;
 danach die Neuerteilung der Vollmachten nach
 [Sicherung durch den Hypervisor](sicherung.md#sicherung-durch-den-hypervisor).

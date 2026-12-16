@@ -148,6 +148,10 @@ Modellschlüssel ein.
 `papaia-ctl upgrade` hebt den Kern auf eine neue Version; jedes Upgrade legt vorher einen
 Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg ist
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
+Der Rückweg von 1.14.0 auf 1.13.0 braucht Handarbeit: Seit dem Upgrade deaktivierte Konten sind
+wieder aktiv, und einige Add-ons starten nicht. Mit dem Profil `lifecycle` (ab Werk aus) sind
+stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade** lesen:
+[Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
 **Images in der `.env` eines Moduls (Flow, Data, Assist).** Diese Module nennen ihre Images in
