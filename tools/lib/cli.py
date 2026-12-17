@@ -2122,7 +2122,12 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
-    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root):
+    # The profiles of a partial `start` (--profiles=LIST); without them, every profile of
+    # the installation counts.
+    started = (
+        {p.strip() for p in args.profiles.split(",") if p.strip()} if args.profiles else None
+    )
+    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root, started):
         return 1
     return 0
 
@@ -5080,6 +5085,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy_list.set_defaults(func=cmd_proxy_list)
 
     p_npm = sub.add_parser("npm-provision")
+    p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
 
     p_secrets_rotate = sub.add_parser("secrets-rotate")
