@@ -1119,3 +1119,56 @@ def test_the_documents_name_addon_upgrade_and_addon_rollback_among_the_commands_
         text = (REPO / doc).read_text("utf-8")
         assert re.search(r"papaia-ctl addon upgrade [^\n`]*--test-trust-anchor=", text), doc
         assert re.search(r"papaia-ctl addon rollback [^\n`]*--test-trust-anchor=", text), doc
+
+
+# ── image-accept: the acceptance is checked with the anchor too ──────────────
+
+_UNLISTED = "ghcr.io/example/wiki:1.0.0@sha256:" + "3" * 64
+
+
+def _accept(root: Path, config: Path, tmp_path: Path, *extra: str) -> int:
+    pending = tmp_path / "pending.txt"
+    pending.write_text(_UNLISTED + "\n", encoding="utf-8")
+    return cli.main(["--repo-root", str(root), "--config-dir", str(config), "image-accept",
+                     "--addon=wiki", f"--pending-file={pending}", *extra])
+
+
+def test_image_accept_records_with_the_anchor(tmp_path, test_key, capsys):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 0
+    assert images.load_accepted(config, "wiki")
+    rows = _audit_rows(config)
+    assert [r["event"] for r in rows] == [pre.EVENT, "addon_images_accepted"]
+    assert rows[0]["detail"]["command"] == "addon-install"
+    assert "TEST TRUST ANCHOR" in capsys.readouterr().err
+
+
+def test_image_accept_without_the_anchor_still_reads_the_release_key(
+    tmp_path, test_key, capsys
+):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    assert _accept(root, config, tmp_path) == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+    assert _anchor_rows(config) == []
+
+
+def test_image_accept_refuses_a_bill_signed_with_another_key(tmp_path, test_key):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    other = _new_keypair(tmp_path, "other-signing")
+    key = _key_file(tmp_path, other[1], "other-anchor.pub")
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_image_accept_refuses_the_anchor_on_a_release_core(tmp_path, test_key):
+    root, config = _test_core(tmp_path, test_key, version="1.10.0"), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_upgrade_hands_the_anchor_to_the_acceptance_of_the_target(tmp_path):
+    text = (REPO / "tools" / "lib" / "sh" / "upgrade.sh").read_text("utf-8")
+    block = text[text.index("_upgrade_accept_record() {"):text.index("\ncmd_upgrade() {")]
+    assert 'accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")' in block
