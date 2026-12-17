@@ -163,3 +163,73 @@ def test_a_link_in_place_of_the_temp_file_is_not_followed(tmp_path):
 
     assert other.read_text(encoding="utf-8") == "keep\n"
     assert _mode(other) == 0o644
+
+
+# ─── doctor env_files ────────────────────────────────────────────────────
+
+
+def _installation(tmp_path: Path, mode: int) -> tuple[Path, Path, Path]:
+    repo, config, addon = tmp_path / "repo", tmp_path / "config", tmp_path / "wiki"
+    for rel in ("", "infra/keycloak"):
+        _env(repo / "src" / rel / ".env.example", "A=\n", 0o644)
+        _env(config / rel / ".env", "A=secret\n", mode)
+        _env(repo / "src" / rel / ".env", "A=secret\n", mode)
+    _env(config / "addons" / "wiki" / ".env", "B=secret\n", mode)
+    _env(addon / ".env", "B=secret\n", mode)
+    (config / "infra" / "keycloak").chmod(0o700)
+    (config / "deployment.yaml").write_text(
+        f"addons:\n  - {{name: wiki, path: {addon}, active: true}}\n", encoding="utf-8"
+    )
+    return repo, config, addon
+
+
+def _doctor(repo: Path, config: Path):
+    from datetime import datetime, timezone
+
+    from lib import doctor, status
+
+    ctx = doctor.Context(config, repo, run=status.run_command, probes=doctor.Probes(),
+                         now=datetime.now(timezone.utc))  # fmt: skip
+    return doctor.check_env_files(ctx)
+
+
+def test_doctor_passes_files_only_their_owner_reads(tmp_path):
+    repo, config, _ = _installation(tmp_path, 0o600)
+    result = _doctor(repo, config)
+    assert result.status == "pass", result.summary
+    assert result.details["checked"] == 6
+
+
+def test_doctor_names_every_file_the_group_or_others_may_read(tmp_path):
+    repo, config, addon = _installation(tmp_path, 0o600)
+    for path in (config / ".env", repo / "src" / "infra" / "keycloak" / ".env", addon / ".env"):
+        path.chmod(0o644)
+    (config / "infra" / "keycloak").chmod(0o750)
+    result = _doctor(repo, config)
+    assert result.status == "fail"
+    assert sorted(result.details["open"]) == sorted(
+        str(p) for p in (config / ".env", repo / "src" / "infra" / "keycloak" / ".env",
+                         addon / ".env", config / "infra" / "keycloak")
+    )  # fmt: skip
+    assert "papaia-ctl start" in result.summary
+
+
+@linux
+def test_doctor_warns_of_a_file_another_account_owns(tmp_path, monkeypatch):
+    repo, config, _ = _installation(tmp_path, 0o600)
+    stranger = config / "addons" / "wiki" / ".env"
+    real_stat = Path.stat
+
+    def stat_of_root(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == stranger:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+
+    monkeypatch.setattr(Path, "stat", stat_of_root)
+    if os.getuid() == 0:
+        pytest.skip("root owns every file here")
+    result = _doctor(repo, config)
+    assert result.status == "warn"
+    assert result.details["other_owner"] == [str(stranger)]

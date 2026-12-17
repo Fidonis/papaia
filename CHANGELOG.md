@@ -63,6 +63,9 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- `papaia-ctl doctor` checks the `.env` files of the core and of the active add-ons and the
+  folder `infra/keycloak` (check `env_files`): `fail` for one the group or others may read,
+  `warn` for a file another account owns, as a run with sudo before 1.14.0 left them.
 - papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
   the person's own changes (the server's `operation` rows for the person with effect
   `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
