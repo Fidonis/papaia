@@ -11,7 +11,8 @@ _addon_path() {
 
 # The Compose project of add-on $1 (lib/deployment.py, addon_project): the one its entry
 # records, its directory's name for an add-on an earlier core installed, its name for one
-# not registered yet. Fails, with nothing run, when there is no usable one.
+# not registered yet. Fails, with nothing run, when there is no usable one, and when it
+# is the core stack's own project: every compose call of the add-on would act on the core.
 _addon_project() {
     local project
     project="$(py_cli addon-project --name="$1")" || return 1
@@ -21,7 +22,28 @@ _addon_project() {
             return 1
             ;;
     esac
+    if [ "$project" = "$(_addon_core_project)" ]; then
+        error "Cannot tell which containers belong to addon $1: its Compose project '$project' is the core's."
+        return 1
+    fi
     printf '%s\n' "$project"
+}
+
+# The core stack's Compose project: COMPOSE_PROJECT_NAME of the root .env, "papaia" when
+# unset (as lib/backup.py and `uninstall` read it).
+_addon_core_project() {
+    local env="${REPO_ROOT:-}/src/.env" line value=""
+    if [ -f "$env" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            case "$line" in
+                COMPOSE_PROJECT_NAME=*) value="${line#COMPOSE_PROJECT_NAME=}" ;;
+            esac
+        done < "$env"
+        value="${value#\"}"; value="${value%\"}"
+        value="${value#\'}"; value="${value%\'}"
+    fi
+    printf '%s\n' "${value:-papaia}"
 }
 
 cmd_addon_install() {
@@ -128,7 +150,9 @@ cmd_addon_install() {
 # project-name-only mode. There the COMPOSE_PROJECT_NAME of the root .env passed
 # below wins over `-p`, so the call stops or removes the CORE stack instead of the
 # addon. Such an addon is therefore handled by name alone (see
-# _addon_compose_by_name), and anything that needs the file is refused.
+# _addon_compose_by_name), and anything that needs the file is refused. The same
+# fallback happens when the file is there but does not load (see
+# _addon_compose_with_env).
 #
 # $1 verb, $2 addon_name, $3 addon_path, rest = extra `docker compose` args.
 _addon_compose() {
@@ -217,8 +241,26 @@ _addon_compose_with_env() {
     # COMPOSE_PROJECT_NAME over `-p` (cmd/compose/compose.go, projectOrName); unless the
     # environment sets it, Compose copies it from the root .env passed above, and the call
     # would act on every container, network and, with -v, volume of the CORE stack. Every
-    # call therefore carries the add-on's project as COMPOSE_PROJECT_NAME.
+    # call therefore carries the add-on's project as COMPOSE_PROJECT_NAME. For these verbs
+    # the files are also checked first, and an add-on whose files do not load is addressed
+    # by its project name alone, as when its compose file is missing.
     local rc=0
+    case "$verb" in
+        stop|down|ps)
+            if ! COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" \
+                    ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} \
+                    config -q > /dev/null 2>&1; then
+                [ -z "$core_env" ] || rm -f "$core_env"
+                rm -f "$mirror_override"
+                warn "The compose files of addon $addon_name do not load -- running 'docker compose $verb' for project '$project' by name only."
+                (
+                    unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
+                    docker compose -p "$project" "$verb" ${extra[@]+"${extra[@]}"}
+                ) || rc=$?
+                return "$rc"
+            fi
+            ;;
+    esac
     COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"} || rc=$?
     [ -z "$core_env" ] || rm -f "$core_env"
     rm -f "$mirror_override"

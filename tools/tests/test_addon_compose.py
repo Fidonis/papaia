@@ -84,16 +84,18 @@ def test_with_the_compose_file_the_call_stays_pinned_to_the_addon_project(
     done, calls = _run(tmp_path, "down", "n8n", addon.as_posix(), "-v")
 
     assert done.returncode == 0, done.stderr
-    assert len(calls) == 1
+    # First a check that the files load (test_addon_compose_unloadable.py), then the call.
+    assert len(calls) == 2
     # The last env file holds the keys the core owns (lib/addon_core_env.py).
-    assert re.match(
-        re.escape(
-            f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
-            f" --env-file {tmp_path.as_posix()}/src/.env --env-file "
-        )
-        + r"\S+ down -v \|",
-        calls[0],
-    ), calls[0]
+    for call, verb in zip(calls, ["config -q", "down -v"], strict=True):
+        assert re.match(
+            re.escape(
+                f"docker compose -p n8n -f {addon.as_posix()}/docker-compose.yml"
+                f" --env-file {tmp_path.as_posix()}/src/.env --env-file "
+            )
+            + rf"\S+ {verb} \| project=n8n ",
+            call,
+        ), call
 
 
 @pytest.mark.parametrize("verb", ["stop", "down"])

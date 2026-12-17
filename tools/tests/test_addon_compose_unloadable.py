@@ -141,6 +141,7 @@ def test_files_that_do_not_load_never_reach_the_core(
     assert done.returncode == 0, done.stderr
     assert [c for c in calls if " acts on " in c] == [" ".join([verb, "acts on n8n", *args])]
     assert not any(" acts on papaia" in c for c in calls), calls
+    assert "do not load" in done.stderr
 
 
 def test_uninstall_with_purge_data_of_an_addon_never_started_keeps_the_core(
@@ -174,5 +175,29 @@ def test_files_that_load_are_used_as_before(tmp_path: Path) -> None:
     done, calls = _run(tmp_path, f"_addon_compose down n8n '{addon.as_posix()}' -v")
 
     assert done.returncode == 0, done.stderr
-    assert calls == ["down acts on n8n -v"]
+    assert calls == ["config loads=1", "down acts on n8n -v"]
+    assert "do not load" not in done.stderr
 
+
+def test_an_addon_under_the_core_project_is_refused(tmp_path: Path) -> None:
+    addon = _addon(tmp_path, env=True)
+
+    done, calls = _run(
+        tmp_path, f"_addon_compose down n8n '{addon.as_posix()}' -v", project="echo papaia"
+    )
+
+    assert done.returncode == 1
+    assert calls == []
+    assert "is the core's" in done.stderr
+
+
+def test_the_core_project_defaults_to_papaia(tmp_path: Path) -> None:
+    addon = _addon(tmp_path, env=True)
+    (tmp_path / "src" / ".env").write_text("PAPAIA_PROJECT=papaia\n", encoding="utf-8")
+
+    done, calls = _run(
+        tmp_path, f"_addon_compose stop n8n '{addon.as_posix()}'", project="echo papaia"
+    )
+
+    assert done.returncode == 1
+    assert calls == []
