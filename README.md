@@ -3741,9 +3741,13 @@ section of every active add-on whose section names the add-on itself, and of eve
 that is on and ships one (`personal-settings.yaml` next to its `exposes.yaml`; today the
 [workplace](#workplace-work)). An inactive add-on and a profile that is off have no entry, and
 `me-web` checks every entry again against the contract. It reads the list again when it
-changes, without a restart. For an add-on served over
+changes, without a restart. For an add-on whose personal area is served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
-issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
+issued that service with: the `endpoint` of a declaration of contract 1, the `address` of the
+`exposes` entry of kind `me` that a declaration of contract 2 names (contract generation 26,
+`requires.addon_api: [26]`; the `endpoint` of a contract-2 declaration is not read). The
+add-on asks for the certificate of that service in its `pki:` block, and the render warns
+when it does not. The copy follows every run of the platform PKI (`setup`, `start`,
 `addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
 place after its first `addon start`. `me-web` reads a module's CA when it first calls the
 module; on one host these commands, `keycloak-role-sync` and `realm sync` restart a running
