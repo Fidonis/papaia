@@ -152,8 +152,11 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
 - The program of papaia-audit changed (the route of a person's own operations, schema `audit.v1`
   1.5.0), and its image takes krb5-libs 1.22.4-r0. For amd64 it also takes busybox, busybox-binsh
   and ssl_client 1.37.0-r34 (CVE-2026-38754, CVE-2026-38753) and sqlite-libs 3.54.1-r1; Alpine does
-  not serve these versions for arm64 yet. The other six own images take `passwd` and
-  `login.defs` 1:4.17.5-0+deb13u1 (CVE-2026-150246, #781); their programs are unchanged.
+  not serve these versions for arm64 yet. For arm64, `security/exceptions.yaml` accepts
+  CVE-2026-38754 (busybox, busybox-binsh, ssl_client) and CVE-2026-119586 (sqlite-libs) until
+  Alpine serves the fixes there, at the latest until 2026-12-31. The other six own images take
+  `passwd` and `login.defs` 1:4.17.5-0+deb13u1 (CVE-2026-150246, #781); their programs are
+  unchanged.
 - Every pin resolves: `tools/check-image-pins check --mode=release` passes, and
   `compat/release-day-images.yaml` is empty.
 
