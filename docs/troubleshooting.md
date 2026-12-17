@@ -295,7 +295,8 @@ Most likely its Compose profile is not active. Check `COMPOSE_PROFILES` in
 the core services attach to them. An add-on that cannot be prepared (its compatibility,
 catalog entry, model key or audit certificate) or whose containers do not come up is
 named on stderr and left out; the other add-ons, the core and every step after `up` still
-run. `start` then ends with exit 3 and lists the add-ons that did not start. Fix the cause
+run. `start` then lists the add-ons that did not start and ends with exit 4 (the core runs,
+only add-ons did not start) or with exit 3 (another step failed as well). Fix the cause
 named above the list, then start each one:
 
 ```sh
@@ -312,6 +313,16 @@ that join its networks are attached in the same `start`.
 A distributed installation does the same on each node. The compatibility check of all
 add-ons and the image check before the first container still stop `start` before
 anything starts.
+
+`upgrade` takes exit 4 of its final start as a warning: it names the add-ons, records the
+core stage as done, runs the module stages and ends the write lock. The add-ons stay down
+and a step still due for them stays due (a module that may hold erased records does not
+start while its `erasure-replay` is due and fails, for example because its version does not
+know the trigger `recover-snapshot`). Fix the cause or upgrade the add-on, then
+`tools/papaia-ctl addon start <name>`. A start that ends with exit 3 keeps the write lock on;
+after the cause is fixed, `tools/papaia-ctl upgrade --resume` runs the core stage again and
+goes on to the module stages
+([README](../README.md#upgrade), *Continuing a failed core stage*).
 
 ### mcp-firecrawl fails with "exec format error" on an arm64 host
 

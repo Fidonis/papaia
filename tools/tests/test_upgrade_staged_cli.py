@@ -70,7 +70,7 @@ cmd_backup() {
 }
 cmd_stop() { echo "stop lock=$(_lock) $*" >> "@LOG@"; }
 cmd_setup() { echo "setup lock=$(_lock)" >> "@LOG@"; }
-cmd_start() { echo "start lock=$(_lock) $*" >> "@LOG@"; }
+cmd_start() { echo "start lock=$(_lock) $*" >> "@LOG@"; return "${START_RC:-0}"; }
 cmd_addon_upgrade() { echo "addon-upgrade lock=$(_lock) $*" >> "@LOG@"; }
 cmd_addon_stop() { echo "addon-stop $*" >> "@LOG@"; }
 _cli_at() {
@@ -536,3 +536,137 @@ def test_a_failing_add_on_check_stops_the_upgrade_before_any_change(clone: dict)
     assert _calls(clone) == []
     assert _head(clone) == before
     assert _state(clone) is None
+
+
+# ── the final start: add-ons that do not start, a failed core stage ────────────
+
+
+def _stamp(clone: dict, version: str) -> None:
+    """What the setup pass of a failed run leaves: the target recorded as installed."""
+    path = clone["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    deployed["platform_version"] = version
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+
+def test_an_add_on_that_does_not_start_does_not_keep_the_write_lock(clone: dict):
+    """Status 4 of `start`: the core runs and only add-ons did not start."""
+    result = _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+                  f"--identity={clone['identity']}", env={"START_RC": "4"})
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    state = _state(clone)
+    assert state["finished"] is not None
+    assert state["stages"]["core"]["status"] == "ok"
+    assert {s: v["status"] for s, v in state["stages"].items()} == {
+        "preflight": "ok", "restore-point": "ok", "core": "ok", "me": "skipped",
+        "data": "kept", "studio": "kept", "flow": "skipped", "assist": "skipped",
+        "finish": "ok",
+    }
+    assert not us.read_lock(clone["config"]).active
+    # It names the way out, once when the start ended and once when the upgrade did.
+    assert out.count("papaia-ctl addon start <name>") == 2
+    assert "The core runs on 1.9.0; the add-on(s) named above did not start" in out
+    assert "upgrade complete" in out
+    assert "The stack did not come up" not in out
+    log = (clone["config"] / "upgrade.log").read_text(encoding="utf-8")
+    assert "result=ok" in log and "addons_not_started=1" in log
+    assert "result=failed" not in log
+
+
+def test_a_start_that_fails_otherwise_keeps_the_lock_and_names_the_command_that_continues(
+    clone: dict,
+):
+    result = _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+                  f"--identity={clone['identity']}", env={"START_RC": "3"})
+    out = result.stdout + result.stderr
+    assert result.returncode == 3, out
+    state = _state(clone)
+    assert state["stages"]["core"]["status"] == "failed"
+    assert us.read_lock(clone["config"]).active
+    assert "The stack did not come up on 1.9.0." in out
+    # `upgrade --version=1.9.0` finds the installation at 1.9.0 and does nothing: the
+    # report names the command that goes on.
+    assert "papaia-ctl upgrade --resume" in out
+    assert "To retry after fixing the cause, run 'papaia-ctl upgrade --version=" not in out
+
+
+def test_resume_runs_the_core_stage_again_after_a_failed_start(clone: dict):
+    _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+         f"--identity={clone['identity']}", env={"START_RC": "3"})
+    _stamp(clone, "1.9.0")
+    clone["log"].write_text("")
+    resumed = _run(clone, "--resume", "-y", "--insecure-images")
+    out = resumed.stdout + resumed.stderr
+    assert resumed.returncode == 0, out
+    calls = _calls(clone)
+    # The configuration is applied and the stack started again, under the write lock.
+    assert [c.split()[0] for c in calls if c.split()[0] in ("setup", "start", "backup",
+                                                            "stop")] == ["setup", "start"]
+    assert all("lock=on" in c for c in calls if c.startswith(("setup", "start")))
+    state = _state(clone)
+    assert state["stages"]["core"]["status"] == "ok"
+    assert state["finished"] is not None
+    assert not us.read_lock(clone["config"]).active
+    assert "the core stage of the upgrade to 1.9.0 did not complete" in out.lower()
+    assert "upgrade complete" in out
+
+
+def test_resume_skips_the_migrations_a_failed_core_stage_already_ran(clone: dict):
+    """A migration that succeeded stays recorded: the retry does not run it again."""
+    migrations = clone["config"] / "migrations"
+    migrations.mkdir()
+    result = _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+                  f"--identity={clone['identity']}", env={"START_RC": "3"})
+    assert result.returncode == 3
+    _stamp(clone, "1.9.0")
+    clone["log"].write_text("")
+    resumed = _run(clone, "--resume", "-y", "--insecure-images")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "No migrations to run" in resumed.stdout
+
+
+def test_a_retry_of_the_same_target_continues_a_run_the_setup_pass_stamped(clone: dict):
+    _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+         f"--identity={clone['identity']}", env={"START_RC": "3"})
+    _stamp(clone, "1.9.0")
+    clone["log"].write_text("")
+    retried = _run(clone, "--version=1.9.0", "-y", "--insecure-images")
+    out = retried.stdout + retried.stderr
+    assert retried.returncode == 0, out
+    assert "Already at" not in out
+    assert "its core stage did not complete. Continuing it." in out
+    assert any(c.startswith("start lock=on") for c in _calls(clone))
+    assert _state(clone)["finished"] is not None
+    assert not us.read_lock(clone["config"]).active
+
+
+def test_a_retry_without_a_run_in_progress_still_says_it_is_up_to_date(clone: dict):
+    _run(clone, "--version=1.9.0", "-y", "--insecure-images", f"--identity={clone['identity']}")
+    _stamp(clone, "1.9.0")
+    clone["log"].write_text("")
+    again = _run(clone, "--version=1.9.0", "-y", "--insecure-images")
+    assert again.returncode == 0
+    assert "Already at 1.9.0" in again.stdout
+    assert _calls(clone) == []
+
+
+def test_a_dry_run_of_an_unfinished_target_only_says_so(clone: dict):
+    _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+         f"--identity={clone['identity']}", env={"START_RC": "3"})
+    _stamp(clone, "1.9.0")
+    clone["log"].write_text("")
+    dry = _run(clone, "--version=1.9.0", "--dry-run")
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "unfinished" in dry.stderr
+    assert _calls(clone) == []
+    assert us.read_lock(clone["config"]).active
+
+
+def test_resume_before_the_checkout_moved_points_back_to_the_upgrade(clone: dict):
+    _run(clone, "--version=1.10.0", "-y", "--insecure-images", f"--identity={clone['identity']}")
+    _git(clone["repo"], "checkout", "-q", "--detach", "v1.8.0")
+    resumed = _run(clone, "--resume", "-y", "--insecure-images")
+    assert resumed.returncode == 2
+    assert "The checkout is at 1.8.0" in resumed.stderr
+    assert "papaia-ctl upgrade --version=1.10.0' again" in resumed.stderr

@@ -3642,6 +3642,30 @@ def cmd_upgrade_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _due_module_step_warnings(config_dir: Path) -> list[str]:
+    """One warning per add-on with a step due in `module-actions.pending` (left by `restore`,
+    `rollback` or `recover-snapshot`): such an add-on does not start until the step ran,
+    and the final start of the upgrade runs the step again. An add-on whose version does
+    not know the trigger fails it and stays down; `start` then ends with status 4 and the
+    upgrade goes on without it. The way out is named before anything is stopped."""
+    try:
+        due = module_actions.load(config_dir)
+    except module_actions.ModuleActionError as exc:
+        return [
+            f"the steps still due for add-ons cannot be read ({exc}); no add-on with a step "
+            "due starts until the file is repaired or removed"
+        ]
+    if due is None:
+        return []
+    return [
+        f"add-on {name} has a step due before it starts ({', '.join(actions)}, trigger "
+        f"{due['trigger']}). Settle it first with 'papaia-ctl addon start {name}', or "
+        f"upgrade {name} to a version that knows the trigger {due['trigger']}; otherwise "
+        f"{name} stays down after the upgrade"
+        for name, actions in sorted(due["modules"].items())
+    ]
+
+
 def upgrade_preflight_findings(
     config_dir: Path,
     repo_root: Path,
@@ -3672,6 +3696,7 @@ def upgrade_preflight_findings(
         reason = None
     if reason:
         findings.append(reason)
+    warnings.extend(_due_module_step_warnings(config_dir))
     try:
         layers = render_core._active_layers(config_dir)
     except (render_core.RenderError, OSError, ValueError) as exc:
@@ -3813,16 +3838,20 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             state = us.load_state(config_dir)
             if state is None or state["finished"] is not None or state["abandoned"] is not None:
                 raise us.StageError("No upgrade is in progress; nothing to resume.")
-            if state["stages"]["core"]["status"] != "ok":
-                raise us.StageError(
-                    f"The core stage of the upgrade to {state['to']} has not completed; run "
-                    f"'papaia-ctl upgrade --version={state['to']}' again."
-                )
+            # A core stage that did not complete after the checkout moved is run again by
+            # `upgrade --resume` (CORE_DUE 1); before the move there is nothing to run
+            # again, and the first phase has to be repeated.
+            core_due = state["stages"]["core"]["status"] != "ok"
             checkout = envtree.resolve_platform_version(repo_root)
             if checkout != state["to"]:
+                hint = (
+                    f" The core stage has not completed: run 'papaia-ctl upgrade "
+                    f"--version={state['to']}' again."
+                    if core_due else ""
+                )
                 raise us.StageError(
                     f"The checkout is at {checkout}, the upgrade in progress goes to "
-                    f"{state['to']}."
+                    f"{state['to']}.{hint}"
                 )
             print(f"FROM\t{state['from']}")
             print(f"TO\t{state['to']}")
@@ -3830,6 +3859,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             print(f"ROLLBACK_KEY\t{int(rollback_key.exists(config_dir, state['id']))}")
             plain = us.restore_point_is_plain(config_dir, state["restore_point"])
             print(f"R0_PLAIN\t{int(plain)}")
+            print(f"CORE_DUE\t{int(core_due)}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -3837,8 +3867,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             )
             if "core" in stages:
                 raise us.StageError(
-                    f"The core stage is still due; run 'papaia-ctl upgrade "
-                    f"--version={state['to']}'."
+                    "The core stage is still due; run 'papaia-ctl upgrade --resume'."
                 )
             by_stage = {s["stage"]: s for s in state["steps"] if s["stage"] != "finish"}
             for stage in stages:
