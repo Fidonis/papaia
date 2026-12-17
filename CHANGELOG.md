@@ -17,7 +17,7 @@ based on merged pull requests; this file mirrors the published releases.
 Release of suite 1.14.0: the EspoCRM and Paperless add-ons get roles of their own (add-on
 contract generation 24), an installation with one administrator approves its own write
 pairings, confirmed pairings and module certificates take effect without extra steps, and a
-person sees their own operations. papaia-manager 1.12.0, papaia-me 0.3.0 and the workplace
+person sees their own operations. papaia-manager 1.12.1, papaia-me 0.3.0 and the workplace
 papaia-work 0.4.0 move to papaia-kit 0.4.0 together with the core, and the add-on espocrm joins
 the suite. Studio, Data, Flow and the assistant are still no part of it.
 
@@ -127,6 +127,9 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
 
 ### Security
 
+- jina-reranker-api 0.1.4 (profile `rag`, search result reranking) takes starlette 1.10.0, which
+  fixes CVE-2026-48818 and CVE-2026-54283, and the fixed Debian 13 packages libzstd1, glibc,
+  openssl and shadow; its base image is pinned by digest. No change to its API or configuration.
 
 ### Release
 
@@ -141,7 +144,7 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   `>=1.12.0,<1.13.0`, papaia-me `>=0.3.0,<0.4.0`, papaia-work `>=0.4.0,<0.5.0`, papaia-connect
   `>=0.1.0,<0.2.0`, paperless and the Qdrant add-ons qdrant and qdrant-connect `>=3.0.0,<4.0.0`,
   and espocrm `>=0.1.0,<0.2.0`. `compat/suite-kit.yaml` describes the same suite.
-- The published images papaia-manager 1.12.0, papaia-me 0.3.0 and papaia-work-bff and
+- The published images papaia-manager 1.12.1, papaia-me 0.3.0 and papaia-work-bff and
   papaia-work-web 0.4.0 are pinned by digest; they vendor papaia-kit 0.4.0.
 - The bill of materials also keeps the images that installed add-ons still run while the core is
   upgraded first: papaia-paperless-bridge 0.1.0 and paperless-mcp-rbac 0.2.2 (papaia-addons
@@ -197,6 +200,9 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   person while that file is missing or unreadable (#812, #813).
 - The core vendors papaia-kit 0.4.1, which accepts any model name of the gateway as a model
   alias (#811).
+- papaia-manager 1.12.1: the page "Data subject requests" follows papaia-audit. While
+  `approvals.four_eyes` is off, a person named as both the requesting and the confirming person
+  can confirm a request alone (#813).
 - Qdrant (profile `rag`) no longer sends usage statistics to its vendor:
   `QDRANT__TELEMETRY_DISABLED` is set to `true`.
 
@@ -411,13 +417,13 @@ fixed version yet (see the known issue of 1.13.0); replacing the library is trac
 
 ### Known issue: the manager image ships a Compose plugin with an advisory without a fix
 
-The image of papaia-manager 1.12.0 still contains the Docker Compose plugin 5.8.1 (see the known
+The image of papaia-manager 1.12.1 still contains the Docker Compose plugin 5.8.1 (see the known
 issue of 1.13.0). The manager uses the plugin only to drive the core's Compose project through
 the core's Docker gate.
 
 ### Known issue: the manager's card of an add-on's checks stays empty
 
-papaia-manager 1.12.0 shows the results of the checks an add-on declares, which a core writes to
+papaia-manager 1.12.1 shows the results of the checks an add-on declares, which a core writes to
 `platform/checks.json`. Core 1.14.0 writes no such file yet, so the card does not appear.
 
 ## [1.13.0] - 2026-12-14
