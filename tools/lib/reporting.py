@@ -59,9 +59,7 @@ def _prefs_pairing_lines(config_dir: Path, repo_root: Path) -> list[str]:
     from . import me_area, realm_sync  # both import the render path, which imports this
 
     try:
-        pairings, _ = realm_sync.counted_pairings(
-            config_dir, realm_sync.load_register(), repo_root
-        )
+        pairings, _ = realm_sync.counted_pairings(config_dir, realm_sync.load_register())
     except (realm_sync.RealmSyncError, OSError) as exc:
         return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
     lines = []

@@ -33,8 +33,9 @@ While the profile is on:
   `{"version": 1, "audiences": {"papaia-prefs": {"<azp>": [effects]}}}`): the clients of
   the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
   pairing of the manager (effect read) and the service accounts that declare the audience
-  (effect read, never more); nothing else. A write pairing is confirmed only after the
-  second person's approval, so it is listed only then. The render prepares an empty list
+  (effect read, never more); nothing else. A write pairing is listed only once it counts as
+  confirmed (a second person's approval, or a self-approval while approvals.four_eyes is
+  off). The render prepares an empty list
   before the start (Compose must not create the folder as root); the realm sync writes the
   list after the realm is in line and removes it when the profile is off. With an external
   identity provider it writes the list from the confirmed pairings whose sides are both
@@ -55,8 +56,8 @@ the profiles `me` and `audit` are both on, like the manager's pairing
 pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r) while `me` is on: the
 manager reads the language and appearance of the signed-in account and shows them in its
 pages. Writing them from its footer and account menu is a write pairing like that of
-`papaia-me`: confirmed in `pairings.yaml` and approved by a second person (`pairing
-approve`), the effects joining the read.
+`papaia-me`: confirmed in `pairings.yaml` and approved (`pairing approve`; by a second
+person while approvals.four_eyes is on), the effects joining the read.
 """
 
 from __future__ import annotations

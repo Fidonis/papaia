@@ -15,6 +15,10 @@ superseded_by: null
 
 # 0042. Let the requester approve a write pairing while four eyes is off
 
+> Point 6 and the paragraph on the chat relay's opt-ins and data class ceilings are replaced
+> by [ADR 0047](0047-let-approvals-four-eyes-decide-every-host-approval.md): while
+> `approvals.four_eyes` is off, no data class keeps a second person.
+
 ## Context
 
 A write pairing (effect `w` or `d`) is assigned only after a second host account approves

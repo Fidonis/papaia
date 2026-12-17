@@ -7,9 +7,9 @@
 # The last step of `setup`: shows the pairings of the signed bill of materials with the
 # sha256 of the list and confirms them only on an explicit decision -- the question below,
 # or --approve-pairings=<sha256>. `-y` never confirms. Confirming confirms the read
-# pairings and, while approvals.four_eyes is off, approves the write pairings below data
-# class confidential by the same host account (ADR 0042); the others wait for a second
-# person, whose commands are printed. Without a decision setup still completes; nothing
+# pairings and, while approvals.four_eyes is off, approves the write pairings by the same
+# host account (ADR 0042, ADR 0047); while it is on they wait for a second person, whose
+# commands are printed. Without a decision setup still completes; nothing
 # is assigned until the list is confirmed (lib/pairing_approval.py).
 # With `setup --test-trust-anchor=FILE` (lib/sh/trust.sh, ADR 0030) every call here checks
 # the bill of materials against that key; without it nothing differs.
@@ -39,7 +39,7 @@ _setup_pairings() {
     fi
     if [ "$non_interactive" -eq 0 ] && is_tty; then
         # The list printed above says whether the write pairings are approved with it
-        # (approvals.four_eyes off, below data class confidential; ADR 0042).
+        # (approvals.four_eyes off; ADR 0042, ADR 0047).
         if confirm "Confirm this list ($digest)?" "N"; then
             py_cli pairing-confirm --approve-pairings="$digest" ${anchored[@]+"${anchored[@]}"} \
                 || return 2
