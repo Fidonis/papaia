@@ -54,6 +54,7 @@ password to a file as well (the test path, held to the gate of the test trust an
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -66,7 +67,7 @@ import urllib.parse
 from pathlib import Path
 from typing import TextIO
 
-from . import images, prerelease_anchor
+from . import images, keycloak_admin_path, prerelease_anchor
 from . import realm_sync as rs
 from . import service_account_keys as sak
 
@@ -105,6 +106,18 @@ UNMONITORED = (
 
 class BreakglassError(Exception):
     """The emergency account could not be created or changed; nothing secret in it."""
+
+
+class PasswordSetError(BreakglassError):
+    """The password is in force, but a step after it failed. Whoever holds the password
+    must still be given it: nobody else knows it."""
+
+
+# The one-shot container (lib/keycloak_admin_path.py) ends with this status when the password
+# is in force but a step after it failed; the host shows the password all the same.
+PASSWORD_SET_EXIT = 4
+STEP_COMMAND = "breakglass-step"
+_STEP_PASSWORD = re.compile(r"^[A-Za-z0-9]{32}$")  # PASSWORD_LENGTH
 
 
 class _RecordStore(sak.KeyStore):
@@ -345,11 +358,12 @@ def _change(action: str, operation: str) -> rs.Change:
 
 def create(
     call, audit, tty: TextIO | None, keys: sak.KeyStore, *, records: sak.KeyStore, address: str,
-    now=None, sink: PasswordFile | None = None,
+    now=None, sink: PasswordFile | None = None, password: str | None = None,
 ) -> str:
     """Create the account; BreakglassError when it exists. Returns its id. `sink` is the
     password file of the test path (it holds the password as well); without it a terminal
-    is needed."""
+    is needed. `password`: the one the host generated for the one-shot container (run_step);
+    generated here otherwise."""
     if tty is None and sink is None:
         raise BreakglassError(NO_TERMINAL)
     if not isinstance(address, str) or len(address) > 254 or not _ADDRESS_RE.match(address):
@@ -359,7 +373,7 @@ def create(
             "the emergency account exists; use 'papaia-ctl breakglass rotate' for a new password"
         )
     now = time.time() if now is None else now
-    password = _password()
+    password = password or _password()
     if sink is not None:
         # Before Keycloak holds it, so a password in force is never lost; the file is
         # removed again unless the account is complete (PasswordFile.close).
@@ -403,13 +417,16 @@ def create(
     audit.write(change, "allowed", master=True)
     if tty is not None:
         _show(tty, password, "created")
-    _ids_file(keys, uid)
+    try:
+        _ids_file(keys, uid)
+    except BreakglassError as exc:
+        raise PasswordSetError(str(exc)) from None
     return uid
 
 
 def rotate(
     call, audit, tty: TextIO | None, keys: sak.KeyStore, *, records: sak.KeyStore, now=None,
-    sink: PasswordFile | None = None,
+    sink: PasswordFile | None = None, password: str | None = None,
 ) -> None:
     """A new password, shown once (and written to `sink`, the password file of the test
     path); the time of the rotation is recorded by papaia-ctl. Only the password is reset:
@@ -421,7 +438,7 @@ def rotate(
         raise BreakglassError("there is no emergency account; run 'papaia-ctl breakglass create'")
     uid = found[0]["id"]
     now = time.time() if now is None else now
-    password = _password()
+    password = password or _password()
     if sink is not None:
         # Before Keycloak sets it: the file is removed again when the reset fails.
         sink.write(password)
@@ -438,12 +455,12 @@ def rotate(
     # The new password is in force: show it even if the rotation time cannot be recorded.
     if tty is not None:
         _show(tty, password, "rotated")
-    _ids_file(keys, uid)
     try:
+        _ids_file(keys, uid)
         _store(records, uid, now)
     except BreakglassError as exc:
         handed = "was shown" if tty is not None else "was written to the file"
-        raise BreakglassError(
+        raise PasswordSetError(
             f"the new password is set and {handed}, but {exc}; run 'rotate' again"
         ) from None
 
@@ -552,11 +569,21 @@ def end_banner(action: str, exit_code: int, correlation: str) -> str:
 
 def _run(
     action: str, tree: dict, config_dir, address: str | None, correlation: str | None,
-    sink: PasswordFile | None,
+    sink: PasswordFile | None, *, repo_root=None, step_password: str | None = None,
 ) -> int:
+    """One command. On the host, where Keycloak publishes no port, it runs in the one-shot
+    container of the admin steps (`_run_in_container`); everywhere else it runs here, and
+    `step_password` marks the container's own run (`run_step`)."""
     from . import keycloak_role_sync as kcs
     from . import service_accounts
 
+    if (
+        step_password is None
+        and repo_root is not None
+        and keycloak_admin_path.needs_oneshot(tree.get("", {}))
+    ):
+        return _run_in_container(action, tree, config_dir, Path(repo_root), address,
+                                 correlation, sink)  # fmt: skip
     try:
         base_url, ctx, admin_password, _ = service_accounts._connection(tree, config_dir)
     except service_accounts.RotationError as exc:
@@ -570,7 +597,12 @@ def _run(
             print(json.dumps(status(call, keys, records=records), indent=2, sort_keys=True),
                   flush=True)
             return 0
-        tty = open_tty() if sink is None else _open_tty_if_any()
+        if step_password is not None:
+            # The container has no terminal and shows nothing: the host holds the password
+            # and shows it once this step has ended (`_run_in_container`).
+            tty: TextIO | None = io.StringIO()
+        else:
+            tty = open_tty() if sink is None else _open_tty_if_any()
         with contextlib.ExitStack() as stack:
             if tty is not None:
                 stack.enter_context(tty)
@@ -579,9 +611,13 @@ def _run(
                 writer=WRITER))
             if action == "create":
                 create(call, audit, tty, keys, records=records, address=address or "",
-                       sink=sink)
+                       sink=sink, password=step_password)
             else:
-                rotate(call, audit, tty, keys, records=records, sink=sink)
+                rotate(call, audit, tty, keys, records=records, sink=sink,
+                       password=step_password)
+    except PasswordSetError as exc:
+        print(f"Refused: {exc}", file=sys.stderr, flush=True)
+        return PASSWORD_SET_EXIT if step_password is not None else 2
     except BreakglassError as exc:
         print(f"Refused: {exc}", file=sys.stderr, flush=True)
         return 2
@@ -593,6 +629,93 @@ def _run(
     return 0
 
 
+def _relay(out: str, err: str) -> None:
+    """What the one-shot container printed. The password is in neither: it never leaves the
+    host's own memory except through the container's standard input."""
+    if out:
+        sys.stdout.write(out)
+        sys.stdout.flush()
+    if err:
+        sys.stderr.write(err)
+        sys.stderr.flush()
+
+
+def _run_in_container(
+    action: str, tree: dict, config_dir, repo_root: Path, address: str | None,
+    correlation: str | None, sink: PasswordFile | None,
+) -> int:
+    """`create`, `rotate` and `status` where Keycloak publishes no host port: the account is
+    changed by the step `breakglass-step` in the one-shot container on the stack network,
+    the way `realm sync` and `service-account rotate` reach Keycloak.
+
+    The container has no terminal, so the password is the host's: it is generated here, goes
+    to the container on its standard input only (never the command line, the environment or
+    `docker inspect`), and is shown on this process's terminal (`/dev/tty`) once the step has
+    ended with Keycloak holding it, so a failed step shows no password that is not in force.
+    A terminal or the password file is needed before anything is started, as without the
+    container. `status` needs neither."""
+    root = tree.get("", {})
+    command = [STEP_COMMAND, "--action", action]
+    if address:
+        command += ["--address", address]
+    if correlation:
+        command += ["--correlation-id", correlation]
+    if action == "status":
+        code, out, err = keycloak_admin_path.run_output(root, Path(config_dir), repo_root, command)
+        _relay(out, err)
+        return code if code in (0, 1, 2) else 1
+    try:
+        tty = open_tty() if sink is None else _open_tty_if_any()
+    except BreakglassError as exc:
+        print(f"Refused: {exc}", file=sys.stderr, flush=True)
+        return 2
+    with contextlib.ExitStack() as stack:
+        if tty is not None:
+            stack.enter_context(tty)
+        password = _password()
+        if sink is not None:
+            # Before Keycloak holds it, as on the host path: removed again unless kept.
+            sink.write(password)
+        print(
+            f"Running 'breakglass {action}' in a one-shot container on the stack network"
+            " (Keycloak publishes no port).",
+            flush=True,
+        )
+        code, out, err = keycloak_admin_path.run_output(
+            root, Path(config_dir), repo_root, command, stdin=password + "\n"
+        )
+        _relay(out, err)
+        if code in (0, PASSWORD_SET_EXIT):
+            # Keycloak holds the password: the file stays and the terminal shows it.
+            if sink is not None:
+                sink.keep()
+            if tty is not None:
+                _show(tty, password, "created" if action == "create" else "rotated")
+        if code == 0:
+            return 0
+        if code == PASSWORD_SET_EXIT:
+            return 2
+        if code not in (1, 2):
+            print(f"ERROR: the one-shot container ended with exit status {code}", file=sys.stderr)
+        return code if code in (1, 2) else 1
+
+
+def run_step(
+    action: str, tree: dict, config_dir, *, address: str | None = None,
+    correlation: str | None = None, password: str | None = None,
+) -> int:
+    """`lib.cli breakglass-step`: the container's side of `_run_in_container`. `password`
+    is what the host handed over on standard input (32 letters and digits, none for
+    `status`); the step shows nothing."""
+    if action == "status":
+        return _run("status", tree, config_dir, None, None, None, step_password="")
+    if password is None or not _STEP_PASSWORD.match(password):
+        print("Refused: the password is read from standard input only, 32 letters and digits",
+              file=sys.stderr, flush=True)  # fmt: skip
+        return 2
+    return _run(action, tree, config_dir, address, correlation, None, step_password=password)
+
+
 def main(
     action: str, tree: dict, config_dir, *, address: str | None = None,
     test_password_file: str | None = None, repo_root=None,
@@ -600,7 +723,7 @@ def main(
     """The shell command; 0 done, 1 Keycloak not reachable, 2 refused. With
     `test_password_file` (a pre-release core only) the password also goes to that file."""
     if test_password_file is None:
-        return _run(action, tree, config_dir, address, None, None)
+        return _run(action, tree, config_dir, address, None, None, repo_root=repo_root)
     correlation = rs.new_correlation_id()
     try:
         # In this order, each step before the next one can change anything: the version
@@ -615,7 +738,8 @@ def main(
                     f"the audit row of the test path cannot be written: {_why(exc)}"
                 ) from None
             print(begin_banner(action, version, correlation), file=sys.stderr, flush=True)
-            code = _run(action, tree, config_dir, address, correlation, sink)
+            code = _run(action, tree, config_dir, address, correlation, sink,
+                        repo_root=repo_root)
     except BreakglassError as exc:
         print(f"Refused: {exc}", file=sys.stderr, flush=True)
         return 2
