@@ -26,7 +26,7 @@
 # kit 0.3.0 changes how kit UI renders. papaia-manager 1.10.0, papaia-me 0.2.1 and the
 # workplace papaia-work 0.2.0, a module of the suite since 1.12.0, vendor kit 0.3.1. Suite
 # 1.13.0 keeps that set: papaia-manager 1.11.0, papaia-me 0.2.1 and papaia-work 0.3.0 vendor
-# kit 0.3.1. The core itself vendors kit 0.4.0 while suite 1.14.0 is prepared; it renders no
+# kit 0.3.1. The core itself vendors kit 0.4.1 while suite 1.14.0 is prepared; it renders no
 # kit UI, so the visual rule of 0.4.0 does not apply to it.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
@@ -38,12 +38,12 @@ repos:
   - name: papaia
     role: core
     kit:
-      version: 0.4.0
+      version: 0.4.1
       renders_ui: false
     kit_build:
-      version: 0.4.0
-      commit: 0327a36243ff414018b6253446c5c4c343dc2729
-      wheel_sha256: b303b52b9d0cb2f4fc4def2f4f2800a23052d6a0c710dff00981b714a5d6fc68
+      version: 0.4.1
+      commit: b1e050e5be0a98992002c3eea83ae76ba0103dfd
+      wheel_sha256: 53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2
   - name: papaia-manager
     role: manager
     kit:
@@ -95,5 +95,5 @@ repos:
     role: mcp
   - name: papaia-kit
     role: kit
-    version: 0.4.0
-    commit: 0327a36243ff414018b6253446c5c4c343dc2729
+    version: 0.4.1
+    commit: b1e050e5be0a98992002c3eea83ae76ba0103dfd

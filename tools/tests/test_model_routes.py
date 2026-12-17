@@ -272,7 +272,8 @@ def test_the_route_file_holds_the_rendered_aliases(repo_root, config_dir):
     doc = _route_file(config_dir)
     assert set(doc) == {"format", "generated_at", "routes"}
     assert doc["format"] == model_routes.FORMAT
-    assert doc["routes"] == {"papaia-chat": "employee", "papaia-structured": "internal"}
+    assert doc["routes"] == {"checker-model": "internal", "papaia-chat": "employee",
+                             "papaia-structured": "internal"}
     datetime.strptime(doc["generated_at"], "%Y-%m-%dT%H:%M:%SZ")
     path = config_dir / model_routes.ROUTES_FILE
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o644
@@ -287,7 +288,8 @@ def test_the_route_file_is_rewritten_only_when_a_class_changes(repo_root, config
     render_core.render(config_dir, repo_root)
     first = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     rows = _route_rows(config_dir)
-    assert sorted(r["object_ref"]["id"] for r in rows) == ["papaia-chat", "papaia-structured"]
+    assert sorted(r["object_ref"]["id"] for r in rows) == [
+        "checker-model", "papaia-chat", "papaia-structured"]
 
     render_core.render(config_dir, repo_root)
     assert (config_dir / model_routes.ROUTES_FILE).read_bytes() == first
@@ -295,10 +297,12 @@ def test_the_route_file_is_rewritten_only_when_a_class_changes(repo_root, config
 
     hosted._set_root(config_dir, PAPAIA_MODEL_MAX_CLASS="personal")
     render_core.render(config_dir, repo_root)
-    assert _route_file(config_dir)["routes"] == {"papaia-chat": "personal",
+    assert _route_file(config_dir)["routes"] == {"checker-model": "personal",
+                                                 "papaia-chat": "personal",
                                                  "papaia-structured": "personal"}
     new = _route_rows(config_dir)[len(rows):]
-    assert sorted(r["object_ref"]["id"] for r in new) == ["papaia-chat", "papaia-structured"]
+    assert sorted(r["object_ref"]["id"] for r in new) == [
+        "checker-model", "papaia-chat", "papaia-structured"]
     assert {r["data_class"] for r in new} == {"personal"}
 
 
@@ -332,7 +336,9 @@ def test_without_the_gateway_profile_there_is_no_route_file(repo_root, config_di
      json.dumps({"format": "papaia.model-routes/1", "generated_at": "2026-11-25T10:00:00Z",
                  "routes": {"papaia-chat": "secret"}}),
      json.dumps({"format": "papaia.model-routes/1", "generated_at": "2026-11-25T10:00:00Z",
-                 "routes": {"gpt-4o": "internal"}}),
+                 "routes": {"provider/*": "internal"}}),
+     json.dumps({"format": "papaia.model-routes/1", "generated_at": "2026-11-25T10:00:00Z",
+                 "routes": {"local chat": "internal"}}),
      json.dumps({"format": "papaia.model-routes/1", "generated_at": "2026-11-25T10:00:00Z",
                  "routes": {}, "extra": 1})],
 )
@@ -907,3 +913,105 @@ def test_the_hosted_route_rules_stay_in_force(repo_root, config_dir):
     (rendered,) = [e for e in _rendered(config_dir) if e["model_name"] == "checker-model"]
     assert hosted_model.MARK not in rendered["model_info"]
     assert rendered["model_info"]["papaia_max_class"] == "personal"
+
+
+# ── any model name, not only papaia-<purpose> ──────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["papaia-own", "local-chat", "team/large:v2"])
+def test_a_model_name_takes_the_class_of_the_overlay(repo_root, config_dir, name):
+    _install(repo_root, config_dir, _model(name, papaia_max_class="personal"),
+             _model("other-model"), PAPAIA_MODEL_MAX_CLASS="employee")
+    render_core.render(config_dir, repo_root)
+    classes = _classes(config_dir)
+    assert classes[name] == {"personal"}
+    assert classes["other-model"] == {"employee"}
+    routes = model_routes.read_route_file(config_dir)
+    assert routes[name] == "personal"
+    assert routes["other-model"] == "employee"
+
+
+@pytest.mark.parametrize("name", ["papaia-own", "local-chat", "team/large:v2"])
+def test_a_model_name_without_a_decision_is_internal(repo_root, config_dir, name):
+    _install(repo_root, config_dir, _model(name))
+    render_core.render(config_dir, repo_root)
+    assert _classes(config_dir)[name] == {"internal"}
+    assert model_routes.read_route_file(config_dir) == {name: "internal"}
+    (row,) = _route_rows(config_dir)
+    assert row["object_ref"] == {"type": "model_alias", "id": name}
+    _valid_audit(row)
+
+
+@pytest.mark.parametrize("name", ["*", "provider/*", "local chat", "-local", "m" * 129])
+def test_a_name_that_is_no_model_name_gets_no_route(name):
+    config = {"model_list": [
+        {"model_name": name, "model_info": {"papaia_max_class": "internal"}},
+        {"model_name": "local-chat", "model_info": {"papaia_max_class": "personal"}},
+    ]}
+    assert model_routes.routes_of(config) == {"local-chat": "personal"}
+
+
+def test_a_wildcard_route_gets_a_class_but_no_route(repo_root, config_dir):
+    wildcard = {**_model("x"), "model_name": "provider/*"}
+    _install(repo_root, config_dir, wildcard, _model("local-chat"))
+    render_core.render(config_dir, repo_root)
+    assert _classes(config_dir)["provider/*"] == {"internal"}
+    assert model_routes.read_route_file(config_dir) == {"local-chat": "internal"}
+
+
+@pytest.mark.parametrize("name", ["local-chat", "team/large:v2", "m" * 128])
+def test_the_route_file_takes_any_model_name(config_dir, name):
+    path = config_dir / model_routes.ROUTES_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"format": model_routes.FORMAT,
+                                "generated_at": "2026-11-25T10:00:00Z",
+                                "routes": {name: "personal", "papaia-chat": "internal"}}))
+    assert model_routes.read_route_file(config_dir) == {name: "personal",
+                                                       "papaia-chat": "internal"}
+
+
+def test_the_catalog_lists_the_prefixed_names_only(tmp_path):
+    config = {"model_list": [
+        {"model_name": "papaia-chat", "litellm_params": {"model": "hosted_vllm/a"},
+         "model_info": {"papaia_max_class": "personal"}},
+        {"model_name": "local-chat", "litellm_params": {"model": "hosted_vllm/b"},
+         "model_info": {"papaia_max_class": "employee"}},
+    ]}
+    config_dir = _gateway_install(tmp_path, config=config)
+    assert [m["alias"] for m in _models(config_dir)] == ["papaia-chat"]
+    assert model_routes.routes_of(config) == {"local-chat": "employee", "papaia-chat": "personal"}
+
+
+def test_a_need_of_any_model_name_is_judged_against_its_route():
+    routes = {"papaia-chat": "internal", "local-chat": "personal"}
+    above, missing, undeclared = model_routes.above_route(
+        {"papaia-chat": "personal", "local-chat": "confidential"},
+        ["papaia-chat", "local-chat", "team/large:v2"], routes)
+    assert above == [
+        {"alias": "local-chat", "need_class": "confidential", "route_class": "personal"},
+        {"alias": "papaia-chat", "need_class": "personal", "route_class": "internal"},
+    ]
+    assert missing == ["team/large:v2"]
+    assert undeclared == []
+
+
+def test_the_model_name_is_the_one_of_the_kit_schemas():
+    pattern = model_routes.ALIAS_RE.pattern
+    needs = exposes.load_schema(exposes.EXPOSES_SCHEMA)
+    alias = needs["$defs"]
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("alias"), dict) and "pattern" in node["alias"]:
+                found.append(node["alias"]["pattern"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(alias)
+    walk(needs.get("properties"))
+    walk(exposes.load_schema(exposes.SERVICES_SCHEMA))
+    assert sorted(set(found)) == sorted({f"^{pattern}$(?![\\s\\S])", f"^{pattern}$(?!\\n)"})

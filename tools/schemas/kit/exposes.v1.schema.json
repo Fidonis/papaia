@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.papaia.dev/exposes.v1.schema.json",
-  "x-papaia-schema-version": "1.4.0",
+  "x-papaia-schema-version": "1.5.0",
   "title": "papaia manifest section exposes",
   "description": "Value of the manifest key exposes: (add-on manifest papaia-app.yaml) or of the file exposes.yaml of a core profile. Each entry declares one surface a module offers to the platform. Normative description: contract/exposes.md.",
   "type": "array",
@@ -586,7 +586,7 @@
             "additionalProperties": false,
             "required": ["alias", "features", "min_context", "max_class"],
             "properties": {
-              "alias": {"type": "string", "pattern": "^papaia-[a-z0-9-]{1,40}$(?![\\s\\S])"},
+              "alias": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$(?![\\s\\S])"},
               "features": {
                 "type": "array",
                 "minItems": 1,
