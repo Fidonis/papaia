@@ -157,7 +157,7 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
   They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
   Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
-  in `certs/`. A security advisory follows.
+  in `certs/` ([GHSA-hpwc-rm76-xh7c](https://github.com/Fidonis/papaia/security/advisories/GHSA-hpwc-rm76-xh7c)).
 - jina-reranker-api 0.1.4 (profile `rag`, search result reranking) takes starlette 1.10.0, which
   fixes CVE-2026-48818 and CVE-2026-54283, and the fixed Debian 13 packages libzstd1, glibc,
   openssl and shadow; its base image is pinned by digest. No change to its API or configuration.
