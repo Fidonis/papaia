@@ -214,6 +214,23 @@ with the same two steps. A distributed installation is refused the option; its n
 the pools of their own Docker daemons. As an alternative the operator can set
 `default-address-pools` in the Docker daemon, which restarts every container on the host.
 
+**A network of an uninstalled add-on.** A core service that joins a network of an add-on (the
+edge proxy, a service a pairing reaches, `papaia-egress`) keeps it after the add-on's own `down`
+("Resource is still in use"). The network then keeps the range it took from the pool, belongs to
+no project of the installation any more, and `start` refuses with "overlaps the Docker network
+... which does not belong to this installation". `addon uninstall` therefore detaches the core
+containers from every network that carries the add-on's Compose project label and removes it; the
+core keeps running. A network that a container of another project still uses is kept and named
+with the command that removes it. On a host where an earlier release left such a network behind,
+remove it by hand and start again:
+
+```sh
+docker network inspect <network> --format '{{range .Containers}}{{.Name}} {{end}}'
+docker network disconnect <network> <container>   # for each container listed
+docker network rm <network>
+tools/papaia-ctl start
+```
+
 **When Docker's default pools run out.** Without a pool of its own, every network of an
 add-on that declares no range takes one from Docker's default address pools, next to the
 networks of every other Compose project on the host. Paperless 3.1.0 (papaia-addons 1.6.0)

@@ -1570,6 +1570,10 @@ cmd_addon_uninstall() {
     fi
     local chat_content=0
     _addon_has_chat_content "$addon_name" && chat_content=1
+    # The project is read now: the entry that records it goes with `addon-uninstall`, and the
+    # networks the add-on left behind are found by it (see _addon_release_networks).
+    local addon_project=""
+    addon_project="$(_addon_project "$addon_name")" || addon_project=""
     info "Removing containers and networks of addon $addon_name..."
     if [ "$purge_data" -eq 1 ]; then
         _addon_compose down "$addon_name" "$addon_path" -v
@@ -1590,12 +1594,84 @@ cmd_addon_uninstall() {
         _librechat_sync_addon_content "$addon_name"
     fi
     _addon_uninstall_sync "$addon_name"
+    _addon_release_networks "$addon_name" "$addon_project"
     _docker_gate_refresh "$addon_name" uninstall
     if [ "$purge_data" -eq 0 ]; then
         info "The settings ($CONFIG_DIR/addons/$addon_name/) and the volumes of $addon_name are kept;"
         info "a later 'addon install' uses them again."
     fi
     success "addon uninstall complete: $addon_name"
+}
+
+# Core services that joined a network of the add-on keep it after the add-on's own `down`
+# ("Resource is still in use"), so the network stays, with the range it took from
+# PAPAIA_SUBNET_POOL, and the next `start` refuses because the network no longer belongs to a
+# project of this installation (#768, #822). The add-on is deregistered by now and its
+# overrides are gone, so nothing joins the networks again: every network that still carries
+# the add-on's Compose project label is freed and removed.
+# - A container of the core project is detached from it (`docker network disconnect`); it
+#   keeps running, and a later recreate no longer joins the network.
+# - A network that another project's container still uses (another add-on's, or one that is
+#   not a Compose container at all) is kept and named, with the command that removes it.
+# Nothing without the add-on's label is touched. Nothing here fails the uninstall, which is
+# done: what could not be removed is named. On a distributed installation the add-on runs on
+# a node, which this host's Docker does not see, so it is left alone.
+# $1 = add-on name, $2 = its Compose project (read before `addon-uninstall`; may be empty)
+_addon_release_networks() {
+    local addon_name="$1" project="${2:-}" mode core_project
+    [ -n "$project" ] || return 0
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "distributed" ] && return 0
+    core_project="$(_addon_core_project)"
+    local label="com.docker.compose.project=$project" listing owner net
+    if ! listing="$(docker network ls --filter "label=$label" \
+            --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}")"; then
+        warn "Could not list the networks of addon $addon_name; networks it left behind stay."
+        warn "  List them with: docker network ls --filter label=$label"
+        return 0
+    fi
+    local -a kept=()
+    local members member_name member_project users
+    while IFS=$'\t' read -r owner net; do
+        # The listing is filtered by the label already; checking it again keeps a network of
+        # another project out even if the filter was not applied.
+        [ "$owner" = "$project" ] && [ -n "$net" ] || continue
+        if ! members="$(docker ps --filter "network=$net" \
+                --format "{{.Names}}"$'\t'"{{.Label \"com.docker.compose.project\"}}")"; then
+            kept+=("$net (its containers could not be listed: docker ps --filter network=$net)")
+            continue
+        fi
+        users=""
+        while IFS=$'\t' read -r member_name member_project; do
+            [ -n "$member_name" ] || continue
+            if [ -n "$core_project" ] && [ "$member_project" = "$core_project" ]; then
+                if docker network disconnect "$net" "$member_name" >/dev/null; then
+                    info "Detached $member_name from network $net."
+                else
+                    users="${users:+$users, }$member_name (docker network disconnect $net $member_name)"
+                fi
+            else
+                users="${users:+$users, }$member_name"
+            fi
+        done < <(printf '%s\n' "$members" | tr -d '\r')
+        if [ -n "$users" ]; then
+            kept+=("$net (in use by $users)")
+        elif docker network rm "$net" >/dev/null; then
+            info "Removed network $net."
+        else
+            kept+=("$net (docker network rm $net failed)")
+        fi
+    done < <(printf '%s\n' "$listing" | tr -d '\r')
+    if [ "${#kept[@]}" -gt 0 ]; then
+        warn "Addon $addon_name is uninstalled, but not every network it created was removed:"
+        local item
+        for item in "${kept[@]}"; do
+            warn "  $item"
+        done
+        warn "Once nothing uses a network any more, 'docker network rm <network>' removes it;"
+        warn "with PAPAIA_SUBNET_POOL set, 'start' refuses while it exists."
+    fi
+    return 0
 }
 
 # The proxy hosts and the realm clients of an uninstalled add-on go in the steps that own
