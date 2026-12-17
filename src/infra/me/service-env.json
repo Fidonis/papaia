@@ -1,9 +1,9 @@
 {
   "format": "papaia.me-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-me:0.2.1@sha256:e563a1b38d33a95e09f19279e28bfc8543a25ea1349d163f7266ff6a1617f097",
+  "image": "ghcr.io/fidonis/papaia-me:0.3.0@sha256:2278739eed127e01a7dac1a415cf9bdd0dba10a527b0393c3bfec115b003dc9f",
   "source": {
     "repository": "papaia-me",
-    "commit": "adc9f1a351857eea34504aabc3ec6bada8e67302"
+    "commit": "3d1173e8324fc7e195daec7225f058271ea2288b"
   },
   "services": {
     "me-web": {
@@ -13,6 +13,7 @@
         "ME_AUDIT_CLIENT_DIR",
         "ME_AUDIT_URL",
         "ME_CATALOG_FILE",
+        "ME_COOKIE_DOMAIN",
         "ME_DEFAULT_LANG",
         "ME_EXPORT_MAX_BYTES",
         "ME_EXPORT_TIMEOUT",
