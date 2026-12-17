@@ -183,7 +183,7 @@ dependency. Their entries carry neither `kit` nor `kit_build`, so the check abov
 them out (6 of the 8 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.4.0, the release build of kit commit `0327a36`; the files it copies
+itself vendors kit 0.4.1, the release build of kit commit `b1e050e`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.

@@ -2,12 +2,12 @@
   "format": "papaia.kit-schema-snapshot/1",
   "source": {
     "package": "papaia-kit",
-    "version": "0.4.0",
-    "commit": "0327a36243ff414018b6253446c5c4c343dc2729"
+    "version": "0.4.1",
+    "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd"
   },
   "files": {
-    "exposes.v1.schema.json": "e21cc1fbe8dee0c954cc0e55076b3d9dd065bf949aa4cf3f10ec1e59d17ea78f",
+    "exposes.v1.schema.json": "8648397ba582482247a4a655147a8497acbae110f3e17ec528f18178fffc1a8b",
     "platform-groups.v1.schema.json": "6d32c907d9a0d3761372f1526a2f9da05e04f09d979260473e36487df4dc733e",
-    "platform-services.v1.schema.json": "e321f92e869b1f07698d39516b0bd70732bbbd8d56ba2f6d4f25c24b077d19bf"
+    "platform-services.v1.schema.json": "3c1bbed90575c9d588307e891bca6ce083ce303eb639081c882ca45c2c01d5ff"
   }
 }

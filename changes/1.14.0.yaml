@@ -70,6 +70,18 @@ entries:
       person_id, by which modules recognise the person of an exchanged token. Clients of
       service accounts never get it. Until the first start or sync after the update,
       `papaia-ctl realm sync --check` reports one deviation per such client.
+  - id: core.any-model-name
+    kind: info
+    title: Modules may need a model under any name of the model gateway
+    explanation: >
+      From this release on, every model_name of the rendered LiteLLM configuration gets a
+      data class (overlay value, otherwise PAPAIA_MODEL_MAX_CLASS, otherwise internal) and a
+      route, not only papaia-chat, papaia-structured, papaia-embed and other papaia- names.
+      A module need may name such a model, and the class guard judges it like an alias. The
+      first start after the update writes one config_changed audit row for every name that
+      gets a route this way, such as the LocalAI models under their own names. A name with
+      `*` (a wildcard route) gets no route. The catalog keeps listing only the papaia-
+      names until every module of the suite reads it with a kit that takes other names.
   - id: core.rollback-by-hand
     kind: info
     title: A rollback to 1.13.0 needs steps by hand; copy the guide before this upgrade
