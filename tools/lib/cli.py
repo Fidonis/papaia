@@ -1924,18 +1924,33 @@ def cmd_image_accept(args: argparse.Namespace) -> int:
         refs = _read_image_lines(args.pending_file)
         for ref in refs:
             images.parse_ref(ref)
-        upgrade = getattr(args, "command", "addon-install") == "upgrade"
-        # At an upgrade this tree is the target, vouched for by the installed release key.
-        bom = images.load_trusted_bom(repo_root,
-                                      anchor=getattr(args, "anchor_fingerprint", None))
+        command = getattr(args, "command", "addon-install")
+        # An upgrade (of the core or of one add-on) adds to what was accepted before.
+        upgrade = command in ("upgrade", "addon-upgrade")
+        test_anchor_file = getattr(args, "test_trust_anchor", None)
+        if test_anchor_file is not None:
+            # A pre-release core, this one command: the bill of materials of scope `test`
+            # under the key of the anchor, as the image check before it read it.
+            if getattr(args, "anchor_fingerprint", None) is not None:
+                print("ERROR: --test-trust-anchor takes no --anchor-fingerprint",
+                      file=sys.stderr)
+                return 2
+            anchor = prerelease_anchor.open_anchor(repo_root, test_anchor_file)
+            bom = prerelease_anchor.verified_bom(
+                repo_root, config_dir, anchor, command, correlation)
+        else:
+            # At an upgrade this tree is the target, vouched for by the installed release key.
+            bom = images.load_trusted_bom(repo_root,
+                                          anchor=getattr(args, "anchor_fingerprint", None))
         images.accept_images(config_dir, args.addon, refs, bom, keep=upgrade)
-    except (images.ImageError, suite.SuiteError, OSError) as exc:
+    except (images.ImageError, suite.SuiteError, prerelease_anchor.AnchorError,
+            OSError) as exc:
         print(f"ERROR: image accept: {exc}", file=sys.stderr)
         return 2
     if upgrade:
         target = getattr(args, "target_version", None)
         row = images.append_audit(config_dir, images.acceptance_row(
-            args.addon, refs, correlation, command="upgrade", target=target))
+            args.addon, refs, correlation, command=command, target=target))
     else:
         row = images.append_audit(config_dir,
                                   images.acceptance_row(args.addon, refs, correlation))
@@ -4853,7 +4868,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_image_accept.add_argument("--correlation-id", default=None)
     # upgrade: added to what the add-on was accepted with, checked against this tree
     # (the target) under the installed release key, audited with the target version.
-    p_image_accept.add_argument("--command", choices=("addon-install", "upgrade"),
+    p_image_accept.add_argument("--test-trust-anchor", default=None)
+    p_image_accept.add_argument("--command",
+                                choices=("addon-install", "upgrade", "addon-upgrade"),
                                 default="addon-install")
     p_image_accept.add_argument("--target-version", default=None)
     p_image_accept.add_argument("--anchor-fingerprint", default=None)

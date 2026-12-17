@@ -108,8 +108,11 @@ cmd_addon_install() {
     # Only now that the add-on is registered: the images the operator accepted, recorded
     # and audited (checked once more against the bill of materials).
     if [ -n "$pending" ] && [ -s "$pending" ]; then
-        if ! py_cli image-accept --addon="$addon_name" --pending-file="$pending" \
-                --correlation-id="$IMAGES_CORRELATION_ID"; then
+        local -a accept=(--addon="$addon_name" --pending-file="$pending"
+            --correlation-id="$IMAGES_CORRELATION_ID")
+        # The acceptance is checked with the anchor the image check was given.
+        [ -n "${TEST_TRUST_ANCHOR:-}" ] && accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+        if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
             error "The add-on is registered, but its images were not accepted; 'addon start'"
             error "refuses them. Re-run 'papaia-ctl addon install $addon_name --accept-unlisted-images'."
             exit 2

@@ -384,6 +384,12 @@ def test_the_aliases_of_a_module_come_from_its_model_needs():
     assert model_gateway.module_aliases(manifest) == ["papaia-chat", "papaia-structured"]
 
 
+@pytest.mark.parametrize("name", ["local-chat", "team/large:v2", "Model.A-1", "m" * 128])
+def test_a_need_may_name_any_model_name(name):
+    manifest = _manifest(_need(name), _need("papaia-chat"))
+    assert model_gateway.module_aliases(manifest) == sorted([name, "papaia-chat"])
+
+
 def test_a_module_without_needs_has_no_aliases():
     assert model_gateway.module_aliases(_manifest()) == []
     assert model_gateway.module_aliases({"name": "x"}) == []
@@ -392,9 +398,12 @@ def test_a_module_without_needs_has_no_aliases():
 @pytest.mark.parametrize(
     "need",
     [
-        {"alias": "gpt-4o", "features": ["chat"], "min_context": 8192, "max_class": "internal"},
-        {"alias": "papaia-Chat", "features": ["chat"], "min_context": 8192,
+        {"alias": "provider/*", "features": ["chat"], "min_context": 8192,
          "max_class": "internal"},
+        {"alias": "local chat", "features": ["chat"], "min_context": 8192,
+         "max_class": "internal"},
+        {"alias": "-local", "features": ["chat"], "min_context": 8192, "max_class": "internal"},
+        {"alias": "m" * 129, "features": ["chat"], "min_context": 8192, "max_class": "internal"},
         {"alias": "papaia-chat\n", "features": ["chat"], "min_context": 8192,
          "max_class": "internal"},
         {"alias": 7},
@@ -556,6 +565,26 @@ def test_a_module_gets_its_own_key_for_its_aliases_only(config_dir, tmp_path):
     assert audit["detail"] == {"module": "flow", "key_alias": "module-flow",
                                "key_id": row["token"], "models": ["papaia-structured"]}
     assert env["PAPAIA_MODEL_KEY"] not in json.dumps(audit)
+
+
+def test_a_module_key_reaches_a_model_name_without_the_prefix(config_dir, tmp_path):
+    _key_config(config_dir, tmp_path)
+    gateway = FakeLiteLLM()
+    outcome = model_gateway.ensure_module_key(
+        config_dir, REAL_REPO, "flow", ["papaia-chat", "team/large:v2"], gateway,
+        need_classes={"team/large:v2": "personal"},
+    )
+    assert outcome == "created"
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "team/large:v2"]
+    assert row["metadata"]["papaia_need_classes"] == {"team/large:v2": "personal"}
+
+
+@pytest.mark.parametrize("name", ["provider/*", "local chat", ""])
+def test_a_module_key_for_a_name_that_is_no_model_name_is_refused(config_dir, tmp_path, name):
+    _key_config(config_dir, tmp_path)
+    with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+        model_gateway.ensure_module_key(config_dir, REAL_REPO, "flow", [name], FakeLiteLLM())
 
 
 def test_a_valid_key_is_kept(config_dir, tmp_path):

@@ -299,6 +299,28 @@ def test_addon_install_records_the_acceptance_after_the_registration(tmp_path):
     assert "--addon=wiki" in calls[accept]
 
 
+def test_addon_install_hands_the_test_anchor_to_the_acceptance(tmp_path):
+    """`addon install --accept-unlisted-images --test-trust-anchor`: the step that records
+    the images gets the anchor the image check got; without one it gets none."""
+    path = (tmp_path / "addons" / "wiki").as_posix()
+    call = ("TEST_TRUST_ANCHOR=/keys/test.pub\n"
+            f"cmd_addon_install wiki --path={path} --accept-unlisted-images")
+    plain = f"cmd_addon_install wiki --path={path} --accept-unlisted-images"
+    patch = (
+        "image-verify) echo \"py_cli $*\"; for a in \"$@\"; do case \"$a\" in"
+        " --pending-file=*) echo ref > \"${a#*=}\" ;; esac; done; return 0 ;;\n"
+        "        addon-install) echo \"py_cli $*\"; return 0 ;;\n"
+        "        image-accept) echo \"py_cli $*\"; return 0 ;;\n"
+        "        new-correlation-id) echo " + _CORRELATION + "; return ;;\n"
+        "        active-addons)"
+    )
+    for text, anchored in ((call, True), (plain, False)):
+        done = _shell_with(tmp_path, text, patch=("        active-addons)", "        " + patch))
+        assert done.returncode == 0, done.stderr
+        accept = next(c for c in done.stdout.splitlines() if c.startswith("py_cli image-accept"))
+        assert ("--test-trust-anchor=/keys/test.pub" in accept) is anchored
+
+
 def test_a_failed_install_records_no_acceptance(tmp_path):
     done = _install_shell(tmp_path, install_rc=3)
     assert "install-failed" in done.stdout or done.returncode != 0

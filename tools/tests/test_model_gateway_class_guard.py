@@ -378,6 +378,57 @@ def test_the_class_is_never_taken_from_the_body(gw):
     assert gw.rows()[0]["data_class"] == "professional_secret"
 
 
+# ── any model name, not only papaia-<purpose> ──────────────────────────────
+
+
+def test_the_hook_takes_the_model_names_of_the_core(hooks):
+    assert hooks._ALIAS_RE.pattern == model_routes.ALIAS_RE.pattern
+
+
+@pytest.mark.parametrize("name", ["local-chat", "team/large:v2"])
+def test_a_model_name_without_the_prefix_is_judged_like_an_alias(hooks, tmp_path, name):
+    gw = Gateway(hooks, tmp_path, {**ROUTES, name: "personal"})
+    key = Key(metadata=_declared(**{name: "personal"}))
+    gw.call(key, alias=name, headers={"x-papaia-data-class": "internal"})
+    gw.call(key, alias=name)
+    assert len(gw.backend) == 2
+    gw.backend.clear()
+    exc = gw.refused(key, alias=name, headers={"x-papaia-data-class": "confidential"})
+    _assert_refusal(gw, exc, 403, "class_exceeded", "confidential", alias=name)
+
+
+def test_a_model_name_above_its_declared_class_is_refused(hooks, tmp_path):
+    gw = Gateway(hooks, tmp_path, {**ROUTES, "local-chat": "confidential"})
+    key = Key(metadata=_declared(**{"local-chat": "internal"}))
+    exc = gw.refused(key, alias="local-chat", headers={"x-papaia-data-class": "personal"})
+    _assert_refusal(gw, exc, 403, "class_exceeded", "personal", alias="local-chat")
+
+
+def test_a_model_name_without_a_route_is_refused_and_named(gw):
+    key = Key(metadata=_declared(**{"team/large:v2": "public"}))
+    exc = gw.refused(key, alias="team/large:v2")
+    _assert_refusal(gw, exc, 503, "route_class_unknown", "public", alias="team/large:v2")
+
+
+@pytest.mark.parametrize("name", ["provider/*", "*"])
+def test_a_wildcard_is_never_a_route(hooks, tmp_path, name):
+    gw = Gateway(hooks, tmp_path, route_bytes=_doc(routes={**ROUTES, name: "public"}))
+    key = Key(metadata=_declared(**{name: "public"}))
+    exc = gw.refused(key, alias=name)
+    _assert_refusal(gw, exc, 503, "route_class_unknown", "public", alias="unknown")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["sk-" + "a" * 24, "team/ghp_" + "a" * 24, "eyJhbGciOi.x", "AKIA" + "A" * 16],
+)
+def test_a_model_name_shaped_like_a_credential_is_not_written(gw, name):
+    key = Key(metadata=_declared(**{"papaia-chat": "public"}))
+    exc = gw.refused(key, alias=name)
+    _assert_refusal(gw, exc, 503, "route_class_unknown", "professional_secret",
+                    alias="unknown")
+
+
 # ── route_class_unknown ────────────────────────────────────────────────────
 
 
@@ -431,7 +482,8 @@ def _doc(**over) -> bytes:
         _doc(routes={"papaia-chat": "Personal"}),
         _doc(routes={"papaia-chat": "secret"}),
         _doc(routes={"papaia-chat": None}),
-        _doc(routes={"PAPAIA-CHAT": "public"}),
+        _doc(routes={"provider/*": "public"}),
+        _doc(routes={"local chat": "public"}),
         _doc(extra=1),
         b"\xff\xfe",
         _doc(routes={"papaia-chat": "public", "pad": "x" * (256 * 1024)}),
