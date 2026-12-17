@@ -113,8 +113,10 @@ entries:
       instead of the model gateway when somebody uploaded a file for the file search, and
       sent text of the file and the key of the gateway there. From 1.14.0 on these calls
       stay inside. If somebody uploaded such a file, or if you cannot rule it out, replace
-      LITELLM_MASTER_KEY after this upgrade: the steps follow in a security advisory
-      published with the release. The RAG API also checks the token of the chat now and
+      LITELLM_MASTER_KEY after this upgrade: the steps are in the security advisory
+      GHSA-5m6g-c2fr-4v95
+      (https://github.com/Fidonis/papaia/security/advisories/GHSA-5m6g-c2fr-4v95).
+      The RAG API also checks the token of the chat now and
       keeps the files per person; files uploaded for the file search in a conversation
       before have to be uploaded again.
     applies_to: {profiles: [librechat]}
