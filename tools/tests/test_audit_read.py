@@ -1686,8 +1686,10 @@ def test_the_approvals_file_keeps_four_eyes_unless_it_says_off(tmp_path):
     path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "off"}',
                     encoding="utf-8")
     assert four_eyes() is False
-    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "on"} ',
-                    encoding="utf-8")  # another size: read again
+    # One byte shorter than the file before: the stamp (modification time, size) changes
+    # even where both writes fall into the same tick of the file system's clock.
+    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "on"}',
+                    encoding="utf-8")
     assert four_eyes() is True
     path.unlink()
     assert four_eyes() is True
