@@ -219,12 +219,15 @@ class FakeStore:
     def open_queries(self, since: datetime):
         return [q for q in self.queries.values() if q.state == "open" and q.requested_at > since]
 
-    def decide_query(self, query_id, state, decided_by, at, build) -> bool:
+    def decide_query(self, query_id, state, decided_by, at, build, alone=False) -> bool:
         # One transaction: the decision is stored only together with its own event.
         query = self.queries[query_id]
         if query.state != "open":
             return False
         event = self._own_event(build)
+        # The database refuses a confirmation by the requester unless named alone.
+        assert state != "confirmed" or decided_by != query.requested_by or alone
+        assert alone == bool((event.get("detail") or {}).get("selbstfreigabe"))
         query.state, query.decided_by, query.decided_at = state, decided_by, at
         self.add("papaia-audit", event)
         return True
@@ -301,8 +304,10 @@ def _event(seq: int, sub: str | None, time: str, **changes: Any) -> dict[str, An
 class Api:
     def __init__(self, signer, store: FakeStore) -> None:
         self.signer, self.store, self.now = signer, store, NOW
+        self.four_eyes = True  # approvals.json of papaia-ctl
         self.api = read.ReadApi(
-            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now
+            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now,
+            four_eyes=lambda: self.four_eyes,
         )
 
     def call(
@@ -650,15 +655,13 @@ def test_a_request_is_audited_and_shown_to_the_second_auditor_with_its_reason(ap
     assert ANNA not in json.dumps(listing) and DANA not in json.dumps(listing)
 
 
-@pytest.mark.parametrize("four_eyes", ["off", "on"])
-def test_self_confirmation_is_refused_whatever_the_four_eyes_setting(api, monkeypatch, four_eyes):
-    monkeypatch.setenv("PAPAIA_APPROVALS_FOUR_EYES", four_eyes)
+def test_self_confirmation_is_refused_while_four_eyes_is_on(api):
     query_id = _request(api)
 
     status, problem = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
 
     assert status == 403 and problem["code"] == "AUDIT-PERSON-SELF"
-    assert problem["message"].startswith("Sie können Ihren eigenen Antrag nicht bestätigen.")
+    assert problem["message"].startswith("Sie können Ihren eigenen Antrag nicht bestätigen,")
     assert "Audit-Log → Offene Anträge" in problem["hint"]
     assert problem["correlation_id"] == "corr-1"
     (event,) = api.store.own("audit_person_query_rejected")
@@ -669,9 +672,38 @@ def test_self_confirmation_is_refused_whatever_the_four_eyes_setting(api, monkey
     assert status == 403
 
 
-def test_the_read_module_knows_no_four_eyes_setting():
-    text = (SERVICE_DIR / "papaia_audit" / "read.py").read_text(encoding="utf-8")
-    assert "four_eyes" not in text and "FOUR_EYES" not in text
+def test_the_requester_confirms_alone_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    query_id = _request(api)
+
+    status, view = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
+
+    assert status == 200 and view["state"] == "confirmed"
+    (event,) = api.store.own("audit_person_query_confirmed")
+    assert event["sub"] == DANA and event["detail"] == {"selbstfreigabe": True}
+    status, _ = api.call("GET", "/v1/events", query=f"ticket={query_id}")
+    assert status == 200
+
+
+def test_a_second_auditor_is_no_self_approval_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    query_id = _request(api)
+
+    status, _ = api.call("POST", f"/v1/person-queries/{query_id}/confirm", EMIL)
+
+    assert status == 200
+    (event,) = api.store.own("audit_person_query_confirmed")
+    assert event["detail"] is None
+
+
+def test_the_setting_counts_at_the_decision(api):
+    api.four_eyes = False
+    query_id = _request(api)
+    api.four_eyes = True
+
+    status, problem = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
+
+    assert status == 403 and problem["code"] == "AUDIT-PERSON-SELF"
 
 
 def test_confirmation_needs_a_fresh_sign_in(api):
@@ -1640,3 +1672,22 @@ def test_from_the_issuer_needs_the_realms_https_address(tmp_path, monkeypatch, i
     with (tmp_path / ".env").open("a", encoding="utf-8") as env:
         env.write(f"OIDC_ISSUER={issuer}\n")
     assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 1
+
+
+def test_the_approvals_file_keeps_four_eyes_unless_it_says_off(tmp_path):
+    path = tmp_path / "approvals.json"
+    four_eyes = read.ApprovalsFile(path)
+    assert four_eyes() is True  # missing
+    for text in ("not json", "[]", '{"format": "x", "four_eyes": "off"}',
+                 '{"format": "papaia.audit-approvals/1", "four_eyes": "no"}',
+                 '{"format": "papaia.audit-approvals/1", "four_eyes": "off", "x": 1}'):
+        path.write_text(text, encoding="utf-8")
+        assert four_eyes() is True, text
+    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "off"}',
+                    encoding="utf-8")
+    assert four_eyes() is False
+    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "on"} ',
+                    encoding="utf-8")  # another size: read again
+    assert four_eyes() is True
+    path.unlink()
+    assert four_eyes() is True

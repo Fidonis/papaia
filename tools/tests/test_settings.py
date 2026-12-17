@@ -69,6 +69,33 @@ def _set(config_dir: Path, key: str, value: str) -> settings.Outcome:
     return settings.set_value(config_dir, REPO, key, value)
 
 
+def _approvals_file(config_dir: Path) -> dict:
+    path = config_dir / "infra" / "audit" / "service" / "approvals.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_papaia_audit_learns_the_setting_in_effect(tmp_path):
+    from lib import audit as audit_store
+
+    config_dir = _config(tmp_path)
+    # Without a prepared audit store nothing is created.
+    _set(config_dir, "approvals.four_eyes", "on")
+    assert not (config_dir / "infra" / "audit" / "service").exists()
+    (config_dir / "infra" / "audit" / "service").mkdir(parents=True)
+    _set(config_dir, "approvals.four_eyes", "off")
+    assert _approvals_file(config_dir) == {
+        "format": "papaia.audit-approvals/1", "four_eyes": "off",
+    }
+    _set(config_dir, "approvals.four_eyes", "on")
+    assert _approvals_file(config_dir)["four_eyes"] == "on"
+    # kritis: on whatever is stored.
+    kritis = _config(tmp_path / "k", "kritis")
+    (kritis / "overlay" / "platform").mkdir(parents=True, exist_ok=True)
+    (kritis / "overlay" / "platform" / "approvals.yaml").write_text('four_eyes: "off"\n')
+    audit_store.write_approvals(kritis)
+    assert _approvals_file(kritis)["four_eyes"] == "on"
+
+
 def _validate(row: dict) -> None:
     from papaia_kit.audit import validate_event
 
