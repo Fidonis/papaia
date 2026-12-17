@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml
+
 from lib import common, envtree, secrets
 
 REAL_REPO = Path(__file__).resolve().parents[2]
@@ -344,3 +346,13 @@ def test_the_bundled_keycloak_generates_the_me_client_secret_again_after_the_pla
     value = tree["infra/me"]["ME_OIDC_CLIENT_SECRET"]
     assert value != secrets._EXTERNAL_SECRET_PLACEHOLDER
     assert not common.is_placeholder(value) and len(value) >= 32
+
+
+def test_the_rag_api_checks_tokens_with_the_signing_key_of_the_chat():
+    # The chat reads JWT_SECRET from the whole .env of its directory; a fixed value in its
+    # environment block would part the two. Live: test_chat_file_search_docker.py.
+    path = REAL_REPO / "src" / "ai" / "librechat" / "docker-compose.yml"
+    services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+    assert services["librechat-ragapi"]["environment"]["JWT_SECRET"] == "${JWT_SECRET}"
+    assert services["librechat"]["env_file"] == ["./.env"]
+    assert "JWT_SECRET" not in services["librechat"]["environment"]

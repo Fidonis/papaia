@@ -469,6 +469,22 @@ left. The generation rises to max(own, epoch) + 1; the own state is saved before
 `epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
 administration activates them.
 
+**After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
+the service has no state of its own, and the whole journal `identity` would be its backlog,
+with every account deactivated whose password ever changed. A backup therefore records what
+`identity` holds before it reads a volume (`erasure_journal` in `manifest.yaml`: the last
+`seq`, a SHA-256 over the entries up to it, and an HMAC under `security/erasure-hmac` over
+both, the id of the point and the checksum of Keycloak's database archive). Before the stack starts, `restore` writes the state into the
+empty volume: the generation of `epoch`, the copy of the journal, and as backlog every later
+entry plus, of the recorded ones, `account_delete` and `role_revoke`
+`group:<id>`. The gate then replays as above; nothing of chat or model gateway counts as
+applied, and an add-on's journal only when `restore` itself replays it before the add-on
+starts. Without the record (points of releases before 1.14.0), with a record that does not
+match, or with a damaged journal or `epoch`, the volume stays empty and the whole journal is
+replayed. `papaia-ctl` writes one audit row `startgate_seed` with the two counts. A rollback to
+1.13.0 runs the code of 1.13.0 and replays the whole journal
+([what to do](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
+
 **Failures.** A failed step in Keycloak, chat or model gateway keeps the edge closed
 (`replay_failed`, `CORE-STARTGATE-REPLAY-FAILED`); a failed module keeps only its own
 host closed. papaia-replay and the module endpoints are reached over mTLS with the
@@ -578,9 +594,10 @@ value; the running service publishes it within a second and writes the audit row
 up to 20 s for the published list and says when it has not appeared yet.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
-`papaia-ctl backup` leaves out. After a restore the service makes a new key, so an old
-key from a backup can never sign lists again. Modules that keep a copy of the public key
-must take the new one then.
+`papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
+new host and after `restore --restart-clean` the service makes a new key, and modules that
+keep a copy of the public key must take the new one; a restore without that flag keeps the
+volume and the key.
 
 The revocation list does not cover what a restore point brings back from before it: the
 realm's sessions and the consents behind delegations. `restore` runs `papaia-ctl

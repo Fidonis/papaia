@@ -121,12 +121,42 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   every account whose password ever changed, that ever lost a role assigned directly or that was
   ever deactivated, often all administrators. Never switch the profile between the upgrade and a
   rollback.
+- If somebody uploaded a file for the file search in the chat, replace `LITELLM_MASTER_KEY`
+  after the upgrade (see Security below; the steps follow in a security advisory published
+  with the release). Files uploaded for the file search in a conversation before have to be
+  uploaded again; files kept as knowledge in the chat's builder are found as before.
+- The first `start` takes read access to every `.env` file and to the folder `infra/keycloak`
+  from group and others (see Security below). Whoever gave a group this access on purpose, for
+  example for a backup program, loses it then, and an ACL does not help. Run such a program as
+  root or as the account that owns the files.
+- The keys of the local CA and of Keycloak's TLS move from `certs/` to `keys/` on the first
+  render (see Security below); the CA and the certificates stay the same. An override or
+  overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+  `/opt/keycloak/conf/certs/keycloak.key` has to name the new place. The add-on MediaWiki
+  loses the certificate of the local CA on its https port (see the known issue below).
 - Add-on contract generation 24 is new; the window is 1..24. An add-on that declares one of the
   roles `espocrm-user`, `espocrm-admin`, `paperless-user` or `paperless-admin` states
   `requires.addon_api: [24]`.
 
 ### Security
 
+- The file search of the chat works through the model gateway now. Up to 1.13.0 its RAG API
+  called an address outside the installation instead, and sent text of the uploaded file and
+  the key of the gateway there.
+- The RAG API checks the token of the chat and keeps the files per person. Before, it answered
+  every call from the internal network `papaia-net`.
+- Only its owner can read an `.env` file that `papaia-ctl` writes (mode 600), in
+  `PAPAIA_CONFIG_DIR` and in the checkouts. Release 1.13.0 gave these files mode 644, earlier
+  releases the mode of the shell's umask: on a host with further accounts that can reach the
+  folders, those accounts could read the passwords and keys in them. The first `start` narrows
+  the existing files. It also closes the folder `infra/keycloak`, whose realm import holds
+  client secrets and has to stay readable for Keycloak. After `sudo tools/papaia-ctl start` the
+  files stay with the account that owns the configuration.
+- `certs/`, which many services of the core and of the add-ons mount read-only, holds
+  certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
+  They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
+  Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
+  in `certs/`.
 - jina-reranker-api 0.1.4 (profile `rag`, search result reranking) takes starlette 1.10.0, which
   fixes CVE-2026-48818 and CVE-2026-54283, and the fixed Debian 13 packages libzstd1, glibc,
   openssl and shadow; its base image is pinned by digest. No change to its API or configuration.
@@ -162,6 +192,9 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
 
 ### Added
 
+- `papaia-ctl doctor` checks the `.env` files of the core and of the active add-ons and the
+  folder `infra/keycloak` (check `env_files`): `fail` for one the group or others may read,
+  `warn` for a file another account owns, as a run with sudo before 1.14.0 left them.
 - papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
   the person's own changes (the server's `operation` rows for the person with effect
   `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
@@ -298,6 +331,17 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
   refused that address. It uses the chat's public address now. A single host is not affected
   ([#754](https://github.com/Fidonis/papaia/issues/754)).
+- A module key of the model gateway that was revoked stays revoked after a restore. The
+  restored database and the restored `.env` agreed on the old key, so it was valid again and
+  back in use. Every `start` now deletes the keys the erasure journal `model-gateway` names
+  as revoked and gives the modules new ones (profile `lifecycle`; docs/model-gateway.md).
+  The documentation now also names what a restore brings back and nobody replays: changed
+  passwords, removed roles, revoked pairings and replaced secrets
+  (docs/de/wiederherstellung.md).
+- `papaia-ctl restore --restart-clean` and a restore after the loss of the host (profile
+  `lifecycle`) no longer deactivate every account whose password or role ever changed, only
+  those with a change after the restore point. The backup records the state of the
+  erasure journal for that, so it works with restore points of 1.14.0 and newer.
 - Pre-release cores only: `addon install --accept-unlisted-images --test-trust-anchor=FILE` and
   the core `upgrade` with both options record the accepted images under that anchor, as the image
   check before them read the bill of materials. The step failed with "signature: verification
@@ -352,12 +396,34 @@ below).
 
 With papaia-flow 0.1.0 running next to the core, nobody can grant the delegation a flow needs to
 act for a person: Keycloak does not know the public key of `flow-engine`. papaia Flow 0.2.0
-fixes this, but core 1.14.0 refuses the upgrade to it (see below).
+fixes this; `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
+moves to it (see the upgrade notes).
 
-### Known issue: papaia Flow 0.1.0 does not start after `recover-snapshot`
+### Known issue: papaia Flow 0.1.0 does not start after `recover-snapshot` and then blocks the upgrade
 
-papaia-flow 0.1.0 does not start after `papaia-ctl recover-snapshot`: it does not know this
-trigger. papaia-flow 0.2.0 does.
+`papaia-ctl recover-snapshot` ends with exit status 3 while papaia-flow 0.1.0 is installed:
+`flow-lifecycle erasure-replay: failed (trigger)`. papaia-flow 0.1.0 knows the triggers
+`restore` and `rollback` only, not `recover-snapshot`, which the core passes since 1.13.0. Flow
+stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports `fail` for it. On
+core 1.14.0, `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
+moves Flow to 0.2.0, which starts again; the step stays open until `papaia-ctl recover-snapshot`
+runs once more.
+
+On 1.13.0, do not upgrade the core while this step is open. The final start of the upgrade runs
+the step again, Flow does not start, and the upgrade stops with the write lock on, so the
+platform only reads. Neither `papaia-ctl upgrade --version=1.14.0` nor `upgrade --resume`
+continues it; the way out is back to 1.13.0 with `papaia-ctl rollback -y` ([#823](https://github.com/Fidonis/papaia/issues/823)),
+after which Flow 0.1.0 runs again and the step is open again.
+
+Before the upgrade, take Flow out of the start with `papaia-ctl addon remove papaia-flow`; its
+settings and data stay, and its running containers go on until they are stopped.
+The removal also takes out Flow's proxy hosts and edge certificate and its entries in the realm:
+its roles in the composite roles and token scopes, its audience scopes and the service account
+`svc-flow-notify`. Its clients stay.
+After the upgrade, register Flow again with
+`papaia-ctl addon install papaia-flow --path=<dir> --accept-unlisted-images`, which does not start
+it, then move it to 0.2.0 and run `papaia-ctl recover-snapshot` as above. Moving it to 0.2.0 sets
+up its entries in the realm again.
 
 ### Known issue: notifications of papaia Flow need the account `flow-directory`
 
@@ -384,11 +450,24 @@ With the profile `lifecycle` (off by default), `papaia-ctl rollback` from 1.14.0
 the code of 1.13.0. It starts with an empty volume and applies the whole erasure journal of the
 accounts again. Every account whose password ever changed, that ever lost a role assigned
 directly or that was ever deactivated is deactivated afterwards, administrators and the
-break-glass account included, however old the entry. The same happens after
-`restore --restart-clean` and after the loss of the host. No data is lost. Switch the profile off
+break-glass account included, however old the entry. No data is lost. Switch the profile off
 before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
 release them after the rollback with the administrator of Keycloak's `master` realm, which is
 never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
+
+### Known issue: the add-on MediaWiki uses a self-signed certificate on its https port
+
+The add-on MediaWiki issues the certificate of its https port from the key of the local CA,
+which it read from `certs/`. That key is in `keys/` now, out of the add-on's reach. At its
+first start after the upgrade the add-on replaces a certificate of the local CA with a
+self-signed one, and a new installation, a changed host name and the renewal 30 days before
+the end get a self-signed one too. Browsers warn about it, and the chat refuses the wiki's
+MCP server at that address. This concerns a wiki addressed as `localhost`,
+`host.docker.internal` or by an IP address: for other host names no client accepted a
+certificate of the local CA before either (its name constraints). A reverse proxy with its
+own certificate in front of the wiki, on its plain-http port 80 in the add-on network, is
+not affected and is the way until a release of the add-on takes its certificate from the
+core.
 
 ### Known issue: the workplace can keep its previous light or dark setting
 
@@ -404,6 +483,17 @@ TimeoutError` when Keycloak publishes no port on the host, as in a standard inst
 emergency account can then be neither created nor rotated nor shown. `create` and `status` were
 measured; `rotate` connects in the same way. 1.13.0 is affected as well. A fix will follow
 ([#805](https://github.com/Fidonis/papaia/issues/805)).
+
+### Known issue: with `PAPAIA_SUBNET_POOL`, `start` refuses after `addon uninstall`
+
+Only installations with `PAPAIA_SUBNET_POOL` set are affected; it is empty by default.
+`papaia-ctl addon uninstall` leaves a network of the add-on in place while a core service is
+attached to it, and no later step removes it ([#768](https://github.com/Fidonis/papaia/issues/768)).
+The next `papaia-ctl start` then refuses before any container starts, because the network lies
+in the pool but no longer belongs to the installation. Detach the containers that
+`docker network inspect <network>` lists with `docker network disconnect <network> <container>`,
+remove the network with `docker network rm <network>`, then run `papaia-ctl start`. 1.13.0 is
+affected as well. A fix will follow ([#822](https://github.com/Fidonis/papaia/issues/822)).
 
 ### Known issue: the core does not set up events for papaia Flow 0.1.0
 

@@ -171,7 +171,7 @@ def init(
         target = config_dir / rel_dir / ".env" if rel_dir else config_dir / ".env"
         if target.is_file() and not force:
             continue
-        common.atomic_write(target, _render_env_lines(values))
+        common.write_env_text(target, _render_env_lines(values))
 
     deployment_path = config_dir / "deployment.yaml"
     if not deployment_path.is_file() or force:
@@ -554,7 +554,7 @@ def sync_new_env_keys(config_dir: Path, repo_root: Path) -> dict[str, list[str]]
         for key in keys:
             block.extend(comments.get(key, []))
             block.append(f"{key}={new_tree[rel_dir][key]}")
-        common.atomic_write(bundle_env, head + "\n".join(block) + "\n")
+        common.write_env_text(bundle_env, head + "\n".join(block) + "\n")
     return missing
 
 
@@ -584,9 +584,10 @@ def materialize_core_env(config_dir: Path, repo_root: Path) -> None:
     for rel_dir in seed:
         bundle_env = config_dir / rel_dir / ".env" if rel_dir else config_dir / ".env"
         hold_fixed_values(bundle_env, FIXED_VALUES.get(rel_dir, {}))
+        common.restrict_env_file(bundle_env)
         checkout_env = (
             repo_root / "src" / rel_dir / ".env" if rel_dir else repo_root / "src" / ".env"
         )
         if bundle_env.is_file():
             checkout_env.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(bundle_env, checkout_env)
+            common.copy_env_file(bundle_env, checkout_env)

@@ -154,6 +154,8 @@ SERVICE = "litellm"
 NEED_CLASSES_KEY = "papaia_need_classes"
 JOURNAL_SOURCE = "model-gateway"
 JOURNAL_LOCAL_DIR = Path("state") / "erasure-journal"
+# How many keys one `/key/delete` takes and one page of `/key/list` holds.
+_REPLAY_BATCH = 100
 PENDING_FILE = Path("state") / "model-gateway" / "pending-revocations.json"
 _LIFECYCLE = Path("src") / "infra" / "lifecycle" / "lifecycle.py"
 EXEC_TIMEOUT_SECONDS = 60
@@ -677,7 +679,7 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         values[var] = key
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
-    common.atomic_write(path, text, mode=0o600)
+    common.write_env_text(path, text)
 
 
 def _listed(admin, module: str) -> list[dict]:
@@ -733,6 +735,70 @@ def _key_matches(row: dict, wanted: list[str], classes: dict[str, str]) -> bool:
         and metadata.get(NEED_CLASSES_KEY) == classes
         and row.get("allowed_routes") == list(MODULE_ROUTES)
     )
+
+
+def _revoked_ids(config_dir: Path, repo_root: Path) -> list[str]:
+    """The ids of every key the journal `model-gateway` records as revoked, from the backup
+    target and from the local copy, which a restore leaves as it is. Empty without the
+    lifecycle profile (no journal). Raises ModelGatewayError when one of them is damaged."""
+    journal = _journal(config_dir, repo_root)
+    if journal is None:
+        return []
+    lifecycle = _lifecycle_module(repo_root)
+    places = [
+        lifecycle._Place(name, folder, JOURNAL_SOURCE)
+        for name, folder in (("backup target", journal.target_dir),
+                             ("local copy", journal.local_dir))
+    ]
+    for place in places:
+        if place.state == "corrupt":
+            raise ModelGatewayError(f"erasure journal: the {place.name} of {JOURNAL_SOURCE} "
+                                    "is damaged")
+    if places[0].state != "ok":
+        logger.warning("erasure journal: the backup target is %s; only the revocations in the "
+                       "local copy are applied", places[0].state)
+    entries = [e for place in places for e in place.entries.values()]
+    ids = {str(e["object_ref"]).removeprefix("key:") for e in entries if e["kind"] == "key_revoke"}
+    return sorted(i for i in ids if _TOKEN_RE.fullmatch(i))
+
+
+def _known_ids(admin) -> set[str]:
+    """The id of every key LiteLLM lists, page by page."""
+    found: set[str] = set()
+    page = pages = 1
+    while page <= pages:
+        status, body = admin.call(
+            "GET", f"/key/list?page={page}&size={_REPLAY_BATCH}&return_full_object=true")
+        if status != 200 or not isinstance(body, dict) or not isinstance(body.get("keys"), list):
+            raise ModelGatewayError(f"LiteLLM refused to list its keys ({status})")
+        found.update(str(row.get("token")) for row in body["keys"] if isinstance(row, dict))
+        pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
+        page += 1
+    return found
+
+
+def replay_revocations(config_dir: Path, repo_root: Path, admin, correlation: str) -> list[str]:
+    """Delete again every key the journal records as revoked, and return the ids LiteLLM
+    still listed. A database from an older restore point or snapshot brings a revoked key
+    back as a valid one, together with the `.env` that names it. An id is the SHA-256 of a
+    random key and never comes back on purpose, so the whole journal applies at every
+    start, whatever brought the key back. Every id is deleted, listed or not; the list
+    only tells which keys were back, since LiteLLM answers a deletion with all ids asked
+    for once one of them exists."""
+    ids = _revoked_ids(config_dir, repo_root)
+    if not ids:
+        return []
+    known = _known_ids(admin)
+    for start in range(0, len(ids), _REPLAY_BATCH):
+        _delete(admin, ids[start : start + _REPLAY_BATCH])
+    back = [i for i in ids if i in known]
+    for token in back:
+        _audit(config_dir, "model_key_revoked",
+               {"key_id": token, "reason": "journal_replay"}, correlation)
+    if back:
+        logger.warning("%d revoked model key(s) were back (an older database) and are deleted "
+                       "again", len(back))
+    return back
 
 
 def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: list[str],
@@ -860,8 +926,9 @@ def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, 
 
 def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = None
          ) -> tuple[list[str], list[str]]:
-    """Delete the revocations kept while LiteLLM was down, then give every active module
-    the key its needs call for. Returns the modules whose key changed (their containers
+    """Delete the revocations kept while LiteLLM was down and every key the erasure journal
+    records as revoked (`replay_revocations`), then give every active module the key its
+    needs call for. Returns the modules whose key changed (their containers
     must be recreated to see it) and the modules whose key could not be checked (a
     malformed manifest or a refused key operation; logged, the others go on). Raises
     Unavailable when LiteLLM stops answering. One correlation id covers every row."""
@@ -876,6 +943,7 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                    {"module": item["module"], "key_alias": key_alias(item["module"]),
                     "key_id": item["key_id"], "reason": "pending_revocation"}, correlation)
         _save_pending(config_dir, [])
+    replay_revocations(config_dir, repo_root, admin, correlation)
     changed: list[str] = []
     failed: list[str] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):

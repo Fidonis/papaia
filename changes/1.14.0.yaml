@@ -105,3 +105,27 @@ entries:
       off. If it has to stay on, write down the active accounts now; the guide has the
       commands to release them, also without a working administrator.
     applies_to: {profiles: [lifecycle]}
+  - id: core.chat-file-search-gateway
+    kind: info
+    title: "Chat file search: replace the gateway key if files were uploaded"
+    explanation: >
+      Up to 1.13.0 the RAG API of the chat called an address outside the installation
+      instead of the model gateway when somebody uploaded a file for the file search, and
+      sent text of the file and the key of the gateway there. From 1.14.0 on these calls
+      stay inside. If somebody uploaded such a file, or if you cannot rule it out, replace
+      LITELLM_MASTER_KEY after this upgrade: the steps follow in a security advisory
+      published with the release. The RAG API also checks the token of the chat now and
+      keeps the files per person; files uploaded for the file search in a conversation
+      before have to be uploaded again.
+    applies_to: {profiles: [librechat]}
+  - id: core.keycloak-tls-keys
+    kind: info
+    title: The keys of Keycloak's TLS move from certs/ to keys/
+    explanation: >
+      `$PAPAIA_CONFIG_DIR/certs/` holds certificates only from this release on. The key of
+      the local CA and Keycloak's TLS key move to `$PAPAIA_CONFIG_DIR/keys/` (mode 0700) on
+      the first render; the CA and the certificates stay the same. Keycloak reads its key
+      from `/opt/keycloak/conf/tls/keycloak.key`, mounted as a single file. An override or
+      overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+      `/opt/keycloak/conf/certs/keycloak.key` must name the new place.
+    applies_to: {profiles: [keycloak]}

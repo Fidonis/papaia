@@ -102,7 +102,8 @@ in `include:`d files against each file's own directory.
 | `${PAPAIA_CONFIG_DIR}/infra/nginx/nginx-data` | `/data` | nginx-proxy-manager |
 | `${PAPAIA_CONFIG_DIR}/infra/nginx/nginx-letsencrypt` | `/etc/letsencrypt` | nginx-proxy-manager |
 | `${PAPAIA_CONFIG_DIR}/services/searxng/settings.yml` | `/etc/searxng/settings.yml` | searxng |
-| `${PAPAIA_CONFIG_DIR}/certs` | `/certs` | keycloak · librechat · litellm · localai · nginx · manager |
+| `${PAPAIA_CONFIG_DIR}/certs` (certificates only) | `/certs` | keycloak · librechat · litellm · localai · nginx · manager and further services |
+| `${PAPAIA_CONFIG_DIR}/keys/keycloak.key` | `/opt/keycloak/conf/tls/keycloak.key` | keycloak (the only private key of `keys/` any service mounts) |
 
 The directory is populated and kept in sync by `tools/papaia-ctl setup` and
 re-rendered on every `start`. `sync-config.sh` is the deprecated lower-level

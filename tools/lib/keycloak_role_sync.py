@@ -595,7 +595,7 @@ def fill_client_secrets(manifest: dict, env_path: Path, name: str) -> list[str]:
         if key in env and key not in generated and _unset(_compose_value(env[key])):
             generated[key] = common.generate_secret(key)
     if generated:
-        common.write_env_file(env_path, generated, mode=common.kept_mode(env_path))
+        common.write_env_file(env_path, generated)
         for key in generated:
             print(f"  {key} of add-on {name} generated", flush=True)
     return list(generated)

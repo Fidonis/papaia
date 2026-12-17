@@ -150,7 +150,7 @@ def test_a_refused_first_setup_leaves_nothing_and_the_next_one_derives_every_url
 def test_a_refused_setup_calls_no_writer(repo, tmp_path, monkeypatch, capsys, refusal):
     # Not just "the same files afterwards": nothing written and taken back either.
     written: list[Path] = []
-    for writer in ("atomic_write", "atomic_write_private", "ensure_dir"):
+    for writer in ("atomic_write", "atomic_write_private", "write_env_text", "ensure_dir"):
         monkeypatch.setattr(common, writer, lambda path, *_a, **_k: written.append(path))
 
     flags, code, _ = REFUSALS[refusal]
@@ -290,7 +290,7 @@ class _Killed(BaseException):
 def _record_writes(monkeypatch, stop_at: int | None = None) -> list[Path]:
     """Record every file write; the one numbered `stop_at` does not happen any more."""
     writes: list[Path] = []
-    for name in ("atomic_write", "atomic_write_private"):
+    for name in ("atomic_write", "atomic_write_private", "write_env_text"):
         original = getattr(common, name)
 
         def writer(path, content, _original=original, **kwargs):
@@ -355,7 +355,7 @@ def test_a_password_change_cut_short_still_recreates_the_relay(repo, tmp_path, m
 
     stop = smtp.password_path(config) if cut == "password" else config / ".env"
     with monkeypatch.context() as patch:
-        for name in ("atomic_write", "atomic_write_private"):
+        for name in ("atomic_write", "atomic_write_private", "write_env_text"):
             original = getattr(common, name)
 
             def writer(path, content, _original=original, **kwargs):

@@ -200,15 +200,18 @@ def test_the_scoped_teardown_goes_through_the_addon_compose_wrapper(tmp_path: Pa
     done, calls = _run(tmp_path, '_restore_teardown_scoped "" "paperless"')
 
     assert done.returncode == 0, done.stderr
-    downs = [c for c in calls if c.startswith("docker compose")]
+    composes = [c for c in calls if c.startswith("docker compose")]
     root = (tmp_path / "root").as_posix()
+    # First a check that the files load (test_addon_compose_unloadable.py), then the down.
     # The last env file holds the keys the core owns (lib/addon_core_env.py).
-    assert len(downs) == 1
-    assert downs[0].startswith(
-        f"docker compose -p paperless -f {addon.as_posix()}/docker-compose.yml"
-        f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env --env-file "
-    )
-    assert downs[0].endswith(" down")
+    assert len(composes) == 2
+    for call in composes:
+        assert call.startswith(
+            f"docker compose -p paperless -f {addon.as_posix()}/docker-compose.yml"
+            f" --env-file {root}/src/.env --env-file {addon.as_posix()}/.env --env-file "
+        )
+    assert composes[0].endswith(" config -q")
+    assert composes[1].endswith(" down")
     assert "RESTORE-STEP\tteardown\taddon:paperless\tok" in done.stdout
 
 

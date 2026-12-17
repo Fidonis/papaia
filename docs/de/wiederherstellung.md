@@ -128,6 +128,17 @@ höchstens 60 Minuten.
   erneut ausführen. Ablauf und Grenzen:
   [docs/lifecycle.md](../lifecycle.md#the-erasure-journal-identity), Absatz *The modules'
   journals*.
+- **Konten nach einem Start mit leerem Dienst-Volume** (Profil `lifecycle`, nach
+  `--restart-clean` und nach dem Verlust des Hosts). `papaia-lifecycle` hat dann keinen
+  eigenen Stand und wendet das Löschjournal der Konten neu an. Die Sicherung merkt sich
+  dafür den Stand des Journals, und `restore` gibt dem Dienst vor dem Start mit,
+  was der Punkt schon enthält. Deaktiviert werden nur Konten mit einer Änderung nach dem
+  Punkt: geändertes Kennwort, entzogene Rolle, Deaktivierung. Löschungen und entzogene Gruppen
+  werden immer alle nachgeholt, und alle Personen werden abgemeldet. Meldet `restore` „The
+  start gate replays the whole erasure journal“, enthält der Punkt diese Angabe nicht (Punkte
+  von vor 1.14.0) oder das Journal passt nicht dazu. Dann sind auch Konten deaktiviert, deren
+  Änderung länger zurückliegt: weiter unter
+  [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben).
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
@@ -155,6 +166,30 @@ höchstens 60 Minuten.
   `papaia-ctl person verify-erasures` sauber durchläuft oder eine Administratorin mit
   `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigt (ein Audit-Eintrag).
   `restore` selbst endet trotzdem erfolgreich.
+- **Widerrufene Modulschlüssel bleiben widerrufen.** Jeder `start` löscht am Modell-Gateway
+  alle Schlüssel, die das Journal `model-gateway` als widerrufen führt, und stellt den
+  betroffenen Modulen neue aus. Ohne das Profil `lifecycle` gibt es dieses Journal nicht:
+  dann nach dem Restore die Modulschlüssel von Hand ersetzen
+  ([model-gateway.md](../model-gateway.md#revocation-and-the-erasure-journal)).
+- **Was seit dem Punkt entzogen oder ersetzt wurde, gilt sonst wieder.** Der Punkt enthält
+  Anmeldedienst und Konfiguration, wie sie damals waren. Nach dem Restore deshalb wiederholen,
+  was seither geschah:
+  - geänderte Passwörter und entfernte zweite Faktoren, vor allem nach einem Verdacht auf
+    Missbrauch: Das alte Passwort gilt wieder. Zugangsdaten der Person neu setzen.
+    `person verify-erasures` nennt nur die Anzahl (`not comparable`).
+  - entzogene Rollen, die nicht an einer Gruppe hingen (dieselbe Zeile nennt die Anzahl),
+  - aufgehobene Kopplungen und Chat-Freigaben: `papaia-ctl pairing list` prüfen, dann
+    `papaia-ctl pairing revoke` und `papaia-ctl addon chat revoke`. Auch eine Freigabe durch
+    zwei Personen gilt wieder wie zum Zeitpunkt des Punkts.
+  - getauschte Schlüssel von Dienstkonten (`papaia-ctl service-account rotate`), das
+    Notfallkonto (`papaia-ctl breakglass rotate`, auf einer üblichen Installation erst ab
+    1.14.1, siehe Fidonis/papaia#805) und jedes andere seither ersetzte Geheimnis der
+    Konfiguration, zum Beispiel `LITELLM_MASTER_KEY`,
+  - Schlüssel, die jemand in der Oberfläche von LiteLLM selbst angelegt und seither gelöscht
+    hat: dort erneut löschen.
+
+  Das Audit auf diesem Host steht nach einem ganzen Restore ebenfalls auf dem Stand des
+  Punkts. Was seither geschah, zeigen ein angeschlossenes SIEM oder die eigenen Unterlagen.
 - **Dauer.** `restore` gibt „Restore took N s“ aus und schreibt die Dauer in `backup.log`
   (`duration=`) und in das Audit (`restore_applied`, `duration_s`). Das ist die gemessene
   Wiederherstellungszeit; Ziel sind höchstens 60 Minuten.
@@ -347,6 +382,45 @@ ls -l "$PAPAIA_BACKUP_DIR/erasure-journal/identity.jsonl"
   gelten nur die [drei Schritte](#profil-nie-an-drei-schritte).
 - Sonst gilt [Profil an: vor dem Upgrade ausschalten](#profil-an-vor-dem-upgrade-ausschalten).
 
+Unabhängig vom Profil ist zu tun:
+
+- **Freigaben der Module.** Der Rückweg setzt sie auf R0 zurück. Vor dem Rückweg die Liste sichern:
+
+  ```sh
+  tools/papaia-ctl pairing list | grep -F '[confirmed' | sort > freigaben-vorher.txt
+  ```
+
+  Nach dem Rückweg vergleichen:
+
+  ```sh
+  tools/papaia-ctl pairing list | grep -F '[confirmed' | sort | diff freigaben-vorher.txt -
+  ```
+
+  - `<`: seit dem Upgrade erteilt, fehlt jetzt. Was auf 1.13.0 weiter gebraucht wird, neu erteilen,
+    zum Beispiel für `papaia-me -> flow (r)`:
+    `tools/papaia-ctl pairing approve --client=papaia-me --audience=flow --effects=r`. Nennt die
+    Zeile `roles:`, diese Rollen mit `--roles=` angeben. Enthält die Klammer `w` oder `d`, gilt die
+    Freigabe erst, wenn ein zweites Konto des Hosts sie mit
+    `sudo tools/papaia-ctl pairing approve --client=… --audience=…` bestätigt, auf 1.13.0 immer.
+  - `>`: seit dem Upgrade entzogen, gilt jetzt wieder. Erneut entziehen:
+    `tools/papaia-ctl pairing revoke --client=<Client> --audience=<Ziel>`.
+  - Zeilen mit `papaia-chat-relay` sind Freigaben für den Chat; dafür gilt
+    `tools/papaia-ctl addon chat allow <Add-on>` oder `addon chat revoke <Add-on>`.
+
+  Zum Schluss `tools/papaia-ctl realm sync` und `tools/papaia-ctl realm sync --check` ausführen,
+  erwartet ist „Realm check: ok (0 deviation(s))“.
+- **Dateisuche im Chat.** Auf 1.13.0 sendet sie wieder Text der Dateien und den Schlüssel des
+  Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
+  wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis zu
+  1.14.0 anlegen, dann den Schlüssel erneut tauschen.
+- **Modulschlüssel.** Ein seit dem Upgrade widerrufener Schlüssel des Modell-Gateways gilt
+  wieder, und 1.13.0 löscht ihn nicht von selbst. In `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`
+  die Zeile `PAPAIA_MODEL_KEY=` entfernen, dann `tools/papaia-ctl addon start <modul>`: Das
+  Modul bekommt einen neuen, der alte wird gelöscht. Ein seit dem Upgrade deinstalliertes
+  Add-on ist wieder installiert; erneut deinstallieren.
+- **`.env`-Dateien.** 1.13.0 macht sie wieder für alle Konten des Servers lesbar. Gibt es
+  weitere Konten, die Ordner schließen: `chmod go-rwx "$PAPAIA_CONFIG_DIR"`, ebenso den Checkout.
+
 #### Profil nie an: drei Schritte
 
 Der Rückweg setzt alles auf R0 zurück. Danach sind seit dem Upgrade deaktivierte Konten wieder
@@ -354,7 +428,8 @@ aktiv, und papaia-flow, papaia-data und papaia-studio starten nicht: `rollback` 
 und „erasure-replay of add-on … failed“. Was Personen seit dem Upgrade in Add-ons gelöscht haben,
 ist wieder da.
 
-**Vor dem Rückweg**, solange die Plattform läuft, drei Dinge festhalten. Später geht es nicht mehr:
+**Vor dem Rückweg**, solange die Plattform läuft, neben den Freigaben der Module (oben) drei Dinge
+festhalten. Später geht es nicht mehr:
 
 - **Konten.** Die Verwaltung des Anmeldedienstes öffnen (Schritt 1 unter
   [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)), dann:
@@ -377,6 +452,10 @@ ist wieder da.
 
   Der Rückweg löscht diese Dateien. Sie nennen jede Löschung mit Zeitpunkt und Kennung, ohne Inhalt
   und ohne Namen. Die Kopien aufbewahren, auch wenn der Rückweg gelungen ist.
+
+  Mit einer echten Datei ist dieser Weg noch nicht erprobt: Beim Testlauf war in papaia-flow nichts
+  gelöscht, und der Befehl fand richtig keine Datei. Deshalb vor dem Rückweg mit
+  `wc -l papaia-*.jsonl` nachsehen, ob jede Kopie Zeilen enthält.
 
 **1. Wieder aktive Konten sperren.** Die Verwaltung des Anmeldedienstes erneut öffnen und die
 Listen vergleichen:
@@ -415,12 +494,16 @@ tools/papaia-ctl addon start papaia-flow
 und papaia-assist. Sie können es nicht selbst nachholen, denn ihre Aufzeichnung ist mit dem Rückweg
 gelöscht. Was zu wiederholen ist, steht in den gesicherten Kopien: alle Zeilen, deren `at` (UTC)
 nach R0 liegt. `object_ref` nennt den Gegenstand, in papaia-flow zum Beispiel `run:42` für einen Lauf und
-`notifications` für die Benachrichtigungen einer Person. Vollmachten gelten nach dem Rückweg nicht
-mehr, auch die älteren nicht: Einen Widerruf wiederholen Sie nicht, die Personen erteilen sie neu.
+`notifications` für die Benachrichtigungen einer Person.
+
+Vollmachten beendet papaia-flow, sobald es in Schritt 2 wieder startet, auch die älteren. Bis dahin
+stehen sie in seiner Datenbank noch als aktiv. Einen Widerruf wiederholen Sie nicht, die Personen
+erteilen ihre Vollmachten neu.
+
 Zum Schluss die Listen entfernen:
 
 ```sh
-rm -f konten-vorher.csv konten-nachher.csv
+rm -f konten-vorher.csv konten-nachher.csv freigaben-vorher.txt
 ```
 
 **Danach** das Profil an lassen. Nach jedem späteren `restore` Schritt 3 noch einmal ausführen, für
@@ -484,7 +567,8 @@ Konten, sobald das Profil nach dem Rückweg wieder an ist.
 
 **Wen es trifft.** Nur Installationen, bei denen das Profil `lifecycle` beim Upgrade an blieb und
 die von 1.14.0 auf 1.13.0 zurückgehen. Ein Upgrade ohne Rückweg ist nicht betroffen. Dasselbe
-geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts.
+geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts, wenn `restore` meldet
+„The start gate replays the whole erasure journal“.
 
 **Was geschieht.** Der Rückweg läuft mit dem Code von 1.13.0. Dessen `papaia-lifecycle` beginnt
 mit leerem Volume und wendet das ganze Löschjournal der Konten erneut an. Deaktiviert ist danach

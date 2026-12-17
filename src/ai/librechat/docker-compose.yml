@@ -179,8 +179,16 @@ services:
       POSTGRES_DB: ${VECTORDB_NAME}
       POSTGRES_USER: ${VECTORDB_USER}
       POSTGRES_PASSWORD: ${VECTORDB_PASSWORD}
+      # The chat signs a token for each of its calls with this key and names the person in
+      # it; the RAG API checks it and keeps the files per person.
+      JWT_SECRET: ${JWT_SECRET}
       OPENAI_API_KEY: ${LITELLM_API_KEY}
-      OPENAI_API_BASE: http://litellm:4000
+      # Embeddings go through the model gateway. The image takes the address from
+      # RAG_OPENAI_BASEURL and from no other variable (test_model_addresses.py).
+      RAG_OPENAI_BASEURL: http://litellm:4000/v1
+      # Send the text of a chunk, not token ids: the ids belong to a tokenizer that the
+      # local embedding models do not share, and the image would download its table first.
+      RAG_CHECK_EMBEDDING_CTX_LENGTH: "false"
       EMBEDDINGS_MODEL: ${RAG_EMBEDDINGS_MODEL:-nomic-embed-text}
     depends_on:
       librechat-vectordb:
