@@ -59,10 +59,18 @@ organisational control with audit evidence, not a barrier against that account.
 5. ADR 0042 point 6 and its paragraph on the chat relay's opt-ins and ceilings are replaced
    by this record. The realm sync no longer refuses a write opt-in of the relay that names
    one host account twice; it counts it as point 4 says.
-6. Not covered yet: the requests papaia-audit decides (the resolution of pseudonyms, the
-   deletion lock, the recertification of the permission report, information and erasure of
-   a person without an account). Their two-person rule is also part of the audit store's
-   schema, so changing it needs a schema migration and a new image; it follows separately.
+6. The decisions of papaia-audit follow the setting as well: the confirmation of a person
+   query (resolution of pseudonyms), setting and lifting a deletion lock, the
+   recertification of one's own row of the permission report, and requests about a person
+   without an account (filed with the same person as requesting and confirming). papaia-ctl
+   writes the setting in effect to `infra/audit/service/approvals.json` before every start
+   and on every change; papaia-audit reads it at each decision, and a missing or unreadable
+   file keeps the second person. Unlike a host approval, such a decision is made once and
+   is not re-opened when the setting is switched on later: the setting at the time of the
+   decision counts. Withdrawing a deletion lock or an answered query afterwards would
+   remove a lock or undo nothing. The store keeps its own line: a decision by one person
+   alone is stored only when papaia-audit marks it (column `self_approved`) and, where the
+   store checks the event, the event carries `detail.selbstfreigabe`.
 
 ## Consequences
 

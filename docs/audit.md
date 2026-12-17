@@ -425,9 +425,13 @@ number of rows.
 
 ### Person filter: reason and a second person
 
-A filter by person (`sub`, `pseud` or `ticket`) needs a ticket. It is the same for every
-installation, whatever the four-eyes setting of the platform says: nobody confirms their
-own request.
+A filter by person (`sub`, `pseud` or `ticket`) needs a ticket. While
+`approvals.four_eyes` is `on` (always in security profile `kritis`), nobody confirms their
+own request. While it is `off`, the requester may confirm it alone; the event
+`audit_person_query_confirmed` then carries `detail.selbstfreigabe: true` and the query row
+`self_approved`. papaia-audit reads the setting from `service/approvals.json`, which
+papaia-ctl writes before every start and on every change; without that file a second
+person is needed ([ADR 0047](adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 1. Auditor A: `POST /v1/person-queries` with exactly `person` (a pseudonym from the log or
    the `sub` of a person), `from`, `to` (at most 93 days) and `reason` (20 to 1000
@@ -497,8 +501,9 @@ Keycloak cannot be read, `503` `AUDIT-REPORT-SOURCE`.
     POST /v1/access-reports/confirmations   {"key": "person:<sub>"|"system:<audience>", "digest": "sha256:…"}
 
 is the recertification of one row by the administration (role `papaia-admin`, else
-`AUDIT-REPORT-ADMIN`), with the digest of the row it saw. Nobody confirms their own row
-(`AUDIT-REPORT-SELF`, a `denied` event). Each confirmation is stored in
+`AUDIT-REPORT-ADMIN`), with the digest of the row it saw. While `approvals.four_eyes` is
+`on`, nobody confirms their own row (`AUDIT-REPORT-SELF`, a `denied` event); while it is
+`off`, one may, and the row (`self_approved`) and the event (`detail.selbstfreigabe`) say so. Each confirmation is stored in
 `audit.access_confirmation` (rows are only added) together with its event
 `approval_changed` (`operation` `access_report.confirmed`, `object_ref` `person` or
 `catalog_entry`); both or neither.
@@ -588,7 +593,10 @@ A changed retention or SIEM setting is recorded with one `config_changed` event 
 
 A deletion lock (`audit.legal_hold`) keeps every event of one person (`sub`). It is set and
 lifted by two different persons with the role `papaia-legal-hold` and a reason of 20 to
-1000 characters, whatever the platform's four-eyes setting says. Lock rows are never
+1000 characters. While `approvals.four_eyes` is `off`, the person who asked may confirm
+alone; the event carries `detail.selbstfreigabe: true`, the lock row `set_self_approved` or
+`lift_self_approved`, and the database refuses such a confirmation without that flag in
+the event. Lock rows are never
 deleted, a lift is recorded in the row. Retention honours locks. No host command sets a
 lock.
 
