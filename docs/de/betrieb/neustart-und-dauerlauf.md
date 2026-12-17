@@ -66,3 +66,31 @@ papaia-ctl start
 - `papaia-ctl metrics --out=<datei>` schreibt die Messwerte im Textformat für gängige Sammler;
   `papaia-ctl support-bundle` bündelt `doctor`, `status` und Protokolle ohne Geheimnisse für
   eine Rückfrage.
+
+## Alarmierung
+
+Ein Container kann gesund melden, obwohl sein Dienst seine Aufgabe nicht mehr erfüllt. Der
+Kern prüft deshalb zusätzlich, was ein Add-on in seiner `papaia-app.yaml` unter `checks:`
+deklariert (Vertragsgeneration 25), und seine eigenen Punkte: ungesunde oder ständig neu
+startende Container, belegten Platz gegen `ALERT_DISK_PERCENT` (Standard 90), Zertifikate
+und eine Sicherung, die als `partial` oder `failed` endete. Bei einem Fehler geht **eine**
+Sammelmail über das interne Mail-Relais (Profil `smtp`) an `ALERT_MAIL_TO` – für ein neues
+Problem, nach `ALERT_REPEAT_HOURS` (Standard 24) erneut, solange es besteht, und einmal für
+die Entwarnung. Ist alles in Ordnung, geht keine Mail.
+
+```sh
+# in der Datei .env des Konfigurationsordners: ALERT_MAIL_TO=betrieb@example.org
+sudo papaia-ctl checks timer enable   # Timer: alle 5 Minuten, als Besitzer des Konfigurationsordners
+papaia-ctl checks list                # jede Prüfung mit letztem Ergebnis
+papaia-ctl checks run --no-mail       # sofort laufen lassen, ohne Mail
+papaia-ctl doctor alerting            # warnt, wenn Adresse, Relais oder Timer fehlen
+```
+
+- Einzelne Prüfungen schaltet `ALERT_CHECKS_DISABLED` ab, z. B.
+  `ALERT_CHECKS_DISABLED=paperless/inbox-age,core/certificates`; sie zeigen sich als `off`.
+- Ein Host ohne systemd ruft `papaia-ctl checks run` alle fünf Minuten aus dem eigenen
+  Zeitplaner auf.
+- Der Betreff nennt nur feste Wörter und die Namen der Prüfungen; was eine Prüfung ausgibt,
+  steht nur im Text der Mail (gekürzt, ohne Steuerzeichen).
+- Die letzten Ergebnisse stehen in `platform/checks.json` im Konfigurationsordner. Eine
+  Anzeige im Manager und ein Webhook fehlen noch. Ausführlich: [Betreiber-Alarmierung](../../alerting.md).
