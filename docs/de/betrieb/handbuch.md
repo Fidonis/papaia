@@ -154,6 +154,17 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Module außerhalb der Stückliste (Flow, Data, Assist).** Die Stückliste der Suite listet deren
+Image-Repositories nicht. Ohne weitere Angabe lehnt `addon upgrade` die neuen Digests ab, bevor es
+etwas ändert. Mit `--accept-unlisted-images` zeigt es die Images der neuen Version, deren
+Repositories die Stückliste nicht kennt (mit `--dry-run` ebenfalls, ohne etwas festzuhalten). Ist
+das Modul auf die neue Version umgestellt, nimmt es genau diese Digests für dieses Modul an und
+schreibt eine Auditzeile (Ereignis `addon_images_accepted`, `command` `addon-upgrade`). Was für die
+Vorversion angenommen war, bleibt gültig, damit `addon rollback` die Prüfung besteht. Ein Image aus
+einem Repository der Stückliste nimmt die Option nie an; sie geht nicht mit `--insecure-images`.
+Auf einem Vorabstand mit `--test-trust-anchor=<datei>` prüft auch das Festhalten gegen diesen
+Anker.
+
 **Nach dem Wechsel gleicht der Befehl den Kern ab.** Lief das Modul, bindet `addon upgrade` die
 neue Version danach an den laufenden Kern an, wie `addon start`: Netze, Proxy-Hosts und in Keycloak
 die Clients, Rollen, Scopes und öffentlichen Schlüssel der neuen Version. `addon rollback` macht
