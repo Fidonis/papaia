@@ -98,7 +98,8 @@ NO_ADMIN = _problem(
 OWN_ROW = _problem(
     403,
     "AUDIT-REPORT-SELF",
-    "Sie können Ihre eigenen Rechte nicht selbst bestätigen.",
+    "Sie können Ihre eigenen Rechte nicht selbst bestätigen, solange das "
+    "Vier-Augen-Prinzip an ist.",
     "Bitten Sie eine andere Person der Verwaltung, Ihre Zeile zu bestätigen.",
 )
 NO_LEGAL_HOLD = _problem(
@@ -110,8 +111,8 @@ NO_LEGAL_HOLD = _problem(
 OWN_HOLD = _problem(
     403,
     "AUDIT-HOLD-SELF",
-    "Sie können Ihren eigenen Antrag nicht bestätigen. Eine Löschsperre setzen und "
-    "aufheben immer zwei Personen.",
+    "Sie können Ihren eigenen Antrag nicht bestätigen. Solange das Vier-Augen-Prinzip "
+    "an ist, braucht das Setzen und Aufheben einer Löschsperre zwei Personen.",
     "Bitten Sie eine andere Person mit der Rolle Löschsperre, den Antrag zu bestätigen.",
 )
 NO_INPUTS = read.Problem(
@@ -144,6 +145,8 @@ class Confirmation:
     digest: str
     confirmed_by: str
     confirmed_at: datetime
+    # One's own row, confirmed alone while the four-eyes setting is off.
+    self_approved: bool = False
 
 
 @dataclass
@@ -184,9 +187,9 @@ class AccessStore(Protocol):
         self, request_id: str, state: str, by: str, at: datetime, build: Callable[[int], str]
     ) -> bool:
         """Close an open request; for `confirmed` also set or lift the lock (refused by the
-        database when `by` asked for it). All with the event in one transaction; False and
-        nothing changed when the request is no longer open, the lock to set exists or the
-        lock to lift does not."""
+        database when `by` asked for it and the event does not name the self-approval).
+        All with the event in one transaction; False and nothing changed when the request
+        is no longer open, the lock to set exists or the lock to lift does not."""
         ...
 
 
@@ -280,6 +283,7 @@ class AccessApi(read.ReadApi):
         error_code: str | None = None,
         rows: int | None = None,
         moment: datetime | None = None,
+        alone: bool = False,
     ) -> Any:
         return self._own_write(
             write,
@@ -295,6 +299,7 @@ class AccessApi(read.ReadApi):
             operation=operation,
             object_ref=object_ref,
             moment=moment,
+            alone=alone,
         )
 
     def _denied(self, identity: Identity, cid: str, problem: read.Problem, **fields: Any) -> None:
@@ -404,15 +409,17 @@ class AccessApi(read.ReadApi):
             "operation": "access_report.confirmed",
             "object_ref": {"type": _KEY_OBJECT[kind], "id": name},
         }
-        if kind == "person" and name == identity.sub:
+        alone = kind == "person" and name == identity.sub
+        if alone and self.four_eyes():
             self._denied(identity, cid, OWN_ROW, **fields)
         now = self._now()
-        confirmation = Confirmation(key, digest, identity.sub, now)
+        confirmation = Confirmation(key, digest, identity.sub, now, alone)
         self._event(
             lambda build: self.store.add_confirmation(confirmation, build),
             identity=identity,
             cid=cid,
             moment=now,
+            alone=alone,
             **fields,
         )
         return read._json(
@@ -491,12 +498,13 @@ class AccessApi(read.ReadApi):
         if hold.state != "open":
             raise read.NOT_OPEN
         request_ref = {"type": "legal_hold_request", "id": hold.id}
+        alone = False
         if decision == "reject":
             state, event = "rejected", "approval_changed"
             operation, ref = f"legal_hold.{hold.action}.rejected", request_ref
         else:
-            if hold.requested_by == identity.sub:
-                # Two persons, whatever the platform's four-eyes setting says.
+            alone = hold.requested_by == identity.sub
+            if alone and self.four_eyes():
                 self._denied(
                     identity,
                     cid,
@@ -520,6 +528,7 @@ class AccessApi(read.ReadApi):
             operation=operation,
             object_ref=ref,
             moment=now,
+            alone=alone,
         )
         if not decided:
             raise HOLD_EXISTS if state == "confirmed" else read.NOT_OPEN

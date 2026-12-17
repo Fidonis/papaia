@@ -384,6 +384,56 @@ def test_the_schema_step_runs_again_without_touching_the_store(stack: Stack):
     assert tables.returncode == 0, tables.stderr
 
 
+def test_the_store_takes_one_person_alone_only_as_a_named_self_approval(stack: Stack):
+    # ADR 0047: papaia-audit names a self-approval; the database refuses an unnamed one.
+    query = "a7d0c5e2-1b3f-4c8e-9d2a-6f5e4d3c2b1a"
+    added = stack.psql("ingest", (
+        f"SELECT audit.person_query_add('{query}', 'dana', 'anna', now() - interval '1 day',"
+        " now(), 'Prüfung eines Hinweises auf Missbrauch', now())"
+    ))
+    assert added.returncode == 0, added.stderr
+    unnamed = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'dana', now(), false)"
+    ))
+    assert unnamed.returncode != 0 and "person_query_two_persons" in unnamed.stderr
+    other = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'emil', now(), true)"
+    ))
+    assert other.returncode != 0 and "only the requester confirms alone" in other.stderr
+    named = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'dana', now(), true)"
+    ))
+    assert named.returncode == 0, named.stderr
+    row = stack.psql("read", f"SELECT self_approved FROM audit.person_query WHERE id = '{query}'")
+    assert row.stdout.split()[2] == "t"
+
+    digest = "sha256:" + "0" * 64
+    own = stack.psql("ingest", (
+        f"SELECT audit.access_confirmation_add('person:dana', '{digest}', 'dana', now(), false)"
+    ))
+    assert own.returncode != 0 and "access_confirmation_two_persons" in own.stderr
+    alone = stack.psql("ingest", (
+        f"SELECT audit.access_confirmation_add('person:dana', '{digest}', 'dana', now(), true)"
+    ))
+    assert alone.returncode == 0, alone.stderr
+    # The checks without names that said "two persons" are gone, the named ones stand.
+    checks = stack.psql("read", (
+        "SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND conname LIKE"
+        " '%two_persons'"
+    ))
+    assert checks.stdout.split()[2] == "6"
+    left = stack.psql("read", (
+        "SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND connamespace ="
+        " 'audit'::regnamespace AND conname NOT LIKE '%two_persons' AND"
+        " (pg_get_constraintdef(oid) LIKE '%requested_by <> %'"
+        "  OR pg_get_constraintdef(oid) LIKE '%<> requested_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%set_confirmed_by <> set_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%lift_confirmed_by <> lifted_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%''person:''::text || confirmed_by%')"
+    ))
+    assert left.stdout.split()[2] == "0"
+
+
 def test_service_credentials_cannot_change_or_remove_rows(stack: Stack):
     for role in ("ingest", "read", "hold"):
         for sql in (

@@ -29,9 +29,10 @@ entries:
       papaia-connect, papaia-work-me, mcp-paperless or mcp-qdrant) are approved by running
       `papaia-ctl pairing confirm` again. A self-approval counts only while the setting
       stays off. To keep the second person, run `papaia-ctl settings set approvals.four_eyes
-      on`. The requests papaia-audit decides (pseudonym resolution, deletion lock,
-      recertification, requests about a person without an account) still need a second
-      person.
+      on`. papaia-audit follows the setting as well (pseudonym resolution, deletion lock,
+      recertification of one's own row, requests about a person without an account);
+      there the setting at the time of the decision counts, and the store's schema is
+      migrated once at the next start.
   - id: core.admin-composite-by-hand
     kind: info
     title: A module admin role taken out of papaia-admin by hand stays out
