@@ -595,7 +595,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). `--no-librechat` also switches the web search off. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
 | `--web-search` / `--no-web-search` | _(prompted while the chat is on, default on)_ | Toggle the `librechat-websearch` profile. `--web-search` is refused while the chat is off |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
-| `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR` |
+| `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR`. A later `setup` without the flag keeps the stored value, whatever path it names |
 | `--subnet-pool=CIDR` | _(Docker's default pools)_ | Private IPv4 range every network of the installation takes its range from, stored as `PAPAIA_SUBNET_POOL` ([Address range of the networks](docs/network.md#address-range-of-the-networks)). Refused when it overlaps a Docker network of another stack |
 | `--subnet-block=N` / `--no-subnet-pool` | `24` | Prefix length of one block of the pool (24 to 28); `--no-subnet-pool` returns to Docker's default pools |
 | `--local-ai` / `--no-local-ai` | _(prompted, default on)_ | Toggle the `localai` profile |

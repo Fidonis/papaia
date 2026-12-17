@@ -593,7 +593,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
         backup_override = round_record["answers"]["backup_target"]
-    tree = envtree.stamp_backup_dir(tree, override=backup_override)
+    # A root .env an earlier setup wrote (PAPAIA_VERSION) keeps its backup target whatever
+    # path it names; only a first setup derives the default.
+    tree = envtree.stamp_backup_dir(
+        tree, override=backup_override, configured=bool(stored_before.get("PAPAIA_VERSION"))
+    )
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
     # The first writes. The root .env goes last: until it is there, the next setup is still
