@@ -411,8 +411,8 @@ Unabhängig vom Profil ist zu tun:
   erwartet ist „Realm check: ok (0 deviation(s))“.
 - **Dateisuche im Chat.** Auf 1.13.0 sendet sie wieder Text der Dateien und den Schlüssel des
   Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
-  wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis
-  GHSA-5m6g-c2fr-4v95 anlegen, dann den Schlüssel erneut tauschen.
+  wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis zu
+  1.14.0 anlegen, dann den Schlüssel erneut tauschen.
 - **Modulschlüssel.** Ein seit dem Upgrade widerrufener Schlüssel des Modell-Gateways gilt
   wieder, und 1.13.0 löscht ihn nicht von selbst. In `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`
   die Zeile `PAPAIA_MODEL_KEY=` entfernen, dann `tools/papaia-ctl addon start <modul>`: Das
