@@ -211,8 +211,15 @@ _addon_compose_with_env() {
         fi
         env_files+=(--env-file "$core_env")
     fi
+    # `stop`, `down` and `ps` act on what exists. When the files above do not load (the
+    # add-on's .env is missing, so a `${VAR:?}` of its compose file is unset, or an override
+    # is broken), Compose falls back to project-name-only mode and takes
+    # COMPOSE_PROJECT_NAME over `-p` (cmd/compose/compose.go, projectOrName); unless the
+    # environment sets it, Compose copies it from the root .env passed above, and the call
+    # would act on every container, network and, with -v, volume of the CORE stack. Every
+    # call therefore carries the add-on's project as COMPOSE_PROJECT_NAME.
     local rc=0
-    docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"} || rc=$?
+    COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} "$verb" ${extra[@]+"${extra[@]}"} || rc=$?
     [ -z "$core_env" ] || rm -f "$core_env"
     rm -f "$mirror_override"
     return "$rc"

@@ -599,10 +599,14 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
             raise Failed(f"add-on '{name}': the image mirror override: {exc}") from exc
-        return ctx.run(addon_compose_argv(
+        argv = addon_compose_argv(
             ctx, name, path, *args, core_env=core_env,
             mirror_override=mirror_file if mirrored else None,
-        ))
+        )
+        # When the add-on's files do not load, `stop`/`down`/`ps` fall back to
+        # COMPOSE_PROJECT_NAME, which Compose copies from the root .env over `-p`, and
+        # would act on the core stack (lib/sh/addon.sh, _addon_compose_with_env).
+        return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
