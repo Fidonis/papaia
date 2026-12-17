@@ -41,7 +41,8 @@
 # for the target architecture from the Alpine repositories of the base, checks them with
 # the base's signing keys and installs them into a copy of the target base without
 # running any of their programs; that copy, with the apk database, is the file system of
-# the final stage. A version the repositories no longer serve fails the build.
+# the final stage. apk writes no log (its time would change the image on every build) and
+# leaves no index cache. A version the repositories no longer serve fails the build.
 # Remove the alpine-fixes stage and start the final stage from the base once the base
 # digest carries these versions.
 FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS alpine-base
@@ -56,7 +57,7 @@ RUN set -eu; \
         *) echo "unsupported platform $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     test "$(cat /target/etc/apk/arch)" = "$arch"; \
-    apk add --root=/target --arch="$arch" --no-scripts --no-cache --no-interactive \
+    apk add --root=/target --arch="$arch" --no-scripts --no-logfile --no-cache --no-interactive \
         "krb5-libs=1.22.4-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
         "busybox=$busybox" "busybox-binsh=$busybox" "ssl_client=$busybox" \
         "sqlite-libs=$sqlite"; \
