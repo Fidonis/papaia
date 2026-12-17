@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.13.0** release: the Lean Core is stable,
+This is the **1.14.0** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -233,7 +233,7 @@ The whole installation of a server; the core takes seven commands, and each modu
 row 6 of the question round takes one `addon install` more:
 
 ```bash
-git clone --branch v1.13.0 https://github.com/Fidonis/papaia.git papaia   # 1
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git papaia   # 1
 cd papaia && tools/papaia-ctl hostnames                                    # 2  DNS names to create
 tools/papaia-ctl doctor                                                    # 3  host check (size profile)
 tools/papaia-ctl setup                                                     # 4  question round
@@ -390,7 +390,7 @@ than the profile, the kernel's share of a host sold with that much.
 **1. Clone the repository**
 
 ```bash
-git clone --branch v1.13.0 https://github.com/Fidonis/papaia.git
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git
 cd papaia
 ```
 
@@ -989,8 +989,8 @@ only. `--accept-unlisted-images=ADDON` applies the rule of `addon install` to on
 add-on during the upgrade:
 
 ```bash
-tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data --dry-run
-tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data \
+tools/papaia-ctl upgrade --version=1.14.0 --accept-unlisted-images=papaia-data --dry-run
+tools/papaia-ctl upgrade --version=1.14.0 --accept-unlisted-images=papaia-data \
   --accept-unlisted-images=papaia-flow -y
 ```
 

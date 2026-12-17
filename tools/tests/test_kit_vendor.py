@@ -226,7 +226,7 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 # dependency at their release tag. Their entry carries neither `kit` nor `kit_build`, so
 # `pk-check bom` counts them out and nothing names a kit build for them. A repo that
 # starts to vendor the kit leaves this set and names the release build record.
-VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
+VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac", "espocrm-mcp-rbac"}
 
 # Repos of the suite whose release tag vendors an earlier build of the kit release instead
 # of its release build record, as their kit.lock names it. None in suite 1.10.1:
@@ -294,9 +294,10 @@ def test_the_candidate_suite_names_every_component_of_the_candidate_row():
     matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
     candidate = _suite_row(matrix)
     # Components that are not their repo's name: the manager and the Paperless add-on.
-    # The Qdrant add-ons ship in papaia-addons as well (ADR 0004).
+    # The Qdrant and EspoCRM add-ons ship in papaia-addons as well (ADR 0004).
     repo_of = {"manager": "papaia-manager", "paperless": "papaia-addons",
-               "qdrant": "papaia-addons", "qdrant-connect": "papaia-addons"}
+               "qdrant": "papaia-addons", "qdrant-connect": "papaia-addons",
+               "espocrm": "papaia-addons"}
     names = {repo["name"] for repo in _suite_kit()["repos"]}
     missing = {repo_of.get(c, c) for c in candidate["versions"]} - names
     assert missing == set()

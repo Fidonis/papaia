@@ -5,7 +5,7 @@
 ## Local development
 
 ```bash
-git clone --branch v1.13.0 https://github.com/Fidonis/papaia.git
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git
 cd papaia
 tools/papaia-ctl setup   # interactive bootstrap
 tools/papaia-ctl start   # materialises .env files, renders config, starts the stack

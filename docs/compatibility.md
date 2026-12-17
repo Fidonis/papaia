@@ -19,19 +19,19 @@ A `candidate` row describes a suite whose release is still being prepared.
 The row of a core is the first whose core range holds its version, so a patch suite
 such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 
-| Suite | Status | Core | Add-on API | Manager | Me | Work | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
-| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
-| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
-| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
-| 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
-| 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
-| 1.14.0 | candidate | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
+| Suite | Status | Core | Add-on API | Manager | Me | Work | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect | EspoCRM |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – | – |
+| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – | – |
+| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` | – |
+| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
-`paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`.
+`paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`, EspoCRM `espocrm`.
 
 The two Qdrant add-ons join the suite with 1.11.0: from 3.0.0 on they describe their tool
 server in the platform catalog, so the core writes its chat entry and token mapper and a
@@ -51,15 +51,17 @@ The workplace `papaia-work` joins the suite as a module with 1.12.0. Like My are
 core profile (`work`), pinned in `src/infra/work/docker-compose.yml`; its row cell and its
 entry in the kit file name the release the core pins.
 
-Studio, Data, Flow and the assistant are no part of suite 1.12.0 or 1.13.0: they vendor kit
-0.1.0, and kit 0.3.0, which papaia-manager 1.10.0 and 1.11.0, papaia-me 0.2.1 and papaia-work
-0.2.0 and 0.3.0 vendor, changes how kit UI renders, so `pk-check bom` refuses the mix. The
-matrix keeps them as components, but neither the row of core 1.13.0 nor the row before names
-them, so `papaia-ctl addon check` judges an installed one by the add-on contract alone and
+The EspoCRM add-on joins the suite with 1.14.0. It needs add-on contract generation 24, so an
+older core refuses it.
+
+Studio, Data, Flow and the assistant are no part of suites 1.12.0 to 1.14.0: they vendor kit
+0.1.0, and the kits 0.3.0 and 0.4.0, which the manager, Me and the workplace of these suites
+vendor, change how kit UI renders, so `pk-check bom` refuses the mix. The matrix keeps them as
+components, but neither the row of core 1.13.0 or 1.14.0 nor the row before it names them, so `papaia-ctl addon check` judges an installed one by the add-on contract alone and
 notes that the matrix lists no version of it; the last row that names them is suite 1.11.0.
-The bills of materials of suites 1.12.0 and 1.13.0 list none of their images: `upgrade` stops
+The bills of materials of suites 1.12.0 to 1.14.0 list none of their images: `upgrade` stops
 at its first check, before any change, while one of them is active, and installing one under
-1.12.0 or 1.13.0 takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
+one of them takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
 accepts exactly those digests for that add-on. From 1.13.0 on,
 `papaia-ctl upgrade --accept-unlisted-images=<name>` accepts the images of such a module for
 one upgrade, recorded and audited, instead of holding the host back: exactly the digests the
@@ -67,7 +69,7 @@ module runs, only when the target's bill of materials lists none of their reposi
 only once stage 0 has passed (README, `upgrade`, "Add-ons outside the target's delivery"). The
 option works for upgrades that start from 1.13.0 or newer, because stage 0 runs the code of
 the installed release; a host on 1.12.x or older that runs one of these modules stays on
-1.11.x or 1.12.x until it releases on kit 0.3.x.
+1.11.x or 1.12.x until it releases on the kit of the suite.
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
@@ -178,7 +180,7 @@ been built from more than one commit, so only commit and checksum tell two build
 Every such entry names the build the repo vendors at its release tag, the release build
 record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used an earlier
 build of kit 0.1.0, commit `849e344`). The MCP servers
-(`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
+(`qdrant-mcp-rbac`, `paperless-mcp-rbac`, `espocrm-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
 them out (6 of the 8 repos besides the kit carry a kit).
 
