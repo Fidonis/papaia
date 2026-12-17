@@ -237,11 +237,12 @@ def test_every_alpine_own_image_takes_the_fixed_packages():
     for image in own_images.load(REPO):
         stages = _stages((REPO / image.dockerfile).read_text(encoding="utf-8"))
         final = stages[-1]
-        if "-alpine" not in final[0].split("@", 1)[0]:
+        bases = [s[0] for s in stages if "-alpine" in s[0].split("@", 1)[0]]
+        if not bases:
             continue
         alpine.add(image.name)
-        base_digest = final[0].split("@", 1)[1].split()[0] if "@" in final[0] else ""
-        if base_digest in ALPINE_FIXED_BASES:
+        digests = {b.split("@", 1)[1].split()[0] for b in bases if "@" in b}
+        if digests and digests <= ALPINE_FIXED_BASES:
             continue
         fixes = [s for s in stages if s[0].endswith(" AS alpine-fixes")]
         assert len(fixes) == 1, f"{image.dockerfile}: no alpine-fixes stage"
@@ -266,9 +267,28 @@ def test_every_alpine_own_image_takes_the_fixed_packages():
             )
         assert len(_APK_PIN.findall(run)) == len(ALPINE_FIXES)
         assert " upgrade" not in run
-        # The final stage only copies the result.
-        assert "COPY --from=alpine-fixes /out/target/ /" in final
+        # The final stage starts from nothing and only copies the whole prepared file
+        # system, in which apk has removed the files of the versions it replaced; a COPY of
+        # the new package files over the base would leave the old ones behind (an old
+        # libsqlite3.so.3.x next to the new one).
+        assert final[0] == "FROM scratch"
+        assert "COPY --from=alpine-fixes /target/ /" in final
+        assert not [i for i in final if i.startswith("COPY --from=alpine-fixes ") and (
+            i != "COPY --from=alpine-fixes /target/ /")]
         assert not any(i.startswith("RUN ") for i in final)
+        # The environment the base sets for Python, set again because the final stage
+        # does not start from the base; its version is the one in the base's tag.
+        env = dict(
+            pair.split("=", 1)
+            for i in final if i.startswith("ENV ")
+            for pair in i[len("ENV "):].split()
+        )
+        tag = re.search(r"python:([0-9]+\.[0-9]+\.[0-9]+)-alpine", bases[0])
+        assert tag, bases[0]
+        assert env["PYTHON_VERSION"] == tag[1]
+        assert env["LANG"] == "C.UTF-8"
+        assert env["PATH"].split(":")[0] == "/usr/local/bin"
+        assert {"/usr/bin", "/bin"} <= set(env["PATH"].split(":"))
     assert alpine == ALPINE_IMAGES
 
 
@@ -463,6 +483,20 @@ def test_the_dockerfile_rules(tmp_path: Path, old: str, new: str, message: str):
     problems = own_images.dockerfile_problems(root, image)
 
     assert any(message in problem for problem in problems), problems
+
+
+def test_scratch_is_the_one_base_without_a_digest(tmp_path: Path):
+    """`FROM scratch` names an empty file system, not an image: it has no digest to pin."""
+    staged = DOCKERFILE.replace(f"FROM {BASE}", f"FROM {BASE} AS prepared\nFROM scratch", 1)
+    root = _tree(tmp_path, dockerfile=staged)
+    (image,) = own_images.load(root)
+    assert own_images.dockerfile_problems(root, image) == []
+
+    for number, base in enumerate(("scratch:latest", "busybox", "ubuntu@sha256:" + "a" * 64)):
+        root = _tree(tmp_path / str(number),
+                     dockerfile=staged.replace("FROM scratch", f"FROM {base}"))
+        (image,) = own_images.load(root)
+        assert any("FROM" in p for p in own_images.dockerfile_problems(root, image)), base
 
 
 @pytest.mark.parametrize(
