@@ -1187,7 +1187,7 @@ cmd_addon_upgrade() {
         local -a accept=(--addon="$addon_name" --pending-file="$pending" --command=addon-upgrade
             --correlation-id="$IMAGES_CORRELATION_ID")
         [ -n "${TEST_TRUST_ANCHOR:-}" ] && accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
-        if ! py_cli image-accept "${accept[@]}"; then
+        if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
             ADDON_RECREATE_STEP=images
             error "The images of the new version of $addon_name could not be accepted."
             _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
