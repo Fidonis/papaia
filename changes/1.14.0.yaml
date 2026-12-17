@@ -15,18 +15,24 @@ entries:
       hand without the override files, run `papaia-ctl keycloak-role-sync` again.
   - id: core.pairing-self-approval
     kind: info
-    title: Write pairings follow the four-eyes setting, except from data class vertraulich
+    title: Approvals of the host follow the four-eyes setting
     explanation: >
-      From this release on, the host account that asked for a write pairing approves it
-      itself while `approvals.four_eyes` is off (the default; never in profile kritis),
-      flagged `selbstfreigabe` in the audit row (ADR 0042); confirming the list of the bill of
+      From this release on, the host account that asks approves alone while
+      `approvals.four_eyes` is off (the default; never in profile kritis), whatever data
+      class is concerned, flagged `selbstfreigabe` in the audit row (ADR 0042, ADR 0047).
+      This holds for write pairings (`pairing approve`; confirming the list of the bill of
       materials in `setup` or `pairing confirm` approves them the same way, also those that
-      waited since an earlier confirmation by the same account. A write pairing whose audience
-      serves data class vertraulich (confidential) or above, or whose class cannot be
-      determined, still needs a second host account; so do the pairings of the bill of
-      materials with papaia-connect, papaia-work-me, mcp-paperless and mcp-qdrant. To keep
-      the second person for every write pairing, run `papaia-ctl settings set
-      approvals.four_eyes on`.
+      waited since an earlier confirmation by the same account), chat opt-ins of add-ons
+      with write tools (`addon chat allow`), data class ceilings (`catalog ceiling approve`)
+      and service accounts at the Paperless gate (`paperless-gate approve`). Pairings that
+      wait for a second host account after an earlier `setup` (for example with
+      papaia-connect, papaia-work-me, mcp-paperless or mcp-qdrant) are approved by running
+      `papaia-ctl pairing confirm` again. A self-approval counts only while the setting
+      stays off. To keep the second person, run `papaia-ctl settings set approvals.four_eyes
+      on`. papaia-audit follows the setting as well (pseudonym resolution, deletion lock,
+      recertification of one's own row, requests about a person without an account);
+      there the setting at the time of the decision counts, and the store's schema is
+      migrated once at the next start.
   - id: core.admin-composite-by-hand
     kind: info
     title: A module admin role taken out of papaia-admin by hand stays out

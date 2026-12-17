@@ -248,12 +248,11 @@ the sha256 of the list and asks to confirm it (`setup -y` confirms only with
 `--approve-pairings=<sha256>`; `-y` alone confirms nothing). Confirming it confirms the read
 pairings and, while `approvals.four_eyes` is `off` (the default), also approves the write
 pairings by the same host account, audited as `selbstfreigabe`, so Mein Bereich and the
-workplace can store language and appearance right after `start`. A write pairing whose
-audience serves data class `vertraulich` (`confidential`) or above, or whose class cannot be
-determined, waits for a second host account whatever the setting (for example
-`papaia-me -> papaia-connect`); with `approvals.four_eyes on` every write pairing waits.
-`setup` and `pairing confirm` print the exact `papaia-ctl pairing approve` command the second
-person runs for each of them ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+workplace can store language and appearance right after `start`, whatever data class the
+audience serves. With `approvals.four_eyes on` (always in security profile `kritis`) every
+write pairing waits, and `setup` and `pairing confirm` print the exact `papaia-ctl pairing
+approve` command the second person runs for each of them
+([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 Row 6 of the question round checks the module list against this release's offer and records
 it in `setup-answers.yaml`; it installs nothing yet. Each chosen module is installed with
@@ -1774,13 +1773,15 @@ profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFI
 `set approvals.four_eyes on` rewrites an `off` stored before the profile changed (the remedy
 `doctor approvals` names). Any profile other than `standard`, `kritis` or empty (for example
 `Kritis`) stops `settings`, the catalog render and `doctor approvals` instead of reading as
-`standard`. The setting never applies to the resolution of pseudonyms, the deletion lock or write pairings of data
-class `vertraulich`: they always need a second person.
-Write pairings of the host (`papaia-ctl pairing approve`) follow the setting as well: while it
-is `off` the person who asked approves them alone, flagged `selbstfreigabe`; set it `on` to
-keep the second person ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
-A write pairing whose audience serves data class `vertraulich` (`confidential`) or above, or
-whose class cannot be determined from the active declarations, always needs a second person.
+`standard`. papaia-audit follows it too (the resolution of pseudonyms, the deletion lock,
+the recertification of one's own row of the permission report, information and erasure of
+a person without an account); there the setting at the time of the decision counts.
+Every approval of the host follows it: write pairings (`papaia-ctl pairing approve`), chat
+opt-ins of add-ons (`addon chat allow`), data class ceilings (`catalog ceiling approve`) and
+service accounts at the Paperless gate (`paperless-gate approve`). While it is `off` the person
+who asked approves alone, whatever data class is concerned, and the audit row carries
+`selbstfreigabe`; such a self-approval counts only while the setting stays `off` and waits for
+a second person again once it is `on` ([ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 Every value is checked before anything is written (lengths, no control characters, mail and phone
 format, raster images only, since an SVG served from a module's origin could carry script).
@@ -1808,13 +1809,12 @@ with which effects (`r` read, `w` write, `d` delete, `x` module interface). `lis
 the pairings of the signed bill of materials, whether each reads or writes, its state and
 the sha256 of the list. `confirm` is the confirmation step of `setup`: it confirms the read
 pairings of exactly the list with that digest; while `approvals.four_eyes` is `off` it also
-approves each write pairing of the list as the confirming host account (`selbstfreigabe`),
-except one whose audience serves data class `confidential` or above or whose class cannot be
-determined, and records the others as waiting for approval with the command the second
-person runs. `approve` confirms a pairing; one that writes or deletes is confirmed only when
-a second person approves it — another host account than the one that asked for it (as root,
-the login that called `sudo`) — or, while `approvals.four_eyes` is `off` and below data class
-`confidential`, by the person who asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
+approves each write pairing of the list as the confirming host account (`selbstfreigabe`);
+while it is `on` it records them as waiting for approval with the command the second person
+runs. `approve` confirms a pairing; one that writes or deletes is confirmed only when a
+second person approves it — another host account than the one that asked for it (as root,
+the login that called `sudo`) — or, while `approvals.four_eyes` is `off`, by the person who
+asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 Otherwise the same person is refused. `revoke` removes a pairing. None
 of them takes `-y`. Each decision and each refusal is a `papaia.audit/1` row with the host
 account and the time; a decision takes effect with the next realm sync (`start` runs it).
@@ -1864,11 +1864,14 @@ tools/papaia-ctl paperless-gate revoke  --account=svc-<module>-<purpose> [--conf
 
 Admits a module's service account to the Paperless gate. A service account declared with
 the audience `mcp-paperless` is not admitted by its declaration: the archive holds
-professional secrets, and an identity without a signed-in person reaches it only after two
-people decided so. The normal case for runs without a person stays a person's delegation.
-`approve` run by a first host account records the admission as requested; the same command
-run by a second host account (as root, the login that called `sudo`) approves it. The host
-account that requested it is refused. The only effect is `read`; `write` and `delete` are
+professional secrets, and an identity without a signed-in person reaches it only after an
+explicit decision. The normal case for runs without a person stays a person's delegation.
+While `approvals.four_eyes` is on (always in security profile `kritis`), `approve` run by a
+first host account records the admission as requested; the same command run by a second
+host account (as root, the login that called `sudo`) approves it, and the host account that
+requested it is refused. While it is off (the default) the first `approve` admits the
+account at once, audited as `selbstfreigabe`; the realm sync lists such an admission only
+while the setting stays off (ADR 0047). The only effect is `read`; `write` and `delete` are
 refused until the approval of destructive operations exists. `revoke` removes an admission,
 whatever its state; `list` shows them. None of them takes `-y`. Each decision, and a refused
 approval by the requester, is a `papaia.audit/1` row (event `approval_changed`) with the host
@@ -2004,9 +2007,11 @@ suite (`trust: addon` in the platform catalog) reaches it only through the core 
   outside the suite with an app network and one tool server for persons (`kind: mcp`,
   identity `person`) with at least one tool; refused for a module of the suite, an unknown name, an add-on that attaches
   `librechat` to one of its networks and an audience that exchanges tokens itself.
-- A tool that writes, sends or deletes, and every opt-in while `approvals.four_eyes` is on,
-  makes the opt-in wait for a second host account, who runs the same command; the same
-  account is refused.
+- While `approvals.four_eyes` is on (always in security profile `kritis`) every opt-in waits
+  for a second host account, who runs the same command; the same account is refused. While
+  it is off (the default) the opt-in takes effect at once; one with a tool that writes, sends
+  or deletes is audited as `selbstfreigabe` and waits for a second host account again once
+  the setting is on (ADR 0047).
 - A confirmed opt-in of a running add-on puts it on the relay's list
   (`$PAPAIA_CONFIG_DIR/chat-relay/servers.json`) and gives the chat an entry named after its
   audience that points to the relay, and the relay alone joins the add-on's app network
@@ -3695,13 +3700,13 @@ while both are on:
   when `me` is off);
 - Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connect`
   with the effects `r` (list accounts, mandates and uses) and `d` (end a mandate). It is part of
-  the bill of materials and needs a second host account whatever `approvals.four_eyes` says:
-  it deletes, and the registry serves data class `confidential` (ADR 0042):
+  the bill of materials; while `approvals.four_eyes` is `off` confirming the list approves it,
+  while it is `on` it waits for a second host account (ADR 0047):
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-connect waits
-# as another host account than the one that confirmed:
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # four eyes on: papaia-me -> papaia-connect waits
+# as another host account than the one that confirmed (only with approvals.four_eyes on):
 tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
 tools/papaia-ctl start                                          # the realm sync assigns aud-papaia-connect
 ```

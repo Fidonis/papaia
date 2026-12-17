@@ -915,8 +915,13 @@ def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
         ceilings = class_ceiling.load(config_dir)
     except class_ceiling.CeilingError as exc:
         raise CatalogError(f"data class ceilings: {exc}") from None
+    try:
+        profile = profile_name(common.parse_env_file(config_dir / ".env"))
+        self_approval = four_eyes_in_effect(profile, stored_four_eyes(config_dir)) == "off"
+    except (CatalogError, OSError):
+        self_approval = False  # an unreadable setting keeps the second person
     notices = []
-    for entry_id in class_ceiling.apply(entries, ceilings):
+    for entry_id in class_ceiling.apply(entries, ceilings, self_approval=self_approval):
         entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
         notices.append(class_ceiling.notice(entry_id))
     return notices

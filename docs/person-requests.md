@@ -37,8 +37,9 @@ papaia-ctl person verify-erasures --ack --reason=<text>
 
 `--sub`, `--requested-by`, `--confirmed-by` and `--transfer-to` take 1 to 255 characters of
 `A-Z a-z 0-9 . _ : @ + -`, starting with a letter or digit. `--requested-by` is the person
-who files the request, `--confirmed-by` the second person who confirms it; they must
-differ. `--transfer-to` must name another person than `--sub`. `run` works on a single host
+who files the request, `--confirmed-by` the second person who confirms it. They must
+differ while `approvals.four_eyes` is `on`; while it is `off`, one person may be named as
+both and confirms the request alone (flagged `selbstfreigabe`). `--transfer-to` must name another person than `--sub`. `run` works on a single host
 installation; in a distributed installation it stops with a message.
 
 ## Requests and confirmation

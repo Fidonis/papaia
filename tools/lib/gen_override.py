@@ -412,7 +412,7 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
         return {}
     try:
         register = rs.load_register()
-        pairings, _ = rs.counted_pairings(config_dir, register, repo_root)
+        pairings, _ = rs.counted_pairings(config_dir, register)
     except (rs.RealmSyncError, OSError, ValueError) as exc:
         print(
             f"WARNING: the pairings cannot be read ({exc}); no core service joins an add-on"
