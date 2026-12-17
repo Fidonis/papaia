@@ -163,7 +163,7 @@ reason = "product vocabulary present before the word check (chat feature names, 
 [[entry]]
 path = "THIRD_PARTY_LICENSES.md"
 term = "AI"
-fingerprint = "d0e8f3259628eac688584b9885b74494c72d039de1051522fecb4b42ef516520"
+fingerprint = "9b6d74efab0e45a525b199244c52fcda7595903c70f27b3da330e7825383f3d7"
 reason = "product vocabulary present before the word check (chat feature names, provider API name, product term); frozen, texts unchanged"
 
 [[entry]]
