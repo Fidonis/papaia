@@ -183,6 +183,8 @@ _upgrade_accept_record() {
         local -a accept=(--addon="$name" --pending-file="$pending" --command=upgrade
             --target-version="$target" --correlation-id="$IMAGES_CORRELATION_ID")
         [ -n "$IMAGES_ANCHOR" ] && accept+=(--anchor-fingerprint="$IMAGES_ANCHOR")
+        # A pre-release core: the target's bill of scope test under the anchor of this command.
+        [ -n "${TEST_TRUST_ANCHOR:-}" ] && accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
         if ! _py_cli_at "$worktree" image-accept ${accept[@]+"${accept[@]}"}; then
             py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
             error "The images of $name could not be accepted for $target. The stack still runs"
