@@ -53,7 +53,7 @@ and its audience mapper on the `librechat` client; on an existing realm `start`
 creates the client once the profile is on. External OIDC providers need an
 equivalent audience claim (see `src/infra/keycloak/README.md`).
 
-The server (papaia-knowledge-map 0.3.0) needs the identity provider at an
+The server (papaia-knowledge-map 0.3.1) needs the identity provider at an
 **https** issuer (`OIDC_ISSUER`): it refuses to start with a plain http one,
 and `setup` warns about it while the profile is on.
 
@@ -309,7 +309,7 @@ papaia-knowledge-map 0.2.0](#upgrading-from-papaia-knowledge-map-020)).
 
 ## Upgrading from papaia-knowledge-map 0.2.0
 
-The core pins papaia-knowledge-map 0.3.0. An installation that ran 0.2.0
+The core pins papaia-knowledge-map 0.3.1. An installation that ran 0.2.0
 (core `1.10.0-rc.1` and older with the profile on) needs no step of its own:
 `papaia-ctl upgrade` runs `setup`, which
 

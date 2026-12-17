@@ -1,0 +1,239 @@
+"""Core services join the add-on networks their confirmed pairings reach (lib/gen_override.py).
+
+A pairing lets a core client exchange a token for an add-on's audience; the client's
+service then has to reach the add-on's server. `addon start` used to recreate only the core
+services the manifest attaches, so a pairing confirmed later (`papaia-me -> mcp-paperless`)
+left me-web outside the add-on's network until a container was recreated by hand, and a
+service recreated without the override files lost its networks.
+
+Now the add-on's core override (`overrides/docker-compose.<add-on>.override.yml`) also
+names the service of every pairing the realm sync counts, written at every render and again
+by the realm sync's commands (`addon-core-joins`), so `docker compose up` with the core's
+override files puts the service on the network and a revoked pairing takes it off.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import cli, gen_override
+from lib import realm_sync as rs
+
+PAPERLESS = {
+    "name": "paperless",
+    "networks": {
+        "app_network": "papaia-paperless-net",
+        "attach": ["nginx-proxy-manager", "librechat"],
+    },
+    "exposes": [{"id": "paperless.mcp", "kind": "mcp", "audience": "mcp-paperless"}],
+}
+PAPERLESS_COMPOSE = {"services": {"paperless": {"image": "x"}, "paperless-mcp": {"image": "x"}}}
+# An add-on whose manifest attaches no core service: only a pairing puts one on its network.
+WIKI = {
+    "name": "wiki",
+    "networks": {"app_network": "papaia-wiki-net"},
+    "exposes": [{"id": "wiki.mcp", "kind": "mcp", "audience": "mcp-wiki"}],
+}
+WIKI_COMPOSE = {"services": {"wiki-mcp": {"image": "x"}}}
+
+ME = ("papaia-me", "mcp-paperless", ["r"], "confirmed")
+
+
+def _install(tmp_path: Path, profiles: str = "me,work") -> tuple[Path, Path]:
+    config_dir, repo_root = tmp_path / "config", tmp_path / "repo"
+    (config_dir / "overrides").mkdir(parents=True)
+    repo_root.mkdir()
+    (config_dir / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    entries = []
+    for manifest, compose in ((PAPERLESS, PAPERLESS_COMPOSE), (WIKI, WIKI_COMPOSE)):
+        folder = tmp_path / "addons" / manifest["name"]
+        folder.mkdir(parents=True)
+        (folder / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        (folder / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+        entries.append({"name": manifest["name"], "path": str(folder), "active": True})
+    (config_dir / "deployment.yaml").write_text(
+        yaml.safe_dump({"addons": entries}), encoding="utf-8"
+    )
+    return config_dir, repo_root
+
+
+def _pair(config_dir: Path, *rows) -> None:
+    path = rs.pairings_path(config_dir)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    doc = {
+        "format": rs.PAIRINGS_FORMAT,
+        "pairings": [
+            {"client": c, "audience": a, "effects": e, "state": s, **(extra[0] if extra else {})}
+            for c, a, e, s, *extra in rows
+        ],
+    }
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _override(config_dir: Path, name: str) -> dict | None:
+    path = gen_override.override_path(config_dir, name)
+    return yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def _render(config_dir: Path, repo_root: Path) -> None:
+    gen_override.refresh_addon_joins(config_dir, repo_root)
+
+
+@pytest.fixture(autouse=True)
+def _four_eyes_off(monkeypatch):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda config_dir: True)
+
+
+def test_a_confirmed_pairing_puts_me_web_on_the_front_network_of_paperless(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ME)
+
+    _render(config_dir, repo_root)
+
+    override = _override(config_dir, "paperless")
+    # Paperless takes the person from a header: like the chat service, Mein Bereich reaches
+    # its MCP server over the front network and never joins the Paperless network itself.
+    assert override["services"]["me-web"] == {"networks": ["papaia-paperless-front"]}
+    assert override["services"]["nginx-proxy-manager"] == {"networks": ["papaia-paperless-net"]}
+    assert override["networks"]["papaia-paperless-front"] == {"external": True}
+
+
+def test_without_a_pairing_me_web_stays_off_the_network(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+
+    _render(config_dir, repo_root)
+
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+    assert _override(config_dir, "wiki") is None
+
+
+def test_a_revoked_pairing_drops_the_join_on_the_next_render(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ME, ("papaia-work", "mcp-wiki", ["r"], "confirmed"))
+    _render(config_dir, repo_root)
+    assert "me-web" in _override(config_dir, "paperless")["services"]
+    assert _override(config_dir, "wiki")["services"] == {
+        "papaia-work-bff": {"networks": ["papaia-wiki-net"]}
+    }
+
+    _pair(config_dir)
+    _render(config_dir, repo_root)
+
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+    # Nothing else attaches a core service to the wiki: its override goes altogether.
+    assert not gen_override.override_path(config_dir, "wiki").exists()
+
+
+def test_the_workplace_joins_the_app_network_of_an_addon_without_a_front(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ("papaia-work", "mcp-wiki", ["r"], "confirmed"))
+
+    _render(config_dir, repo_root)
+
+    assert _override(config_dir, "wiki") == {
+        "services": {"papaia-work-bff": {"networks": ["papaia-wiki-net"]}},
+        "networks": {"papaia-wiki-net": {"external": True}},
+    }
+
+
+def test_a_pending_pairing_joins_nothing(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ("papaia-me", "mcp-paperless", ["r"], "pending"))
+
+    _render(config_dir, repo_root)
+
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+
+
+def test_a_self_approved_write_pairing_joins_only_while_self_approval_counts(
+    tmp_path, monkeypatch
+):
+    # Whatever the audience's data class (the synthetic Paperless declares none; ADR 0047).
+    config_dir, repo_root = _install(tmp_path)
+    alone = {"requested_by": "host:anna", "confirmed_by": "host:anna"}
+    _pair(config_dir, ("papaia-me", "mcp-paperless", ["r", "w"], "confirmed", alone))
+
+    _render(config_dir, repo_root)
+    assert "me-web" in _override(config_dir, "paperless")["services"]
+
+    # Once four eyes is in effect the realm sync sets the pairing back, and so does the
+    # network.
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda config_dir: False)
+    _render(config_dir, repo_root)
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+
+
+def test_a_client_whose_profile_is_off_joins_nothing(tmp_path):
+    config_dir, repo_root = _install(tmp_path, profiles="work")
+    _pair(config_dir, ME)
+
+    _render(config_dir, repo_root)
+
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+
+
+def test_a_pairing_with_an_inactive_addon_joins_nothing(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    doc = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    doc["addons"][1]["active"] = False
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    _pair(config_dir, ("papaia-work", "mcp-wiki", ["r"], "confirmed"))
+
+    assert gen_override.paired_services(config_dir, repo_root) == {}
+
+
+def test_an_unreadable_pairings_file_joins_nothing_and_the_render_goes_on(tmp_path, capsys):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ME)
+    rs.pairings_path(config_dir).chmod(0o666)
+
+    _render(config_dir, repo_root)
+
+    assert "me-web" not in _override(config_dir, "paperless")["services"]
+    assert "the pairings cannot be read" in capsys.readouterr().err
+
+
+def test_the_refresh_names_the_services_before_and_after(tmp_path):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ("papaia-work", "mcp-wiki", ["r"], "confirmed"))
+    _render(config_dir, repo_root)
+
+    _pair(config_dir, ME)
+    services = gen_override.refresh_addon_joins(config_dir, repo_root)
+
+    # The workplace leaves the wiki's network and me-web joins Paperless' front: both are
+    # named, so `up` recreates each of them that runs.
+    assert services == ["nginx-proxy-manager", "librechat", "me-web", "papaia-work-bff"]
+
+
+def test_the_render_writes_the_pairing_joins_too(tmp_path, monkeypatch):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ME)
+    calls: list[tuple] = []
+    real = gen_override.generate_override
+
+    def spy(manifest, config_dir, addon_path=None, paired=()):
+        calls.append((manifest["name"], tuple(paired)))
+        return real(manifest, config_dir, addon_path, paired)
+
+    monkeypatch.setattr(gen_override, "generate_override", spy)
+    gen_override.generate_overrides(config_dir, repo_root)
+
+    assert ("paperless", ("me-web",)) in calls
+    assert "me-web" in _override(config_dir, "paperless")["services"]
+
+
+def test_the_command_prints_the_services(tmp_path, capsys):
+    config_dir, repo_root = _install(tmp_path)
+    _pair(config_dir, ME)
+
+    rc = cli.main(
+        ["--repo-root", str(repo_root), "--config-dir", str(config_dir), "addon-core-joins"]
+    )
+
+    assert rc == 0
+    assert capsys.readouterr().out.split() == ["nginx-proxy-manager", "librechat", "me-web"]

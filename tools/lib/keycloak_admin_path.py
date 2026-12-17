@@ -10,12 +10,13 @@ stack's own services reach Keycloak: on the stack network, at `https://keycloak:
 - On the host it runs in a one-shot container on the stack network, the network Keycloak
   is on, and is removed when it ends. The container runs the same `lib.cli` command from
   this checkout with the image papaia-manager runs papaia-ctl in (pinned in
-  src/manager/docker-compose.yml), as the host user, with a read-only root file system,
-  no capabilities and no Docker socket. It first checks that the image's python3 can
-  run this checkout (its Python version and PyYAML) and stops with a clear message if
-  not. The checkout and the active add-on checkouts
-  (realm sync reads their manifests) are mounted read-only, the configuration folder
-  read-write, each at the same path as on the host (the steps write files there).
+  src/manager/docker-compose.yml), as the user the mounted folders belong to
+  (`_runner_ids`), with a read-only root file system, no capabilities and no Docker
+  socket. It first checks that the image's python3 can run this checkout (its Python
+  version and PyYAML) and stops with a clear message if not. The checkout and the active
+  add-on checkouts (realm sync reads their manifests) are mounted read-only, the
+  configuration folder read-write, each at the same path as on the host (the steps write
+  files there).
 - With direct port access, which publishes Keycloak's port, the host uses that port as
   before.
 
@@ -60,6 +61,9 @@ ADMIN_COMMANDS = frozenset(
         # The realm's signing keys for papaia-audit's read API, fetched where the admin
         # steps reach Keycloak and printed; papaia-ctl writes them on the host.
         "audit-token-keys-fetch",
+        # `person verify-erasures`: whether accounts the erasure journal deleted,
+        # deactivated or took out of a group are back; references and states only.
+        "erasure-verify-keycloak",
     }
 )
 
@@ -167,6 +171,22 @@ def _host_id(root: dict[str, str], key: str, fallback: int) -> str:
     return str(fallback)
 
 
+def _runner_ids(root: dict[str, str], config_dir: Path) -> tuple[str, str]:
+    """The user and group the one-shot container runs as: the ones that own the checkout and
+    the configuration it mounts. That is `UID` and `GID` of the root `.env`, which `setup`
+    writes, also when papaia-ctl runs as root. On another node of a distributed installation
+    both belong to the account this process runs as (the forced command of lib/node_shell.py),
+    while its `.env` still names the operator on the controller; `node.json` in the
+    configuration folder marks such a node."""
+    from . import topology  # here, so that this module stays free of import cycles
+
+    uid = os.getuid() if hasattr(os, "getuid") else 1000
+    gid = os.getgid() if hasattr(os, "getgid") else 1000
+    if (config_dir / topology.NODE_MANIFEST).is_file():
+        return str(uid), str(gid)
+    return _host_id(root, "UID", uid), _host_id(root, "GID", gid)
+
+
 def _read_only_mounts(config_dir: Path, repo_root: Path) -> list[Path]:
     """The checkout and the active add-on checkouts, without a path below another one.
     AdminPathError for a path Docker's volume syntax cannot carry."""
@@ -212,8 +232,7 @@ def oneshot_argv(
         if path != config
         for arg in ("--volume", f"{path}:{path}:ro")
     ]
-    uid = _host_id(root, "UID", os.getuid() if hasattr(os, "getuid") else 1000)
-    gid = _host_id(root, "GID", os.getgid() if hasattr(os, "getgid") else 1000)
+    uid, gid = _runner_ids(root, config)
     return [
         "docker", "run", "--rm",
         "--network", network,

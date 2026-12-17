@@ -46,15 +46,17 @@
 #                            --profiles the active add-ons start too
 #   papaia-ctl stop          [--clean-up [--volumes]] [--addons] [--profiles=LIST] [--node=NAME]
 #                            [--config-dir=PATH]
-#   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run] [--force] [-y] [--insecure-images]
-#                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]]
+#   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--insecure-images]
+#                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] [--accept-unlisted-images=ADDON]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
-#                            [--addon-path=NAME=DIR] [--config-dir=PATH] — stages: core, me,
+#                            [--addon-path=NAME=DIR] [--answers=FILE] [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
 #                            R0 and write lock first (--identity needed with --no-rollback-key)
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
 #   papaia-ctl upgrade --release-lock [-y] — after going back to R0
 #   papaia-ctl upgrade --finalize [-y] — delete the rollback key before its window ends
+#   papaia-ctl upgrade --verify-changes — the verify of the open required actions of the
+#                            change manifests (stage 0 asks them, or reads --answers=FILE)
 #   papaia-ctl rollback      [--restore-point=R0] [--identity=FILE|-] [--accept-data-loss] [-y]
 #                            [--config-dir=PATH] — back to R0 of the last upgrade
 #   papaia-ctl uninstall     [--clean-up] [--addons] [-y] [--config-dir=PATH]
@@ -85,7 +87,8 @@
 #   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
 #                            an add-on's lost erasure journal is not coming back: record
 #                            it (audit row first), start the add-on with an empty journal;
-#                            without --confirm only says what is lost and whom to erase again
+#                            also confirms deletions a restore could not apply; without
+#                            --confirm only says what is lost and whom to erase again
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -106,6 +109,15 @@
 #                            a module wrote for the clients in its client_keys
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
 #                            the exposes declarations (setup, start and addon do it too)
+#   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
+#                            the data class of a catalog entry (the catalog never raises
+#                            a declared class)
+#   papaia-ctl catalog ceiling request --entry=ID [--operation=NAME] --class=CLASS
+#                            --justification=TEXT [--config-dir=PATH] — ask to lower it
+#   papaia-ctl catalog ceiling approve --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — a second host account confirms the request
+#   papaia-ctl catalog ceiling revoke --entry=ID [--operation=NAME] [--config-dir=PATH]
+#                            — back to the declared class
 #   papaia-ctl settings show [--json] [--config-dir=PATH] — contact point, brand, four eyes
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
@@ -132,6 +144,12 @@
 #                            (archive in state/person-export/, encrypted to the
 #                            passphrase only she saw); delete the handed-over archive
 #   papaia-ctl person sweep  [--config-dir=PATH] — delete archives older than 14 days
+#   papaia-ctl person verify-erasures [--json] [--since=TIME] [--config-dir=PATH]
+#                            — whether accounts or add-on data the erasure journals
+#                            record as gone are back (0 none, 1 findings, 2 not all
+#                            checked); runs after restore, rollback, recover-snapshot
+#   papaia-ctl person verify-erasures --ack --reason=TEXT — lift the start gate hold
+#                            a run with findings set (one audit row)
 #   papaia-ctl report permissions --by=person|system [--format=json|csv]
 #                            --token-file=PATH|- [--config-dir=PATH] — the permission
 #                            report, released by papaia-audit (role papaia-auditor)
@@ -152,6 +170,11 @@
 #   papaia-ctl service-account list   [--json] [--config-dir=PATH]
 #   papaia-ctl service-account rotate <id> [--grace=SECONDS] [--config-dir=PATH]
 #   papaia-ctl secrets rotate paperless-gate/proxy|connect/credentials [--config-dir=PATH]
+#   papaia-ctl events list   [--json] [--check] [--config-dir=PATH] — event deliveries
+#                            between add-ons and their signing secrets (exit 1 with --check
+#                            when a secret is missing or stale)
+#   papaia-ctl events rotate --entry=ID --consumer=NAME [--overlap-hours=N] [--config-dir=PATH]
+#                            — new signing secret; the receiver accepts the old one N h (24)
 #   papaia-ctl pki status    [--json] [--config-dir=PATH] — exit 1 when one ends soon
 #   papaia-ctl pki renew     [--force] [--config-dir=PATH] — what is due; daily from a timer
 #   papaia-ctl pki rotate-ca [--cert=FILE --key=FILE [--chain=FILE]] [--config-dir=PATH]
@@ -199,7 +222,8 @@
 #                              [--json] [--force] [--config-dir=PATH]
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart]
-#                              [--answers-file=FILE] [--force] [--insecure-images] [-y]
+#                              [--answers-file=FILE] [--force]
+#                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
 #   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force]
 #                              [--insecure-images] [-y] [--config-dir=PATH]
@@ -219,8 +243,15 @@
 #                            signed bill of materials, their state and the sha256 of the list
 #   papaia-ctl pairing confirm --approve-pairings=SHA256 [--config-dir=PATH]
 #   papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx]
-#                            [--config-dir=PATH] — a write pairing needs a second person
+#                            [--roles=ROLE,...] [--config-dir=PATH] — a write pairing
+#                            needs a second person; --roles: realm roles of the person
+#                            that reach the audience in an exchanged token (ADR 0040)
 #   papaia-ctl pairing revoke --client=NAME --audience=NAME [--config-dir=PATH]
+#   papaia-ctl paperless-gate list [--json] [--config-dir=PATH] — service accounts admitted
+#                            to the Paperless gate and those waiting for a second person
+#   papaia-ctl paperless-gate approve --account=svc-<module>-<purpose> [--effects=read]
+#                            [--config-dir=PATH] — the first person requests, a second approves
+#   papaia-ctl paperless-gate revoke --account=svc-<module>-<purpose> [--config-dir=PATH]
 #   papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
 #                              [--config-dir=PATH]
 #   papaia-ctl audit cert    <source> [--config-dir=PATH]
@@ -241,10 +272,11 @@
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
 # start, upgrade, pairing list, pairing confirm, suite verify, setup (its pairing step and
 # module offer), restore and restore-scoped (their image checks), addon install and addon
-# start (their image checks) accepts a bill of materials of scope test signed with the
-# public key in FILE; banner and audit row, refused on a release core (ADR 0030). The
-# module offer is read with it in the question round of setup and in the offer check of
-# addon install too (amendment 4). Never read from the environment or a file. Likewise
+# start (their image checks), addon upgrade and addon rollback accepts a bill of materials
+# of scope test signed with the public key in FILE; banner and audit row, refused on a
+# release core (ADR 0030). The module offer is read with it in the question round of setup
+# and in the offer check of addon install, addon upgrade and addon rollback too. Never read
+# from the environment or a file. Likewise
 # --test-password-file=FILE on breakglass create and rotate also writes the new password
 # to that new file (mode 0600), for a test without a terminal; banner and audit row,
 # refused on a release core.
@@ -264,7 +296,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,257p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,289p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -313,6 +345,8 @@ source "$SH_LIB/settings.sh"
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
 source "$SH_LIB/pairing.sh"
+# shellcheck source=lib/sh/paperless_gate.sh
+source "$SH_LIB/paperless_gate.sh"
 # shellcheck source=lib/sh/delegations.sh
 source "$SH_LIB/delegations.sh"
 # shellcheck source=lib/sh/report.sh
@@ -397,6 +431,7 @@ case "$cmd" in
     librechat)     cmd_librechat "$@" ;;
     audit)         cmd_audit "$@" ;;
     pairing)       cmd_pairing "$@" ;;
+    paperless-gate) cmd_paperless_gate "$@" ;;
     addon)
         sub="${1:-}"; shift || true
         case "$sub" in
@@ -428,7 +463,8 @@ case "$cmd" in
         sub="${1:-}"; shift || true
         case "$sub" in
             render)    cmd_catalog_render "$@" ;;
-            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render."; exit 2 ;;
+            ceiling)   cmd_catalog_ceiling "$@" ;;
+            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling."; exit 2 ;;
         esac
         ;;
     settings)      cmd_settings "$@" ;;
@@ -442,6 +478,14 @@ case "$cmd" in
         case "$sub" in
             rotate)    cmd_secrets_rotate "$@" ;;
             *) error "Unknown 'secrets' subcommand: '${sub:-<none>}'. Valid: rotate."; exit 2 ;;
+        esac
+        ;;
+    events)
+        sub="${1:-}"; shift || true
+        case "$sub" in
+            list)      cmd_events_list "$@" ;;
+            rotate)    cmd_events_rotate "$@" ;;
+            *) error "Unknown 'events' subcommand: '${sub:-<none>}'. Valid: list, rotate."; exit 2 ;;
         esac
         ;;
     suite)

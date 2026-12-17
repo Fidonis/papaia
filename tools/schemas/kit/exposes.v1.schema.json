@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.papaia.dev/exposes.v1.schema.json",
-  "x-papaia-schema-version": "1.3.0",
+  "x-papaia-schema-version": "1.5.0",
   "title": "papaia manifest section exposes",
   "description": "Value of the manifest key exposes: (add-on manifest papaia-app.yaml) or of the file exposes.yaml of a core profile. Each entry declares one surface a module offers to the platform. Normative description: contract/exposes.md.",
   "type": "array",
@@ -42,6 +42,12 @@
           "minItems": 1,
           "maxItems": 20,
           "items": {"$ref": "#/$defs/UiItem"}
+        },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {"$ref": "#/$defs/Widget"}
         },
         "downstream": {
           "type": "array",
@@ -104,6 +110,17 @@
           "$comment": "A header carries a person's identity, so an entry with header_identity serves persons.",
           "if": {"required": ["header_identity"], "properties": {"header_identity": {"const": true}}},
           "then": {"properties": {"identity": {"contains": {"const": "person"}}}}
+        },
+        {
+          "$comment": "A widget reads one operation of its own entry as the person who sees it, so only an entry with operations that accepts persons offers widgets.",
+          "if": {"required": ["widgets"]},
+          "then": {
+            "required": ["operations"],
+            "properties": {
+              "kind": {"enum": ["mcp", "rest"]},
+              "identity": {"contains": {"const": "person"}}
+            }
+          }
         },
         {
           "$comment": "Personal-area interfaces accept only persons (PLT-15-A3); the realm sync binds their audience to persons.",
@@ -425,6 +442,44 @@
         "opens_in": {"enum": ["same_tab", "new_tab"], "default": "same_tab"}
       }
     },
+    "Widget": {
+      "description": "A view of one reading operation of the same entry that a start page renders without module-specific code. Normative description: contract/exposes.md, Widgets.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "operation", "content_type", "visible_for_roles"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$(?![\\s\\S])"},
+        "title": {"$ref": "#/$defs/Title"},
+        "operation": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$(?![\\s\\S])"},
+        "input": {
+          "$comment": "open object: the fixed arguments of the operation; the manifest check validates them against the operation's input_schema.",
+          "type": "object",
+          "maxProperties": 32,
+          "default": {}
+        },
+        "content_type": {"enum": ["count", "list"]},
+        "refresh": {"type": "integer", "minimum": 60, "maximum": 86400, "default": 300},
+        "visible_for_roles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/RoleName"}
+        },
+        "link_target": {"$ref": "#/$defs/WidgetLink"}
+      }
+    },
+    "WidgetLink": {
+      "description": "Where the widget leads: a target of a surface in the catalog, never an address.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module", "target"],
+      "properties": {
+        "module": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$(?![\\s\\S])"},
+        "target": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$(?![\\s\\S])"},
+        "item_target": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$(?![\\s\\S])"}
+      }
+    },
     "Role": {
       "type": "object",
       "additionalProperties": false,
@@ -531,7 +586,7 @@
             "additionalProperties": false,
             "required": ["alias", "features", "min_context", "max_class"],
             "properties": {
-              "alias": {"type": "string", "pattern": "^papaia-[a-z0-9-]{1,40}$(?![\\s\\S])"},
+              "alias": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$(?![\\s\\S])"},
               "features": {
                 "type": "array",
                 "minItems": 1,

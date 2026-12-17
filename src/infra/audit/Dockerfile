@@ -11,17 +11,23 @@
 # on any host and without emulation. The final stage only copies files.
 #
 # Alpine security fixes the pinned base does not carry yet:
-# - krb5-libs 1.22.3-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
+# - krb5-libs 1.22.4-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
 #   CVE-2026-118380, CVE-2026-119079, CVE-2026-40355, CVE-2026-40356, CVE-2026-71199,
-#   CVE-2026-71200);
+#   CVE-2026-71200, fixed from 1.22.3-r0 on); 1.22.4-r0 is the version the repositories of
+#   the base serve;
 # - libcrypto3 and libssl3 3.5.10-r0: the base carries 3.5.9-r0 with CVE-2026-124709 (a
 #   denial of service in the QUIC server of OpenSSL), fixed from 3.5.9-r2 on; 3.5.10-r0 is
 #   the version the repositories of the base serve.
-# - busybox, busybox-binsh and ssl_client 1.37.0-r32: the base carries 1.37.0-r31 with
-#   CVE-2026-140044, fixed in 1.37.0-r32, the version the repositories of the base serve.
-# - sqlite-libs 3.54.1-r0: the base carries 3.53.4-r0 with CVE-2026-119373,
-#   CVE-2026-119374 and CVE-2026-119379, fixed in 3.54.1-r0, the version the repositories
-#   of the base serve.
+# - busybox, busybox-binsh and ssl_client 1.37.0-r34 for amd64 and 1.37.0-r32 for arm64:
+#   the base carries 1.37.0-r31 with CVE-2026-140044, fixed in 1.37.0-r32. The repositories
+#   of the base serve 1.37.0-r34 (CVE-2026-38754, CVE-2026-38753) for x86_64 only and no
+#   longer have 1.37.0-r32 there.
+# - sqlite-libs 3.54.1-r1 for amd64 and 3.54.1-r0 for arm64: the base carries 3.53.4-r0
+#   with CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in 3.54.1-r0. The
+#   repositories of the base serve 3.54.1-r1 (CVE-2026-119586 in the sqlite3 shell, which
+#   the image does not carry) for x86_64 only and no longer have 3.54.1-r0 there.
+# Once the repositories serve the newer versions for aarch64 too, both platforms take them
+# and the two variables go.
 # The alpine-fixes stage runs on the build platform: apk fetches exactly these versions
 # for the target architecture from the Alpine repositories of the base, checks them with
 # the base's signing keys and installs them into a copy of the target base without
@@ -36,15 +42,15 @@ ARG TARGETARCH
 COPY --from=alpine-base / /target/
 RUN set -eu; \
     case "$TARGETARCH" in \
-        amd64) arch=x86_64 ;; \
-        arm64) arch=aarch64 ;; \
+        amd64) arch=x86_64; busybox=1.37.0-r34; sqlite=3.54.1-r1 ;; \
+        arm64) arch=aarch64; busybox=1.37.0-r32; sqlite=3.54.1-r0 ;; \
         *) echo "unsupported platform $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     test "$(cat /target/etc/apk/arch)" = "$arch"; \
     apk add --root=/target --arch="$arch" --no-scripts --no-cache --no-interactive \
-        "krb5-libs=1.22.3-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
-        "busybox=1.37.0-r32" "busybox-binsh=1.37.0-r32" "ssl_client=1.37.0-r32" \
-        "sqlite-libs=3.54.1-r0"; \
+        "krb5-libs=1.22.4-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
+        "busybox=$busybox" "busybox-binsh=$busybox" "ssl_client=$busybox" \
+        "sqlite-libs=$sqlite"; \
     mkdir /out; \
     for package in krb5-libs libcrypto3 libssl3 busybox busybox-binsh ssl_client sqlite-libs; do \
         apk info --root=/target -L "$package" > "/tmp/$package.files"; \
@@ -95,7 +101,7 @@ COPY --from=python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f1058
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
-COPY src/infra/audit/papaia_audit/__init__.py src/infra/audit/papaia_audit/__main__.py src/infra/audit/papaia_audit/access.py src/infra/audit/papaia_audit/person_requests.py src/infra/audit/papaia_audit/core.py src/infra/audit/papaia_audit/idp.py src/infra/audit/papaia_audit/read.py src/infra/audit/papaia_audit/report.py src/infra/audit/papaia_audit/retention.py src/infra/audit/papaia_audit/siem.py src/infra/audit/papaia_audit/watch.py src/infra/audit/papaia_audit/audit.v1.schema.json src/infra/audit/papaia_audit/schema.sql src/infra/audit/papaia_audit/schema_read.sql src/infra/audit/papaia_audit/schema_retention.sql src/infra/audit/papaia_audit/schema_access.sql src/infra/audit/papaia_audit/schema_siem.sql src/infra/audit/papaia_audit/schema_person.sql /usr/local/lib/python3.12/site-packages/papaia_audit/
+COPY src/infra/audit/papaia_audit/__init__.py src/infra/audit/papaia_audit/__main__.py src/infra/audit/papaia_audit/access.py src/infra/audit/papaia_audit/person_requests.py src/infra/audit/papaia_audit/core.py src/infra/audit/papaia_audit/idp.py src/infra/audit/papaia_audit/read.py src/infra/audit/papaia_audit/report.py src/infra/audit/papaia_audit/retention.py src/infra/audit/papaia_audit/siem.py src/infra/audit/papaia_audit/watch.py src/infra/audit/papaia_audit/audit.v1.schema.json src/infra/audit/papaia_audit/schema.sql src/infra/audit/papaia_audit/schema_read.sql src/infra/audit/papaia_audit/schema_retention.sql src/infra/audit/papaia_audit/schema_access.sql src/infra/audit/papaia_audit/schema_siem.sql src/infra/audit/papaia_audit/schema_person.sql src/infra/audit/papaia_audit/schema_self_approval.sql /usr/local/lib/python3.12/site-packages/papaia_audit/
 
 ENV PYTHONDONTWRITEBYTECODE=1
 # Not root; compose runs it as the user that owns the configuration directory.

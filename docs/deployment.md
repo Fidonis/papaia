@@ -5,7 +5,7 @@
 ## Local development
 
 ```bash
-git clone https://github.com/Fidonis/papaia.git
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git
 cd papaia
 tools/papaia-ctl setup   # interactive bootstrap
 tools/papaia-ctl start   # materialises .env files, renders config, starts the stack
@@ -84,6 +84,27 @@ with, re-renders the configuration and starts the stack again. Then the module s
 (Me, Data, Studio, Flow, Assistant, each from the checkout given with `--addon-path`), and
 the write lock ends. Customer overrides under `$PAPAIA_CONFIG_DIR/overlay/` survive
 untouched. Use `--dry-run` first to see the target version, the migrations and every stage.
+
+What a release needs from the operator beyond its migrations comes as change manifests
+(`changes/<x.y.z>.yaml` of the core and of each add-on). Stage 0 lists their entries
+between the installed and the target version and asks for the answers before R0: an
+acknowledgement of information and known gaps, yes or no for optional features (default
+no). Unattended runs answer with `--answers=FILE` (`papaia.upgrade-answers/1`, keys
+`<component>/<entry id>`):
+
+```yaml
+format: papaia.upgrade-answers/1
+core/core.guided-upgrades: ack
+paperless/paperless.events: "no"
+```
+
+The answers are recorded in `$PAPAIA_CONFIG_DIR/changes/answers.json` and audited. A
+required action the operator has to do by hand is shown with its steps once the stage
+with its new code is over, and the upgrade waits before the next stage with the write lock
+on (an action that writes through a module waits after `finish`). `papaia-ctl upgrade
+--resume` runs only the open checks and then continues; `doctor upgrade_changes` fails
+until they pass. See README, `upgrade`, *Change manifests*; upgrades started from 1.13.0 or
+newer walk through the manifests.
 
 If a stage fails, the upgrade stops, keeps the write lock and names the way back in one
 command, `papaia-ctl rollback -y`: it checks out the previous tag, restores R0 with the

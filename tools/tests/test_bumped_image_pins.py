@@ -16,33 +16,37 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 # compose file, service -> the pinned reference
 BUMPED = {
+    ("ai/jinaai", "jina-reranker-api"): (
+        "ghcr.io/fidonis/jina-reranker-api:0.1.4"
+        "@sha256:b39f775baaa902f8447807cc977fc4e7e7f4e999cafb05142ff9fd5d7c5e1444"
+    ),
     ("ai/librechat", "librechat"): (
         "ghcr.io/librechat-ai/librechat:v0.8.9"
         "@sha256:4a3967a47031c1fdba8302a6a341be7671101e40b617f7934ba25aac69fcea2b"
     ),
     ("ai/librechat", "librechat-ragapi"): (
-        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.1"
-        "@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4"
+        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.2"
+        "@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141"
     ),
     ("ai/litellm", "litellm"): (
-        "ghcr.io/berriai/litellm:1.112.3"
-        "@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799"
+        "ghcr.io/berriai/litellm:1.113.4"
+        "@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed"
     ),
     ("ai/rag", "qdrant"): (
         "qdrant/qdrant:v1.20.3"
         "@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"
     ),
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.1.2"
-        "@sha256:a15556f694011d822bcfbb99e60799f261326662b37951305d129528addcab60"
+        "ghcr.io/fidonis/qdrant-ingest:1.1.3"
+        "@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
         "docker.io/apache/tika:4.2.0-1"
         "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.900"
-        "@sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1"
+        "ghcr.io/firecrawl/firecrawl:2.11.952"
+        "@sha256:2c267242bf05dbdaed58f8daac537c9da136c0650e6df4121082dd776d2f5fba"
     ),
 }
 

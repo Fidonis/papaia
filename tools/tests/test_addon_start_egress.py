@@ -40,6 +40,10 @@ _topology_mode() { echo "@MODE@"; }
 _stopped_containers_go_stale() { return 1; }
 _pull_quietly() { return 1; }
 _addon_path() { echo "@ADDON_PATH@"; }
+# The core services, proxy hosts and realm step after the add-on (test_addon_start_core.py).
+_addon_connect_core() { :; }
+# The restart of me-web for a changed module CA (test_me_module_ca.py).
+_me_web_reload_module_ca() { :; }
 py_cli() {
     case "$1" in
         addon-project) echo "${2#--name=}"; return 0 ;;

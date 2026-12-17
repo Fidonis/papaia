@@ -28,11 +28,12 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   localai-model-init:
     logging: *papaia-logging
-    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     user: "0"
     restart: "no"
     volumes:
       - localai-models:/models
+      - localai-data:/data
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/ai/localai/models.txt
         target: /models-config/models.txt
@@ -45,6 +46,17 @@ services:
     command:
       - -c
       - |
+        # The prompt cache stays in memory (LOCALAI_PROMPT_CACHE_DISK of
+        # the localai service). Remove the prompts an earlier release wrote
+        # to disk; the rest of /data (the user database) stays.
+        if test -e /data/prompt-cache; then
+          if rm -rf /data/prompt-cache; then
+            echo "[model-init] removed the prompt cache on disk"
+          else
+            echo "[model-init] could not remove /data/prompt-cache" >&2
+          fi
+        fi
+
         # Remove the model yamls an earlier run installed that are no
         # longer rendered (an overlay-only model taken out of the overlay),
         # or LocalAI keeps listing them. Only names from the record of the
@@ -147,6 +159,11 @@ services:
       LOCALAI_ADDONS_ENABLED: "false"
       LOCALAI_DISABLE_CHATS: "true"
       LOCALAI_DISABLE_COLLECTIONS: "true"
+      # Keep the llama.cpp prompt cache in memory only. LocalAI 5 would otherwise also
+      # write the prompts it evicts (their tokens and KV state) to /data/prompt-cache
+      # and keep them there for up to 7 days; localai-model-init removes what an
+      # earlier release left there (src/ai/README.md).
+      LOCALAI_PROMPT_CACHE_DISK: "false"
       # Enable the auth subsystem — without this flag LocalAI does not register
       # any auth routes (including /api/auth/oidc/login) regardless of other OIDC vars.
       LOCALAI_AUTH: "true"

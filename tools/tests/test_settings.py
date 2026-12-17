@@ -69,6 +69,33 @@ def _set(config_dir: Path, key: str, value: str) -> settings.Outcome:
     return settings.set_value(config_dir, REPO, key, value)
 
 
+def _approvals_file(config_dir: Path) -> dict:
+    path = config_dir / "infra" / "audit" / "service" / "approvals.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_papaia_audit_learns_the_setting_in_effect(tmp_path):
+    from lib import audit as audit_store
+
+    config_dir = _config(tmp_path)
+    # Without a prepared audit store nothing is created.
+    _set(config_dir, "approvals.four_eyes", "on")
+    assert not (config_dir / "infra" / "audit" / "service").exists()
+    (config_dir / "infra" / "audit" / "service").mkdir(parents=True)
+    _set(config_dir, "approvals.four_eyes", "off")
+    assert _approvals_file(config_dir) == {
+        "format": "papaia.audit-approvals/1", "four_eyes": "off",
+    }
+    _set(config_dir, "approvals.four_eyes", "on")
+    assert _approvals_file(config_dir)["four_eyes"] == "on"
+    # kritis: on whatever is stored.
+    kritis = _config(tmp_path / "k", "kritis")
+    (kritis / "overlay" / "platform").mkdir(parents=True, exist_ok=True)
+    (kritis / "overlay" / "platform" / "approvals.yaml").write_text('four_eyes: "off"\n')
+    audit_store.write_approvals(kritis)
+    assert _approvals_file(kritis)["four_eyes"] == "on"
+
+
 def _validate(row: dict) -> None:
     from papaia_kit.audit import validate_event
 
@@ -299,7 +326,7 @@ def test_a_malformed_approvals_overlay_stops_the_render(tmp_path, text):
 def test_a_branding_change_is_visible_in_the_catalog_at_once(tmp_path):
     config_dir = _config(tmp_path)
     catalog.render(config_dir, REPO, now=NOW)
-    assert _services(config_dir)["branding"] == {"name": "papAIa"}
+    assert _services(config_dir)["branding"] == {"name": "papAIa", "suffix": "by Fidonis GmbH"}
 
     assert _set(config_dir, "branding.name", "Beispiel GmbH").catalog_written is True
     _set(config_dir, "branding.suffix", "Arbeitsplattform")
@@ -342,7 +369,7 @@ def test_unsetting_falls_back_to_the_product_name_and_removes_the_contact(tmp_pa
     settings.unset(config_dir, REPO, "branding.suffix")
     settings.unset(config_dir, REPO, "branding.name")
 
-    assert _services(config_dir)["branding"] == {"name": "papAIa"}
+    assert _services(config_dir)["branding"] == {"name": "papAIa", "suffix": "by Fidonis GmbH"}
     assert settings.unset(config_dir, REPO, "branding.suffix").changed is False
     deletes = [r for r in _settings_rows(config_dir) if r["effect"] == "delete"]
     assert [r["object_ref"]["id"] for r in deletes] == [

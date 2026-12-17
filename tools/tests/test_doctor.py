@@ -216,6 +216,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # mail_answer_file: no question round record
         SKIP,  # alerting: no ALERT_MAIL_TO
         PASS,  # addon_compat
+        PASS,  # addon_data: the fixture add-on mounts no folder
         PASS,  # container_health
         SKIP,  # model_gateway: the fixture has no litellm profile
         SKIP,  # model_ready: idem
@@ -237,12 +238,16 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # source_protection: no SQL Server source
         SKIP,  # identity: no federation
         SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # rollback_window: no rollback key on this host
+        SKIP,  # upgrade_changes: no change manifests in the fixture checkout
         PASS,  # person_export: no archive of an information request
         SKIP,  # erasure_journal: the lifecycle profile is off
         SKIP,  # edge_app_origin: the bundled proxy is not enabled
         SKIP,  # idp_console: no windows (the bundled proxy is not enabled)
         SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
+        SKIP,  # rendered_files: nothing rendered in the fixture
+        PASS,  # env_files: the fixture checkout ships no .env.example
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -269,6 +274,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "mail_answer_file",
         "alerting",
         "addon_compat",
+        "addon_data",
         "container_health",
         "model_gateway",
         "model_ready",
@@ -290,12 +296,16 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "source_protection",
         "identity",
         "realm",
+        "paperless_gate",
         "rollback_window",
+        "upgrade_changes",
         "person_export",
         "erasure_journal",
         "edge_app_origin",
         "idp_console",
         "ctl_runtime",
+        "rendered_files",
+        "env_files",
     )
 
 
@@ -1894,6 +1904,30 @@ def test_an_expired_service_certificate_of_the_platform_pki_fails_the_check(stac
 
 def test_no_certificates_means_skip(stack):
     assert result(run_doctor(stack), "certs").status == SKIP
+
+
+def test_a_private_key_in_the_mounted_certs_folder_fails_the_check(stack):
+    # certs/ is mounted into many services; a key there is readable in all of them. Up to
+    # 1.13 the keys of Keycloak's TLS sat there, until a render moves them to keys/.
+    add_certs(stack, "keycloak.crt")
+    (stack["config"] / "certs" / "keycloak.key").write_text("key\n", encoding="utf-8")
+    check = result(run_doctor(stack, cert_enddate=_cert_days({"keycloak.crt": 365})), "certs")
+
+    assert check.status == FAIL
+    assert "certs/keycloak.key" in check.summary
+    assert check.details["private_keys"] == ["certs/keycloak.key"]
+    assert check.details["certificates"][0]["status"] == PASS
+
+
+def test_keys_in_their_own_folder_leave_the_check_alone(stack):
+    add_certs(stack, "keycloak.crt")
+    keys = stack["config"] / "keys"
+    keys.mkdir()
+    (keys / "keycloak.key").write_text("key\n", encoding="utf-8")
+    check = result(run_doctor(stack, cert_enddate=_cert_days({"keycloak.crt": 365})), "certs")
+
+    assert check.status == PASS
+    assert "private_keys" not in check.details
 
 
 def test_unreadable_certificates_skip_the_check_with_the_reason(stack):

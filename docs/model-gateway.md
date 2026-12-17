@@ -1,8 +1,8 @@
 # Model gateway
 
 Modules reach language models through LiteLLM (profile `litellm`) and nothing else. They
-name an **alias**, never a model or a provider, and each module calls with a **key of its
-own**. The gateway keeps usage counts per key and **stores no request or response
+name a **model name of the gateway** (a shipped alias or a name the operator gives a model),
+never a provider, and each module calls with a **key of its own**. The gateway keeps usage counts per key and **stores no request or response
 contents**.
 
 ## Aliases
@@ -32,6 +32,13 @@ model_list:
 
 `papaia-ctl start` renders the file again; no module file changes when an alias moves.
 
+The aliases are the shipped default names, not the only ones. Every `model_name` of the
+rendered configuration is a model name a module may need, also one the operator adds to the
+overlay under a name of its own: a letter or digit, then letters, digits, `.`, `_`, `:`,
+`/` and `-`, at most 128 characters. A name outside this pattern, such as a wildcard route
+with `*`, gets a data class but no route, so the class guard refuses every module call to
+it (`route_class_unknown`).
+
 ## Default model
 
 `papaia-ctl setup --local-ai` names the shipped default model in `PAPAIA_DEFAULT_MODEL`
@@ -54,7 +61,7 @@ on its own.
 
 A module that declares model needs in its manifest (`exposes[].models.needs`, contract
 generation 7) gets a LiteLLM virtual key of its own when it starts. A need names
-`alias` (`papaia-<purpose>`) and may name `features` (`chat`, `tools`, `json_schema`,
+`alias` (a model name of the gateway, see [Aliases](#aliases)) and may name `features` (`chat`, `tools`, `json_schema`,
 `json_object`, `stream`, `embeddings`), `min_context` (an integer of at least 1024) and
 `max_class` (a data class); `models` holds `needs` only. Any other field is refused with
 its name, and so is the add-on's start.
@@ -110,13 +117,13 @@ with a module key of its own.
 
 ## Data class of a route
 
-Each alias carries the highest data class its route may receive, one class of the kit scale
+Each model name carries the highest data class its route may receive, one class of the kit scale
 `public` < `internal` < `partner_contact` < `personal` < `employee` < `confidential` <
-`special` < `professional_secret`. The render takes it, per alias,
+`special` < `professional_secret`. The render takes it, per model name,
 
-1. from `model_info.papaia_max_class` of the alias's entry in the overlay
+1. from `model_info.papaia_max_class` of the name's entry in the overlay
    `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`;
-2. otherwise from `PAPAIA_MODEL_MAX_CLASS` in the root `.env`, which applies to every alias;
+2. otherwise from `PAPAIA_MODEL_MAX_CLASS` in the root `.env`, which applies to every name;
 3. otherwise `internal`.
 
 ```yaml
@@ -150,9 +157,9 @@ Rules of the render:
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format
-`papaia.model-routes/1`, the generation time and alias to class, no endpoint and no key),
+`papaia.model-routes/1`, the generation time and model name to class, no endpoint and no key),
 which the gateway container mounts read-only. The file is rewritten only when a class
-changes, and each alias whose class changed leaves one `config_changed` row
+changes, and each model name whose class changed leaves one `config_changed` row
 (`model_route.class`, the new class as `data_class`) in the audit outbox of `papaia-ctl`.
 
 **Catalog.** The `models` block of the platform catalog lists every alias as a kit
@@ -163,7 +170,10 @@ changes, and each alias whose class changed leaves one `config_changed` row
 `model_info.papaia_features`; `context` comes from `model_info.papaia_context`, otherwise
 from the `context_size` of the shipped LocalAI model the entry names, otherwise 4096.
 Without the profile `litellm` the block stays empty. Modules take the class of a route
-from this block only.
+from this block only. The block lists the names with the prefix `papaia-` only: a reader
+of kit 0.4.0 or older refuses the whole catalog for a model name without it, so such a
+name stays out until every module of the suite reads the catalog with a kit that takes
+it. Its route, its data class and the class guard do not wait for that.
 
 **Module needs.** The `max_class` of a need must be one class of the scale; any other
 value refuses the start of the add-on with the value. The module key stores the declared
@@ -246,7 +256,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | request class above the route class | 403 | `class_exceeded` |
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
-  | route file missing, unreadable or malformed; alias not in it | 503 | `route_class_unknown` |
+  | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.
@@ -259,7 +269,8 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   error class `class_exceeded`, `invalid_data_class` is `invalid_input`,
   `route_class_unknown` is `upstream_unavailable`.
 - **Audit.** Every refusal is one `papaia.audit/1` row (writer `litellm/class-guard`,
-  operation `model.request`, effect `check`, `object_ref` `model_alias`/`<alias>`,
+  operation `model.request`, effect `check`, `object_ref` `model_alias`/`<model name>`
+  (`unknown` for a name outside the pattern or shaped like a credential),
   `data_class` the request class, `null` for `invalid_data_class`, `result` `denied`,
   `error_code` the code, actor `module-<name>` as `sub`, `azp` and `service_account`) in
   the gateway's own outbox `$PAPAIA_CONFIG_DIR/audit/outbox/litellm.jsonl`, with the gapless
@@ -287,7 +298,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   A format `papaia-audit` does not know yet, a running upgrade, three quarantines within
   the hour and a full quarantine hold the rows instead.
 
-Behaviour of the pinned LiteLLM (`1.112.3`), checked with the image and covered by
+Behaviour of the pinned LiteLLM (`1.113.4`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
@@ -321,11 +332,20 @@ Before LiteLLM deletes a key, the core writes one entry of kind `key_revoke` int
 erasure journal `model-gateway` (`$PAPAIA_BACKUP_DIR/erasure-journal/model-gateway.jsonl`,
 local copy in `$PAPAIA_CONFIG_DIR/state/erasure-journal/`), in the format of the journal
 `identity` (see [lifecycle](./lifecycle.md)). The entry names the key by its id, the
-SHA-256 LiteLLM stores, never by the key itself. A database brought back from an older
-backup therefore cannot hand out a revoked key unnoticed: the journal lists what has to be
-deleted again. A journal that cannot take the entry stops the revocation (and the
-uninstall) while everything is still in place. The journal exists with the `lifecycle`
-profile; without it, keys are revoked without an entry.
+SHA-256 LiteLLM stores, never by the key itself. A journal that cannot take the entry
+stops the revocation (and the uninstall) while everything is still in place. The journal
+exists with the `lifecycle` profile; without it, keys are revoked without an entry.
+
+A database brought back from an older restore point or snapshot knows a revoked key as a
+valid one, and the `.env` from the same point names it. Every `papaia-ctl start`, and so
+the start after `restore`, `rollback` and `recover-snapshot`, therefore deletes every key
+the journal names before it checks the modules' keys; a module whose key is gone that way
+gets a new one and is started again. The journal is read at the backup target and in the
+local copy. Each key that was back is one audit row (`model_key_revoked`, reason
+`journal_replay`). Until `start` reaches this step, such a key still answers. Without the
+`lifecycle` profile nothing names the revoked keys: after a restore, take the key out of
+the `.env` of every module (the next `start` revokes the old key and makes a new one), and
+delete the keys of modules uninstalled since the restore point in LiteLLM.
 
 When LiteLLM does not answer during an uninstall, the entry is journaled, the key leaves
 the add-on's `.env`, and the deletion waits in
@@ -333,10 +353,9 @@ the add-on's `.env`, and the deletion waits in
 key) until the next `papaia-ctl start`. All audit rows of one command run share one
 correlation id.
 
-Remaining risk: the management calls use LiteLLM's master key inside its container. The
-replay of journaled revocations after a restored snapshot runs in `papaia-replay`
-([replay.md](replay.md)), which deletes the key again over `/key/delete`. No management
-key of the pinned LiteLLM limited to the deletion routes has been verified, so
+Remaining risk: the management calls use LiteLLM's master key inside its container.
+`papaia-replay` ([replay.md](replay.md)) deletes in the gateway as well. No management key
+of the pinned LiteLLM limited to the deletion routes has been verified, so
 `papaia-replay` holds the master key (a copy in
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.

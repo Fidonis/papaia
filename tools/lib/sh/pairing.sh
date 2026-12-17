@@ -6,8 +6,11 @@
 
 # The last step of `setup`: shows the pairings of the signed bill of materials with the
 # sha256 of the list and confirms them only on an explicit decision -- the question below,
-# or --approve-pairings=<sha256>. `-y` never confirms. Without a decision setup still
-# completes; nothing is assigned until the list is confirmed (lib/pairing_approval.py).
+# or --approve-pairings=<sha256>. `-y` never confirms. Confirming confirms the read
+# pairings and, while approvals.four_eyes is off, approves the write pairings by the same
+# host account (ADR 0042, ADR 0047); while it is on they wait for a second person, whose
+# commands are printed. Without a decision setup still completes; nothing
+# is assigned until the list is confirmed (lib/pairing_approval.py).
 # With `setup --test-trust-anchor=FILE` (lib/sh/trust.sh, ADR 0030) every call here checks
 # the bill of materials against that key; without it nothing differs.
 # $1: 1 when setup runs with -y, $2: the value of --approve-pairings (may be empty).
@@ -35,7 +38,9 @@ _setup_pairings() {
         return 0
     fi
     if [ "$non_interactive" -eq 0 ] && is_tty; then
-        if confirm "Confirm the read pairings of this list ($digest)?" "N"; then
+        # The list printed above says whether the write pairings are approved with it
+        # (approvals.four_eyes off; ADR 0042, ADR 0047).
+        if confirm "Confirm this list ($digest)?" "N"; then
             py_cli pairing-confirm --approve-pairings="$digest" ${anchored[@]+"${anchored[@]}"} \
                 || return 2
             return 0
@@ -50,6 +55,7 @@ _setup_pairings() {
 
 cmd_pairing() {
     local config_dir="$DEFAULT_CONFIG_DIR" action="${1:-}" json=0 approved="" client="" audience="" effects=""
+    local roles="" roles_given=0
     shift || true
     case "$action" in
         list|confirm|approve|revoke) ;;
@@ -64,6 +70,7 @@ cmd_pairing() {
             --client=*) client="${1#*=}" ;;
             --audience=*) audience="${1#*=}" ;;
             --effects=*) effects="${1#*=}" ;;
+            --roles=*) roles="${1#*=}"; roles_given=1 ;;
             -y|--yes)
                 error "pairing $action takes no -y: exchange rights are confirmed explicitly."
                 exit 2
@@ -81,6 +88,9 @@ cmd_pairing() {
     fi
     if [ -n "$effects" ] && [ "$action" != "approve" ]; then
         error "--effects is an option of 'pairing approve' only."; exit 2
+    fi
+    if [ "$roles_given" -eq 1 ] && [ "$action" != "approve" ]; then
+        error "--roles is an option of 'pairing approve' only."; exit 2
     fi
     # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
     CONFIG_DIR="$config_dir"
@@ -111,11 +121,11 @@ cmd_pairing() {
                 error "pairing $action needs --client=NAME and --audience=NAME."
                 exit 2
             fi
-            if [ "$action" = "approve" ] && [ -n "$effects" ]; then
-                py_cli pairing-approve --client="$client" --audience="$audience" --effects="$effects"
-            else
-                py_cli "pairing-$action" --client="$client" --audience="$audience"
-            fi
+            local -a extra=()
+            [ -n "$effects" ] && extra+=(--effects="$effects")
+            [ "$roles_given" -eq 1 ] && extra+=(--roles="$roles")
+            py_cli "pairing-$action" --client="$client" --audience="$audience" \
+                ${extra[@]+"${extra[@]}"}
             ;;
     esac
 }

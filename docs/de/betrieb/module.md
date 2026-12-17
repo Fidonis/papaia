@@ -54,6 +54,28 @@ der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
 Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 
+Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
+dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
+Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
+Formulare in Fußzeile und Kontomenü schreiben und brauchen auch `w`. Solange
+`approvals.four_eyes` aus ist (Vorgabe, nie im Profil `kritis`), gibt das anfragende Konto diese
+Kopplung selbst frei (im Audit als `selbstfreigabe` vermerkt, ADR 0042, ADR 0047), sonst ein
+zweites Konto des Hosts. Bis dahin antworten sie mit „nicht eingerichtet“. Hat die Installation die Kopplung mit
+`r` bestätigt und nennt eine spätere Stückliste sie mit `rw`, bleibt die bestätigte Kopplung, wie
+sie ist; `papaia-ctl pairing list` zeigt sie als `confirmed with r` und nennt die Befehle, mit
+denen Sie ihr die neue Wirkung geben:
+
+```sh
+papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
+papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
+# nur mit approvals.four_eyes on, als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
+papaia-ctl start
+```
+
+Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs` und
+zeigt die Werte, die er selbst hält.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
@@ -108,13 +130,15 @@ bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst geset
 `CONNECT_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
-Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Weil sie löscht, braucht sie nach der
-Bestätigung die Freigabe durch ein zweites Konto des Hosts:
+Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
+(Vorgabe), gibt die Bestätigung der Stückliste sie mit frei (im Audit als `selbstfreigabe`).
+Ist die Einstellung an (im Profil `kritis` immer), braucht sie danach die Freigabe durch ein
+zweites Konto des Hosts (ADR 0042, ADR 0047):
 
 ```sh
 papaia-ctl pairing list
 papaia-ctl pairing confirm --approve-pairings=<sha256>
-# als zweites Konto des Hosts, nicht dasselbe wie oben, mit sudo:
+# nur bei approvals.four_eyes an: als zweites Konto des Hosts, nicht dasselbe wie oben, mit sudo:
 sudo papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
 # wieder als Eigentümer des Konfigurationsverzeichnisses:
 papaia-ctl start
@@ -187,6 +211,51 @@ papaia-ctl doctor
   ```sh
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
   ```
+
+## Rollen der Person im getauschten Token
+
+Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen
+Werkzeug-Server mit einem Token, das es für dessen Zielgruppe tauscht. Ohne weitere Angabe trägt
+dieses Token nur die Rollen des Moduls selbst (seine eigenen Rollen, die `visible_for_roles` der
+installierten Module und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
+Qdrant-Server mit Zugriffsliste, sieht dieselbe Person über den Arbeitsplatz dann mit weniger
+Rollen als über den Chat.
+
+Eine Kopplung kann deshalb Rollen nennen, die der Server im getauschten Token sehen darf
+(ADR 0040):
+
+```sh
+papaia-ctl pairing revoke  --client=papaia-work --audience=mcp-qdrant
+papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant --effects=rwdx \
+    --roles=qdrant-readers,qdrant-admin
+# als zweites Konto des Hosts, mit sudo; es sieht die Rollen in `pairing list`:
+sudo papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant
+papaia-ctl start
+```
+
+- Die Rollen gehören zur Kopplung und brauchen dieselbe Freigabe: Schreibt oder löscht die
+  Kopplung, bestätigt sie samt Rollen ein zweites Konto des Hosts, solange
+  `approvals.four_eyes` an ist, sonst das anfragende Konto selbst. Andere Rollen für eine
+  eingetragene Kopplung lehnt `pairing approve` ab; die Kopplung wird dann zuerst entzogen und
+  neu freigegeben.
+- Ein Token trägt eine genannte Rolle nur, wenn die Person sie hat; die Kopplung fügt keine
+  Rolle hinzu.
+- Nie genannt werden können `papaia-admin`, `offline_access`, `uma_authorization` und
+  `default-roles-*`, höchstens 16 Rollen, nur Rollen des Realms (keine Client-Rollen). Eine
+  Rolle, die als Komposit Rollen außerhalb der genannten enthält, ordnet der Abgleich nicht zu
+  und meldet das; ihre Teile sind dann einzeln zu nennen.
+- Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
+  alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
+  ist.
+- Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
+  zugeordnete oder entfernte Rolle eine (`<scope>/<rolle>`).
+- Das getauschte Token nennt die Rollen zweimal: in `realm_access.roles` und im flachen Claim
+  `roles`, den jeder Scope `aud-<audience>` schreibt. Werkzeug-Server auf Basis von papaia-kit
+  lesen die Modulrollen nur aus `roles`. Beide nennen dieselben Rollen; der Claim fügt keine
+  hinzu. Ein Scope aus einem älteren Kern bekommt ihn beim nächsten `papaia-ctl realm sync`
+  (der auch bei jedem `papaia-ctl start` läuft); bis dahin lehnt ein solcher Server jede Person
+  wegen fehlender Rolle ab, und Mein Bereich zeigt für die Verbindung keinen Zugriff.
 
 ## Der Chat
 
@@ -324,11 +393,49 @@ Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Pro
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
 
+## Datenklasse eines Katalogeintrags senken
+
+Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine
+Installation enthält. Paperless erklärt für alle Inhalts-Operationen `professional_secret`,
+weil ein Archiv Gesundheits- oder Mandantendaten enthalten kann. Damit dürfen Abläufe und
+Assistent Archivinhalte nur über Modell-Routen der Klasse `professional_secret` lesen, in der
+Praxis also nur über lokale Modelle. Enthält das Archiv nur gewöhnliche Geschäftsunterlagen,
+kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operation:
+
+```sh
+papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
+    --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
+# als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
+papaia-ctl catalog render        # oder papaia-ctl start
+papaia-ctl catalog ceiling list
+```
+
+- Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
+  Obergrenze zeigt der Katalog die erklärten Klassen.
+- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
+  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
+- Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
+  gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
+  einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
+  Begründung selbst steht nur in `security/class-ceilings.yaml`.
+
+Verantwortung und Risiko: Mit der Obergrenze erklärt der Betreiber, was die Installation
+tatsächlich enthält. Ist sie zu niedrig, erreichen Inhalte Modell-Routen und Abläufe, die für
+weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begründung sollte
+deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
+überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
+Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
+die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
+Sperre gegen dieses Konto.
+
 ## Datenklasse der Modell-Routen
 
-Jeder Alias des Modell-Gateways (`papaia-chat`, `papaia-structured`, `papaia-embed` und
-eigene Aliasse im Overlay) trägt die höchste Datenklasse, die über ihn an das Modell gehen
-darf. Ohne Entscheidung des Betreibers ist das `intern` (`internal`). Die Klasse wird so
+Jeder Modellname des Modell-Gateways (`papaia-chat`, `papaia-structured`, `papaia-embed` und
+jeder Name, unter dem der Betreiber im Overlay ein Modell einträgt, auch ohne Präfix
+`papaia-`) trägt die höchste Datenklasse, die über ihn an das Modell gehen darf. Ohne Entscheidung des Betreibers ist das `intern` (`internal`). Die Klasse wird so
 festgelegt:
 
 - für alle Aliasse in der Root-`.env` mit `PAPAIA_MODEL_MAX_CLASS=<klasse>`;
@@ -341,9 +448,16 @@ auch in anderer Schreibweise oder leer, lässt `papaia-ctl start` mit dem Alias 
 abbrechen. Ein extern gehostetes Testmodell erhält nie mehr als `internal`. Ein Wert aus
 einem Add-on wird nicht übernommen und gemeldet.
 
-Nach `papaia-ctl start` steht die Klasse im Katalog der Plattform (Block `models`) und in
-der Routendatei `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json`; jede geänderte Klasse ist
-eine Zeile im Audit-Log. Die Module lesen die Klasse aus dem Katalog und lehnen Inhalte
+Ein Modellname beginnt mit einem Buchstaben oder einer Ziffer und enthält danach nur
+Buchstaben, Ziffern, `.`, `_`, `:`, `/` und `-`, höchstens 128 Zeichen. Ein anderer Name,
+etwa eine Platzhalter-Route mit `*`, bekommt keine Route; das Gateway lehnt jede
+Modulanfrage an ihn mit `route_class_unknown` ab.
+
+Nach `papaia-ctl start` steht die Klasse in der Routendatei
+`$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` und für die Namen mit Präfix `papaia-` im
+Katalog der Plattform (Block `models`); jede geänderte Klasse ist eine Zeile im Audit-Log.
+Namen ohne Präfix fehlen im Katalog, bis alle Module der Suite ihn mit einem Kit lesen, das
+solche Namen annimmt. Die Module lesen die Klasse aus dem Katalog und lehnen Inhalte
 oberhalb der Klasse ab.
 
 `papaia-ctl addon start <modul>` warnt, wenn ein Modul für einen Alias eine höhere Klasse
@@ -388,7 +502,7 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 |---|---|
 | Klasse der Anfrage über der Klasse der Route oder über der angegebenen Klasse des Moduls | `403`, `class_exceeded` |
 | Kopf ungültig (leer, Liste, zu lang, nicht ASCII, Steuerzeichen, nicht auf der Skala) | `400`, `invalid_data_class` |
-| Routendatei fehlt, ist unlesbar oder nennt den Alias nicht | `503`, `route_class_unknown` |
+| Routendatei fehlt, ist unlesbar oder nennt den Modellnamen nicht | `503`, `route_class_unknown` |
 
 Bei aktivem Not-Halt kommt zuerst `platform_halt`. Die Antwort trägt den Fehlercode im Kopf
 `x-papaia-error-code` und die Korrelationskennung in `x-papaia-correlation-id`. Anfragen

@@ -12,8 +12,8 @@ like `aud-flow` at Flow's console (tests/test_realm_sync_task_sources.py):
 - the `azp` allow-list of `assist-api` still names only the clients of confirmed pairings;
 - the assistant reads module roles only from the flat claim `roles`, so the scope also
   carries the `roles` mapper of `papaia-person`: it shows the realm roles of the token
-  scope (the asking client's, after the sign-in and in Me's exchange) and adds none; no
-  other `aud-*` scope gets it;
+  scope (the asking client's, after the sign-in and in Me's exchange) and adds none; every
+  other `aud-*` scope carries it as well (a kit-based add-on server reads the same claim);
 - its two person policies have mode STRICT, so its own code-flow sign-in with the
   scope passes the code-to-token request;
 - without the assistant there is no scope and no policy for it.
@@ -126,19 +126,16 @@ def _roles_mapper() -> dict:
     return next(m for m in rs._person_mappers() if m["name"] == "roles")
 
 
-def test_only_the_assistant_api_gets_the_flat_roles_claim():
-    assert rs.ROLE_CLAIM_AUDIENCES == {API}
-    assert rs.ROLE_CLAIM_AUDIENCES <= set(REGISTER.audiences)
-    roles = rs._exchange_roles_mapper(API)
+def test_every_exchange_scope_gets_the_flat_roles_claim():
+    roles = rs._exchange_roles_mapper()
     assert roles == _roles_mapper()
     assert roles["protocolMapper"] == "oidc-usermodel-realm-role-mapper"
     assert roles["config"]["claim.name"] == "roles"
     assert roles["config"]["multivalued"] == "true"
     # a scoped realm role mapper shows the token scope's roles and adds none
     assert not rs._adds_role(roles)
-    assert rs._exchange_mappers(API) == [rs._audience_mapper(API), roles]
-    assert rs._exchange_roles_mapper("flow") is None
-    assert rs._exchange_mappers("flow") == [rs._audience_mapper("flow")]
+    for audience in (API, "flow", "mcp-paperless"):
+        assert rs._exchange_mappers(audience) == [rs._audience_mapper(audience), roles]
 
 
 def test_the_person_policies_of_the_assistant_api_are_strict():
@@ -163,7 +160,7 @@ def test_aud_assist_api_carries_the_roles_mapper_of_the_person_claims_and_maps_n
     assert _run(realm, plan, apply=False) == []
 
 
-def test_other_exchange_scopes_keep_exactly_one_audience_mapper():
+def test_other_exchange_scopes_carry_one_audience_mapper_and_the_roles_mapper():
     pairings = _pairings(
         ("papaia-me", API, ["r"], "confirmed"),
         ("papaia-studio-gateway", "mcp-paperless", ["r"], "confirmed"),
@@ -174,8 +171,36 @@ def test_other_exchange_scopes_keep_exactly_one_audience_mapper():
     other = [n for n in plan.exchange_scopes if n != SCOPE]
     assert other
     for name in other:
-        (mapper,) = realm.scope_by_name(name)["protocolMappers"]
-        assert mapper["protocolMapper"] == "oidc-audience-mapper"
+        scope = realm.scope_by_name(name)
+        audience, roles = scope["protocolMappers"]
+        assert audience["protocolMapper"] == "oidc-audience-mapper"
+        assert audience["config"]["included.client.audience"] == plan.exchange_scopes[name]
+        assert rs._same_mapper(roles, _roles_mapper())
+        assert not scope["_role_scope"]
+    assert _run(realm, plan) == []
+    assert _run(realm, plan, apply=False) == []
+
+
+def test_an_add_on_scope_from_the_previous_core_gets_the_roles_mapper_on_the_next_sync():
+    pairings = _pairings(("papaia-studio-gateway", "mcp-paperless", ["r"], "confirmed"))
+    plan = _plan([_studio(), _paperless()], pairings)
+    realm = FakeRealm()
+    _run(realm, plan)
+    name = "aud-mcp-paperless"
+    scope = realm.scope_by_name(name)
+    # as the previous core left it: the audience mapper only
+    scope["protocolMappers"] = [m for m in scope["protocolMappers"] if m["name"] == "audience"]
+    (audience,) = scope["protocolMappers"]
+    expected = [
+        (name, "mapper roles set (the realm roles of the token scope)", "exchange_right_changed")
+    ]
+    assert [(c.name, c.action, c.event) for c in _run(realm, plan, apply=False)] == expected
+    assert [(c.name, c.action, c.event) for c in _run(realm, plan)] == expected
+    scope = realm.scope_by_name(name)
+    assert audience in scope["protocolMappers"]
+    assert {m["name"] for m in scope["protocolMappers"]} == {"audience", "roles"}
+    assert not scope["_role_scope"]
+    assert _run(realm, plan) == []
 
 
 def test_a_scope_from_the_previous_core_gets_the_roles_mapper_and_keeps_its_audience():

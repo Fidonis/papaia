@@ -10,6 +10,7 @@ the SBOMs as cosign attestations. Only that job may request an OIDC token.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -73,8 +74,59 @@ def test_every_action_is_pinned_by_commit_and_every_image_by_digest():
                 assert SHA_PIN.match(step["uses"]), step["uses"]
         for service in job.get("services", {}).values():
             assert DIGEST_PIN.match(service["image"]), service["image"]
-    for key in ("BUILDKIT_IMAGE",):
+    for key in ("BUILDKIT_IMAGE", "REGISTRY_IMAGE"):
         assert DIGEST_PIN.match(doc["env"][key]), key
+
+
+@pytest.mark.parametrize("workflow, job", [
+    ("ci.yml", "lint-docker"), ("ci.yml", "pytest"), ("image-scan.yml", "scan"),
+    ("images.yml", "build-scan"), ("images.yml", "publish"),
+])
+def test_the_sign_in_to_docker_hub_is_checked_before_the_first_pull(workflow: str, job: str):
+    """While Docker Hub refuses the account the runner brings, the job pulls without one."""
+    doc = yaml.safe_load((WORKFLOW.parent / workflow).read_text(encoding="utf-8"))
+    definition = doc["jobs"][job]
+    steps = [f"{step.get('uses', '')} {step.get('run', '')}" for step in definition["steps"]]
+
+    check = next(i for i, step in enumerate(steps) if "check-docker-hub-sign-in.sh" in step)
+    pull = re.compile(r"docker (?:run|pull)|docker/|test-tools|trivy-action"
+                      r"|lib\.(?:own_images build|image_scan scan)")
+    pulls = [i for i, step in enumerate(steps) if pull.search(step)]
+    assert pulls and check < min(pulls)
+    # Service containers are pulled before any step runs.
+    assert "services" not in definition
+
+
+TOKEN_SERVICE = "unexpected status from GET request to https://auth.docker.io/token?scope=x"
+
+
+@pytest.mark.parametrize("answer, signs_out", [
+    ("", False),
+    (f"{TOKEN_SERVICE}: 401 Unauthorized: incorrect username or password", True),
+    ("unexpected status from POST request to https://auth.docker.io/token: 429 Too Many", True),
+    (f"{TOKEN_SERVICE}: 503 Service Unavailable", False),
+    ("dial tcp: lookup registry-1.docker.io: no such host", False),
+])
+def test_the_job_signs_out_only_when_docker_hub_refuses_the_sign_in(
+        tmp_path: Path, answer: str, signs_out: bool):
+    """A network error is no refusal. Only the sign-in to Docker Hub goes."""
+    stand_ins = {
+        "docker": 'echo "$*" >> "$CALLS"\n[ "$1" = logout ] && exit 0\n'
+                  '[ -z "$ANSWER" ] || { echo "$ANSWER" >&2; exit 1; }\n',
+        "sleep": ":\n",
+    }
+    for name, body in stand_ins.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    calls = tmp_path / "calls"
+
+    subprocess.run(
+        ["bash", str(REPO / ".github" / "scripts" / "check-docker-hub-sign-in.sh")],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ANSWER": answer,
+             "CALLS": str(calls)},
+        check=True, capture_output=True)
+
+    assert ("logout" in calls.read_text(encoding="utf-8").splitlines()) is signs_out
 
 
 def test_the_scan_job_runs_the_gate_self_test_on_the_seeded_critical_report():

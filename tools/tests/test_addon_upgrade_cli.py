@@ -37,7 +37,7 @@ success() { echo "OK: $*"; }
 usage() { echo USAGE; }
 is_tty() { return 1; }
 _require_setup_done() { :; }
-_topology_mode() { echo single; }
+_topology_mode() { echo "@MODE@"; }
 py_cli() {
     echo "py_cli $*" >> "@LOG@"
     case "$1" in
@@ -63,14 +63,18 @@ py_cli() {
             return @PLAN_RC@
             ;;
         addon-rollback-apply) return @ROLLBACK_RC@ ;;
+        image-accept) return @ACCEPT_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
+        pki-issue) return @PKI_RC@ ;;
         *) ;;
     esac
 }
 docker() {
     echo "docker $*" >> "@LOG@"
     case " $* " in
+        *" -f @ROOT@/src/docker-compose.yml "*" ps "*)  # the core
+            [ "@CORE_RUNNING@" = 1 ] && echo c0re || true ;;
         *" ps "*) [ "@RUNNING@" = 1 ] && echo abc123 || true ;;
         *" up "*) return @UP_RC@ ;;
     esac
@@ -87,13 +91,25 @@ cmd_restore_scoped() { echo "cmd_restore_scoped $*" >> "@LOG@"; }
 # the checks, counted from 1, that refuse, as "[1]" or "[2]".
 _verify_images() {
     echo "image-verify $*" >> "@LOG@"
+    local a
+    for a in "$@"; do  # --accept-unlisted-images: the images handed over for the acceptance
+        case "$a" in --pending-file=*) echo "ref" > "${a#*=}" ;; esac
+    done
     local n
     n="$(grep -c '^image-verify' "@LOG@")"
     case "@IMAGES_REFUSE@" in *"[$n]"*) return 2 ;; esac
 }
 # lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
 _core_overrides() { CORE_OVERRIDES=(); }
+# lifecycle.sh's npm-provision and keycloak-role-sync; test_addon_start_core.py covers what
+# connects an add-on to the core. STEP_FAILS names the step that fails.
+_provisioning_step() {
+    echo "step $1" >> "@LOG@"
+    [ "$1" != "@STEP_FAILS@" ]
+}
 source "@ADDON@"
+# The restart of me-web for a changed module CA (test_me_module_ca.py).
+_me_web_reload_module_ca() { echo "me-web-reload" >> "@LOG@"; }
 """
 
 _DEFAULTS = {
@@ -103,9 +119,14 @@ _DEFAULTS = {
     "RESOLVE_RC": "0",
     "UP_RC": "0",
     "RUNNING": "1",
+    "CORE_RUNNING": "1",
+    "MODE": "single",
+    "STEP_FAILS": "",
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
+    "PKI_RC": "0",
     "ROLLBACK_RC": "0",
+    "ACCEPT_RC": "0",
     "IMAGES_REFUSE": "",
     "CID": "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b",
 }
@@ -176,7 +197,8 @@ def test_a_dry_run_asks_for_the_plan_only_after_checking_the_images(tmp_path: Pa
     env_calls = [c for c in calls if c.startswith("py_cli addon-image-env")]
     assert all("--for=install" in c and f"--path={v2}" in c for c in env_calls)
     assert calls[-1] == (
-        f"py_cli addon-upgrade-plan --name=paperless --path={v2} --json --images=verified"
+        f"py_cli addon-upgrade-plan --name=paperless --path={v2} "
+        f"--correlation-id={_DEFAULTS['CID']} --json --images=verified"
     )
     # Only the document goes to standard output with --json.
     assert done.stdout.strip() == "PLAN"
@@ -221,7 +243,8 @@ def test_a_dry_run_hands_the_gate_override_on(tmp_path: Path) -> None:
 
     # A directory that is not there is the plan's to name; its images are not checked.
     assert calls[-1] == (
-        "py_cli addon-upgrade-plan --name=paperless --path=/v2/p --force --images=not-checked"
+        "py_cli addon-upgrade-plan --name=paperless --path=/v2/p --force "
+        f"--correlation-id={_DEFAULTS['CID']} --images=not-checked"
     )
 
 
@@ -254,7 +277,14 @@ _RUNNING_CHECK = [
     "py_cli addon-path",
     "py_cli addon-project",  # the add-on's Compose project, for every call below
     "py_cli addon-image-mirror",  # PAPAIA_IMAGE_MIRROR, also for every call below
+    "docker compose",  # config -q: do its files load? (test_addon_compose_unloadable.py)
     "docker compose",  # ps: is it running?
+]
+
+_CONNECT = [
+    "docker compose",  # ps: does the core run?
+    "step npm-provision",
+    "step keycloak-role-sync",  # with the realm sync at its end
 ]
 
 _IMAGE_CHECK = [
@@ -285,10 +315,13 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
         *_IMAGE_CHECK,  # again, with the .env the switch wrote
+        "py_cli pki-issue",  # the certificates of the new version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
         "docker compose",  # up
         "py_cli addon-upgrade-record",
+        *_CONNECT,
+        "me-web-reload",  # a module CA the issue changed reaches me-web
     ]
     v2 = (tmp_path / "v2" / "paperless").as_posix()
     first_env = next(c for c in calls if c.startswith("py_cli addon-image-env"))
@@ -301,7 +334,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
     up = next(c for c in calls if " up " in c)
     assert " up -d --remove-orphans" in up
     assert "-p paperless" in up
-    assert calls[-1] == (
+    assert calls[-2 - len(_CONNECT)] == (
         f"py_cli addon-upgrade-record --name=paperless --path={v2} --correlation-id={cid}"
         " --outcome=completed"
     )
@@ -426,7 +459,9 @@ def test_an_add_on_that_was_not_running_is_not_started(tmp_path: Path) -> None:
     # Nothing is recreated: `addon start` checks the images, as before.
     assert not any(c.startswith("image-verify") for c in calls)
     assert "was not running" in done.stdout
-    assert calls[-1].endswith("--outcome=completed")
+    # Its certificates are issued by `addon start`, like its images checked.
+    assert "py_cli pki-issue" not in calls
+    assert calls[-2].endswith("--outcome=completed") and calls[-1] == "me-web-reload"
 
 
 def test_no_restart_leaves_the_containers_alone(tmp_path: Path) -> None:
@@ -434,7 +469,17 @@ def test_no_restart_leaves_the_containers_alone(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any(c.startswith(("docker", "image-verify")) for c in calls)
-    assert calls[-1].endswith("--outcome=completed")
+    assert "py_cli pki-issue" not in calls
+    assert calls[-2].endswith("--outcome=completed") and calls[-1] == "me-web-reload"
+
+
+def test_certificates_that_cannot_be_issued_are_a_warning(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", PKI_RC="3")
+
+    assert done.returncode == 0, done.stderr
+    assert "'papaia-ctl pki renew'" in done.stderr
+    assert any(" up " in c for c in calls)
+    assert "OK: addon upgrade complete: paperless" in done.stdout
 
 
 def test_a_failed_up_is_reported_with_the_way_back_and_not_rolled_back(
@@ -460,6 +505,184 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert calls[-1].endswith("--outcome=rolled-back")
     assert "moved back" in done.stderr
     assert "OK: addon upgrade complete" not in done.stdout
+    # The containers of the old version still run: their certificates stay as they are.
+    assert "py_cli pki-issue" not in calls
+
+
+# ── --accept-unlisted-images ─────────────────────────────────────────────────
+
+
+def test_accept_unlisted_images_records_after_the_switch_and_before_the_recreate(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y")
+
+    assert done.returncode == 0, done.stderr
+    v2 = (tmp_path / "v2" / "paperless").as_posix()
+    checks = [c for c in calls if c.startswith("image-verify")]
+    assert len(checks) == 2
+    # Before the switch the check shows and hands over the images; after it, they pass.
+    assert "--accept-unlisted-images" in checks[0] and "--pending-file=" in checks[0]
+    assert "--addon=paperless" in checks[0] and f"--addon-path={v2}" in checks[0]
+    assert "--accept-unlisted-images" not in checks[1]
+    verbs = _verbs(calls)
+    apply_at = verbs.index("py_cli addon-upgrade-apply")
+    accept_at = verbs.index("py_cli image-accept")
+    recreate_at = verbs.index("py_cli pki-issue")
+    assert apply_at < accept_at < recreate_at
+    accept = calls[accept_at]
+    assert "--addon=paperless" in accept and "--command=addon-upgrade" in accept
+    assert f"--correlation-id={_DEFAULTS['CID']}" in accept
+    assert "--test-trust-anchor" not in accept
+    assert calls[calls.index(next(c for c in calls if "addon-upgrade-record" in c))].endswith(
+        "--outcome=completed")
+
+
+def test_without_the_option_nothing_is_accepted(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y")
+
+    assert done.returncode == 0, done.stderr
+    assert not any("image-accept" in c or "--accept-unlisted-images" in c for c in calls)
+
+
+def test_a_refused_check_accepts_nothing(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       IMAGES_REFUSE="[1]")
+
+    assert done.returncode == 2
+    assert not any("image-accept" in c or "addon-upgrade-apply" in c for c in calls)
+
+
+def test_the_option_checks_an_add_on_that_is_not_running_too(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    checks = [c for c in calls if c.startswith("image-verify")]
+    assert len(checks) == 1 and "--accept-unlisted-images" in checks[0]
+    assert any(c.startswith("py_cli image-accept") for c in calls)
+
+
+def test_a_failed_acceptance_moves_the_registration_back(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       ACCEPT_RC="2")
+
+    assert done.returncode == 3
+    assert not any(" up " in c for c in calls)
+    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-1].endswith("--outcome=rolled-back")
+
+
+def test_a_dry_run_with_the_option_shows_the_images_and_records_nothing(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(
+        tmp_path, "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images --dry-run",
+        RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert any(c.startswith("image-verify") and "--accept-unlisted-images" in c for c in calls)
+    assert calls[-1].endswith("--images=verified")
+    assert not any("image-accept" in c or "addon-upgrade-apply" in c for c in calls)
+
+
+def test_the_option_does_not_go_with_insecure_images(tmp_path: Path) -> None:
+    done, calls = _run(
+        tmp_path,
+        "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images --insecure-images -y")
+
+    assert done.returncode == 2
+    assert "--insecure-images" in done.stderr
+    assert calls == []
+
+
+def test_the_acceptance_gets_the_test_anchor(tmp_path: Path) -> None:
+    done, calls = _run(
+        tmp_path,
+        _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y")
+
+    assert done.returncode == 0, done.stderr
+    accept = next(c for c in calls if c.startswith("py_cli image-accept"))
+    assert "--test-trust-anchor=/keys/test.pub" in accept
+
+
+# ── --test-trust-anchor=FILE (ADR 0030, amendment 5; trust.sh sets the variables) ──
+
+_ANCHORED = ('TEST_TRUST_ANCHOR="/keys/test.pub"; '
+             'IMAGES_CORRELATION_ID="7d0f4c1e-3f0a-4f36-9a4e-0d0c5a7d1e11"; ')
+_ANCHOR_FLAGS = ("--test-trust-anchor=/keys/test.pub "
+                 "--correlation-id=7d0f4c1e-3f0a-4f36-9a4e-0d0c5a7d1e11")
+
+
+def _python_steps(calls: list[str], *verbs: str) -> list[str]:
+    return [c for c in calls if c.startswith(tuple(f"py_cli {v}" for v in verbs))]
+
+
+def test_upgrade_hands_the_anchor_and_its_correlation_id_to_the_plan_and_the_switch(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ -y")
+
+    assert done.returncode == 0, done.stderr
+    steps = _python_steps(calls, "addon-upgrade-plan", "addon-upgrade-apply")
+    assert len(steps) == 2 and all(_ANCHOR_FLAGS in c for c in steps)
+    # The rows of the command carry the id the banner names.
+    assert "py_cli new-correlation-id" not in calls
+    (record,) = _python_steps(calls, "addon-upgrade-record")
+    assert _ANCHOR_FLAGS.split()[1] in record and "--test-trust-anchor" not in record
+
+
+def test_a_dry_run_hands_the_anchor_to_the_plan(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ --dry-run --json")
+
+    assert done.returncode == 0, done.stderr
+    assert _ANCHOR_FLAGS in calls[-1] and calls[-1].endswith("--json --images=verified")
+
+
+def test_the_move_back_after_refused_images_reads_the_offer_with_the_anchor(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ -y",
+                       IMAGES_REFUSE="[2]")
+
+    assert done.returncode == 3
+    assert calls[-2] == f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"
+
+
+def test_rollback_hands_the_anchor_to_the_plan_and_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + "cmd_addon_rollback paperless -y")
+
+    assert done.returncode == 0, done.stderr
+    steps = _python_steps(calls, "addon-rollback-plan", "addon-rollback-apply")
+    assert steps == [f"py_cli addon-rollback-plan --name=paperless {_ANCHOR_FLAGS}",
+                     f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"]
+
+
+@pytest.mark.parametrize("call", ["cmd_addon_upgrade paperless --path=@V2@ -y",
+                                  "cmd_addon_rollback paperless -y"])
+def test_without_the_option_no_step_gets_an_anchor(tmp_path: Path, call: str) -> None:
+    done, calls = _run(tmp_path, call)
+
+    assert done.returncode == 0, done.stderr
+    assert not any("--test-trust-anchor" in c for c in calls)
+
+
+@pytest.mark.parametrize("call", [
+    "cmd_addon_upgrade paperless --path=@V2@ --no-restart --insecure-images -y",
+    "cmd_addon_upgrade paperless --path=@V2@ --dry-run --insecure-images",
+    "cmd_addon_rollback paperless --no-restart --insecure-images -y",
+])
+def test_the_anchor_does_not_go_with_insecure_images(tmp_path: Path, call: str) -> None:
+    done, calls = _run(tmp_path, _ANCHORED + call)
+
+    assert done.returncode == 2
+    assert "--insecure-images" in done.stderr
+    assert calls == []
 
 
 def test_a_failed_move_back_is_reported_as_a_failed_recreate(tmp_path: Path) -> None:
@@ -491,6 +714,7 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-path",
         "py_cli addon-project",
         "py_cli addon-image-mirror",
+        "docker compose",  # config -q
         "docker compose",  # ps
         "py_cli addon-rollback-apply",
         "py_cli addon-path",
@@ -503,11 +727,14 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-image-mirror",
         "docker compose",  # config --images
         "image-verify addon-rollback",
+        "py_cli pki-issue",  # the certificates of the old version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
         "docker compose",  # up
+        *_CONNECT,
+        "me-web-reload",
     ]
-    assert " up -d --remove-orphans" in calls[-1]
+    assert " up -d --remove-orphans" in calls[-2 - len(_CONNECT)]
     assert "Its data is not touched" in done.stdout
     assert "--restore-data" in done.stdout
     assert not any(c.startswith("cmd_restore_scoped") for c in calls)
@@ -524,6 +751,9 @@ def test_a_rollback_with_data_restores_the_recorded_point_after_repointing(
     assert verbs.index("py_cli restore-resolve") < verbs.index("py_cli addon-rollback-apply")
     restore_at = verbs.index("cmd_restore_scoped --only=addon:paperless")
     assert verbs.index("py_cli addon-rollback-apply") < restore_at
+    # The certificates of the version it goes back to, before restore-scoped starts it.
+    assert verbs.index("py_cli addon-rollback-apply") < verbs.index("py_cli pki-issue") \
+        < restore_at
     restore = next(c for c in calls if c.startswith("cmd_restore_scoped"))
     assert "--restore-point=2026-10-25_10-00-00" in restore
     assert restore.endswith("-y")
@@ -583,6 +813,98 @@ def test_a_rollback_of_a_stopped_add_on_starts_nothing(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any(" up " in c for c in calls)
+
+
+# ── the core learns the version the containers now run ───────────────────────
+
+_SWITCHES = {
+    "upgrade": "cmd_addon_upgrade paperless --path=@V2@ -y",
+    "rollback": "cmd_addon_rollback paperless -y",
+    "rollback with data": "cmd_addon_rollback paperless --restore-data -y",
+}
+_REALM = "step keycloak-role-sync"
+
+
+def _steps(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("step ")]
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_proxy_hosts_and_realm_follow_the_recreated_containers(
+    tmp_path: Path, switch: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch])
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == ["step npm-provision", _REALM]
+    started = next(i for i, c in enumerate(calls)
+                   if " up " in c or c.startswith("cmd_restore_scoped"))
+    # A key file the new containers write at their start is there when the realm is synced.
+    assert started < calls.index("step npm-provision")
+    assert calls[-1] == "me-web-reload"
+
+
+@pytest.mark.parametrize("failing", ["npm-provision", "keycloak-role-sync"])
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_a_failed_step_is_a_warning_with_the_command_that_completes_it(
+    tmp_path: Path, switch: str, failing: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], STEP_FAILS=failing)
+
+    assert done.returncode == 0, done.stderr
+    assert f"Run 'papaia-ctl {failing}' (or 'papaia-ctl start')" in done.stderr
+    assert _steps(calls) == ["step npm-provision", _REALM]  # the other one runs either way
+    assert f"OK: addon {switch.split()[0]} complete: paperless" in done.stdout
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_an_add_on_that_does_not_run_leaves_the_core_to_its_start(
+    tmp_path: Path, switch: str
+) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_no_restart_leaves_the_core_alone(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, f"{_SWITCHES[switch]} --no-restart")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    assert not any(c.startswith("docker") for c in calls)
+
+
+@pytest.mark.parametrize("switch", ["upgrade", "rollback"])
+def test_containers_that_do_not_start_leave_the_core_alone(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], UP_RC="1")
+
+    assert done.returncode == 3
+    assert _steps(calls) == []
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_with_the_core_down_the_next_start_connects_it(tmp_path: Path, switch: str) -> None:
+    done, calls = _run(tmp_path, _SWITCHES[switch], CORE_RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    assert "the next 'papaia-ctl start' connects paperless" in done.stdout
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+def test_a_distributed_installation_is_left_to_the_next_start(
+    tmp_path: Path, switch: str
+) -> None:
+    # `upgrade` and `rollback` recreate nothing there: the add-on runs on its node.
+    done, calls = _run(tmp_path, _SWITCHES[switch], MODE="distributed")
+
+    assert done.returncode == 0, done.stderr
+    assert _steps(calls) == []
+    expected = ("The next 'papaia-ctl start' connects paperless" if "data" in switch
+                else "addon start paperless" if switch == "upgrade" else "complete")
+    assert expected in done.stdout
 
 
 # ── list ─────────────────────────────────────────────────────────────────────

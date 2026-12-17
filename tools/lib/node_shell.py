@@ -401,11 +401,17 @@ def _probe_links(ctx: Context) -> list[dict]:
     ]
 
 
+# Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
+# environment, which a node does not have (it has PyYAML only).
+# addon_data: on a node an add-on has one directory for every version.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
+
+
 def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=["addon_compat"])
+    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP)
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(
@@ -571,10 +577,10 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
-        shutil.copyfile(source, path / ".env")
+        common.copy_env_file(source, path / ".env")
         if any(addon_core_env.owned(key) for key in common.parse_env_file(source)):
             text = source.read_text(encoding="utf-8")
-            common.atomic_write_private(path / ".env", addon_core_env.with_core_values(text, root))
+            common.write_env_text(path / ".env", addon_core_env.with_core_values(text, root))
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
         common.atomic_write_private(core_env, addon_core_env.env_text(root))
@@ -593,10 +599,14 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
             raise Failed(f"add-on '{name}': the image mirror override: {exc}") from exc
-        return ctx.run(addon_compose_argv(
+        argv = addon_compose_argv(
             ctx, name, path, *args, core_env=core_env,
             mirror_override=mirror_file if mirrored else None,
-        ))
+        )
+        # When the add-on's files do not load, `stop`/`down`/`ps` fall back to
+        # COMPOSE_PROJECT_NAME, which Compose copies from the root .env over `-p`, and
+        # would act on the core stack (lib/sh/addon.sh, _addon_compose_with_env).
+        return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
@@ -660,6 +670,43 @@ def verb_compose_down(ctx: Context, args: list[str]) -> int:
         # Only the named services: stop and remove their containers, keep the rest.
         return _compose(ctx, "rm", "--stop", "--force", *compose_targets(ctx, names))
     return _compose(ctx, "down")
+
+
+def _listing(argv: list[str], env: dict[str, str] | None = None) -> list[str]:
+    """The lines a listing command prints, through _run: its output goes to a temporary
+    file, its errors stream to this process's stderr. Failed when it fails."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
+        code = _run(argv, env=env, stdout=out)
+        if code != 0:
+            raise Failed(f"{' '.join(argv[:2])} {argv[-1]} failed (exit {code}), see above")
+        out.seek(0)
+        text = out.read()
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def verb_compose_prune(ctx: Context, args: list[str]) -> int:
+    """Remove the containers of the core services that no longer run on this node: their
+    profiles are all off, or the service now runs on another node. `up` leaves such a
+    container alone, since its service is still declared, so it would keep running. Its
+    volumes stay. Every profile the files declare is set for the listing and the removal,
+    so Compose finds a service whatever its profile, as `start` does on one host."""
+    _no_args(args)
+    materialize(ctx)
+    declared = ",".join(_listing(compose_argv(ctx, "config", "--profiles")))
+    if not declared:
+        return 0
+    active = set(_listing(compose_argv(ctx, "config", "--services")))
+    env = {**os.environ, "COMPOSE_PROFILES": declared}
+    running = _listing(compose_argv(ctx, "ps", "--all", "--format", "{{.Service}}"), env)
+    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]]
+    if not gone:
+        return 0
+    print(
+        f"removing the containers that no longer run on node '{ctx.node}' (a profile that"
+        f" is off, or a service placed elsewhere): {' '.join(gone)}; their volumes are kept",
+        flush=True,
+    )
+    return ctx.run(compose_argv(ctx, "rm", "--stop", "--force", *gone), env=env)
 
 
 def verb_compose_stop(ctx: Context, args: list[str]) -> int:
@@ -1141,6 +1188,7 @@ VERBS: dict[str, Verb] = {
     "compose-up": verb_compose_up,
     "compose-down": verb_compose_down,
     "compose-stop": verb_compose_stop,
+    "compose-prune": verb_compose_prune,
     "compose-restart": verb_compose_restart,
     "gateway-reload": verb_gateway_reload,
     "compose-ps": verb_compose_ps,

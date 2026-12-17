@@ -28,7 +28,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import backup, backup_crypt, common, deployment, envtree, images, module_actions, suite
+from . import (
+    backup,
+    backup_crypt,
+    common,
+    deployment,
+    envtree,
+    erasure_targetless,
+    images,
+    module_actions,
+    suite,
+)
 
 RELEASE_NAME = "RELEASE"
 LATEST_DIR = "latest"
@@ -212,7 +222,7 @@ def check_point_target(backup_dir: Path, release: dict | None, *, required: bool
 class ModuleProbe:
     module: str
     journaled: int
-    result: str  # pass | fail | core
+    result: str  # pass | fail | core | open (may be back, no reason to stop the restore)
     reason: str
 
 
@@ -343,6 +353,12 @@ def erasure_probe(
     except module_actions.ModuleActionError:
         pending = {"modules": {name: ["erasure-replay"] for name in modules}}
     replays = _replays(Path(config_dir), restore_point, correlation_id)
+    # Add-ons that started without a journal at the target (lib/erasure_targetless.py).
+    try:
+        unproven = set(erasure_targetless.of_run(Path(config_dir), correlation_id))
+    except ValueError as exc:
+        raise backup.BackupError(str(exc)) from None
+    modules |= {name for name in unproven if wanted is None or name in wanted}
 
     result = ProbeResult()
     for module in sorted(modules):
@@ -350,6 +366,9 @@ def erasure_probe(
             continue
         if not _MODULE_RE.match(module):
             result.modules.append(ModuleProbe(module[:64], 0, "fail", "journal_unreadable"))
+            continue
+        if module in unproven:
+            result.modules.append(ModuleProbe(module, 0, "open", "not_applied"))
             continue
         path = folder / f"{module}.jsonl"
         try:
@@ -393,7 +412,7 @@ def _module_state(module: str, installed: dict, repo_root: Path, pending: dict |
 
 def record_probe(config_dir: Path, restore_point: str, result: ProbeResult,
                  correlation_id: str) -> None:
-    """One papaia.audit/1 row for the probe, with counts per module and no content."""
+    """One journal row for the probe, with counts per module and no content."""
     passed = result.passed
     images.append_audit(Path(config_dir), module_actions._row(
         "restore", "erasure_probe", "check",

@@ -14,9 +14,11 @@ the platform catalog (`platform/services.json`), which every module reads:
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
 `selbstfreigabe`. The default is `off`; in security profile `kritis` it is always `on`,
-and switching it off is refused. The setting decides approvals of the modules only; it
-never applies to the resolution of pseudonyms, the deletion lock or write pairings of
-data class `vertraulich`, which always need a second person.
+and switching it off is refused. It decides the approvals of the modules and every
+approval of the host (write pairings, chat opt-ins, data class ceilings, the Paperless gate;
+ADR 0042, ADR 0047), whatever data class is concerned, and the decisions of papaia-audit
+(person queries, the deletion lock, recertification of one's own row, requests about a
+person without an account), which reads it from service/approvals.json.
 
 Every value is checked before anything is written. A change is written atomically,
 leaves one `papaia.audit/1` row and renders the catalog at once; setting a value that is
@@ -307,7 +309,18 @@ def _set_four_eyes(config_dir: Path, value: str) -> bool:
     path = config_dir / APPROVALS_OVERLAY
     data = f'four_eyes: "{value}"\n'.encode("ascii")
     _apply(config_dir, change, lambda: _write(path, data), detail)
+    _tell_audit_store(config_dir)
     return True
+
+
+def _tell_audit_store(config_dir: Path) -> None:
+    """papaia-audit reads the setting from service/approvals.json at each decision; an
+    installation whose audit store was never prepared has no such folder yet, and
+    `prepare` writes the file before its first start."""
+    from . import audit as audit_store  # the store's files, not the audit rows
+
+    if (audit_store.audit_dir(config_dir) / "service").is_dir():
+        audit_store.write_approvals(config_dir)
 
 
 def set_value(config_dir: Path, repo_root: Path, key: str, value: str) -> Outcome:

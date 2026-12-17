@@ -1,7 +1,7 @@
 {
   "format": "papaia.platform-services/1",
   "generated_at": "2026-11-25T10:00:00Z",
-  "addon_api": 22,
+  "addon_api": 24,
   "security_profile": "standard",
   "identity": {
     "issuer": "https://auth.papaia.example/realms/papaia",
@@ -54,7 +54,8 @@
     }
   ],
   "branding": {
-    "name": "papAIa"
+    "name": "papAIa",
+    "suffix": "by Fidonis GmbH"
   },
   "approvals": {
     "four_eyes": "off"

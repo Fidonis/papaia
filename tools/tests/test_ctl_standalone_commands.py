@@ -35,6 +35,10 @@ error() { echo "ERROR: $*" >&2; }
 usage() { echo "USAGE"; }
 py_cli() { echo "py_cli $* CONFIG_DIR=$CONFIG_DIR"; return "${STUB_RC:-0}"; }
 source "@LIFECYCLE@"
+# Steps after the realm sync that reach Docker: the core rejoins the add-on networks
+# (addon.sh, not sourced here) and me-web reloads module CAs (tests/test_me_module_ca.py).
+_core_rejoin_addon_networks() { :; }
+_me_web_reload_module_ca() { :; }
 """
 
 STEPS = ["npm-provision", "keycloak-role-sync"]

@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import io
 import json
 import os
 import random
 import stat
+import subprocess
 import tarfile
+import venv
 from pathlib import Path
 
 import pytest
-from install_helpers import Installation
+from install_helpers import REPO, Installation
 from test_topology import FULL, dmz_split, write_topology
 
-from lib import node_shell, nodes, topology
+from lib import common, node_shell, nodes, topology
 from lib.node_shell import Context, Refused
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -93,6 +97,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "compose-up",
         "compose-down",
         "compose-stop",
+        "compose-prune",
         "compose-restart",
         "gateway-reload",
         "links",
@@ -554,3 +559,106 @@ def test_the_projected_bundle_installs_on_the_node(projected: Installation, tmp_
     assert not any(name.endswith("id_ed25519") for name in installed)
     assert stat.S_IMODE((ctx.config_dir / "link/node.key").stat().st_mode) == 0o600
     assert run(ctx, "ping") == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the node's own Python: PyYAML and nothing of papaia-ctl's runtime environment
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def node_python(tmp_path_factory) -> Path:
+    """A Python as a node has it: the standard library and PyYAML. The steps node-shell
+    starts with `sys.executable` run on it too."""
+    root = tmp_path_factory.mktemp("node-python")
+    venv.create(root, with_pip=False, symlinks=True)
+    python = root / "bin" / "python3"
+    site = subprocess.run(
+        [python, "-c", "import site; print(site.getsitepackages()[0])"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    for name in ("yaml", "_yaml"):
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.origin:
+            os.symlink(Path(spec.origin).parent, Path(site) / name)
+    return python
+
+
+def node_modules() -> list[str]:
+    """lib.node_shell, the modules its verbs import when they run, and lib.cli, which its
+    hooks start."""
+    source = ast.parse(Path(node_shell.__file__).read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in ast.walk(source)
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None
+        for alias in node.names
+    }
+    assert {"backup", "doctor", "images"} <= imported
+    return ["node_shell", "cli", *sorted(imported)]
+
+
+def test_a_node_needs_no_python_package_but_pyyaml(node_python: Path):
+    script = (
+        "import importlib, sys\n"
+        "for name in sys.argv[1:]:\n"
+        "    try:\n"
+        "        importlib.import_module(name)\n"
+        "    except ImportError as exc:\n"
+        "        print(f'{name}: {exc}')\n"
+    )
+    done = subprocess.run(
+        [node_python, "-P", "-c", script, "papaia_kit", *(f"lib.{m}" for m in node_modules())],
+        env={"PATH": os.environ["PATH"], "PYTHONPATH": str(REPO / "tools")},
+        capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    # papaia_kit itself shows that this Python lacks what a node lacks.
+    assert done.stdout.splitlines() == ["papaia_kit: No module named 'papaia_kit'"]
+
+
+def on_node(node_python: Path, ctx: Context, command: str, docker: str) -> tuple:
+    """`command` through node-shell as a process of its own on the node's Python, with a
+    `docker` that runs the shell text `docker`: (exit status, stdout, stderr)."""
+    tools = ctx.checkout / "tools"
+    if not (tools / "lib").exists():
+        os.symlink(REPO / "tools" / "lib", tools / "lib")
+    bin_dir = ctx.staging / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "docker").write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
+    (bin_dir / "docker").chmod(0o755)
+    done = subprocess.run(
+        [node_python, "-P", "-m", "lib.node_shell", "--repo-root", str(ctx.checkout),
+         f"--node-root={ctx.checkout.parent}"],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(ctx.staging),
+             "PYTHONPATH": str(tools), "SSH_ORIGINAL_COMMAND": command},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=120,
+    )
+    return done.returncode, done.stdout, done.stderr
+
+
+@pytest.fixture
+def edge(projected: Installation, tmp_path: Path) -> Context:
+    """Node `edge` with the projected installation's checkout and bundle."""
+    ctx = remote_node(tmp_path / "edge-host", checkout=projected.repo)
+    assert run(ctx, "bundle-put", nodes.bundle_archive(projected.config, "edge")) == 0
+    return ctx
+
+
+@pytest.mark.skipif(common.in_container(), reason="a container runs the step in place")
+def test_the_role_sync_hook_runs_on_a_node(node_python: Path, edge: Context):
+    code, out, err = on_node(node_python, edge, "hook keycloak-role-sync",
+                             f'echo "$@" > {edge.staging}/docker-call')  # fmt: skip
+    assert code == 0, err
+    assert "one-shot container" in out
+    call = (edge.staging / "docker-call").read_text(encoding="utf-8")
+    assert call.startswith("run --rm ") and "keycloak-role-sync" in call
+
+
+def test_the_doctor_of_a_node_runs_every_check(node_python: Path, edge: Context):
+    code, out, err = on_node(node_python, edge, "doctor", "exit 1")
+    assert code == 0, err
+    checks = {c["name"]: c for c in json.loads(out)["doctor"]["checks"]}
+    assert [c for c in checks.values() if "check crashed" in c["summary"]] == []
+    # Both need the runtime environment; the controller's doctor runs them.
+    assert checks["ctl_runtime"]["status"] == checks["state_epoch"]["status"] == "skip"

@@ -203,7 +203,9 @@ ERROR_HEADER = "x-papaia-error-code"
 NEED_CLASSES_KEY = "papaia_need_classes"
 _CLASS_MAX = 32
 _ROUTE_FIELDS = {"format", "generated_at", "routes"}
-_ALIAS_RE = re.compile(r"papaia-[a-z0-9-]{1,40}")
+# A model name of the gateway, the pattern of tools/lib/model_routes.py (ALIAS_RE): the
+# shipped papaia-<purpose> aliases and the names the operator adds; never `*`.
+_ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _TOKEN_HASH_RE = re.compile(r"[0-9a-f]{64}")
 # The actor of an audit row (papaia.audit/1 client_id, which also fits subject).
@@ -213,6 +215,14 @@ _CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 _KEY_SHAPED_RE = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|glpat-[A-Za-z0-9_-]{20}|"
     r"xox[abeprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16})"
+)
+# A model name the client sent is written as object id only when it is not shaped like a
+# credential (papaia.audit/1 token_free); otherwise the row names `unknown`.
+_TOKEN_SHAPED_RE = re.compile(
+    r"eyJ[A-Za-z0-9_-]{0,256}\.|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]|-----BEGIN|"
+    r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|gh[opusr]_[A-Za-z0-9]{20}|"
+    r"github_pat_[A-Za-z0-9_]{20}|glpat-[A-Za-z0-9_-]{20}|xox[abeprs]-[A-Za-z0-9-]{10}|"
+    r"AKIA[0-9A-Z]{16})"
 )
 AUDIT_WRITER = "litellm/class-guard"
 # The actor of a key without a usable key_alias (papaia.audit/1 requires sub, azp and
@@ -444,7 +454,11 @@ class _ClassGuard(CustomLogger):
 
     def _row(self, user_api_key_dict, alias, data_class, code, correlation):
         actor = _actor(user_api_key_dict)
-        if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+        if (
+            not isinstance(alias, str)
+            or not _ALIAS_RE.fullmatch(alias)
+            or _TOKEN_SHAPED_RE.search(alias)
+        ):
             alias = "unknown"
         return {
             "format": "papaia.audit/1",

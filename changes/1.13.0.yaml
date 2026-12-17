@@ -1,0 +1,24 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.13.0
+entries:
+  - id: core.restore-points-without-sequence
+    kind: known_gap
+    title: Persons erased after a restore point are back after a restore
+    explanation: >
+      A restore brings back the accounts and the chat as they were at the restore point. The
+      core does not apply later erasures to them again, so a person erased since then is back.
+      Erase every person again who was erased since the restore point (`papaia-ctl person
+      erase`); the list of erasure proofs names them. The check runs by itself after a restore
+      and keeps the start gate closed while a deleted account is back; it does not look into
+      the chat.
+    applies_to: {profiles: [lifecycle]}
+    check: {ctl: [person, verify-erasures], timeout: 300}
+  - id: core.guided-upgrades
+    kind: info
+    title: Upgrades walk through change manifests
+    explanation: >
+      From this release on, `papaia-ctl upgrade` lists what a release needs from the
+      operator beyond its migrations (README, `upgrade`, "Change manifests"), asks for the
+      answers before restore point R0 and records them in changes/answers.json. Upgrades
+      started from 1.13.0 or newer do this; `--answers=FILE` answers without a terminal.

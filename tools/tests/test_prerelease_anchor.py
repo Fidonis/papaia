@@ -170,7 +170,7 @@ def test_start_accepts_a_test_bill_signed_with_the_given_key(
 
     (row,) = _anchor_rows(config)
     bom = root / "compat" / "suite-1.10.0.yaml"
-    assert row["format"] == "papaia.audit/1"
+    assert row["format"] == "papaia.host-journal/1"
     assert row["operation"] == "start"
     assert row["result"] == "allowed"
     assert row["correlation_id"]
@@ -442,7 +442,7 @@ def test_begin_on_a_release_core_refuses(tmp_path, test_key, capsys):
     assert "pre-release" in captured.err and captured.out == ""
 
 
-@pytest.mark.parametrize("command", ["stop", "addon-upgrade", "addon-rollback", "backup",
+@pytest.mark.parametrize("command", ["stop", "addon-stop", "addon-remove", "backup",
                                      "post-restore", "rollback", "module-offer"])
 def test_begin_names_only_the_commands_that_take_the_anchor(tmp_path, test_key, command):
     root, config = _test_core(tmp_path, test_key), _config(tmp_path)
@@ -571,6 +571,8 @@ def test_dispatch_with_the_option_opens_runs_and_closes(tmp_path):
     (("restore-scoped", "--only=addon:flow", "-y"), "restore-scoped"),
     (("addon", "install", "papaia-flow", "--path=/addons/flow"), "addon-install"),
     (("addon", "start", "papaia-flow"), "addon-start"),
+    (("addon", "upgrade", "x", "--path=/addons/x"), "addon-upgrade"),
+    (("addon", "rollback", "x", "-y"), "addon-rollback"),
 ])
 def test_dispatch_names_each_command_that_takes_the_option(tmp_path, args, label):
     done, calls = _dispatch(tmp_path, *args, "--test-trust-anchor=/k.pub")
@@ -578,8 +580,7 @@ def test_dispatch_names_each_command_that_takes_the_option(tmp_path, args, label
 
 
 @pytest.mark.parametrize("args", [("stop",), ("backup",),
-                                  ("addon", "upgrade", "x", "--path=/addons/x"),
-                                  ("addon", "rollback", "x"), ("addon", "stop", "x"),
+                                  ("addon", "stop", "x"), ("addon", "run", "x", "y"),
                                   ("addon", "remove", "x"), ("addon",),
                                   ("pairing", "approve"), ("post-restore",), ("rollback",),
                                   ("recover-snapshot",)])
@@ -983,13 +984,17 @@ def test_the_documents_name_restore_among_the_commands_of_the_option():
         assert re.search(r"papaia-ctl restore-scoped [^\n`]*--test-trust-anchor=", text), doc
 
 
-# ── addon install and addon start (ADR 0030, amendment 3) ───────────────────
+# ── the add-on commands (ADR 0030, amendments 3 and 5) ──────────────────────
+
+ADDON_COMMANDS = ("addon-install", "addon-start", "addon-upgrade", "addon-rollback")
 
 
 @pytest.mark.parametrize("command,shown", [("addon-install", "addon install"),
-                                           ("addon-start", "addon start")])
-def test_begin_opens_the_banner_for_addon_install_and_addon_start(tmp_path, test_key, capsys,
-                                                                   command, shown):
+                                           ("addon-start", "addon start"),
+                                           ("addon-upgrade", "addon upgrade"),
+                                           ("addon-rollback", "addon rollback")])
+def test_begin_opens_the_banner_for_the_add_on_commands(tmp_path, test_key, capsys,
+                                                        command, shown):
     root, config = _test_core(tmp_path, test_key), _config(tmp_path)
     key = _key_file(tmp_path, test_key[1])
     assert _anchor_cmd(root, config, "--phase=begin", f"--command={command}",
@@ -998,8 +1003,8 @@ def test_begin_opens_the_banner_for_addon_install_and_addon_start(tmp_path, test
 
 
 @pytest.mark.parametrize("version", ["1.10.0", "1.10.1"])
-@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
-def test_a_release_core_refuses_the_anchor_for_addon_install_and_addon_start(
+@pytest.mark.parametrize("command", ADDON_COMMANDS)
+def test_a_release_core_refuses_the_anchor_for_the_add_on_commands(
     tmp_path, test_key, capsys, command, version
 ):
     root, config = _test_core(tmp_path, test_key, version=version), _config(tmp_path)
@@ -1020,7 +1025,7 @@ def _addon_verify(root: Path, config: Path, tmp_path: Path, command: str, *extra
     return cli.main([*argv, *extra])
 
 
-@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+@pytest.mark.parametrize("command", ADDON_COMMANDS)
 def test_the_image_check_of_an_add_on_accepts_a_test_bill_with_the_anchor(
     tmp_path, test_key, monkeypatch, command
 ):
@@ -1032,7 +1037,7 @@ def test_the_image_check_of_an_add_on_accepts_a_test_bill_with_the_anchor(
     assert (row["operation"], row["result"]) == (command, "allowed")
 
 
-@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+@pytest.mark.parametrize("command", ADDON_COMMANDS)
 def test_the_image_check_of_an_add_on_refuses_a_test_bill_without_the_anchor(
     tmp_path, test_key, monkeypatch, capsys, command
 ):
@@ -1044,7 +1049,7 @@ def test_the_image_check_of_an_add_on_refuses_a_test_bill_without_the_anchor(
     assert _anchor_rows(config) == []
 
 
-@pytest.mark.parametrize("command", ["addon-install", "addon-start"])
+@pytest.mark.parametrize("command", ADDON_COMMANDS)
 def test_the_image_check_of_an_add_on_on_a_release_core_refuses_the_anchor(
     tmp_path, test_key, monkeypatch, capsys, command
 ):
@@ -1099,3 +1104,71 @@ def test_the_documents_name_addon_install_and_addon_start_among_the_commands_of_
         text = (REPO / doc).read_text("utf-8")
         assert re.search(r"papaia-ctl addon install [^\n`]*--test-trust-anchor=", text), doc
         assert re.search(r"papaia-ctl addon start [^\n`]*--test-trust-anchor=", text), doc
+
+
+def test_the_documents_name_addon_upgrade_and_addon_rollback_among_the_commands_of_the_option():
+    adr = next((REPO / "docs" / "adr").glob("*-accept-a-test-trust-anchor-*.md"))
+    text = adr.read_text("utf-8")
+    amendment = text[text.index("## Amendment 5"):]
+    assert "`addon upgrade`" in amendment and "`addon rollback`" in amendment
+    help_text = (REPO / "tools" / "papaia-ctl").read_text("utf-8")
+    header = help_text[:help_text.index("set -euo pipefail")]
+    words = " ".join(line.lstrip("#").strip() for line in header.splitlines())
+    assert "offer check of addon install, addon upgrade and addon rollback" in words
+    for doc in ("docs/de/betrieb/handbuch.md", "README.md"):
+        text = (REPO / doc).read_text("utf-8")
+        assert re.search(r"papaia-ctl addon upgrade [^\n`]*--test-trust-anchor=", text), doc
+        assert re.search(r"papaia-ctl addon rollback [^\n`]*--test-trust-anchor=", text), doc
+
+
+# ── image-accept: the acceptance is checked with the anchor too ──────────────
+
+_UNLISTED = "ghcr.io/example/wiki:1.0.0@sha256:" + "3" * 64
+
+
+def _accept(root: Path, config: Path, tmp_path: Path, *extra: str) -> int:
+    pending = tmp_path / "pending.txt"
+    pending.write_text(_UNLISTED + "\n", encoding="utf-8")
+    return cli.main(["--repo-root", str(root), "--config-dir", str(config), "image-accept",
+                     "--addon=wiki", f"--pending-file={pending}", *extra])
+
+
+def test_image_accept_records_with_the_anchor(tmp_path, test_key, capsys):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 0
+    assert images.load_accepted(config, "wiki")
+    rows = _audit_rows(config)
+    assert [r["event"] for r in rows] == [pre.EVENT, "addon_images_accepted"]
+    assert rows[0]["detail"]["command"] == "addon-install"
+    assert "TEST TRUST ANCHOR" in capsys.readouterr().err
+
+
+def test_image_accept_without_the_anchor_still_reads_the_release_key(
+    tmp_path, test_key, capsys
+):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    assert _accept(root, config, tmp_path) == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+    assert _anchor_rows(config) == []
+
+
+def test_image_accept_refuses_a_bill_signed_with_another_key(tmp_path, test_key):
+    root, config = _test_core(tmp_path, test_key), _config(tmp_path)
+    other = _new_keypair(tmp_path, "other-signing")
+    key = _key_file(tmp_path, other[1], "other-anchor.pub")
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_image_accept_refuses_the_anchor_on_a_release_core(tmp_path, test_key):
+    root, config = _test_core(tmp_path, test_key, version="1.10.0"), _config(tmp_path)
+    key = _key_file(tmp_path, test_key[1])
+    assert _accept(root, config, tmp_path, f"--test-trust-anchor={key}") == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_upgrade_hands_the_anchor_to_the_acceptance_of_the_target(tmp_path):
+    text = (REPO / "tools" / "lib" / "sh" / "upgrade.sh").read_text("utf-8")
+    block = text[text.index("_upgrade_accept_record() {"):text.index("\ncmd_upgrade() {")]
+    assert 'accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")' in block

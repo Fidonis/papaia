@@ -351,9 +351,10 @@ def test_a_node_writes_the_mirror_override_from_its_root_env(tmp_path, monkeypat
     path = _addon(tmp_path)
     seen: dict[str, str] = {}
 
-    def run(argv):
+    def run(argv, **kwargs):
         files = [argv[i + 1] for i, a in enumerate(argv) if a == "-f"]
         seen["mirror"] = Path(files[-1]).read_text(encoding="utf-8")
+        seen["project"] = kwargs["env"]["COMPOSE_PROJECT_NAME"]
         return 0
 
     ctx = SimpleNamespace(bundle=tmp_path / "bundle", checkout=checkout, run=run)
@@ -363,3 +364,6 @@ def test_a_node_writes_the_mirror_override_from_its_root_env(tmp_path, monkeypat
     assert node_shell._addon_compose(ctx, "addon:mod", "up", "-d") == 0  # type: ignore[arg-type]
     written = yaml.safe_load(seen["mirror"])
     assert written["services"]["db"] == {"image": MIRROR + DB_IMAGE}
+    # The add-on's project also as COMPOSE_PROJECT_NAME: when its files do not load,
+    # Compose falls back to that variable, not to -p (test_addon_compose_unloadable.py).
+    assert seen["project"] == "mod"

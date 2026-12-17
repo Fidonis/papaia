@@ -1,12 +1,13 @@
-"""The release 1.12.0: version, manager, Me and workplace pins, modules, start check and notes.
+"""The release 1.14.0: version, manager, Me and workplace pins, modules, start check and notes.
 
-The core is the release of suite 1.12.0, no candidate: it accepts no test trust anchor
+The core is the release of suite 1.14.0, no candidate: it accepts no test trust anchor
 (ADR 0030). Its compose files pin the manager, Me and the workplace of that suite, its
 matrix row and kit file name the same modules, the start check verifies the pinned manager
-against a signed bill of materials of suite 1.12.0, and the architecture document, the
+against a signed bill of materials of suite 1.14.0, and the architecture document, the
 README and the changelog name the same versions (PLT-37-A4). A minor release has a row of
-its own. The workplace joins the suite as a module; Studio, Data, Flow and the assistant
-vendor kit 0.1.0 and stay out of suite 1.12.0, judged by the row of suite 1.11.0.
+its own. The EspoCRM add-on joins the suite. Studio, Data, Flow and the assistant vendor
+kit 0.1.0 and stay out of suite 1.14.0 as they stayed out of suite 1.13.0: neither row
+names them.
 """
 
 from __future__ import annotations
@@ -21,10 +22,12 @@ from test_images import FakeRegistry, _bom, _core, _image, _new_keypair
 from lib import images, release_day, release_version, semver, suite
 
 REPO = Path(__file__).resolve().parents[2]
-RELEASE = "1.12.0"
-SUITE = "1.12.0"
-# The row before, by which core 1.12.0 judges the modules its own row leaves out.
-BEFORE = "1.11.0"
+RELEASE = "1.14.0"
+SUITE = "1.14.0"
+# The row before: core 1.14.0 accepts the suites 1.14.0 and 1.13.0.
+BEFORE = "1.13.0"
+# The last row that names the modules the suites 1.12.0 to 1.14.0 leave out.
+LAST_LISTED = "1.11.0"
 MANAGER = "ghcr.io/fidonis/papaia-manager"
 ME = "ghcr.io/fidonis/papaia-me"
 MODULES = {"papaia-me", "papaia-work"}
@@ -51,7 +54,7 @@ def _manager_version() -> str:
     return tag
 
 
-def test_the_core_is_the_release_of_suite_1_12_0():
+def test_the_core_is_the_release_of_suite_1_14_0():
     version = images.core_version(REPO)
 
     assert version == RELEASE
@@ -61,12 +64,12 @@ def test_the_core_is_the_release_of_suite_1_12_0():
     assert images.bom_path(REPO, version) == REPO / "compat" / f"suite-{SUITE}.yaml"
 
 
-def test_the_tag_v1_12_0_passes_the_release_version_check():
+def test_the_tag_v1_14_0_passes_the_release_version_check():
     """The job release-version of the tag run (.github/workflows/images.yml) accepts it."""
     assert release_version.check(REPO, f"v{RELEASE}") == RELEASE
 
 
-def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_12_0():
+def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_14_0():
     pin = _manager_pin()
     ref = images.parse_ref(pin)
     row, _ = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
@@ -78,7 +81,7 @@ def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_12_0():
     assert not semver.parse_version(_manager_version()).prerelease
 
 
-def test_me_is_pinned_by_digest_in_the_range_of_suite_1_12_0():
+def test_me_is_pinned_by_digest_in_the_range_of_suite_1_14_0():
     pin = _service_image("src/infra/me/docker-compose.yml", "me-web")
     ref = images.parse_ref(pin)
     row, _ = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
@@ -89,7 +92,7 @@ def test_me_is_pinned_by_digest_in_the_range_of_suite_1_12_0():
     assert not semver.parse_version(ref.tag).prerelease
 
 
-def test_the_workplace_is_pinned_by_digest_in_the_range_of_suite_1_12_0():
+def test_the_workplace_is_pinned_by_digest_in_the_range_of_suite_1_14_0():
     row, _ = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
     tags = set()
     for service, name in (("work-web", "papaia-work-web"), ("papaia-work-bff", "papaia-work-bff")):
@@ -108,32 +111,37 @@ def test_no_image_waits_for_the_release_day():
     assert release_day.load(REPO) == []
 
 
-def test_the_row_and_the_kit_file_of_suite_1_12_0_name_the_modules():
+def test_the_row_and_the_kit_file_of_suite_1_14_0_name_the_modules():
     row, before = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
     kit = yaml.safe_load((REPO / "compat" / "suite-kit.yaml").read_text("utf-8"))
 
-    assert row is not None and row["suite"] == SUITE and row["addon_api"]["current"] == 21
+    assert row is not None and row["suite"] == SUITE and row["addon_api"]["current"] == 24
     assert MODULES <= set(row["versions"])
     assert kit["suite"] == SUITE
     assert {r["name"] for r in kit["repos"] if r["role"] == "module"} == MODULES
     assert before is not None and before["suite"] == BEFORE
-    assert "papaia-me" in before["versions"] and "papaia-work" not in before["versions"]
+    assert MODULES <= set(before["versions"])
+    assert "espocrm" in row["versions"] and "espocrm" not in before["versions"]
 
 
-def test_studio_data_flow_and_the_assistant_are_judged_by_the_row_before():
-    """They vendor kit 0.1.0 and kit 0.3.0 is visual: no part of suite 1.12.0. The matrix
-    keeps them components, so core 1.12.0 still judges them, by the row of suite 1.11.0."""
+def test_studio_data_flow_and_the_assistant_stay_out_of_the_suite():
+    """They vendor kit 0.1.0 and the kits 0.3.0 and 0.4.0 are visual: no part of suite 1.13.0
+    or 1.14.0. The matrix keeps them components. Neither the row of core 1.14.0 nor the row before
+    names them, so `addon check` judges an installed one by the add-on contract alone and
+    notes that the matrix lists no version; the last row that names them is suite 1.11.0."""
     matrix = suite.load_matrix(REPO)
     row, before = suite.matrix_rows(matrix, RELEASE)
+    (last,) = [r for r in matrix["suites"] if r["suite"] == LAST_LISTED]
 
     assert row is not None and before is not None
     assert LEFT_OUT <= set(matrix["components"])
     assert LEFT_OUT.isdisjoint(row["versions"])
-    assert LEFT_OUT <= set(before["versions"])
+    assert LEFT_OUT.isdisjoint(before["versions"])
+    assert LEFT_OUT <= set(last["versions"])
 
 
 def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Path:
-    """A release checkout whose signed bill of materials of suite 1.12.0 lists
+    """A release checkout whose signed bill of materials of suite 1.14.0 lists
     `manager` (a pinned reference) as the image of the manager."""
     ref = images.parse_ref(manager)
     bom = _bom(keypair[1], [], version=SUITE)
@@ -146,7 +154,7 @@ def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Pa
     return root
 
 
-def test_the_start_check_accepts_the_pinned_manager_under_suite_1_12_0(tmp_path):
+def test_the_start_check_accepts_the_pinned_manager_under_suite_1_14_0(tmp_path):
     keypair = _new_keypair(tmp_path)
     pin = _manager_pin()
     ref = images.parse_ref(pin)
@@ -221,5 +229,5 @@ def test_the_release_entry_follows_unreleased_and_no_candidate_is_listed():
     text = (REPO / "CHANGELOG.md").read_text("utf-8")
     headings = re.findall(r"^## \[([^\]]+)\]", text, re.M)
 
-    assert headings[:3] == ["Unreleased", RELEASE, "1.11.1"]
+    assert headings[:3] == ["Unreleased", RELEASE, "1.13.0"]
     assert not any("-rc." in heading for heading in headings)

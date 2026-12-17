@@ -122,6 +122,8 @@ _post_restore_before_modules() {
 }
 _post_restore() { echo "post-restore core now" >> "@LOG@"; }
 _post_restore_hint() { :; }
+# lifecycle.sh: the erasure check after the start (test_erasure_verify.py covers it).
+_erasure_verify_after() { echo "erasure-verify $*" >> "@LOG@"; }
 # The add-on's compose project: `run` starts the module's migration image (the stub).
 _addon_compose() {
     local verb="$1" name="$2"; shift 3
@@ -196,7 +198,9 @@ def _stack(tmp_path: Path) -> dict:
     config = tmp_path / "papaia-config"
     config.mkdir()
     (config / "notes.txt").write_text("canary-config-5521\n", encoding="utf-8")
-    (config / ".env").write_text("COMPOSE_PROJECT_NAME=papaia\n", encoding="utf-8")
+    (config / ".env").write_text(
+        "COMPOSE_PROJECT_NAME=papaia\nCOMPOSE_PROFILES=lifecycle\n", encoding="utf-8"
+    )
     (config / "deployment.yaml").write_text(
         yaml.safe_dump({"addons": [{"name": "flow", "path": str(addon), "active": True}]}),
         encoding="utf-8",
@@ -443,6 +447,8 @@ def test_a_deleted_canary_stays_deleted_after_restore(tmp_path):
     holder = _index(calls, "flow-migrate post-restore")
     up = _index(calls, "compose up flow")
     assert _index(calls, "post-restore core") < replay < holder < up
+    # The erasure check of the restore point runs once the module is up.
+    assert up < _index(calls, f"erasure-verify restore {point}")
     # Delegations are invalid: the holder made a new key, the old one is not in the backup.
     assert (stack["volumes"] / "flow_flow-delegation-key" / "key").read_text() == (
         "new-key-after-restore"
@@ -505,7 +511,8 @@ def test_a_failing_replay_keeps_the_module_down_and_the_step_pending(tmp_path):
     assert [(r["detail"]["action"], r["result"], r["detail"]["exit_code"]) for r in failed] == [
         ("erasure-replay", "error", 7)
     ]
-    assert "module_actions=pending" in (stack["target"] / "backup.log").read_text()
+    log = (stack["target"] / "backup.log").read_text()
+    assert "result=partial" in log and "module_actions=pending" in log
 
     # The next start of the add-on runs both before it comes up.
     (tmp_path / "fail-action").unlink()

@@ -2823,6 +2823,13 @@ GATE_FORMAT = "papaia.startgate/1"
 GATE_STATE_FILE = "startgate-state.json"
 GATE_STATE_FORMAT = "papaia.startgate-state/1"
 GATE_LOCK_FILE = "startgate.lock"
+# A hold `papaia-ctl person verify-erasures` sets when data of erased persons is back
+# after a restore: the edge stays closed until a clean run or a recorded acknowledgement
+# lifts it. A file of its own, so a state written here stays readable for an older image.
+GATE_HOLD_FILE = "startgate-hold.json"
+GATE_HOLD_FORMAT = "papaia.startgate-hold/1"
+GATE_HOLD_REASONS = ("erasure_verify",)
+MAX_HOLD_FINDINGS = 1_000_000
 GATE_LEASE_SECONDS = 90
 GATE_RENEW_SECONDS = 30
 GATE_CHECK_SECONDS = 60
@@ -2971,6 +2978,44 @@ def read_epoch(target_dir: Path) -> dict | None:
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise EpochError("corrupt", "epoch: not a valid papaia.erasure-epoch/1 file") from None
     return {"generation": doc["generation"], "seq": dict(doc["seq"])}
+
+
+# The journal folder as papaia-lifecycle mounts it (docker-compose.yml).
+JOURNAL_DIR = Path("/var/lib/papaia-backup/erasure-journal")
+
+
+def create_module_journal(target_dir: Path, request: object) -> bool:
+    """`papaia-ctl render` where the journal folder is read-only (papaia-manager): the
+    empty journal of an add-on that has none yet, {module} on stdin. True when it was
+    made, False when one is there. Refused for a name of the core and, like the render on
+    the host (`journal_missing`), for a module whose entries `epoch` counts or when `epoch`
+    cannot be read: an empty journal in place of a lost one would let the replay finish
+    with nothing to do."""
+    if not isinstance(request, dict) or set(request) != {"module"}:
+        raise LifecycleError("journal create: the request must be {module}")
+    module = request["module"]
+    if (
+        not isinstance(module, str)
+        or not _MODULE_JOURNAL_RE.match(f"{module}.jsonl")
+        or module in CORE_SOURCES
+    ):
+        raise LifecycleError("journal create: not the name of a module")
+    target_dir = Path(target_dir)
+    path = target_dir / f"{module}.jsonl"
+    epoch = read_epoch(target_dir)  # EpochError: unreachable or corrupt
+    if os.path.lexists(path):
+        return False
+    if epoch is not None and epoch["seq"].get(module, 0) > 0:
+        raise LifecycleError(
+            f"journal create: the epoch records entries of {module}; its journal is "
+            "missing and is not made again (journal_missing)"
+        )
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
 
 
 def write_epoch(target_dir: Path, generation: int, seq: dict) -> None:
@@ -3230,6 +3275,64 @@ def _check_gate_state(doc: object) -> dict:
     return doc
 
 
+def _check_hold(doc: object) -> dict:
+    if (
+        not isinstance(doc, dict)
+        or set(doc) != {"format", "reason", "findings", "correlation_id", "at"}
+        or doc["format"] != GATE_HOLD_FORMAT
+        or doc["reason"] not in GATE_HOLD_REASONS
+        or not _plain_count(doc["findings"])
+        or not 0 < doc["findings"] <= MAX_HOLD_FINDINGS
+        or not isinstance(doc["correlation_id"], str)
+        or not _EVENT_ID_RE.match(doc["correlation_id"])
+        or not _plain_count(doc["at"])
+    ):
+        raise LifecycleError("startgate hold: unknown format or fields")
+    return doc
+
+
+def read_hold(key_dir: Path) -> dict | None:
+    """The hold in the key volume, or None. A hold that cannot be read holds as well:
+    it was written to keep the edge closed."""
+    path = Path(key_dir) / GATE_HOLD_FILE
+    if not os.path.lexists(path):
+        return None
+    try:
+        return _check_hold(_strict_json(_read_private(path, 4096)))
+    except (LifecycleError, ValueError, UnicodeDecodeError, RecursionError):
+        return {"format": GATE_HOLD_FORMAT, "reason": "unreadable", "findings": None,
+                "correlation_id": None, "at": None}
+
+
+def set_hold(store: GateStore, request: object, now: int) -> dict | None:
+    """`papaia-ctl person verify-erasures` through `docker exec`: {hold, findings,
+    correlation_id} on stdin. With `hold` the file is written, without it removed."""
+    if not isinstance(request, dict) or set(request) != {"hold", "findings", "correlation_id"}:
+        raise LifecycleError("the hold request must hold exactly hold, findings, correlation_id")
+    if not isinstance(request["hold"], bool):
+        raise LifecycleError("hold must be true or false")
+    with store.locked():
+        if not request["hold"]:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(store.key_dir / GATE_HOLD_FILE)
+            return None
+        doc = _check_hold({
+            "format": GATE_HOLD_FORMAT,
+            "reason": "erasure_verify",
+            "findings": request["findings"],
+            "correlation_id": request["correlation_id"],
+            "at": now,
+        })
+        _write_atomic(store.key_dir, GATE_HOLD_FILE, canonical(doc), 0o600)
+    return doc
+
+
+def _hold_view(hold: dict | None) -> dict | None:
+    if hold is None:
+        return None
+    return {k: hold[k] for k in ("reason", "findings", "correlation_id", "at")}
+
+
 class GateStore:
     """The gate's own state (0600) in the key volume. It is part of what a VM snapshot
     rolls back, which is the point: the target's `epoch` is not."""
@@ -3353,6 +3456,10 @@ class StartGate:
             else:
                 state, hosts = "closed", []
                 code = "BLOCKED" if st["status"] in ("unverified", "replay_failed") else "CHECK"
+            if state == "open" and read_hold(self.store.key_dir) is not None:
+                # Data of erased persons is back (`person verify-erasures`): closed until
+                # the erasure is repeated or the operator acknowledges.
+                state, hosts, code = "closed", [], "BLOCKED"
         now = int(self.clock())
         lease = {
             "format": GATE_FORMAT,
@@ -3397,7 +3504,9 @@ class StartGate:
     def status(self) -> dict:
         with self.store.locked():
             st = self.store.load()
-        return gate_report(st, read_gate(self.state_dir), int(self.clock()))
+        return gate_report(
+            st, read_gate(self.state_dir), int(self.clock()), read_hold(self.store.key_dir)
+        )
 
     # audit and mail -----------------------------------------------------
     def _audit(self, operation, effect, event, cid, ref, result="allowed", code=None, detail=None):
@@ -3958,10 +4067,12 @@ def request_acknowledge(store: GateStore, reason: str, by: str) -> str:
     return cid
 
 
-def gate_report(st: dict, lease: dict | None, now: int) -> dict:
-    """The gate in the health report (`doctor startgate`): no content, account ids only."""
+def gate_report(st: dict, lease: dict | None, now: int, hold: dict | None = None) -> dict:
+    """The gate in the health report (`doctor startgate`): no content, account ids only.
+    `hold`: what `person verify-erasures` found (counts only), or None."""
     override = st["override"]
     return {
+        "hold": _hold_view(hold),
         "status": st["status"],
         "lease": "open" if gate_allows(lease, "core", now) else "closed",
         "failed": list(st["failed"]),
@@ -4220,7 +4331,9 @@ def health(
     gate_store = GateStore(key_dir)
     if gate_store.exists():
         try:
-            report["startgate"] = gate_report(gate_store.load(), read_gate(state_dir), int(now))
+            report["startgate"] = gate_report(
+                gate_store.load(), read_gate(state_dir), int(now), read_hold(key_dir)
+            )
         except LifecycleError:
             report["startgate"] = {"status": "unreadable"}
     try:
@@ -4333,6 +4446,13 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--key-dir", type=Path, required=True)
     # `papaia-ctl startgate acknowledge` the same way: {reason, by} on stdin.
     cmd = sub.add_parser("startgate-acknowledge")
+    cmd.add_argument("--key-dir", type=Path, required=True)
+    # `papaia-ctl render` in papaia-manager through `docker exec`: {module} on stdin.
+    cmd = sub.add_parser("journal-create")
+    cmd.add_argument("--key-dir", type=Path, required=True)
+    cmd.add_argument("--journal-dir", type=Path, default=JOURNAL_DIR)
+    # `papaia-ctl person verify-erasures` the same way: {hold, findings, correlation_id}.
+    cmd = sub.add_parser("startgate-hold")
     cmd.add_argument("--key-dir", type=Path, required=True)
     # The check service of the edge: reads the lease, holds no secret.
     cmd = sub.add_parser("gate-check")
@@ -4453,6 +4573,22 @@ def _startgate_acknowledge(args) -> int:
     return 4
 
 
+def _startgate_hold(args) -> int:
+    """Set or lift the hold read from stdin; the service closes or opens the edge at its
+    next lease (GATE_RENEW_SECONDS)."""
+    try:
+        try:
+            request = _strict_json(sys.stdin.buffer.read(1025)[:1024])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise LifecycleError("the hold request on stdin is not JSON") from None
+        doc = set_hold(GateStore(args.key_dir), request, int(time.time()))
+    except LifecycleError as exc:
+        _log(f"refused: {exc}")
+        return 2
+    print(json.dumps({"applied": True, "hold": doc is not None}, sort_keys=True))
+    return 0
+
+
 def _person(args) -> int:
     """One `person_request` read from stdin; the answer is one JSON line on stdout. A
     refusal or a failed call is exit 1 with a code, never a response body."""
@@ -4473,6 +4609,20 @@ def _person(args) -> int:
     return 0
 
 
+def _journal_create(args) -> int:
+    try:
+        try:
+            request = _strict_json(sys.stdin.buffer.read(1025)[:1024])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise LifecycleError("the journal request on stdin is not JSON") from None
+        created = create_module_journal(args.journal_dir, request)
+    except LifecycleError as exc:
+        _log(f"refused: {exc}")
+        return 2
+    print(json.dumps({"created": created}, sort_keys=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "health":
@@ -4484,6 +4634,8 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if args.command == "person":
         return _person(args)
+    if args.command == "journal-create":
+        return _journal_create(args)
     if args.command == "find":
         persons = find(Store(args.key_dir), args.name_ref, args.mail_ref)
         print(json.dumps({"persons": persons}, sort_keys=True))
@@ -4499,6 +4651,8 @@ def main(argv: list[str] | None = None) -> int:
         return _startgate_override(args)
     if args.command == "startgate-acknowledge":
         return _startgate_acknowledge(args)
+    if args.command == "startgate-hold":
+        return _startgate_hold(args)
     store, publisher = Store(args.key_dir), Publisher(args.state_dir, Signer(args.key_dir))
     if args.command == "global-since":
         return _global_since(Lifecycle(None, store, publisher), args)

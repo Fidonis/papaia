@@ -239,7 +239,13 @@ can write (README, *Each module reaches its own journal alone*). papaia-manager 
 backup target read-write for its restore points and gets the journal folder read-only over
 it (`overrides/docker-compose.manager-erasure-journal.override.yml`, written by `render`
 while the folder exists); a mount of a parent of the folder does not count where a deeper
-mount covers the folder's place in the container.
+mount covers the folder's place in the container. A journal the read-only folder cannot
+take there (an add-on installed from the manager) is made by papaia-lifecycle, the one core
+service that mounts the folder read-write: `lifecycle.py journal-create` through `docker
+exec`, `{"module": "<name>"}` on stdin, creates `<name>.jsonl` empty with mode 0600 and
+refuses a name of the core and a module whose entries `epoch` counts, as the render on the
+host does. While papaia-lifecycle does not run, the render names the host step instead
+(`papaia-ctl addon start <name>`).
 
 `render` creates an add-on's journal only where none existed. When `epoch` counts entries
 of the add-on and its file is gone (a restore without it, a lost file), an empty journal
@@ -308,6 +314,61 @@ its entries in its local copy until the profile is switched on. A directory Dock
 in place of the key (an add-on that started before the key existed) is replaced by the
 key when it is empty; one with content stops `render`.
 
+### Restore without the lifecycle profile
+
+With the profile off there is no journal at the backup target: a module has only its own copy,
+in a volume no backup holds. A plain `restore` leaves that volume alone. `restore
+--restart-clean`, and so `rollback`, deletes it with every other named volume: the copy is
+`missing` afterwards. Each of them and `recover-snapshot` leave the module's `erasure-replay`
+due as ever, and the core decides what that comes to when the add-on starts (`start`, `addon
+start`). This also settles a step an earlier core left due.
+
+| At the backup target | What happens |
+|---|---|
+| Profile on | The module applies its journal at the target. A failure keeps the add-on down. |
+| Profile off, no journal of the add-on was ever there | The action runs with `PAPAIA_ERASURE_TARGET=none`; see below. |
+| Profile off, entries of the add-on: in its journal, counted in `epoch`, at the target recorded in `security/erasure-journal-target`, or in the mirror | The add-on stays down, the action does not run. Add `lifecycle` to `COMPOSE_PROFILES`, then `papaia-ctl start` and `papaia-ctl addon start <name>`. |
+| Profile off, nobody can tell: the target or the mirror is not reachable, the folder cannot be read or was there once and is gone, `epoch` is damaged | The add-on stays down, the action does not run. Make it readable, then `papaia-ctl addon start <name>`. |
+
+What the module answers to `PAPAIA_ERASURE_TARGET=none`:
+
+| The module | Exit code and row | Result |
+|---|---|---|
+| Has the label `de.fidonis.erasure.local-copy: "1"` on the service of the action in its `docker-compose.yml`: it applies its own copy | 0, and its row `erasure_replayed` (JSON line on stdout, with `by_kind` and the `PAPAIA_CORRELATION_ID` of the run) has `detail.source: "local_copy"` and `detail.local_copy: "complete"` | Applied, the add-on starts |
+| | 0, `detail.local_copy: "behind"` (the copy ends before the restore point) or `"missing"` (there is none) | The add-on starts with a warning |
+| | 0 without that row, or any other exit code | The step stays due, the add-on down |
+| Has no label | 0 | Applied, the add-on starts; with a warning when the row has `detail.journal_behind: true` |
+| | 1 to 124 | This version cannot apply deletions without the target: the add-on starts with a warning |
+| | 125 and above (Docker or a signal ended it) | The step stays due, the add-on down |
+
+After `recover-snapshot` the warning always comes: the module's own copy came back with the
+snapshot and does not know what was deleted since.
+
+`post-restore` runs in every case: no delegation is valid after a restore, so a revoked one does
+not come back either.
+
+**A warning means that what was deleted in the add-on itself since the restore point may be
+back** (papaia-flow: a run, notifications). Repeat it there. Erasures of persons are not among
+it: `papaia-ctl person erase` refuses without the journal folder.
+
+The audit trail names these objects where the add-on records them (papaia-flow: `run.erased`,
+with the id of the run as object). A whole restore takes the audit database back to the restore
+point as well; what came later is only in an export or your SIEM. A restore of one add-on
+(`--only=addon:<name>`) leaves it alone.
+
+Then confirm it: `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` (without
+`--confirm` it only says what is open). It writes one audit row (`accept_loss`). Until then
+`doctor state_epoch` warns; the open cases are in `state/erasure-not-applied.json`, which no
+restore replaces. The run itself is the audit row `module_action_run` with `detail.target:
+"none"` and `detail.not_applied` (`omitted`, `behind`, `missing`, `snapshot` or null); a step
+that was left out has the error code `erasure_replay_omitted`.
+
+With the profile on, none of this is needed: switch it on before you rely on restores.
+`recover-snapshot` needs the journal at the target; where there never was one it changes
+nothing and ends with exit code 3.
+
+### The journals of the core
+
 The writer also accepts the core sources `core-chat` (`erase`, `erase_subject`) and
 `model-gateway` (`erase`, `erase_subject`, `key_revoke`) in their own files; the deletion
 of a person in chat and model gateway and the revocation of gateway keys write them.
@@ -330,6 +391,19 @@ gate key in `X-Papaia-Gate-Service`, `GET /maintenance` the maintenance page (50
 `Retry-After: 60`, no caching) with the contact point and the correlation id. A lease
 that is missing, unreadable, `closed` or expired, and a check service that does not
 answer, show the maintenance page.
+
+**The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
+persons back after `restore`, `rollback` or `recover-snapshot`
+([person-requests.md](person-requests.md#erasure-check-after-a-restore)), it writes
+`startgate-hold.json` (`papaia.startgate-hold/1`: `{reason, findings, correlation_id, at}`,
+0600) to the service's key volume through `docker exec … lifecycle.py startgate-hold`
+(one JSON object on stdin). While the file is there, a lease that would be `open` is
+`closed` with the code `BLOCKED`; a file that cannot be read holds as well. The hold is a
+file of its own, so `startgate-state.json` keeps its format and stays readable for an
+older image. The health report carries it as `startgate.hold` (counts only) and `doctor
+startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`. A clean run of the check or `person
+verify-erasures --ack --reason=<text>` removes the file; the edge opens at the next lease
+(within 30 s).
 
 **The edge.** `papaia-ctl npm-provision` (also run by `start`) adds a managed block to
 the proxy's `server_proxy.conf`, which every proxy host includes, while the `lifecycle`
@@ -394,6 +468,22 @@ seq) and then `post-restore`. Each finished step is kept; a failure repeats only
 left. The generation rises to max(own, epoch) + 1; the own state is saved before
 `epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
 administration activates them.
+
+**After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
+the service has no state of its own, and the whole journal `identity` would be its backlog,
+with every account deactivated whose password ever changed. A backup therefore records what
+`identity` holds before it reads a volume (`erasure_journal` in `manifest.yaml`: the last
+`seq`, a SHA-256 over the entries up to it, and an HMAC under `security/erasure-hmac` over
+both, the id of the point and the checksum of Keycloak's database archive). Before the stack starts, `restore` writes the state into the
+empty volume: the generation of `epoch`, the copy of the journal, and as backlog every later
+entry plus, of the recorded ones, `account_delete` and `role_revoke`
+`group:<id>`. The gate then replays as above; nothing of chat or model gateway counts as
+applied, and an add-on's journal only when `restore` itself replays it before the add-on
+starts. Without the record (points of releases before 1.14.0), with a record that does not
+match, or with a damaged journal or `epoch`, the volume stays empty and the whole journal is
+replayed. `papaia-ctl` writes one audit row `startgate_seed` with the two counts. A rollback to
+1.13.0 runs the code of 1.13.0 and replays the whole journal
+([what to do](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
 
 **Failures.** A failed step in Keycloak, chat or model gateway keeps the edge closed
 (`replay_failed`, `CORE-STARTGATE-REPLAY-FAILED`); a failed module keeps only its own
@@ -504,9 +594,10 @@ value; the running service publishes it within a second and writes the audit row
 up to 20 s for the published list and says when it has not appeared yet.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
-`papaia-ctl backup` leaves out. After a restore the service makes a new key, so an old
-key from a backup can never sign lists again. Modules that keep a copy of the public key
-must take the new one then.
+`papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
+new host and after `restore --restart-clean` the service makes a new key, and modules that
+keep a copy of the public key must take the new one; a restore without that flag keeps the
+volume and the key.
 
 The revocation list does not cover what a restore point brings back from before it: the
 realm's sessions and the consents behind delegations. `restore` runs `papaia-ctl

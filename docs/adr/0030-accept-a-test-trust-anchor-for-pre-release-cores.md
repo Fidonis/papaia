@@ -222,3 +222,38 @@ writes nothing else; without the option nothing changes.
 **Why.** A candidate is set up and its modules installed through the same steps as a
 delivery; a step that reads the bill of materials without the anchor stops the candidate run
 at a point the delivery passes.
+
+## Amendment 5 (2026-12-16): `addon upgrade` and `addon rollback`
+
+The text above and amendments 1 to 4 stand, except for one paragraph of amendment 3: that
+`addon upgrade` and `addon rollback` do not take the option is superseded here.
+
+**Context.** Amendment 3 left the two commands out because their image check ran only after
+the switch to the other version, and named stop, `addon upgrade --no-restart` and `addon
+start` as the way to test a candidate. Both reasons are gone. `addon upgrade` checks the
+images of the new version before it changes anything, and moves the registration back when
+the check after the switch refuses. And the sequence does not work for Paperless: both
+commands read the bill of materials in their offer check (its gate must be listed), always
+against the release key, so on a candidate core they refused with "signature: verification
+failed" whatever the options (#779).
+
+**Decision.** `addon upgrade` and `addon rollback` take `--test-trust-anchor=FILE` under
+every rule of the decision above. It reaches the offer check (audited as `module-offer`) and
+the image checks (`addon-upgrade`, `addon-rollback`, and `restore` for `--restore-data`),
+also when a refused `addon upgrade` moves the registration back by itself. It does not go
+with `--insecure-images`, also where no container is recreated and no image is checked. All
+rows of one command carry the correlation id the banner names; `addon install` wrote them
+under another one.
+
+A release core is unchanged: it refuses the option before anything else is read, and without
+the option both checks use the pinned release key.
+
+**Why.** An upgrade of Paperless is tested on a candidate core before the bill of materials
+is signed with the release key, through the checks a delivery passes.
+
+**Alternatives considered.**
+
+- **Skip the offer check with `--insecure-images`.** Rejected: that option exists on release
+  cores too, and Paperless without its gate trusts a request header.
+- **Skip the offer check on a pre-release core.** Rejected: a candidate would fail open, and
+  the check would go untested.

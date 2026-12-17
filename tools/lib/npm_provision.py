@@ -1299,11 +1299,14 @@ def _gate_steps(
             file=sys.stderr,
             flush=True,
         )
+    # The include of the Paperless route in the current form before the proxy reloads
+    # (Fidonis/papaia#630); a changed route makes the proxy manager reload by itself.
+    include = paperless_gate.sync_include(config_dir)
     ok = _paperless_route(base_url, token, config_dir, certs, mine)
     guarded = _app_origin_guard(project, root)
     if guarded is None:
         ok = False
-    if (changed or guarded) and not paperless_gate.reload_proxy(project):
+    if (changed or guarded or include) and not paperless_gate.reload_proxy(project):
         print(
             "WARNING: the proxy did not reload; server_proxy.conf takes effect at its next start.",
             file=sys.stderr,

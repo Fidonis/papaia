@@ -51,6 +51,7 @@ from . import (
     hosted_model,
     keycloak_role_sync,
     knowledge_map,
+    local_ca,
     localai_native,
     me_profile,
     model_gateway,
@@ -79,6 +80,14 @@ BASE_RENDER_TARGETS: list[str] = [
     "infra/keycloak/keycloak.conf",
     "infra/keycloak/themes/papaia",
 ]
+
+# The realm Keycloak imports on its first start (bake_realm_secrets), a folder it mounts.
+REALM_IMPORT_DIR = "infra/keycloak/realm-import"
+# What containers mount from the rendered configuration: Keycloak (its configuration, the
+# realm import and the login theme), LibreChat, LiteLLM, SearXNG and the others. A container
+# that runs as an account of its own reads a file only when everyone may read it and lists a
+# folder only when everyone may search it (doctor rendered_files).
+CONTAINER_READ_PATHS: tuple[str, ...] = (*BASE_RENDER_TARGETS, REALM_IMPORT_DIR)
 
 _STRUCTURED_SUFFIXES = {".yaml", ".yml", ".json"}
 
@@ -268,16 +277,47 @@ def _active_layers(config_dir: Path) -> list[dict]:
     return _profile_layers(config_dir) + deployment.active_addons(deployment.load(config_dir))
 
 
+def unreadable_paths(config_dir: Path) -> list[str]:
+    """The rendered paths of CONTAINER_READ_PATHS a container that runs as an account of its
+    own cannot read: a file not everyone may read, a folder not everyone may list and search.
+    Relative to `config_dir`, with the mode, in order; a path not rendered yet is no finding.
+    Symbolic links are not followed (the overlay is never linked into the rendered tree)."""
+    found: list[str] = []
+    for rel_path in CONTAINER_READ_PATHS:
+        top = config_dir / rel_path
+        if top.is_symlink() or not top.exists():
+            continue
+        walked = [top]
+        if top.is_dir():
+            for folder, dirs, files in os.walk(top, followlinks=False):
+                dirs.sort()
+                walked += [Path(folder) / name for name in sorted(dirs + files)]
+        for path in walked:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            needed = 0o005 if stat.S_ISDIR(info.st_mode) else 0o004
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & needed != needed:
+                found.append(f"{path.relative_to(config_dir).as_posix()} ({mode:o})")
+    return found
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
     ensure_relay_sender(config_dir, repo_root)
+    # The private keys of Keycloak's TLS out of certs/, which many services mount (an older
+    # release or restore point keeps them there), before any of them starts.
+    for name in local_ca.secure(config_dir):
+        print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
         base_path = repo_root / "src" / target
         if base_path.is_dir():
             _render_dir(target, repo_root, config_dir, active_addons)
+            common.share_tree(config_dir / target)
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
@@ -459,7 +499,10 @@ def ensure_me_secrets(config_dir: Path) -> None:
     """With the `me` profile, the file secrets of the profile exist before `up`, written
     from their generated values in infra/me/.env (src/infra/me/docker-compose.yml). The
     folder is the owner's alone; the file is readable inside the containers that mount
-    it (prefs as 10001, prefs-db as postgres), like the 0444 file of a Docker secret."""
+    it (prefs as 10001, prefs-db as postgres), like the 0444 file of a Docker secret.
+
+    The file is written only when the value changed: prefs and prefs-db mount it as a
+    single file, and a running prefs would lose it on every render (write_if_changed)."""
     if "me" not in _active_profiles(config_dir):
         return
     values = common.parse_env_file(config_dir / "infra" / "me" / ".env")
@@ -472,8 +515,8 @@ def ensure_me_secrets(config_dir: Path) -> None:
         path = config_dir / rel
         common.ensure_dir(path.parent)
         os.chmod(path.parent, 0o700)
-        common.atomic_write_private(path, value)
-        os.chmod(path, 0o644)
+        # The temp file is 0600 until it has the value; the folder is 0700 already.
+        common.write_if_changed(path, value, mode=0o644)
 
 
 RELAY_SENDER_WRITER = "papaia-ctl/relay-sender"
@@ -1210,6 +1253,7 @@ def _render_binary(
     common.ensure_dir(target.parent)
     tmp_path = target.with_suffix(target.suffix + ".tmp")
     tmp_path.write_bytes(content_path.read_bytes())
+    os.chmod(tmp_path, common.SHARED_FILE_MODE)
     os.replace(tmp_path, target)
 
 
@@ -1219,7 +1263,10 @@ def _render_file(
     content = _effective_text(rel_path, repo_root, config_dir, active_addons)
     if content is None:
         return
-    common.atomic_write(config_dir / rel_path, content)
+    # Several targets are mounted as single files (keycloak.conf, librechat.yaml, the
+    # LiteLLM and SearXNG configuration, ...): an unchanged one keeps its file, so a
+    # render while the stack runs does not take it from the running container.
+    common.write_if_changed(config_dir / rel_path, content)
 
 
 def preview(config_dir: Path, repo_root: Path, rel_path: str, overlay_text: str | None) -> dict:
@@ -1421,6 +1468,10 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     resolved = json.dumps(realm, indent=2, ensure_ascii=False) + "\n"
 
-    out_dir = config_dir / "infra/keycloak/realm-import"
+    out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
+    # The file holds client secrets, and everyone may read it, for Keycloak. The folder above
+    # the mounts keeps the other accounts of the host out; Docker resolves the path as root.
+    common.restrict(config_dir / "infra/keycloak", 0o700)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
+    common.share_tree(out_dir)

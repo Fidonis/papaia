@@ -6,8 +6,8 @@ with a local test key, because the release key signs deliveries only. The option
 `--test-trust-anchor=FILE` lets exactly one `papaia-ctl` command (`start`, `upgrade`,
 `pairing confirm`, `pairing list`, `suite verify`, `setup` in its question round, pairing
 step and module offer, `restore`, `restore-scoped` and `addon start` in their image checks,
-and `addon install` in its image and offer checks) accept a bill of materials of scope
-`test` signed with the public key in FILE.
+and `addon install`, `addon upgrade` and `addon rollback` in their image and offer checks)
+accept a bill of materials of scope `test` signed with the public key in FILE.
 Its limits:
 
 - **Pre-release cores only.** The core `VERSION` must carry a SemVer pre-release part
@@ -44,16 +44,15 @@ MAX_VERSION_BYTES = 64
 MAX_KEY_BYTES = 4096
 MAX_PATH_CHARS = 4096
 # The papaia-ctl commands that take the option; each names itself in banner and audit.
-# `addon upgrade` and `addon rollback` do not: they check images only after the switch
-# to the other version (ADR 0030, amendment 3).
 COMMANDS = ("start", "upgrade", "pairing-confirm", "pairing-list", "suite-verify", "setup",
-            "restore", "restore-scoped", "addon-install", "addon-start")
+            "restore", "restore-scoped", "addon-install", "addon-start", "addon-upgrade",
+            "addon-rollback")
 # The checks such a command runs inside it: the image checks (lib/sh/lifecycle.sh
 # `_verify_images`), the restore step of `start`, `restore` and `restore-scoped` (both
-# audited as `restore`) and the module stages of `upgrade` among them, and the module offer
-# of `setup` (its question round and the offer after the pairing step) and of `addon
-# install` (lib/module_offer.py).
-AUDIT_COMMANDS = (*COMMANDS, "addon-upgrade", "addon-rollback", "module-offer")
+# audited as `restore`) and the module stages of `upgrade` (audited as `addon-upgrade`) among
+# them, and the module offer of `setup` (its question round and the offer after the pairing
+# step) and of `addon install`, `addon upgrade` and `addon rollback` (lib/module_offer.py).
+AUDIT_COMMANDS = (*COMMANDS, "module-offer")
 
 # A SemVer 2.0.0 version with a pre-release part and no build metadata: numeric
 # identifiers without leading zeros, one optional trailing newline, nothing else.
@@ -147,7 +146,7 @@ def audit_row(
     *,
     result: str = "allowed",
 ) -> dict:
-    """The `papaia.audit/1` row of one use of the anchor. No key material, no content of
+    """The journal row of one use of the anchor. No key material, no content of
     the bill of materials: its digest only."""
     row = images._row(
         _label(command),
@@ -245,7 +244,7 @@ def end_banner(command: str, fingerprint: str, exit_code: int, correlation: str)
 # The commands whose hyphen joins a command and its subcommand in COMMANDS; every other
 # name (`restore-scoped`) is shown as it is typed.
 _SUBCOMMANDS = ("pairing-confirm", "pairing-list", "suite-verify", "addon-install",
-                "addon-start")
+                "addon-start", "addon-upgrade", "addon-rollback")
 
 
 def _shown(command: str) -> str:

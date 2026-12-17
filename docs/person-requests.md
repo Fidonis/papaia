@@ -21,6 +21,8 @@ papaia-ctl person status   <request>
 papaia-ctl person run      <request>
 papaia-ctl person handover <request>
 papaia-ctl person sweep
+papaia-ctl person verify-erasures [--json] [--since=TIME]
+papaia-ctl person verify-erasures --ack --reason=<text>
 ```
 
 | Command | Does | Exit |
@@ -31,11 +33,13 @@ papaia-ctl person sweep
 | `run` | runs a confirmed request | 0 done; 1 partial (`export`: the archive is written, a module is missing and `index.json` names it; `erase`: a module or a transfer failed, the others are named); 2 refused before any module ran (request not confirmed, expired or already run, input, declarations, no erasure journal) |
 | `handover` | deletes the archive of an export once it is handed over | 0, 2 |
 | `sweep` | deletes every archive older than 14 days (every `person` command does this first) | 0 |
+| `verify-erasures` | whether what the erasure journals record as gone is back ([below](#erasure-check-after-a-restore)); reads only | 0 nothing back, 1 findings, 2 a part could not be checked |
 
 `--sub`, `--requested-by`, `--confirmed-by` and `--transfer-to` take 1 to 255 characters of
 `A-Z a-z 0-9 . _ : @ + -`, starting with a letter or digit. `--requested-by` is the person
-who files the request, `--confirmed-by` the second person who confirms it; they must
-differ. `--transfer-to` must name another person than `--sub`. `run` works on a single host
+who files the request, `--confirmed-by` the second person who confirms it. They must
+differ while `approvals.four_eyes` is `on`; while it is `off`, one person may be named as
+both and confirms the request alone (flagged `selbstfreigabe`). `--transfer-to` must name another person than `--sub`. `run` works on a single host
 installation; in a distributed installation it stops with a message.
 
 ## Requests and confirmation
@@ -123,9 +127,9 @@ checked the case enables the account again; the service does not disable it a se
 out. Chat, model gateway and identity provider are included through the core paths
 ([below](#the-core-services)); `papaia-lifecycle` (its tombstone stays as long as the
 erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence), the
-contents of uploaded chat files, the gateway's usage rows and the container logs of chat
-and gateway are listed as not included, with the reason
-([what the core paths do not reach](#the-core-services)).
+contents of uploaded chat files with their text sections in the file search, the gateway's
+usage rows and the container logs of chat and gateway are listed as not included, with the
+reason ([what the core paths do not reach](#the-core-services)).
 
 ## The core services
 
@@ -287,13 +291,67 @@ erased data is still in the backups. The erasure journal keeps it from coming ba
 the entries the modules wrote here are applied again (see
 [Wiederherstellung](de/wiederherstellung.md)).
 
+## Erasure check after a restore
+
+`papaia-ctl person verify-erasures` checks, independently of the replay, that nothing the
+erasure journals record as gone is back. It only reads:
+
+- the journals at the backup target (`$PAPAIA_BACKUP_DIR/erasure-journal/`) plus the entries
+  only the mirror holds, merged as a restore merges them;
+- Keycloak, through the path the admin steps use (on the host a one-shot container on the
+  stack network, which lists account ids and reads no key; papaia-ctl makes the references
+  in memory): an account the journal `identity` deleted that exists again, an account it
+  deactivated that is enabled, a group it removed (`role_revoke` of `group:<id>`) that the
+  account holds again. Persons are matched by the journal's `subject_ref` (HMAC under
+  `security/erasure-hmac`), never by name or mail address;
+- every active add-on that declares the reserved action `erasure-verify` (below). An add-on
+  with a journal and without the action is listed as not checked.
+
+Deletions are compared over the whole journal: a deleted account id never comes back on
+purpose. Deactivations and group removals can be undone on purpose later, so they are
+compared only from a point in time on: `--since=TIME` (an ISO 8601 date or time, or a
+restore point id such as `2026-12-01_08-00-00`; without a zone it is local time), or the
+restore point of the run after a restore. A reset of credentials and a role removal without
+a group cannot be compared and are counted as such. With an external identity provider the
+accounts are not compared (the output says so; it is not exit 2).
+
+The output names counts and journal seqs, never an account id, name or mail address;
+`--json` gives the same for papaia-manager. Each run writes `state/erasure-verify.json` and
+one `papaia.audit/1` row `erasure_verify` with counts only. Exit 0: nothing back; 1:
+findings; 2: the target, Keycloak or an add-on's check could not be read.
+
+**After `restore`, `rollback` and `recover-snapshot`** the check runs by itself once the
+stack is up, after `post-restore` and the erasure probe, and once the start gate has
+finished comparing (at most 300 s). It needs the `lifecycle` profile, which keeps the
+erasure journal. With findings it prints the next step and holds the core start gate closed
+(papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
+`CORE-STARTGATE-ERASURE-HOLD`) until
+
+- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
+  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
+  by hand checks from the point in time of the run that set the hold, or
+- an administrator acknowledges with `--ack --reason=<text>`: one audit row
+  `erasure_verify_acknowledged` with the reason.
+
+The command that ran the check still succeeds. `doctor state_epoch` shows the last run: `fail`
+while it holds the gate, `warn` for findings or parts not checked.
+
+**The add-on side.** The reserved action `erasure-verify` runs as `docker compose run --rm -T`
+of the declared service, standard input closed, with `PAPAIA_ERASURE_SINCE` (ISO 8601 UTC,
+empty for the whole journal) and `PAPAIA_CORRELATION_ID`. It reads the add-on's own journal
+and its data and changes nothing. Exit 0: nothing of an erased person is back; exit 1: data
+is back, the last line of stdout may be `{"returned": <count>}`; any other exit: not checked.
+`addon run` does not offer the action. It needs no contract generation: a core that does not
+know it offers it as a plain action, which only reads.
+
 ## Not part of this version
 
 - The manager page that lists and confirms requests and shows the passphrase; until it is
   there, the manager calls the routes above.
 - The pseudonymous extract of the audit trail and the entries of `papaia-lifecycle`; they
   are listed as not included.
-- The contents of uploaded chat files on the chat's file volume and the chat's search
+- The contents of uploaded chat files on the chat's file volume, the text sections of them
+  in the database of the chat's file search (`librechat-vectordb`) and the chat's search
   index (the file records are erased); listed as not included.
 - The gateway's per-request usage rows and daily usage sums under the chat account id; listed
   as not included and in the erasure proof as `not erased`, until an erase path for them is

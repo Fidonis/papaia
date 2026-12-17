@@ -1,9 +1,9 @@
 {
   "format": "papaia.knowledge-map-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-knowledge-map:0.3.0@sha256:079bc81563331f6ddd085678e8c42fce48889666c178842c06a0d9af4d1d219a",
+  "image": "ghcr.io/fidonis/papaia-knowledge-map:0.3.1@sha256:e22430083ebaa45976d7f2396c9b238188ca5d9aae7b076e9d78720cc8604b8c",
   "source": {
     "repository": "papaia-knowledge-map",
-    "commit": "9157472464796bfebd54272d9a62d140882bfdff"
+    "commit": "108137b296acec77b22bbf0d028b64a6045e00af"
   },
   "reads": [
     "AUTHZ_ALLOWLIST_FILE",

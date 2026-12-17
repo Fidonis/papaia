@@ -18,7 +18,10 @@ therefore treated like every image of the Compose project:
 
 from __future__ import annotations
 
+import io
+import os
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -43,7 +46,7 @@ from test_images import (
 )
 from test_topology import FULL, dmz_split, write_topology
 
-from lib import cli, cluster, common, images, keycloak_admin_path
+from lib import cli, cluster, common, images, keycloak_admin_path, nodes, topology
 
 MIRROR = "127.0.0.1:52240/unpublished/"
 D6 = "sha256:" + "6" * 64
@@ -143,6 +146,40 @@ def test_the_one_shot_container_runs_the_mirrored_reference_by_digest(monkeypatc
 
 
 # ── which installations run the runner ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("caller", [(0, 0), (1000, 1000), (997, 987)])
+@pytest.mark.parametrize(
+    ("node", "wanted"),
+    [
+        # One host, and the controller's own node: the ids `setup` wrote, whoever calls.
+        (False, lambda caller: "1000:1000"),
+        # Another node: its files belong to the caller, its .env names the controller's ids.
+        (True, lambda caller: f"{caller[0]}:{caller[1]}"),
+    ],
+)
+def test_the_one_shot_container_runs_as_the_owner_of_what_it_mounts(
+    monkeypatch, tmp_path, caller, node, wanted
+):
+    monkeypatch.setattr(os, "getuid", lambda: caller[0])
+    monkeypatch.setattr(os, "getgid", lambda: caller[1])
+    if node:
+        (tmp_path / topology.NODE_MANIFEST).write_text('{"node": "edge"}', encoding="utf-8")
+    argv = keycloak_admin_path.oneshot_argv(
+        {"UID": "1000", "GID": "1000"}, tmp_path, REPO, ["keycloak-role-sync"]
+    )
+    assert argv[argv.index("--user") + 1] == wanted(caller)
+
+
+def test_a_node_has_its_manifest_where_the_one_shot_container_looks(tmp_path):
+    """`node.json` marks a node's configuration folder; the controller's own never has one."""
+    inst = Installation(tmp_path, FULL)
+    inst.setup(*FULL)
+    write_topology(inst.config, dmz_split())
+    run_cli(inst.repo, inst.config, "render")
+    assert not (inst.config / topology.NODE_MANIFEST).exists()
+    with tarfile.open(fileobj=io.BytesIO(nodes.bundle_archive(inst.config, "edge"))) as tar:
+        assert topology.NODE_MANIFEST in {name.removeprefix("./") for name in tar.getnames()}
 
 
 def test_the_runner_is_installed_on_the_host_admin_path(tmp_path):

@@ -20,12 +20,15 @@ restore does), and the stack is not started again.
 
 `recover-snapshot` marks them the same way after a VM or volume snapshot came back.
 
+Without the `lifecycle` profile there is no journal at the target; what a due
+`erasure-replay` comes to then is decided in lib/erasure_targetless.py.
+
 `addon run` does not run these actions and does not list them: their only callers are
 `restore` (also through `rollback`) and `recover-snapshot`, with the trigger they name in
 `PAPAIA_ERASURE_TRIGGER` and their correlation id in `PAPAIA_CORRELATION_ID`. An
 `erasure-replay` that prints its kit row `erasure_replayed` as one JSON line on standard
 output has its counts in the audit row and in the operator output. Every run is one
-`papaia.audit/1` row in the host's audit journal, with the exit code and without content.
+row in the host's audit journal, with the exit code and without content.
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ import re
 import time
 from pathlib import Path
 
-from . import common, compat, deployment, images
+from . import common, compat, deployment, erasure_targetless, images
 
 MARKER = "module-actions.pending"
 FORMAT = "papaia.module-actions-pending/1"
@@ -45,6 +48,10 @@ RESERVED = ("erasure-replay", "post-restore")
 # Reserved as well (contract generation 15), run only by `papaia-ctl person export|erase`
 # (lib/person.py), never by a restore and never by `addon run`.
 PERSON_ACTIONS = ("person-export", "person-erase", "transfer-ownership")
+# Reserved as well, run only by `papaia-ctl person verify-erasures` (lib/erasure_verify.py):
+# whether data of erased persons is back. It reads only; a core that does not know it
+# runs it as a plain action, so it needs no contract generation.
+CHECK_ACTION = "erasure-verify"
 # `recover-snapshot` after a state that came back without `restore` (a VM or volume
 # snapshot; sicherheit §4.9 (3), BE-16a Nr. 4).
 TRIGGERS = ("restore", "rollback", "recover-snapshot")
@@ -65,8 +72,12 @@ class ModuleActionError(Exception):
     """A pending file, a request or a manifest the step cannot act on safely."""
 
 
+class ReplayUnproven(ModuleActionError):
+    """An `erasure-replay` without a target that ended with exit 0 and without proof."""
+
+
 def is_reserved(name: str) -> bool:
-    return name in RESERVED or name in PERSON_ACTIONS
+    return name in RESERVED or name in PERSON_ACTIONS or name == CHECK_ACTION
 
 
 def reserved_actions(manifest: dict) -> list[str]:
@@ -261,7 +272,7 @@ def _row(operation: str, event: str, effect: str, result: str, error_code: str |
          detail: dict, correlation_id: str) -> dict:
     now = time.time()
     return {
-        "format": "papaia.audit/1",
+        "format": images.JOURNAL_FORMAT,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         + f".{int(now % 1 * 1000):03d}Z",
         "correlation_id": correlation_id,
@@ -284,9 +295,9 @@ MAX_OUTPUT = 1 << 20
 _KINDS = ("erase", "erase_subject", "delivery", "revoke")
 
 
-def replayed_counts(output: str, correlation_id: str) -> dict[str, int] | None:
-    """{kind: count} of the `erasure_replayed` row the action printed for this run, or
-    None without one. Only the counts are read; a line that is no such row is skipped."""
+def replayed_detail(output: str, correlation_id: str) -> dict | None:
+    """`detail` of the `erasure_replayed` row the action printed for this run, with valid
+    counts in `by_kind`, or None without one. A line that is no such row is skipped."""
     found = None
     for line in output[:MAX_OUTPUT].splitlines():
         line = line.strip()
@@ -307,14 +318,16 @@ def replayed_counts(output: str, correlation_id: str) -> dict[str, int] | None:
         by_kind = row["detail"].get("by_kind")
         if not isinstance(by_kind, dict):
             continue
-        counts = {}
-        for kind, value in by_kind.items():
-            if kind not in _KINDS or type(value) is not int or not 0 <= value < 2**53:
-                break
-            counts[kind] = value
-        else:
-            found = counts
+        if all(kind in _KINDS and type(value) is int and 0 <= value < 2**53
+               for kind, value in by_kind.items()):
+            found = row["detail"]
     return found
+
+
+def replayed_counts(output: str, correlation_id: str) -> dict[str, int] | None:
+    """{kind: count} of that row, or None without one."""
+    detail = replayed_detail(output, correlation_id)
+    return None if detail is None else dict(detail["by_kind"])
 
 
 def _read_output(path: str | None) -> str:
@@ -327,36 +340,72 @@ def _read_output(path: str | None) -> str:
         return ""
 
 
+def replay_knows_no_target(config_dir: Path, repo_root: Path, name: str) -> bool:
+    """Whether the `erasure-replay` of `name` applies its local copy without a target."""
+    entry = next((a for a in (deployment.load(config_dir) or {}).get("addons") or []
+                  if a.get("name") == name), None)
+    manifest = _manifest(config_dir, repo_root, name)
+    if entry is None or manifest is None:
+        return False
+    spec = compat.addon_actions(manifest).get("erasure-replay")
+    return spec is not None and erasure_targetless.applies_local_copy(
+        deployment.resolve_addon_path(entry, repo_root), spec["service"]
+    )
+
+
 def done(config_dir: Path, name: str, action: str, exit_code: int,
-         output_file: str | None = None) -> dict[str, int] | None:
+         output_file: str | None = None, *,
+         without_target: bool | None = None) -> dict[str, int] | None:
     """Record one run of a due action: one audit row, and on exit code 0 the step is no
-    longer due. Returns the counts an `erasure-replay` reported (see replayed_counts)."""
+    longer due. Returns the counts an `erasure-replay` reported (see replayed_counts).
+
+    `without_target`: the `erasure-replay` ran without a journal at the target; the value
+    says whether the module knows that case (lib/erasure_targetless.py). The step can then
+    be settled with another exit code, and ReplayUnproven is raised when exit code 0 is no
+    proof; the step stays due."""
     if type(exit_code) is not int or not 0 <= exit_code <= 255:
         raise ModuleActionError("exit code must be 0..255")
     doc = load(config_dir)
     if doc is None or name not in doc["modules"] or action not in doc["modules"][name]:
         raise ModuleActionError(f"{action} of add-on {name} is not due")
     ok = exit_code == 0
-    counts = None
+    settled, error = ok, None if ok else "module_action_failed"
+    replayed = counts = loss = None
     if ok and action == "erasure-replay":
-        counts = replayed_counts(_read_output(output_file), doc["correlation_id"])
+        replayed = replayed_detail(_read_output(output_file), doc["correlation_id"])
+        counts = None if replayed is None else dict(replayed["by_kind"])
     detail = {"addon": name, "action": action, "trigger": doc["trigger"],
               "restore_point": doc["restore_point"], "exit_code": exit_code}
     if counts is not None:
         detail.update({"count": sum(counts.values()), "by_kind": counts})
+    if without_target is not None and action == "erasure-replay":
+        verdict = erasure_targetless.judge(without_target, exit_code, replayed, doc["trigger"])
+        settled, loss = verdict.error is None, verdict.loss
+        error = verdict.error or (None if ok else "erasure_replay_omitted")
+        detail.update({"target": erasure_targetless.NONE, "not_applied": loss})
     images.append_audit(config_dir, _row(
         doc["trigger"], "module_action_run",
         "delete" if action == "erasure-replay" else "write",
-        "allowed" if ok else "error",
-        None if ok else "module_action_failed",
+        "error" if error else "allowed",
+        error,
         detail,
         doc["correlation_id"],
     ))
-    if ok:
+    if loss is not None:  # before the step is settled: a crash in between repeats it
+        erasure_targetless.remember(
+            config_dir, name, reason=loss, restore_point=doc["restore_point"],
+            trigger=doc["trigger"], correlation_id=doc["correlation_id"],
+        )
+    if settled:
         doc["modules"][name] = [a for a in doc["modules"][name] if a != action]
         if not doc["modules"][name]:
             del doc["modules"][name]
         _store(config_dir, doc)
+    elif ok:
+        raise ReplayUnproven(
+            f"erasure-replay of add-on {name} ended without the row that says what it applied "
+            "from its own copy of the journal"
+        )
     return counts
 
 

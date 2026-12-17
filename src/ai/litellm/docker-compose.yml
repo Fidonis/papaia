@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   litellm:
     logging: *papaia-logging
-    image: ghcr.io/berriai/litellm:1.112.3@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
+    image: ghcr.io/berriai/litellm:1.113.4@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed
     restart: unless-stopped
     # Root, as the image ran up to 1.110. From 1.112 it starts as uid 65532, which can
     # neither append to the audit outbox and its counter nor read the client key of the
@@ -32,6 +32,11 @@ services:
       # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
       # (docs/audit.md). Without the certificate the rows wait in the outbox.
       PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      # The public address of the gateway (root .env, derived by setup). LiteLLM builds the
+      # callback of its UI sign-in from it; without it from the request, which behind the
+      # edge arrives as plain http, and the identity provider refuses that callback
+      # ("Invalid parameter: redirect_uri"). The same base as GENERIC_REDIRECT_URI.
+      PROXY_BASE_URL: ${LITELLM_PUBLIC_URL}
     volumes:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/ai/litellm/config.yaml
@@ -107,7 +112,9 @@ services:
 
   litellm-db:
     logging: *papaia-logging
-    image: postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    # With the Debian release in the tag: the bill of materials lists one digest per tag, and
+    # postgres:16.16 stays the digest an installed papaia-data 0.1.0 runs.
+    image: postgres:16.16-trixie@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
@@ -130,7 +137,7 @@ services:
 
   litellm-prometheus:
     logging: *papaia-logging
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     env_file:
       - ./.env
