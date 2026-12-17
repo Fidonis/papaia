@@ -45,3 +45,34 @@ exceptions:
       neither the package nor the program, checked in the built image for both platforms.
     expires: 2026-12-31
     approved_by: ISB, Fidonis GmbH, 2026-12-16
+  # papaia-audit for arm64 only; the entries go once Alpine serves busybox 1.37.0-r33 or later for aarch64.
+  - id: CVE-2026-38754
+    package: busybox
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
+      ash shell on crafted input. The image starts Python, not a shell; the health check runs
+      one fixed shell command without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-16
+  - id: CVE-2026-38754
+    package: busybox-binsh
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
+      ash shell on crafted input. The image starts Python, not a shell; the health check runs
+      one fixed shell command without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-16
+  - id: CVE-2026-38754
+    package: ssl_client
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
+      ash shell on crafted input. The image starts Python, not a shell; the health check runs
+      one fixed shell command without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-16

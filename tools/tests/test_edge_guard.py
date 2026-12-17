@@ -487,6 +487,10 @@ def test_the_cookie_value_never_leaves_the_parser():
 # secret) are the only ones with a domain. Setup derives it, and leaves it empty while the
 # apps share the platform's site (lib/resolve.py `cookie_domain`).
 FRAME_COOKIE_LINES = {
+    (
+        "src/infra/me/docker-compose.yml",
+        "ME_COOKIE_DOMAIN: ${ME_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}",
+    ),
     ("src/.env.example", "PAPAIA_COOKIE_DOMAIN="),
     ("src/manager/docker-compose.yml", "PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}"),
     (
