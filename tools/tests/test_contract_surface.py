@@ -159,7 +159,13 @@ _SURFACE_CHANGED = (
 # for every `mcp-*` audience of the register. The realm sync of an older core stops at a
 # role its register does not name, so an add-on that declares one of them declares
 # addon_api 24 and an older core refuses it at the gate.
-ADDON_API_WINDOW = (1, 24)
+#
+# Gen 26 (additive, no manifest key): the CA of the service behind the personal area of a
+# `personal_settings` declaration of contract 2 (the `address` of its `exposes` entry of kind
+# `me`) reaches Mein Bereich in `module-ca/`, as for the `endpoint` of contract 1. An older
+# core writes none, so an add-on that serves a contract-2 area over https declares
+# addon_api 26 and an older core refuses it at the gate.
+ADDON_API_WINDOW = (1, 26)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -249,6 +255,12 @@ ADDON_API_GENERATIONS = {
         " register; every exchange scope carries the flat `roles` claim, so a tool server"
         " can check the module role of an exchanged token; every `mcp-*` audience of the"
         " register is an audit source"
+    ),
+    26: (
+        "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
+        " service a `personal_settings` declaration of contract 2 names through its"
+        " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
+        " the `endpoint` of contract 1; ADR 0044)"
     ),
 }
 

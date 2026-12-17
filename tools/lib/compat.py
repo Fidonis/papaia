@@ -139,6 +139,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " can check the module role of an exchanged token; every `mcp-*` audience of the"
         " register is an audit source"
     ),
+    26: (
+        "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
+        " service a `personal_settings` declaration of contract 2 names through its"
+        " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
+        " the `endpoint` of contract 1; ADR 0044)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
