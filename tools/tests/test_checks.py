@@ -204,6 +204,56 @@ def test_the_gate_refuses_a_check_on_a_service_the_add_on_does_not_have():
         checks.check_manifest(_one(), "web", services=["db"])
 
 
+def test_checks_are_generation_25_of_the_contract():
+    from lib import compat
+
+    assert compat.GENERATION_FEATURES["checks"] == 25
+    assert "`checks:`" in compat.ADDON_API_GENERATIONS[25]
+    assert compat.manifest_generation_features({"checks": PAPERLESS_CHECKS}) == [("checks", 25)]
+    assert compat.manifest_generation_features({"name": "web"}) == []
+
+
+def test_a_core_below_generation_25_refuses_an_add_on_with_checks():
+    from lib import compat
+
+    manifest = {"name": "web", "requires": {"addon_api": [2]}, **_one()}
+    old = compat.CoreTarget(platform_version="1.14.0", addon_api=(1, 24), services=None)
+    refused = compat.evaluate_addon("web", manifest, old)
+    assert refused.status == compat.STATUS_INCOMPATIBLE
+    assert "`checks` (addon_api 25)" in refused.reason
+    new = compat.CoreTarget(platform_version="1.15.0", addon_api=(1, 25), services=None)
+    assert compat.evaluate_addon("web", manifest, new).status == compat.STATUS_OK
+
+
+def test_the_gate_names_a_malformed_declaration_and_a_service_the_compose_file_lacks(tmp_path):
+    from lib import compat
+
+    core = compat.CoreTarget(platform_version="1.15.0", addon_api=(1, 25), services=None)
+    cron = {"name": "web", **_one(every=None, schedule="0 * * * *")}
+    result = compat.evaluate_addon("web", cron, core)
+    assert result.status == compat.STATUS_ERROR and result.axis == compat.CHECKS_AXIS
+    assert "use every:" in result.reason
+
+    manifest = {"name": "web", **_one()}
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"db": {}}}))
+    result = compat.evaluate_addon("web", manifest, core, addon_path=tmp_path)
+    assert result.status == compat.STATUS_ERROR and result.axis == compat.CHECKS_AXIS
+    assert "the service 'web'" in result.reason
+
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"web": {}}}))
+    assert compat.evaluate_addon("web", manifest, core, addon_path=tmp_path).status != (
+        compat.STATUS_ERROR
+    )
+
+
+def test_the_services_of_a_compose_file_are_read_or_unknown(tmp_path):
+    assert checks.compose_services(tmp_path) is None
+    (tmp_path / "docker-compose.yml").write_text("services: [")
+    assert checks.compose_services(tmp_path) is None
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"a": {}, "b": {}}}))
+    assert checks.compose_services(tmp_path) == ["a", "b"]
+
+
 # ── settings ──────────────────────────────────────────────────────────────────
 
 
@@ -505,7 +555,7 @@ def test_a_sent_mail_leaves_an_audit_row_without_its_content(tmp_path, config, r
     _run(config, docker, Mailbox())
     rows = [json.loads(line) for line in (config / images.AUDIT_LOG).read_text().splitlines()]
     assert len(rows) == 1
-    assert rows[0]["event"] == "alert_mail_sent" and rows[0]["effect"] == "send"
+    assert rows[0]["event"] == "alert_mail_sent" and rows[0]["effect"] == "check"
     assert rows[0]["detail"] == {"recipients": 1, "failing": 1, "recovered": 0}
     assert "secret" not in json.dumps(rows[0]) and "ops@" not in json.dumps(rows[0])
 

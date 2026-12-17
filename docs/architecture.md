@@ -527,7 +527,8 @@ allow lists of the add-on servers" below and in [`audit.md`](audit.md), generati
 (`networks.join_addons[].optional`) in [`offered-networks.md`](offered-networks.md),
 generation 23 (`events`) in [`events.md`](events.md). Generation 24 adds no manifest key:
 an add-on that declares one of its roles lists `requires.addon_api: [24]`, because the
-realm sync of an older core stops at a role its register does not name.
+realm sync of an older core stops at a role its register does not name. Generation 25
+(`checks`) is described in [`alerting.md`](alerting.md).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -555,6 +556,7 @@ realm sync of an older core stops at a role its register does not name.
 | 22 | Optional docking: `networks.join_addons[].optional` joins the network an add-on offers only while that add-on is installed, active and offering it; the target needs no `requires.addons` entry, and its absence is no warning | 0027 |
 | 23 | Event signing secrets: `events.send` and `events.receive`; the core keeps one secret per provider entry and receiver (`security/events/<entry>/<consumer>/`) and renders it with the receiver's address into both bundles | — |
 | 24 | Module roles of the papaia-kit 0.4.0 register: an add-on may declare `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in `exposes[].roles`, and the realm sync creates them; the tool server client `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same register; every exchange scope carries the flat `roles` claim, so a tool server can check the module role of an exchanged token; every `mcp-*` audience of the register is an audit source | — |
+| 25 | `checks:` ([`alerting.md`](alerting.md)): an add-on declares health checks, each a command run in the running container of one of its services; the core runs them on an interval and mails the operator when one fails | 0007 (addendum) |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

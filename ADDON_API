@@ -67,5 +67,8 @@
 #      every exchange scope carries the flat `roles` claim, so a tool server can check the
 #      module role of an exchanged token; every `mcp-*` audience of the register is an
 #      audit source
-current=24
+#   25  `checks:` (docs/alerting.md): an add-on declares health checks, each a command run in
+#      the running container of one of its services; the core runs them on an interval and
+#      mails the operator when one fails
+current=25
 min=1

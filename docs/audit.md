@@ -976,9 +976,10 @@ test trust anchor and of the test password file of the emergency account, the wi
 the Keycloak admin console, backups written and pruned, the backup encryption and its key
 checks, the stages of a staged upgrade and its rollback keys, the erasure mirror, the
 module actions and the erasure probe of a restore, `recover-snapshot`, the rotations of
-the connect credentials and of the Paperless gate secret, and the keys of the model
-gateway. The journal stays on the host: it is never delivered to `papaia-audit`, and it
-is kept with the configuration directory and its backups.
+the connect credentials and of the Paperless gate secret, the keys of the model
+gateway, and each alert mail of the check run ([operator alerting](alerting.md)). The
+journal stays on the host: it is never delivered to `papaia-audit`, and it is kept with the
+configuration directory and its backups.
 
 Its rows have a format of their own, `papaia.host-journal/1`, described by
 [`tools/schemas/host-journal.v1.schema.json`](../tools/schemas/host-journal.v1.schema.json);

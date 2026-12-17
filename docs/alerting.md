@@ -58,8 +58,9 @@ run, the recovery included. The subject holds fixed words and the names of the c
 `papaia alert: failing paperless/mail-fetch-failures, core/disk` or
 `papaia alert: recovered core/disk`. What a check printed goes into the body only: without
 control and format characters, at most its last ten lines and 1 KiB. Each sent mail leaves
-a `papaia.audit/1` row (event `alert_mail_sent`, operation `checks-run`, effect `send`) with
-the number of recipients, failing and recovered checks, never the content or the addresses.
+a row of the host's audit journal (`papaia.host-journal/1`, event `alert_mail_sent`, operation
+`checks-run`, effect `check`) with the number of recipients, failing and recovered checks,
+never the content or the addresses.
 
 ## Switching a check off
 
@@ -91,7 +92,7 @@ A value out of range is named by `checks run` and `doctor alerting`, and the def
 
 ## Declaring checks in an add-on
 
-An add-on declares checks in `papaia-app.yaml` under `checks` (a core of `addon_api` 24 or
+An add-on declares checks in `papaia-app.yaml` under `checks` (a core of `addon_api` 25 or
 later; an older core refuses the add-on):
 
 ```yaml

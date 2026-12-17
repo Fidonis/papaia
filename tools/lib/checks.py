@@ -51,6 +51,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import common, deployment, status
 
 KEY = "checks"
@@ -227,6 +229,17 @@ def check_manifest(manifest: dict, name: str, services: Sequence[str] | None = N
                 f"checks: '{check.id}' names the service '{check.service}', which the"
                 " add-on's compose file does not have"
             )
+
+
+def compose_services(addon_path: Path) -> list[str] | None:
+    """The services of the add-on's docker-compose.yml, None when the file cannot be read
+    (the gate then checks no service)."""
+    try:
+        doc = yaml.safe_load((Path(addon_path) / "docker-compose.yml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    services = doc.get("services") if isinstance(doc, dict) else None
+    return [str(name) for name in services] if isinstance(services, dict) else None
 
 
 # ── settings ──────────────────────────────────────────────────────────────────
@@ -576,7 +589,7 @@ def _audit(config_dir: Path, recipients: int, problems: int, recovered: int) -> 
         "checks-run", "alert_mail_sent",
         {"recipients": recipients, "failing": problems, "recovered": recovered}, None,
     )
-    row["effect"] = "send"
+    row["effect"] = "check"
     images.append_audit(config_dir, row)
 
 
