@@ -58,7 +58,8 @@ papaia-ctl report confirm --key=person:<sub> --digest=sha256:<row digest> --toke
 ```
 
 A person with `papaia-admin` confirms one row with the `digest` the report shows for it;
-nobody confirms their own row. papaia-audit stores the confirmation with the event
+nobody confirms their own row while `approvals.four_eyes` is `on`; while it is `off`, one
+may (flagged `selbstfreigabe`). papaia-audit stores the confirmation with the event
 `approval_changed` (`operation` `access_report.confirmed`). Every report shows per row
 `last_confirmed_at` and `confirmation_due`; a row is due when it was never confirmed, when
 its last confirmation is older than `PAPAIA_RECERTIFICATION_DAYS` (optional in the root
@@ -152,8 +153,8 @@ seen: `create`, `rotate` and `status` then print a warning and `status` reports
 A deletion lock keeps every audit event of one person past retention. It is set and lifted
 through papaia-audit by two different persons with the role `papaia-legal-hold`, each after
 a fresh sign-in, with a reason ([audit.md](audit.md#deletion-lock)). One person alone can
-neither set nor lift it, whatever the platform's four-eyes setting says, and there is no
-host command for it.
+neither set nor lift it while `approvals.four_eyes` is `on`; while it is `off`, the person
+who asked may confirm alone (flagged `selbstfreigabe`). There is no host command for it.
 
 `papaia-ctl realm sync` creates the realm role `papaia-legal-hold`, outside the composite
 `papaia-admin`. An administrator assigns it in Keycloak to at least two persons. Their

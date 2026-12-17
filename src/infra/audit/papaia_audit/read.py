@@ -43,11 +43,13 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qs
 
@@ -137,6 +139,42 @@ _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 # ─────────────────────────────────────────────────────────────────────────
 
 
+APPROVALS_FORMAT = "papaia.audit-approvals/1"
+
+
+class ApprovalsFile:
+    """approvals.json, the four-eyes setting papaia-ctl writes (ADR 0047), re-read whenever
+    its modification time or size changes. True (a second person) unless the file says
+    `off`: a missing or malformed file keeps the four-eyes rule."""
+
+    def __init__(self, path: Path, log: Callable[[str], None] = lambda _: None) -> None:
+        self.path, self._log = path, log
+        self._stamp: tuple[int, int] | None = None
+        self._on = True
+        self._lock = threading.Lock()
+
+    def __call__(self) -> bool:
+        with self._lock:
+            try:
+                stat = self.path.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size)
+                if stamp != self._stamp:
+                    data = json.loads(self.path.read_text(encoding="utf-8"))
+                    if (
+                        not isinstance(data, dict)
+                        or set(data) != {"format", "four_eyes"}
+                        or data["format"] != APPROVALS_FORMAT
+                        or data["four_eyes"] not in ("on", "off")
+                    ):
+                        raise ValueError("not an approvals file")
+                    self._on, self._stamp = data["four_eyes"] != "off", stamp
+            except (OSError, ValueError) as error:
+                if self._stamp is not None or not self._on:
+                    self._log(f"approvals.json not usable ({type(error).__name__}); four eyes on")
+                self._on, self._stamp = True, None
+            return self._on
+
+
 class Problem(Exception):
     def __init__(self, status: int, klass: str, code: str, message: str, hint: str) -> None:
         super().__init__(code)
@@ -155,6 +193,17 @@ class Problem(Exception):
             "correlation_id": correlation_id,
             "retryable": self.klass == "upstream_unavailable",
         }
+
+
+def _detail(rows: int | None, alone: bool) -> dict[str, Any] | None:
+    """The detail of an own event: the rows it served, and selbstfreigabe when one person
+    decided alone."""
+    detail: dict[str, Any] = {}
+    if rows is not None:
+        detail["rows"] = rows
+    if alone:
+        detail["selbstfreigabe"] = True
+    return detail or None
 
 
 def _unauthenticated() -> Problem:
@@ -213,8 +262,8 @@ SELF_CONFIRM = Problem(
     403,
     "forbidden_or_not_found",
     "AUDIT-PERSON-SELF",
-    "Sie können Ihren eigenen Antrag nicht bestätigen. Ohne zweite Person "
-    "bleibt der Personenfilter gesperrt.",
+    "Sie können Ihren eigenen Antrag nicht bestätigen, solange das "
+    "Vier-Augen-Prinzip an ist. Ohne zweite Person bleibt der Personenfilter gesperrt.",
     "Bitten Sie eine andere Person mit der Rolle Audit-Prüfung, den Antrag "
     "unter „Audit-Log → Offene Anträge“ zu bestätigen.",
 )
@@ -581,9 +630,11 @@ class ReadStore(Protocol):
         decided_by: str,
         at: datetime,
         build: Callable[[int], str],
+        alone: bool = False,
     ) -> bool:
         """Close an open query and append its own event `build(next source_seq)` in one
-        transaction; False (and no event) when it is no longer open."""
+        transaction; False (and no event) when it is no longer open. `alone` marks the
+        requester's own confirmation while the four-eyes setting is off."""
         ...
 
     def append_own(self, build: Callable[[int], str]) -> int:
@@ -658,11 +709,15 @@ class ReadApi:
         pseudonym_key: bytes,
         check: core.SubmissionCheck,
         clock: Callable[[], float] = time.time,
+        four_eyes: Callable[[], bool] = lambda: True,
     ) -> None:
         if len(pseudonym_key) < 32:
             raise ValueError("the pseudonym key must hold at least 32 bytes")
         self.store, self._keys, self._key = store, keys, pseudonym_key
         self.check, self.clock = check, clock
+        # Whether a decision needs a second person (approvals.four_eyes of the
+        # installation, ADR 0047); asked at each decision, on unless papaia-ctl says off.
+        self.four_eyes = four_eyes
         token_free = json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8"))
         self._token_shape = re.compile(token_free["$defs"]["token_free"]["not"]["pattern"])
 
@@ -750,11 +805,13 @@ class ReadApi:
         object_ref: dict[str, str] | None = None,
         moment: datetime | None = None,
         catalog_id: str | None = None,
+        alone: bool = False,
     ) -> Any:
         """Run `write` with the builder of the own event; the store appends the event in
         the transaction of its own change, so there is no change without its event.
         `object_ref` names another object than a person query (access.py); an `operation`
-        event names its catalog entry (person_requests.py)."""
+        event names its catalog entry (person_requests.py). `alone` marks a decision one
+        person made alone while the four-eyes setting is off (detail.selbstfreigabe)."""
         stamp = time_text(moment or self._now())
         if query_id:
             object_ref = {"type": "person_query", "id": query_id}
@@ -777,7 +834,7 @@ class ReadApi:
                 "object_ref": object_ref,
                 "result": result,
                 "error_code": error_code,
-                "detail": {"rows": rows} if rows is not None else None,
+                "detail": _detail(rows, alone),
                 "event": event,
             }
             if operation is not None:
@@ -963,9 +1020,9 @@ class ReadApi:
             raise _not_found()
         if query.state != "open":
             raise NOT_OPEN
+        alone = False
         if action == "confirm":
-            if query.requested_by == identity.sub:
-                # Two persons, whatever the platform's four-eyes setting says.
+            if query.requested_by == identity.sub and self.four_eyes():
                 self._emit(
                     "audit_person_query_rejected",
                     identity,
@@ -975,16 +1032,20 @@ class ReadApi:
                     error_code=SELF_CONFIRM.code,
                 )
                 raise SELF_CONFIRM
+            alone = query.requested_by == identity.sub
             auth_time = identity.auth_time
             if auth_time is None or auth_time < self.clock() - FRESH_SIGN_IN:
                 raise NOT_FRESH
         state = "confirmed" if action == "confirm" else "rejected"
         decided = self._own_write(
-            lambda build: self.store.decide_query(query.id, state, identity.sub, now, build),
+            lambda build: self.store.decide_query(
+                query.id, state, identity.sub, now, build, alone
+            ),
             f"audit_person_query_{state}",
             identity,
             cid,
             query_id=query.id,
+            alone=alone,
         )
         if not decided:
             raise NOT_OPEN

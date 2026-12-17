@@ -1766,9 +1766,9 @@ profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFI
 `set approvals.four_eyes on` rewrites an `off` stored before the profile changed (the remedy
 `doctor approvals` names). Any profile other than `standard`, `kritis` or empty (for example
 `Kritis`) stops `settings`, the catalog render and `doctor approvals` instead of reading as
-`standard`. The setting does not yet apply to the requests papaia-audit decides (the
-resolution of pseudonyms, the deletion lock, the recertification of the permission report,
-information and erasure of a person without an account): they still need a second person.
+`standard`. papaia-audit follows it too (the resolution of pseudonyms, the deletion lock,
+the recertification of one's own row of the permission report, information and erasure of
+a person without an account); there the setting at the time of the decision counts.
 Every approval of the host follows it: write pairings (`papaia-ctl pairing approve`), chat
 opt-ins of add-ons (`addon chat allow`), data class ceilings (`catalog ceiling approve`) and
 service accounts at the Paperless gate (`paperless-gate approve`). While it is `off` the person

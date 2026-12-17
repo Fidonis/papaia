@@ -148,10 +148,6 @@ def create(gate: Gate, *, operation: str, sub: str, requested_by: str, confirmed
     """File a request; nothing runs. The checks of the persons are the service's."""
     if operation not in ("export", "erase"):
         raise RequestError("the operation is export or erase")
-    if requested_by == confirmed_by:
-        raise RequestError(
-            "--confirmed-by must name a second person: the requesting person never confirms"
-        )
     return _view(_answer(*gate("/v1/person-requests", {
         "operation": operation, "person": sub, "requested_by": requested_by,
         "confirmed_by": confirmed_by, "transfer_to": transfer_to,
