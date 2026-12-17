@@ -124,7 +124,8 @@ jobs:
         # Measured test time per shard (full local run, 25 November 2026): cluster 298 s,
         # nodes 297 s, chat-modules 279 s, lifecycle 297 s, link-runtime 167 s (without
         # HAProxy; test_link.py took about 150 s in CI), live-images 313 s, live-gateway
-        # 263 s, live-network 212 s, unit 269 s.
+        # 263 s, live-network 212 s, unit 269 s. The unit shard grew since: 957 s of tests in
+        # CI run 49911171609, which the old limit of 16 minutes cut off, hence 25.
         include:
           - shard: cluster
             timeout: 16
@@ -175,7 +176,7 @@ jobs:
             haproxy: false
             gitleaks: false
           - shard: unit
-            timeout: 16
+            timeout: 25
             subnets: 10.249.0.0/16
             compose: true
             haproxy: false
