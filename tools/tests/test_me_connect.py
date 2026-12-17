@@ -202,6 +202,8 @@ def test_with_both_profiles_me_web_joins_the_registry_with_its_certificate(tmp_p
     path = gen_override.generate_overrides(config, REPO)
 
     assert config / "overrides" / me_connect.OVERRIDE in path
+    written = (config / "overrides" / me_connect.OVERRIDE).read_text(encoding="utf-8")
+    assert written.startswith(common.GENERATED_MARKER + "\n")
     services = _override(config)["services"]
     assert set(services) == {"me-web", "connect"}
     me_web = services["me-web"]

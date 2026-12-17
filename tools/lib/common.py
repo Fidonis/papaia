@@ -23,6 +23,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import yaml
+
 # Exact-key overrides for secrets whose consuming service requires a precise
 # byte length, where the generic 24-byte hex default would be wrong:
 #   - oauth2-proxy cookie secrets must be exactly 32 raw bytes (AES-256).
@@ -413,6 +415,24 @@ def write_if_changed(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) 
     return False
 
 
+# ─────────────────────────────────────────────────────────────────────────
+# generated Compose overrides
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def with_generated_marker(text: str) -> str:
+    """`text` with GENERATED_MARKER as its first line: the one way a generator of a Compose
+    override starts its file, whatever header of its own follows."""
+    return f"{GENERATED_MARKER}\n{text}"
+
+
+def generated_override_text(document: object) -> str:
+    """A generated Compose override: the marker line, then `document` as YAML."""
+    return with_generated_marker(
+        yaml.safe_dump(document, sort_keys=False, default_flow_style=False)
+    )
+
+
 def share_tree(top: Path) -> None:
     """Give `top` and every folder below it read and search for everyone (SHARED_DIR_BITS
     added to the mode it has): a container that mounts the folder and runs as an account of
@@ -424,3 +444,20 @@ def share_tree(top: Path) -> None:
         current = stat.S_IMODE(os.lstat(folder).st_mode)
         if current & SHARED_DIR_BITS != SHARED_DIR_BITS:
             os.chmod(folder, current | SHARED_DIR_BITS)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the marker of generated overrides
+# ─────────────────────────────────────────────────────────────────────────
+
+# The first line of every Compose override papaia-ctl writes into `overrides/` and
+# `overrides/addons/`. A file there without it is the operator's own (ADR 0039): `doctor` and
+# `overlay drift` leave the generated ones out and report the others.
+GENERATED_MARKER = "# papaia-ctl: generated override, do not edit"
+
+
+def is_generated_override(text: str) -> bool:
+    """Whether `text` starts with GENERATED_MARKER."""
+    first = text.lstrip("\ufeff").split("\n", 1)[0]
+    return first.rstrip() == GENERATED_MARKER
+

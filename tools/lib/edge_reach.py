@@ -120,15 +120,13 @@ def override(config_dir: Path, root: dict[str, str]) -> dict | None:
 
 def generate_override(config_dir: Path) -> Path | None:
     """Writes or removes the override of `override()`; the path when written."""
-    import yaml
-
     out_path = config_dir / "overrides" / OVERRIDE
     root = common.parse_env_file(config_dir / ".env")
     wanted = override(config_dir, root)
     if wanted is None:
         out_path.unlink(missing_ok=True)
         return None
-    common.atomic_write(out_path, yaml.safe_dump(wanted, sort_keys=False, default_flow_style=False))
+    common.atomic_write(out_path, common.generated_override_text(wanted))
     return out_path
 
 
@@ -266,9 +264,7 @@ def generate_addon_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
         if wanted is None:
             out_path.unlink(missing_ok=True)
             continue
-        common.atomic_write(
-            out_path, yaml.safe_dump(wanted, sort_keys=False, default_flow_style=False)
-        )
+        common.atomic_write(out_path, common.generated_override_text(wanted))
         written.append(out_path)
     _remove_unregistered(config_dir, registered)
     return written

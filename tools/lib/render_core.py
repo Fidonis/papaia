@@ -826,7 +826,9 @@ _QuotedStrings.add_representer(
 
 def _dump_override(override: dict) -> str:
     """A generated Compose override whose labels carry a hash or a random value."""
-    return yaml.dump(override, Dumper=_QuotedStrings, sort_keys=False, default_flow_style=False)
+    return common.with_generated_marker(
+        yaml.dump(override, Dumper=_QuotedStrings, sort_keys=False, default_flow_style=False)
+    )
 
 
 # LiteLLM reads its configuration, a bind mount, only when it starts, and a changed file
