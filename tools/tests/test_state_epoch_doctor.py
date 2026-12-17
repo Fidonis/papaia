@@ -57,10 +57,18 @@ def test_without_an_epoch_and_without_the_lifecycle_profile_it_is_skipped(instal
 
 
 def test_an_unreachable_backup_target_warns(installation):
+    (installation["config"] / "security").mkdir()
+    (installation["config"] / "security" / "erasure-journal-target").write_text(
+        f"{installation['backup']}\n")
     installation["target"].rmdir()
     result = _check(installation)
     assert result.status == doctor.WARN
     assert "not reachable" in result.summary
+
+
+def test_a_target_that_never_had_a_journal_is_skipped(installation):
+    installation["target"].rmdir()
+    assert _check(installation).status == doctor.SKIP
 
 
 def test_a_damaged_epoch_fails(installation):
@@ -68,7 +76,10 @@ def test_a_damaged_epoch_fails(installation):
     assert _check(installation).status == doctor.FAIL
 
 
-def test_a_module_with_the_journal_still_due_fails_with_the_sentence(installation):
+def test_a_module_with_the_journal_still_due_fails_with_the_sentence(installation, monkeypatch):
+    with open(installation["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write("COMPOSE_PROFILES=lifecycle\n")
+    monkeypatch.setattr(doctor, "_lifecycle_container", lambda _ctx: None)
     _epoch(installation["target"], 0)
     (installation["config"] / module_actions.MARKER).write_text(json.dumps({
         "format": module_actions.FORMAT, "trigger": "recover-snapshot",

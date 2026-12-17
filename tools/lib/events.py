@@ -612,7 +612,7 @@ def update_env(path: Path, values: dict[str, str], drop_prefix: str | None = Non
     text = "".join(f"{line}\n" for line in lines)
     if text == original:
         return False
-    common.atomic_write_private(path, text)
+    common.write_env_text(path, text)
     return True
 
 

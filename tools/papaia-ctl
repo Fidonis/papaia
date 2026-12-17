@@ -87,7 +87,8 @@
 #   papaia-ctl erasure-journal accept-loss --module=NAME --confirm [--config-dir=PATH] —
 #                            an add-on's lost erasure journal is not coming back: record
 #                            it (audit row first), start the add-on with an empty journal;
-#                            without --confirm only says what is lost and whom to erase again
+#                            also confirms deletions a restore could not apply; without
+#                            --confirm only says what is lost and whom to erase again
 #   papaia-ctl recover-snapshot [--insecure-images] [--config-dir=PATH] — after a VM or
 #                            volume snapshot came back: apply the erasure journal (with its
 #                            mirror) in every add-on, realm-wide not-before, delete the
@@ -215,7 +216,8 @@
 #                              [--json] [--force] [--config-dir=PATH]
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart]
-#                              [--answers-file=FILE] [--force] [--insecure-images] [-y]
+#                              [--answers-file=FILE] [--force]
+#                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
 #   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force]
 #                              [--insecure-images] [-y] [--config-dir=PATH]
@@ -264,10 +266,11 @@
 # Pre-release cores only (VERSION X.Y.Z-PRE), for one command: --test-trust-anchor=FILE on
 # start, upgrade, pairing list, pairing confirm, suite verify, setup (its pairing step and
 # module offer), restore and restore-scoped (their image checks), addon install and addon
-# start (their image checks) accepts a bill of materials of scope test signed with the
-# public key in FILE; banner and audit row, refused on a release core (ADR 0030). The
-# module offer is read with it in the question round of setup and in the offer check of
-# addon install too (amendment 4). Never read from the environment or a file. Likewise
+# start (their image checks), addon upgrade and addon rollback accepts a bill of materials
+# of scope test signed with the public key in FILE; banner and audit row, refused on a
+# release core (ADR 0030). The module offer is read with it in the question round of setup
+# and in the offer check of addon install, addon upgrade and addon rollback too. Never read
+# from the environment or a file. Likewise
 # --test-password-file=FILE on breakglass create and rotate also writes the new password
 # to that new file (mode 0600), for a test without a terminal; banner and audit row,
 # refused on a release core.
@@ -287,7 +290,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,280p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,283p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

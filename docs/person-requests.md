@@ -37,8 +37,9 @@ papaia-ctl person verify-erasures --ack --reason=<text>
 
 `--sub`, `--requested-by`, `--confirmed-by` and `--transfer-to` take 1 to 255 characters of
 `A-Z a-z 0-9 . _ : @ + -`, starting with a letter or digit. `--requested-by` is the person
-who files the request, `--confirmed-by` the second person who confirms it; they must
-differ. `--transfer-to` must name another person than `--sub`. `run` works on a single host
+who files the request, `--confirmed-by` the second person who confirms it. They must
+differ while `approvals.four_eyes` is `on`; while it is `off`, one person may be named as
+both and confirms the request alone (flagged `selbstfreigabe`). `--transfer-to` must name another person than `--sub`. `run` works on a single host
 installation; in a distributed installation it stops with a message.
 
 ## Requests and confirmation
@@ -126,9 +127,9 @@ checked the case enables the account again; the service does not disable it a se
 out. Chat, model gateway and identity provider are included through the core paths
 ([below](#the-core-services)); `papaia-lifecycle` (its tombstone stays as long as the
 erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence), the
-contents of uploaded chat files, the gateway's usage rows and the container logs of chat
-and gateway are listed as not included, with the reason
-([what the core paths do not reach](#the-core-services)).
+contents of uploaded chat files with their text sections in the file search, the gateway's
+usage rows and the container logs of chat and gateway are listed as not included, with the
+reason ([what the core paths do not reach](#the-core-services)).
 
 ## The core services
 
@@ -326,8 +327,8 @@ erasure journal. With findings it prints the next step and holds the core start 
 (papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
 `CORE-STARTGATE-ERASURE-HOLD`) until
 
-- the erasure is repeated (the start gate replays the journal after a restore; what remains
-  is deleted in Keycloak or with the add-on) and `person verify-erasures` runs clean; a run
+- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
+  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
   by hand checks from the point in time of the run that set the hold, or
 - an administrator acknowledges with `--ack --reason=<text>`: one audit row
   `erasure_verify_acknowledged` with the reason.
@@ -349,7 +350,8 @@ know it offers it as a plain action, which only reads.
   there, the manager calls the routes above.
 - The pseudonymous extract of the audit trail and the entries of `papaia-lifecycle`; they
   are listed as not included.
-- The contents of uploaded chat files on the chat's file volume and the chat's search
+- The contents of uploaded chat files on the chat's file volume, the text sections of them
+  in the database of the chat's file search (`librechat-vectordb`) and the chat's search
   index (the file records are erased); listed as not included.
 - The gateway's per-request usage rows and daily usage sums under the chat account id; listed
   as not included and in the erasure proof as `not erased`, until an erase path for them is

@@ -12,6 +12,515 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.14.0] - 2026-12-17
+
+Release of suite 1.14.0: the EspoCRM and Paperless add-ons get roles of their own (add-on
+contract generation 24), an installation with one administrator approves its own write
+pairings, confirmed pairings and module certificates take effect without extra steps, and a
+person sees their own operations. papaia-manager 1.12.1, papaia-me 0.3.0 and the workplace
+papaia-work 0.4.0 move to papaia-kit 0.4.0, the core to its patch release 0.4.1, and the add-on espocrm joins
+the suite. Studio, Data, Flow and the assistant are still no part of it.
+
+### Upgrade notes
+
+- **Do not upgrade a distributed installation to this release**; see the known issue below.
+- **`approvals.four_eyes` now decides every approval, and it is `off` by default (ADR 0047).**
+  Up to 1.13.0 write pairings, chat opt-ins of add-ons with write tools, data class ceilings,
+  admissions of the Paperless gate and the decisions of papaia-audit (person queries, deletion
+  locks, the recertification of one's own row, requests about a person without an account)
+  always needed a second person. From 1.14.0 the person who asks may approve alone while the
+  setting is off; each such approval is audited as `selbstfreigabe`. To keep two persons, run
+  `papaia-ctl settings set approvals.four_eyes on` before or right after the upgrade. Profile
+  `kritis` keeps it on (#812, #813).
+- Only the upgrade from 1.13.0 was tested.
+- 1.13.1 will bring the fixes to the line 1.13 by 14 January 2027.
+- With this release the 1.12 line gets no more security fixes, and there is no 1.12.1. `SECURITY.md`
+  promises to announce the end of a line six months ahead; for 1.12 that did not happen. An
+  installation of 1.12.x gets security fixes only with the upgrade to a newer line.
+- **Paperless keeps its documents in the directory of its version unless `MEDIA_DIRECTORY`,
+  `EXPORT_DIRECTORY` and `CONSUME_DIRECTORY` are set.** `papaia-ctl addon upgrade paperless
+  --path=DIR` refuses with exit status 2 until the folders are in a fixed place, and prints the
+  steps:
+
+  ```sh
+  papaia-ctl addon stop paperless
+  sudo install -d -m 755 <PAPAIA_WORKSPACE_DIR>/addon-data/paperless
+  sudo mv -T <old folder> <PAPAIA_WORKSPACE_DIR>/addon-data/paperless/media
+  # the same for export and consume, then set the three variables to the absolute paths in
+  # $PAPAIA_CONFIG_DIR/addons/paperless/.env
+  papaia-ctl addon start paperless
+  ```
+
+  Take a new backup and repeat the upgrade. If Paperless was already upgraded with these defaults,
+  the older documents are still in the directory of the version before: do not delete it.
+  `papaia-ctl doctor` (`addon_data`) names the folder (README, "Data in the directory of a version",
+  [#778](https://github.com/Fidonis/papaia/issues/778)).
+- **Write pairings follow the four-eyes setting.** While `approvals.four_eyes` is off (the
+  default; never in profile `kritis`), the host account that asks for a write pairing approves it
+  itself, recorded as `selbstfreigabe`. A second person stays required for audiences of data class
+  `confidential` and above. To keep the second person for every write pairing, run
+  `papaia-ctl settings set approvals.four_eyes on` (ADR 0042).
+- Until the first start or sync after the upgrade, `papaia-ctl realm sync --check` reports one
+  deviation per admin role in `papaia-admin` and one per client that gets the `person_id` mapper.
+  The sync of the first start settles both. From then on an admin role taken out of `papaia-admin`
+  by hand in Keycloak stays out.
+- An add-on serves only audiences of its own. Give an add-on of your own that names an audience of
+  the core, of another module or of a tool server of the add-on catalog one of its own before the
+  upgrade, or deactivate it: `addon install` and `addon start` refuse it, and the platform catalog
+  is not rendered while it is active.
+- The add-ons paperless, paperless-connect and espocrm of papaia-addons 1.7.0 need core 1.14.0:
+  upgrade the core first, then the add-ons.
+- The root `.env` gets `PAPAIA_COOKIE_DOMAIN`, the domain the manager, Mein Bereich and the
+  workplace share for language, appearance and sidebar. Setup derives it; nothing has to be set.
+- Upgraded papaia-flow, papaia-assist or papaia-data with an earlier core? Their containers may
+  still run the images of the previous version. `papaia-ctl addon upgrade <name>
+  --path=<registered directory> --dry-run` lists `Image in the .env: KEY: old -> new`; without
+  `--dry-run` the command moves them and recreates the containers, and `addon rollback` cannot
+  undo this. These three modules are not part of suite 1.14.0: `addon upgrade` refuses their new
+  digests unless `--accept-unlisted-images` is given (see below).
+- The warning `KEY in <path>/.env is not a value the installed version shipped, so it stays` means
+  that the containers run the image you set. If nobody set it on purpose, remove the line and run
+  `papaia-ctl addon start <name>`.
+- Upgraded an add-on with an earlier core, and started neither it nor the core with `papaia-ctl`
+  since? Run `papaia-ctl keycloak-role-sync` once: that upgrade did not bring the clients, roles and
+  scopes of the new version into the realm.
+- After moving the data folder of an add-on, take a new backup. An older restore point puts the data
+  back at the old path. With `restore --only`, the add-on then does not see that data, because its
+  `.env` still names the new path; `restore` warns about it before it asks.
+- **Restore without the `lifecycle` profile (the default).** What was deleted in an add-on itself
+  since the restore point can be back afterwards, in papaia-flow for example a run or notifications.
+  Delete it there again, then confirm with `papaia-ctl erasure-journal accept-loss --module=<name>
+  --confirm`; `papaia-ctl doctor` warns until then. After `rollback` and `restore --restart-clean`
+  this is always so, because they delete the add-on's own copy with the other volumes. papaia-data
+  and papaia-studio cannot apply their own copy yet: with them it is so after every restore.
+  Erasures of persons are not affected: `papaia-ctl person erase` refuses without the journal
+  folder. No delegation is valid after a restore, so a revoked one does not come back either.
+- To avoid this, switch the profile on before you rely on restores: add `lifecycle` to
+  `COMPOSE_PROFILES`, then run `papaia-ctl start`.
+- If the backup target holds journal entries of the add-on and the profile is off, the add-on stays
+  down and the message names these steps: add `lifecycle` to `COMPOSE_PROFILES`, run `papaia-ctl
+  start`, then `papaia-ctl addon start <name>`.
+- papaia-flow 0.1.0 keeps running with 1.14.0 (`--accept-unlisted-images=papaia-flow` at the core
+  upgrade). `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images` moves it
+  to 0.2.0; without the option the new digests are refused before any change
+  ([#814](https://github.com/Fidonis/papaia/issues/814)).
+- **papaia-data, papaia-flow, papaia-assist and papaia-studio are not part of suite 1.14.0
+  either.** `upgrade` stops at its first check, before any change, while one of them is active;
+  `--accept-unlisted-images=<name>` accepts the images of one named module for an upgrade that
+  starts from 1.13.0 or newer.
+- The vector database of the chat's file search moves to pgvector 1.0.0 (PostgreSQL 15 as
+  before). It opens the existing database as it is: no re-index, no `ALTER EXTENSION`, and the
+  same documents are found. The extension of an existing database keeps its version `0.8.7`,
+  so the image of the release before can open it again. Do not run
+  `ALTER EXTENSION vector UPDATE` by hand as long as that way back may be needed: after it,
+  only a restore point leads back.
+- A rollback from 1.14.0 to 1.13.0 needs steps by hand. Read `docs/de/wiederherstellung.md`,
+  "Rückweg von 1.14.0 auf 1.13.0", before the upgrade and keep a copy (see the known issues
+  below). With the profile `lifecycle` on (it is off by default), switch it off before the
+  upgrade and on again once a rollback is out of the question. Otherwise a rollback deactivates
+  every account whose password ever changed, that ever lost a role assigned directly or that was
+  ever deactivated, often all administrators. Never switch the profile between the upgrade and a
+  rollback.
+- If somebody uploaded a file for the file search in the chat, replace `LITELLM_MASTER_KEY`
+  after the upgrade (see Security below; the steps follow in a security advisory published
+  with the release). Files uploaded for the file search in a conversation before have to be
+  uploaded again; files kept as knowledge in the chat's builder are found as before.
+- The first `start` takes read access to every `.env` file and to the folder `infra/keycloak`
+  from group and others (see Security below). Whoever gave a group this access on purpose, for
+  example for a backup program, loses it then, and an ACL does not help. Run such a program as
+  root or as the account that owns the files.
+- The keys of the local CA and of Keycloak's TLS move from `certs/` to `keys/` on the first
+  render (see Security below); the CA and the certificates stay the same. An override or
+  overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+  `/opt/keycloak/conf/certs/keycloak.key` has to name the new place. The add-on MediaWiki
+  loses the certificate of the local CA on its https port (see the known issue below).
+- Add-on contract generation 24 is new; the window is 1..24. An add-on that declares one of the
+  roles `espocrm-user`, `espocrm-admin`, `paperless-user` or `paperless-admin` states
+  `requires.addon_api: [24]`.
+
+### Security
+
+- The file search of the chat works through the model gateway now. Up to 1.13.0 its RAG API
+  called an address outside the installation instead, and sent text of the uploaded file and
+  the key of the gateway there.
+- The RAG API checks the token of the chat and keeps the files per person. Before, it answered
+  every call from the internal network `papaia-net`.
+- Only its owner can read an `.env` file that `papaia-ctl` writes (mode 600), in
+  `PAPAIA_CONFIG_DIR` and in the checkouts. Release 1.13.0 gave these files mode 644, earlier
+  releases the mode of the shell's umask: on a host with further accounts that can reach the
+  folders, those accounts could read the passwords and keys in them. The first `start` narrows
+  the existing files. It also closes the folder `infra/keycloak`, whose realm import holds
+  client secrets and has to stay readable for Keycloak. After `sudo tools/papaia-ctl start` the
+  files stay with the account that owns the configuration.
+- `certs/`, which many services of the core and of the add-ons mount read-only, holds
+  certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
+  They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
+  Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
+  in `certs/`.
+- jina-reranker-api 0.1.4 (profile `rag`, search result reranking) takes starlette 1.10.0, which
+  fixes CVE-2026-48818 and CVE-2026-54283, and the fixed Debian 13 packages libzstd1, glibc,
+  openssl and shadow; its base image is pinned by digest. No change to its API or configuration.
+
+### Release
+
+- `VERSION` is `1.14.0`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-lifecycle, papaia-people and papaia-replay are built reproducibly with
+  `tools/build-images build` for linux/amd64 and linux/arm64 and pinned as
+  `<name>:1.14.0@sha256:<digest>`; the tag run publishes them to `ghcr.io/fidonis/` and signs them.
+- The signed bill of materials `compat/suite-1.14.0.yaml` lists every image of the delivery, and
+  each digest is signed with the release key in `ghcr.io/fidonis/papaia-signatures`, so `start` and
+  `upgrade` check every image without `--insecure-images`.
+- Suite 1.14.0 serves the add-on contract window 1..24. It names papaia-manager
+  `>=1.12.0,<1.13.0`, papaia-me `>=0.3.0,<0.4.0`, papaia-work `>=0.4.0,<0.5.0`, papaia-connect
+  `>=0.1.0,<0.2.0`, paperless and the Qdrant add-ons qdrant and qdrant-connect `>=3.0.0,<4.0.0`,
+  and espocrm `>=0.1.0,<0.2.0`. `compat/suite-kit.yaml` describes the same suite.
+- The published images papaia-manager 1.12.1, papaia-me 0.3.0 and papaia-work-bff and
+  papaia-work-web 0.4.0 are pinned by digest; they vendor papaia-kit 0.4.0.
+- The bill of materials also keeps the images that installed add-ons still run while the core is
+  upgraded first: papaia-paperless-bridge 0.1.0 and paperless-mcp-rbac 0.2.2 (papaia-addons
+  1.6.0), `postgres:16.16` (papaia-data 0.1.0) and `prom/prometheus:v3.16.0` (papaia-flow 0.1.0).
+- The program of papaia-audit changed (the route of a person's own operations, schema `audit.v1`
+  1.5.0), and its image takes krb5-libs 1.22.4-r0. For amd64 it also takes busybox, busybox-binsh
+  and ssl_client 1.37.0-r34 (CVE-2026-38754, CVE-2026-38753) and sqlite-libs 3.54.1-r1; Alpine does
+  not serve these versions for arm64 yet. For arm64, `security/exceptions.yaml` accepts
+  CVE-2026-38754 (busybox, busybox-binsh, ssl_client) and CVE-2026-119586 (sqlite-libs) until
+  Alpine serves the fixes there, at the latest until 2026-12-31. The other six own images take
+  `passwd` and `login.defs` 1:4.17.5-0+deb13u1 (CVE-2026-150246, #781); their programs are
+  unchanged.
+- Every pin resolves: `tools/check-image-pins check --mode=release` passes, and
+  `compat/release-day-images.yaml` is empty.
+
+### Added
+
+- `papaia-ctl doctor` checks the `.env` files of the core and of the active add-ons and the
+  folder `infra/keycloak` (check `env_files`): `fail` for one the group or others may read,
+  `warn` for a file another account owns, as a run with sudo before 1.14.0 left them.
+- papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
+  the person's own changes (the server's `operation` rows for the person with effect
+  `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
+  50), with time, `catalog_id`, `operation`, `effect`, `result`, `correlation_id` and,
+  where present, `object_type` and `data_class` only, never the object's id, values,
+  address, source or calling client (docs/audit.md, papaia-kit#103, #717).
+- `addon upgrade --accept-unlisted-images` shows the images of the new version whose repositories
+  the bill of materials does not list (with `--dry-run` too) and, once the add-on is switched,
+  accepts exactly these digests for it in addition to those of the version before, so `addon
+  rollback` still passes the image check. The decision is audited (`addon_images_accepted`,
+  `"command": "addon-upgrade"`). It does not go with `--insecure-images`
+  ([#814](https://github.com/Fidonis/papaia/issues/814)).
+- A module may name any model of the model gateway, not only the `papaia-` aliases: every
+  `model_name` of the rendered LiteLLM configuration gets a data class and a route, and the class
+  guard judges it like an alias. The first start after the upgrade writes one `config_changed`
+  audit row per name that gets a route this way. The catalog still lists only the `papaia-`
+  names, which every module of the suite can read (#811).
+- The kit's naming register 0.4.0 in the core: the tool server client `mcp-espocrm` with its
+  exchange scope, and the module roles of EspoCRM and Paperless (#708, #758).
+
+### Changed
+
+- `papaia-ctl` joins me-web or the workplace's backend to the network of an add-on when their
+  pairing is confirmed, and takes it out again when the pairing is revoked (#741).
+- The module CAs of Mein Bereich follow every certificate run, and a running me-web restarts once
+  when they changed (#746).
+- An add-on whose tile has no public https address, or that still holds a `CHANGE_ME` value, no
+  longer stops the render or the realm sync for the others (#721).
+- Third-party images: pgvector 1.0.0, Prometheus 3.17.0, LiteLLM 1.113.4, curl 8.24.0, MongoDB
+  8.3.18, the file search API 0.9.2 and Firecrawl 2.11.952 (#761). The databases of the model
+  gateway and of the audit store take the rebuilt postgres images with the same PostgreSQL
+  version (#762).
+- An installation without a name of its own shows "by Fidonis GmbH" under the product name.
+- The profile `rag` runs qdrant-mcp-rbac 0.5.3 and qdrant-ingest 1.1.3. Both take the Debian fix for
+  CVE-2026-150246; qdrant-ingest also builds its rclone with `golang.org/x/net` 0.64.0
+  (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97053). Configuration,
+  job catalog and state database are unchanged. The new rclone is not tested with Google Drive
+  (#789).
+- `doctor state_epoch` names the step that helps in each case. On an installation that never kept an
+  erasure journal it reports `skip` (#794).
+- `backup.log` and the audit row say `result=partial`, no longer `ok`, when the data was restored
+  but the stack or an add-on did not start again (#794).
+- `approvals.four_eyes` decides every approval of the host and of papaia-audit (see the upgrade
+  notes); papaia-audit reads the setting from `service/approvals.json` and keeps the second
+  person while that file is missing or unreadable (#812, #813).
+- The core vendors papaia-kit 0.4.1, which accepts any model name of the gateway as a model
+  alias (#811).
+- papaia-manager 1.12.1: the page "Data subject requests" follows papaia-audit. While
+  `approvals.four_eyes` is off, a person named as both the requesting and the confirming person
+  can confirm a request alone (#813).
+- Qdrant (profile `rag`) no longer sends usage statistics to its vendor:
+  `QDRANT__TELEMETRY_DISABLED` is set to `true`.
+
+### Fixed
+
+- Every exchange scope carries the flat `roles` claim, so a tool server can check the module role
+  of an exchanged token (#705, #710).
+- `render` keeps the mounted file of a secret or config whose content did not change (#706, #707).
+- `papaia-ctl doctor` verifies https modules against the platform trust bundle (#709, #731), and
+  an add-on that serves with a CA of its own against that CA as well (#780).
+- The audit store takes the sources of tool servers from the naming register (#729, #733).
+- Tokens of persons carry `person_id`, by which modules recognise the person of an exchanged
+  token; clients of service accounts never get it (#748).
+- Distributed installations: commands to a node run on a Python with PyYAML only (#750, #773), the
+  one-shot Keycloak steps run as the node's own account (#751, #774), the realm's signing keys are
+  fetched with the trust of the public address (#753, #775), and the chat's public address and the
+  sign-in secrets of Mein Bereich and the workplace reach Keycloak's node (#754, #772, #756, #776).
+- `papaia-ctl doctor` checks the platform's cookies where the edge uses the installation's own edge
+  CA (#766, #775).
+- An add-on upgrade no longer leaves documents behind. A folder mounted by a relative path
+  (`./data/media`) is in the directory of the version; the upgrade registers another directory, so
+  the new version started without the data, and deleting the old directory deleted it. `addon
+  upgrade`, and `addon install --path` for an installed add-on, refuse now before anything changes,
+  name each folder and its variable, and print the steps to a fixed place. The plan and `doctor`
+  name files an earlier upgrade left behind, and `addon rollback` and `addon uninstall` name the
+  files they leave (#778, #782).
+- A backup says when it cannot reach a data folder of an add-on. papaia-manager sees only the
+  workspace, the configuration and the backup directory, and a folder elsewhere was left out without
+  a word. The result stays `ok`; the folder is named in the output, in the manifest and the
+  catalogue (`missing_dirs`), and by `doctor` (#778, #782).
+- `addon upgrade` and `addon rollback` take `--test-trust-anchor=FILE` on a pre-release core. Their
+  check that the bill of materials lists the Paperless gate always used the pinned release key, so
+  an upgrade of Paperless could not be tested on a release candidate. The option does not go with
+  `--insecure-images`. A release core still refuses it before it reads anything else (ADR 0030,
+  amendment 5, #779, #783).
+- `papaia-ctl addon upgrade` now moves the image references in the add-on's `.env`. It left them at
+  the old version, so the upgrade reported success while the containers of papaia-flow,
+  papaia-assist and papaia-data kept running the old images. A value that still is what the
+  installed version shipped follows the new version. A value you set yourself stays, with a warning
+  that names it. `addon rollback` restores the old values, and the plan and `--dry-run` list every
+  change (#784, #790).
+- `addon upgrade`, `addon rollback` and `addon install` keep the file mode of the add-on's `.env`; a
+  new file gets `0600` (#790).
+- `addon upgrade` and `addon rollback` connect a running add-on to the running core, as `addon
+  start` does: networks, proxy hosts, and the realm's clients, roles, scopes and public keys.
+  Before, the realm kept what the old version declared until the next `addon start` or `papaia-ctl
+  start` (#800).
+- After `restore`, `rollback` or `addon rollback --restore-data` without the `lifecycle` profile, an
+  add-on that needs the erasure journal at the backup target, such as papaia-flow, did not start
+  again. It starts now. If its version can, it applies its own copy of the journal; otherwise
+  `papaia-ctl` warns that what was deleted in the add-on itself since the restore point may be back.
+  A step that 1.13.0 left due is settled the same way (#791, #794).
+- `papaia-ctl doctor` no longer reports `no network path to neighbour` for the services on the front
+  network of Paperless (`librechat`, `papaia-work-bff`, `me-web`, `papaia-audit`). A service that is
+  missing there is still a failure (#793, #796).
+- `papaia-ctl restore` creates the missing data folder of an installed add-on and restores it with
+  its owner and mode. It skipped the folder, so after the loss of the host the documents of
+  Paperless stayed in the backup. A folder that cannot be created is named and counts as failed
+  (#797, #799).
+- Distributed installations with Keycloak on another node than the controller: people can
+  sign in to Mein Bereich and to the workplace. The role sync runs on Keycloak's node and
+  skipped their two clients, because only the controller had the secrets; they now travel in
+  that node's bundle, in the same file as the secrets of the other clients. The next `start`
+  sets them in the realm. A single host is not affected
+  ([#756](https://github.com/Fidonis/papaia/issues/756)).
+- Administrators can use Paperless right after the add-on starts for the first time. The
+  realm sync wrote the name list of the Paperless gate before it put the new role
+  `paperless-admin` into `papaia-admin`, so the gate answered `paperless_unknown_user` until
+  the next sync. It now compares the list again after a run that changed the realm.
+- Persons can delete files of the file search in the chat. LibreChat 0.8.9 refused it,
+  because it deletes such a file only with two settings, `retainedFileCleanup` and
+  `vectorOwnershipTrackingStart` under `fileConfig` in `librechat.yaml`, which now ship. The
+  upgrade takes them over, also in an installation whose overlay has its own `fileConfig`.
+  They cover files uploaded from 16 December 2026 on; LibreChat still refuses older ones.
+- The workplace appears in Mein Bereich: persons change its settings there, and under "Meine
+  Daten" they export and delete their own conversations, analyses and mailboxes. The module
+  list of Mein Bereich named add-ons only, so the export left out the workplace and still
+  called itself complete, and "Einstellungen" in the workplace led to a page that does not
+  exist. The next `setup`, `start` or `upgrade` lists it. A person request of the operator
+  (`papaia-ctl person export` and `person erase`) still does not cover the workplace
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
+- Distributed installations with Keycloak and LibreChat on different nodes: the realm sync
+  set the chat's client to the address of the shipped example file on every `start`, so the
+  chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
+  refused that address. It uses the chat's public address now. A single host is not affected
+  ([#754](https://github.com/Fidonis/papaia/issues/754)).
+- A module key of the model gateway that was revoked stays revoked after a restore. The
+  restored database and the restored `.env` agreed on the old key, so it was valid again and
+  back in use. Every `start` now deletes the keys the erasure journal `model-gateway` names
+  as revoked and gives the modules new ones (profile `lifecycle`; docs/model-gateway.md).
+  The documentation now also names what a restore brings back and nobody replays: changed
+  passwords, removed roles, revoked pairings and replaced secrets
+  (docs/de/wiederherstellung.md).
+- `papaia-ctl restore --restart-clean` and a restore after the loss of the host (profile
+  `lifecycle`) no longer deactivate every account whose password or role ever changed, only
+  those with a change after the restore point. The backup records the state of the
+  erasure journal for that, so it works with restore points of 1.14.0 and newer.
+- Pre-release cores only: `addon install --accept-unlisted-images --test-trust-anchor=FILE` and
+  the core `upgrade` with both options record the accepted images under that anchor, as the image
+  check before them read the bill of materials. The step failed with "signature: verification
+  failed" and left the add-on registered with its images not accepted
+  ([#765](https://github.com/Fidonis/papaia/issues/765)).
+
+### Known issue: the core does not yet erase or export a person's data in the workplace
+
+papaia-work 0.4.0 can keep an erasure journal, erase a person and export everything of a
+person, but the core binds the journal's key and folders and calls the erasure of a person
+only in a later release. Until then the workplace in the papaia stack runs without the
+journal, and `papaia-ctl person erase` and `person export` do not cover it
+([#521](https://github.com/Fidonis/papaia/issues/521)).
+
+### Known issue: a restore brings back persons erased after the restore point
+
+`papaia-ctl restore` brings back the accounts and the chat as they were at the restore point. The
+core does not apply later erasures to them again; the note of 1.13.0 that a restore does so was
+wrong. After every restore, run `papaia-ctl person erase` again for every person erased since
+the restore point; your list of erasure proofs (the saved output of `papaia-ctl person run`)
+names them. With the profile `lifecycle`, `papaia-ctl person verify-erasures` runs at the end of
+a restore and keeps the start gate closed while a deleted account is back; it does not look into
+the chat. Add-ons with an erasure journal apply it before they start and are not affected
+([#641](https://github.com/Fidonis/papaia/issues/641)).
+
+### Known issue: distributed installations are not tested on two machines
+
+**Do not upgrade a distributed installation to this release.** Since 1.12.0 its start failed at
+the first command to a node, and with the identity provider on another node than the controller
+at the steps after it. This release fixes the causes that are known (see "Fixed"), but the fixes
+were tested with simulated nodes only, not on two machines. Two gaps are known:
+
+- On a node whose account has other numeric ids than the operator on the controller, the services
+  of the profiles `lifecycle` and `people`, and the chat relay of a LibreChat placed there,
+  probably cannot read their private files.
+- The audit rows a node writes stay in the outbox of that node and do not reach the audit store
+  ([#777](https://github.com/Fidonis/papaia/issues/777)).
+
+Installations on one host are not affected.
+
+### Known issue: Mein Bereich loses papaia Flow 0.1.0 when the core renders
+
+papaia-flow 0.1.0 serves its part of Mein Bereich with a certificate of its own CA and writes
+that CA to `personal-settings/module-ca/` when it starts. The core's next render removes the
+file, for example `papaia-ctl render` or `papaia-ctl addon start` of another add-on. Then Mein
+Bereich does not reach Flow's settings, and `papaia-ctl doctor` reports `modules` as `fail` with
+`flow-api:8444: TLS fails`. A full `papaia-ctl start` brings the file back. papaia-flow 0.2.0
+serves Mein Bereich without a CA of its own, but core 1.14.0 refuses the upgrade to it (see
+below).
+
+### Known issue: no delegation can be granted to papaia Flow 0.1.0
+
+With papaia-flow 0.1.0 running next to the core, nobody can grant the delegation a flow needs to
+act for a person: Keycloak does not know the public key of `flow-engine`. papaia Flow 0.2.0
+fixes this; `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
+moves to it (see the upgrade notes).
+
+### Known issue: papaia Flow 0.1.0 does not start after `recover-snapshot` and then blocks the upgrade
+
+`papaia-ctl recover-snapshot` ends with exit status 3 while papaia-flow 0.1.0 is installed:
+`flow-lifecycle erasure-replay: failed (trigger)`. papaia-flow 0.1.0 knows the triggers
+`restore` and `rollback` only, not `recover-snapshot`, which the core passes since 1.13.0. Flow
+stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports `fail` for it. On
+core 1.14.0, `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
+moves Flow to 0.2.0, which starts again; the step stays open until `papaia-ctl recover-snapshot`
+runs once more.
+
+On 1.13.0, do not upgrade the core while this step is open. The final start of the upgrade runs
+the step again, Flow does not start, and the upgrade stops with the write lock on, so the
+platform only reads. Neither `papaia-ctl upgrade --version=1.14.0` nor `upgrade --resume`
+continues it; the way out is back to 1.13.0 with `papaia-ctl rollback -y` ([#823](https://github.com/Fidonis/papaia/issues/823)),
+after which Flow 0.1.0 runs again and the step is open again.
+
+Before the upgrade, take Flow out of the start with `papaia-ctl addon remove papaia-flow`; its
+settings and data stay, and its running containers go on until they are stopped.
+The removal also takes out Flow's proxy hosts and edge certificate and its entries in the realm:
+its roles in the composite roles and token scopes, its audience scopes and the service account
+`svc-flow-notify`. Its clients stay.
+After the upgrade, register Flow again with
+`papaia-ctl addon install papaia-flow --path=<dir> --accept-unlisted-images`, which does not start
+it, then move it to 0.2.0 and run `papaia-ctl recover-snapshot` as above. Moving it to 0.2.0 sets
+up its entries in the realm again.
+
+### Known issue: notifications of papaia Flow need the account `flow-directory`
+
+papaia Flow reads no list of persons from the core until the operator creates the account
+`flow-directory`; until then its notifications reach nobody. The release notes of papaia Flow
+0.2.0 describe the account.
+
+### Known issue: some add-ons do not start after a rollback to 1.13.0
+
+This concerns the profile `lifecycle` off (the default) at the time of the upgrade.
+
+- Accounts deactivated since the upgrade are active again. `docs/de/wiederherstellung.md`,
+  "Rückweg von 1.14.0 auf 1.13.0", says what to write down before the rollback and how to find them
+  after it.
+- papaia-flow, papaia-data and papaia-studio refuse to start, also after every `restore` on
+  1.13.0: the step `erasure-replay` finds no erasure journal at the backup target. Add `lifecycle`
+  to `COMPOSE_PROFILES`, then run `papaia-ctl start --no-addons` and
+  `papaia-ctl addon start <name>`. Runs and notifications that persons deleted in papaia-flow since
+  the upgrade are back and have to be deleted again.
+
+### Known issue: a rollback to 1.13.0 deactivates accounts
+
+With the profile `lifecycle` (off by default), `papaia-ctl rollback` from 1.14.0 to 1.13.0 runs
+the code of 1.13.0. It starts with an empty volume and applies the whole erasure journal of the
+accounts again. Every account whose password ever changed, that ever lost a role assigned
+directly or that was ever deactivated is deactivated afterwards, administrators and the
+break-glass account included, however old the entry. No data is lost. Switch the profile off
+before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
+release them after the rollback with the administrator of Keycloak's `master` realm, which is
+never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
+
+### Known issue: the add-on MediaWiki uses a self-signed certificate on its https port
+
+The add-on MediaWiki issues the certificate of its https port from the key of the local CA,
+which it read from `certs/`. That key is in `keys/` now, out of the add-on's reach. At its
+first start after the upgrade the add-on replaces a certificate of the local CA with a
+self-signed one, and a new installation, a changed host name and the renewal 30 days before
+the end get a self-signed one too. Browsers warn about it, and the chat refuses the wiki's
+MCP server at that address. This concerns a wiki addressed as `localhost`,
+`host.docker.internal` or by an IP address: for other host names no client accepted a
+certificate of the local CA before either (its name constraints). A reverse proxy with its
+own certificate in front of the wiki, on its plain-http port 80 in the add-on network, is
+not affected and is the way until a release of the add-on takes its certificate from the
+core.
+
+### Known issue: the workplace can keep its previous light or dark setting
+
+After an upgrade from 1.13.0, the workplace can keep its previous light or dark setting even
+when a person changes it in Mein Bereich: the cookies of 1.13.0, one per application, stay in
+the browser next to the new shared one. Switch it once in the workplace itself; from then on
+both applications follow the same setting. A new installation is not affected.
+
+### Known issue: the `breakglass` commands do not reach Keycloak without a host port
+
+`papaia-ctl breakglass create`, `rotate` and `status` end with `Keycloak not reachable:
+TimeoutError` when Keycloak publishes no port on the host, as in a standard installation. The
+emergency account can then be neither created nor rotated nor shown. `create` and `status` were
+measured; `rotate` connects in the same way. 1.13.0 is affected as well. A fix will follow
+([#805](https://github.com/Fidonis/papaia/issues/805)).
+
+### Known issue: with `PAPAIA_SUBNET_POOL`, `start` refuses after `addon uninstall`
+
+Only installations with `PAPAIA_SUBNET_POOL` set are affected; it is empty by default.
+`papaia-ctl addon uninstall` leaves a network of the add-on in place while a core service is
+attached to it, and no later step removes it ([#768](https://github.com/Fidonis/papaia/issues/768)).
+The next `papaia-ctl start` then refuses before any container starts, because the network lies
+in the pool but no longer belongs to the installation. Detach the containers that
+`docker network inspect <network>` lists with `docker network disconnect <network> <container>`,
+remove the network with `docker network rm <network>`, then run `papaia-ctl start`. 1.13.0 is
+affected as well. A fix will follow ([#822](https://github.com/Fidonis/papaia/issues/822)).
+
+### Known issue: the core does not set up events for papaia Flow 0.1.0
+
+The core makes the signing secret and the receiver's address for events such as `document.added`
+of Paperless when the receiving add-on declares `events.receive`. papaia Flow 0.1.0 does not:
+there both are entered by hand as before, and under `PAPAIA_SECURITY_PROFILE=kritis` no event
+arrives, because its receiver has no certificate. papaia Flow 0.2.0 will declare it for both
+security profiles.
+
+### Known issue: paperless-mcp-rbac 0.3.1 ships a library with an advisory without a fix
+
+paperless-mcp-rbac 0.3.1 still ships python-jose 3.5.0, for which a critical advisory has no
+fixed version yet (see the known issue of 1.13.0); replacing the library is tracked in
+[Fidonis/paperless-mcp-rbac#38](https://github.com/Fidonis/paperless-mcp-rbac/issues/38).
+
+### Known issue: the manager image ships a Compose plugin with known advisories
+
+The image of papaia-manager 1.12.1 still contains the Docker Compose plugin 5.8.1 (see the known
+issue of 1.13.0). Its `golang.org/x/net` and Go standard library have known advisories; the fixes
+exist upstream but not in the published plugin 5.8.1. The manager uses the plugin only to drive
+the core's Compose project through the core's Docker gate.
+
+### Known issue: the manager's card of an add-on's checks stays empty
+
+papaia-manager 1.12.1 shows the results of the checks an add-on declares, which a core writes to
+`platform/checks.json`. Core 1.14.0 writes no such file yet, so the card does not appear.
+
 ## [1.13.0] - 2026-12-14
 
 Release of suite 1.13.0: upgrades walk through the change manifests of the core and the
@@ -155,13 +664,15 @@ The receiver `flow-link-in` of papaia Flow has no certificate under
 `papaia-ctl events list --check` warns. Event signing secrets between add-ons work under the
 other profiles.
 
-### Known issue: restore points of 1.12.x replay erasures by time
+### Known issue: a restore brings back persons erased after the restore point
 
-A restore re-applies the erasures of the core journals that came after the restore point by
-their sequence numbers. Restore points written by 1.12.x or earlier carry no sequence numbers:
-after a restore to one of them the erasures are re-applied by time, with a warning. Run
-`papaia-ctl person verify-erasures` after such a restore (`doctor upgrade_changes` warns
-about it on installations with the profile `lifecycle`).
+A restore brings back the accounts and the chat as they were at the restore point, and the
+core does not apply later erasures to them again. After every restore, erase each person
+again who was erased since the restore point (`papaia-ctl person erase`); your list of
+erasure proofs (the saved output of `papaia-ctl person run`) names them.
+`papaia-ctl person verify-erasures`, which `restore` runs at its end with the `lifecycle`
+profile, reports accounts that are back, but it does not look into the chat. Add-ons with an
+erasure journal apply it themselves before they start.
 
 ### Known issue: the manager's card of an add-on's checks stays empty
 

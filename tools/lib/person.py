@@ -123,8 +123,9 @@ CORE_SERVICES = (
 # (reason for export, reason for erase) of the rows without a core path.
 _CORE_REASONS = {
     "librechat-files": (
-        "the contents of uploaded files on the chat's file volume and its search index are "
-        "not part of this version (the file records are)",
+        "the contents of uploaded files on the chat's file volume, the text sections of them "
+        "in the database of its file search (librechat-vectordb) and its search index are not "
+        "part of this version (the file records are)",
     ) * 2,
     # MN-17 (the proof of the core paths) measured that the gateway's erase removes only
     # the end-user record; no narrower erase path for these tables is countersigned yet.

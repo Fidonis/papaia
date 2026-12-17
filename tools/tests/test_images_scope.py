@@ -245,6 +245,103 @@ def test_the_acceptance_row_names_who_confirmed_it(monkeypatch):
     assert row["detail"]["confirmed_by"] != "x; rm -rf /"
 
 
+# ── addon upgrade --accept-unlisted-images ──────────────────────────────────
+
+
+def _addon_upgrade(root, config, refs_file, *extra, command="addon-upgrade"):
+    return cli.main(["--repo-root", str(root), "--config-dir", str(config), "image-verify",
+                     f"--command={command}", f"--addon-images={_PROBE}={refs_file}", *extra])
+
+
+def _upgrade_flags(addon, pending):
+    return ["--accept-unlisted-images", f"--addon={_PROBE}", f"--addon-path={addon}",
+            f"--pending-file={pending}"]
+
+
+def test_addon_upgrade_without_the_option_refuses_new_unlisted_digests(
+    tmp_path, keypair, monkeypatch, capsys
+):
+    root, config = _core(tmp_path, keypair), _config(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    _write_accepted(config, _PROBE, [f"{WIKI}:1.0.0@{D3}"])
+    refs = _images_file(tmp_path, [f"{WIKI}:2.0.0@{D2}"])
+    assert _addon_upgrade(root, config, refs) == 2
+    err = capsys.readouterr().err
+    assert "addon upgrade" in err and "--accept-unlisted-images" in err
+    assert images.load_accepted(config, _PROBE) == {(
+        "ghcr.io", "example/wiki", D3)}
+    assert _audit_rows(config) == []
+
+
+def test_addon_upgrade_with_the_option_shows_and_hands_over_the_new_digests(
+    tmp_path, keypair, monkeypatch, capsys
+):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    _write_accepted(config, _PROBE, [f"{WIKI}:1.0.0@{D3}"])
+    # The digest accepted before still passes; only the new one is handed over.
+    refs = _images_file(tmp_path, [f"{WIKI}:1.0.0@{D3}", f"{WIKI}:2.0.0@{D2}"])
+    pending = tmp_path / "pending.txt"
+    assert _addon_upgrade(root, config, refs, *_upgrade_flags(addon, pending)) == 0
+    assert pending.read_text("utf-8").split() == [f"{WIKI}:2.0.0@{D2}"]
+    assert "switched to the new version" in capsys.readouterr().out
+    # Nothing is recorded by the check: that is the switch's step.
+    assert images.load_accepted(config, _PROBE) == {("ghcr.io", "example/wiki", D3)}
+    assert _audit_rows(config) == []
+
+
+def test_addon_upgrade_never_accepts_an_image_of_a_listed_repository(
+    tmp_path, keypair, monkeypatch, capsys
+):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:2.0.0@{D2}", f"{KEYCLOAK}:9.9.9@{D3}"])
+    pending = tmp_path / "pending.txt"
+    assert _addon_upgrade(root, config, refs, *_upgrade_flags(addon, pending)) == 2
+    assert "repository" in capsys.readouterr().err
+    assert not pending.exists() or pending.read_text("utf-8").strip() == ""
+    # And image-accept refuses it as well when it is handed over by hand.
+    pending.write_text(f"{KEYCLOAK}:9.9.9@{D3}\n", "utf-8")
+    assert _accept(root, config, pending, "--command=addon-upgrade") == 2
+    assert not (config / images.ACCEPTED_PATH).exists()
+
+
+def test_addon_flags_of_the_check_go_with_the_option_at_an_upgrade(
+    tmp_path, keypair, monkeypatch
+):
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    refs = _images_file(tmp_path, [f"{WIKI}:2.0.0@{D2}"])
+    # --addon without the option, and the option for another command, are refused.
+    assert _addon_upgrade(root, config, refs, f"--addon={_PROBE}",
+                          f"--addon-path={addon}") == 2
+    assert _addon_upgrade(root, config, refs, *_upgrade_flags(addon, tmp_path / "p"),
+                          command="addon-start") == 2
+
+
+def test_the_acceptance_of_an_addon_upgrade_keeps_the_one_before_and_is_audited(
+    tmp_path, keypair, monkeypatch
+):
+    root, config = _core(tmp_path, keypair), _config(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    old, new = f"{WIKI}:1.0.0@{D3}", f"{WIKI}:2.0.0@{D2}"
+    _write_accepted(config, _PROBE, [old])
+    pending = tmp_path / "pending.txt"
+    pending.write_text(new + "\n", "utf-8")
+    assert _accept(root, config, pending, "--command=addon-upgrade") == 0
+    assert images._accepted_doc(config)["images"][_PROBE] == sorted([old, new])
+    (row,) = _audit_rows(config)
+    assert row["event"] == "addon_images_accepted"
+    assert row["detail"]["command"] == "addon-upgrade"
+    assert row["detail"]["images"] == [new] and row["correlation_id"] == _CORRELATION
+    # `addon rollback` checks the old version's images: they still pass.
+    old_list = _images_file(tmp_path, [old])
+    assert _addon_upgrade(root, config, old_list, command="addon-rollback") == 0
+    # The new version's pass as well, with no option at all.
+    new_list = _images_file(tmp_path, [new])
+    assert _addon_upgrade(root, config, new_list) == 0
+
+
 def _install_shell(tmp_path: Path, *, install_rc: int, verify: int = 0):
     path = (tmp_path / "addons" / "wiki").as_posix()
     call = (f"cmd_addon_install wiki --path={path} --accept-unlisted-images"
@@ -297,6 +394,28 @@ def test_addon_install_records_the_acceptance_after_the_registration(tmp_path):
     assert f"--correlation-id={_CORRELATION}" in calls[verify]
     assert f"--correlation-id={_CORRELATION}" in calls[accept]
     assert "--addon=wiki" in calls[accept]
+
+
+def test_addon_install_hands_the_test_anchor_to_the_acceptance(tmp_path):
+    """`addon install --accept-unlisted-images --test-trust-anchor`: the step that records
+    the images gets the anchor the image check got; without one it gets none."""
+    path = (tmp_path / "addons" / "wiki").as_posix()
+    call = ("TEST_TRUST_ANCHOR=/keys/test.pub\n"
+            f"cmd_addon_install wiki --path={path} --accept-unlisted-images")
+    plain = f"cmd_addon_install wiki --path={path} --accept-unlisted-images"
+    patch = (
+        "image-verify) echo \"py_cli $*\"; for a in \"$@\"; do case \"$a\" in"
+        " --pending-file=*) echo ref > \"${a#*=}\" ;; esac; done; return 0 ;;\n"
+        "        addon-install) echo \"py_cli $*\"; return 0 ;;\n"
+        "        image-accept) echo \"py_cli $*\"; return 0 ;;\n"
+        "        new-correlation-id) echo " + _CORRELATION + "; return ;;\n"
+        "        active-addons)"
+    )
+    for text, anchored in ((call, True), (plain, False)):
+        done = _shell_with(tmp_path, text, patch=("        active-addons)", "        " + patch))
+        assert done.returncode == 0, done.stderr
+        accept = next(c for c in done.stdout.splitlines() if c.startswith("py_cli image-accept"))
+        assert ("--test-trust-anchor=/keys/test.pub" in accept) is anchored
 
 
 def test_a_failed_install_records_no_acceptance(tmp_path):

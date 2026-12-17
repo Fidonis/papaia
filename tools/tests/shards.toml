@@ -87,9 +87,11 @@ files = [
   "test_model_gateway_audit_docker.py",
   "test_paperless_gate_docker.py",
   "test_keycloak_trust_docker.py",
+  "test_keycloak_role_sync_docker.py",
   "test_smtp_relay_docker.py",
   "test_sql_uplink_docker.py",
   "test_replay.py",
+  "test_chat_file_search_docker.py",
 ]
 
 # 212 s, plus about 80 s of test_subnet_pool.py (29 November 2026). Needs public DNS:

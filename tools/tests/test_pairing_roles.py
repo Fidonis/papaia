@@ -71,6 +71,20 @@ def _exchanged_roles(realm: FakeRealm, client_id: str, scope: str, held: set[str
     return _expand(realm, held) & _expand(realm, allowed)
 
 
+def _flat_roles(realm: FakeRealm, client_id: str, scope: str, held: set[str]) -> set[str] | None:
+    """The flat claim `roles` of that token: Keycloak's realm role mapper writing `roles`,
+    in the client's default scopes or in the requested scope, shows the realm roles of the
+    token (`_exchanged_roles`) and adds none. None when no such mapper applies."""
+    client = realm.by_client_id(client_id)
+    scopes = [realm.scopes[sid] for sid in client["_default"]] + [realm.scope_by_name(scope)]
+    for mapper in (m for s in scopes for m in s.get("protocolMappers") or []):
+        config = mapper.get("config") or {}
+        if (mapper.get("protocolMapper") == "oidc-usermodel-realm-role-mapper"
+                and config.get("claim.name") == "roles"):
+            return _exchanged_roles(realm, client_id, scope, held)
+    return None
+
+
 STUDIO_READ = ("papaia-studio-gateway", "mcp-paperless", ["r"])
 ENGINE_WRITE = ("flow-engine", "mcp-paperless", ["r", "w", "d"])
 
@@ -225,6 +239,24 @@ def test_the_exchanged_token_carries_a_declared_role_only_where_the_person_holds
     assert "paperless-team" not in roles  # declared, but the person does not hold it
     assert "acl-writers" not in roles  # held, but not declared
     assert "papaia-admin" not in roles
+
+
+def test_the_flat_roles_claim_of_an_exchanged_token_names_exactly_its_realm_roles():
+    # A kit-based server reads module roles only from `roles` (issue: exchanged tokens for
+    # an add-on audience carried `realm_access.roles` but no `roles`).
+    realm = _realm("acl-readers", "paperless-team", "acl-writers")
+    realm.call("POST", "/roles", {"name": "papaia-admin"})
+    plan = _plan((*STUDIO_READ, {"roles": ["acl-readers", "paperless-team"]}))
+    _run(realm, plan)
+    held = {"acl-readers", "acl-writers", "papaia-admin"}
+
+    flat = _flat_roles(realm, "papaia-studio-gateway", "aud-mcp-paperless", held)
+
+    assert flat == _exchanged_roles(realm, "papaia-studio-gateway", "aud-mcp-paperless", held)
+    assert "acl-readers" in flat
+    assert not flat & {"paperless-team", "acl-writers", "papaia-admin"}
+    # the mapper maps no role: the scope's role mappings are still the pairing roles only
+    assert _mapped(realm, "aud-mcp-paperless") == {"acl-readers", "paperless-team"}
 
 
 def test_without_declared_roles_the_exchanged_token_carries_none_of_them():

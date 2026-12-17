@@ -1,7 +1,7 @@
 {
   "format": "papaia.platform-services/1",
   "generated_at": "2026-11-21T09:30:00Z",
-  "addon_api": 23,
+  "addon_api": 24,
   "security_profile": "standard",
   "identity": {
     "issuer": "https://auth.papaia.example/realms/papaia",
@@ -12,7 +12,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.13.0",
+      "version": "1.14.0",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -685,12 +685,13 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:ed2b6d047c1eba205c9535ed780bf6581e1bfb81129a36bf5b74a96f01ea3095"
+      "content_hash": "sha256:b4114c1738fa58b012a5e32c13113a664c0e8041e86523d2112753d2c9556181"
     }
   ],
   "models": [],
   "branding": {
-    "name": "papAIa"
+    "name": "papAIa",
+    "suffix": "by Fidonis GmbH"
   },
   "approvals": {
     "four_eyes": "off"

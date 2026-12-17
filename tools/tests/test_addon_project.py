@@ -197,6 +197,9 @@ def test_the_shell_runs_compose_under_the_project_of_the_entry(tmp_path, compose
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert done.returncode == 0, done.stderr
-    (call,) = log.read_text().splitlines()
-    assert call.startswith("docker compose -p papaia-data ")
-    assert "papaia-addon " not in call.replace(path.as_posix(), "")
+    calls = log.read_text().splitlines()
+    # With the file, a check that it loads comes first (test_addon_compose_unloadable.py).
+    assert len(calls) == (2 if compose else 1)
+    for call in calls:
+        assert call.startswith("docker compose -p papaia-data ")
+        assert "papaia-addon " not in call.replace(path.as_posix(), "")

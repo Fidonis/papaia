@@ -7,6 +7,7 @@ Everything lives under `$PAPAIA_CONFIG_DIR/infra/audit/`:
     service/ca.crt                the CA it checks client certificates against
     service/sources.json          source -> fingerprints of its client certificates
     service/token-keys.json       the realm's issuer and signing keys, for the read API
+    service/approvals.json        the four-eyes setting in effect (write_approvals)
     secrets/                      database passwords, the key that signs chain heads and
                                   the key of the pseudonyms (read API and SIEM export)
     clients/<source>/             client.crt, client.key and ca.crt of one source
@@ -65,6 +66,46 @@ CERT_DAYS = 825
 CA_DAYS = 3650
 EXEC_TIMEOUT_SECONDS = 600.0
 
+# The naming register snapshot of the platform kit (lib/kit_names.py, lib/realm_sync.py).
+NAMES_REGISTER = Path(__file__).with_name("names_register.json")
+# The prefix of the audiences of MCP servers in the naming register.
+MCP_AUDIENCE_PREFIX = "mcp-"
+_SOURCE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+
+
+def register_mcp_audiences(path: Path = NAMES_REGISTER) -> tuple[str, ...]:
+    """The audiences of the MCP servers of add-ons in the naming register (`mcp-*`, kind
+    `audience`, an owner that is not the core or a module of its profiles), in the
+    register's order: the names such a server's audit source can carry (AUDIENCE_SOURCES).
+    A name papaia-audit would not take as a source is left out."""
+    from .realm_sync import CORE_OWNERS
+
+    entries = json.loads(path.read_text(encoding="utf-8")).get("entries")
+    found: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (
+            isinstance(name, str)
+            and entry.get("kind") == "audience"
+            and entry.get("owner") not in CORE_OWNERS
+            and name.startswith(MCP_AUDIENCE_PREFIX)
+            and _SOURCE_NAME_RE.fullmatch(name)
+            and name not in found
+        ):
+            found.append(name)
+    return tuple(found)
+
+
+# MCP servers of add-ons that deliver audit rows as the source named like the audience
+# they serve: every `mcp-*` audience of the naming register, so a tool server the kit
+# registers needs no change here. Which add-on gets the certificate follows its `exposes`
+# (lib/cli_addon.py, addon_source_owners): the one active add-on that declares the
+# audience while no enabled core profile serves it, never by the add-on's name, so
+# `paperless` and an alternative add-on serving the same archive both qualify, and an
+# add-on that does not serve the audience never gets its certificate. Taken back
+# (revoke_source_certificate) when that add-on is removed or uninstalled.
+AUDIENCE_SOURCES: tuple[str, ...] = register_mcp_audiences()
+
 # The audit sources (governance GV-01); a client certificate is issued for these only.
 SOURCES = (
     "papaia-studio",
@@ -80,9 +121,7 @@ SOURCES = (
     "papaia-audit",
     # The model gateway: the refusals of its class guard (ADR 0031).
     "litellm",
-    "mcp-paperless",
-    "mcp-qdrant",
-    "mcp-mssql",
+    *AUDIENCE_SOURCES,
     "papaia-ctl",
 )
 
@@ -100,6 +139,7 @@ HEADS_KEY = "heads-signing-key"
 # Never replaced: a new key gives every person a new pseudonym.
 PSEUDONYM_KEY = "pseudonym-key"
 TOKEN_KEYS_FORMAT = "papaia.audit-token-keys/1"
+APPROVALS_FORMAT = "papaia.audit-approvals/1"
 _TOKEN_KEY_FIELDS = ("kid", "kty", "alg", "use", "n", "e")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]{1,1024}$")
 HEADS_FOLDER = "audit-heads"
@@ -280,6 +320,28 @@ def prepare(config_dir: Path) -> None:
     if not (secrets_dir / PSEUDONYM_KEY).is_file():
         common.atomic_write_private(secrets_dir / PSEUDONYM_KEY, secrets.token_urlsafe(48))
     os.chmod(secrets_dir / PSEUDONYM_KEY, 0o600)
+    write_approvals(config_dir)
+
+
+def write_approvals(config_dir: Path) -> Path:
+    """Write service/approvals.json: the four-eyes setting in effect (approvals.four_eyes,
+    always on in security profile kritis; ADR 0047). papaia-audit re-reads it at each
+    decision and keeps the second person while it is missing or unreadable. `prepare`
+    writes it before every start, `papaia-ctl settings set approvals.four_eyes` on change."""
+    from . import realm_sync  # it imports the render path
+
+    four_eyes = "off" if realm_sync.self_approval_allowed(config_dir) else "on"
+    path = audit_dir(config_dir) / "service" / "approvals.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"format": APPROVALS_FORMAT, "four_eyes": four_eyes}) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:
+        common.atomic_write(path, text)
+    os.chmod(path, 0o644)
+    return path
 
 
 def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
@@ -604,13 +666,7 @@ def source_reader(config_dir: Path, source: str) -> int | None:
 # names: an add-on is installed under a name the operator chooses, and the certificate of
 # a core source would let it write rows in that source's name.
 MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
-# MCP servers of add-ons that deliver audit rows as the source named like the audience
-# they serve. Which add-on gets the certificate follows its `exposes` (lib/cli_addon.py,
-# addon_source_owners): the one active add-on that declares the audience, never by the
-# add-on's name, so `paperless` and an alternative add-on serving the same archive both
-# qualify, and an add-on that does not serve the audience never gets its certificate.
-# Taken back (revoke_source_certificate) when that add-on is removed or uninstalled.
-AUDIENCE_SOURCES: tuple[str, ...] = ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
+# The MCP sources of add-ons are AUDIENCE_SOURCES above, from the naming register.
 ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
 # Sources on the host itself, per core profile: papaia-ctl delivers its own outbox
 # (lib/audit_delivery.py) while the audit store runs. Nothing is handed over: papaia-ctl

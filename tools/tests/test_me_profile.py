@@ -154,6 +154,36 @@ def test_the_password_file_is_written_from_the_profile_env_while_me_is_on(tmp_pa
     assert path.read_text(encoding="utf-8") == "other"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_an_unchanged_password_keeps_the_file_a_running_prefs_mounts(tmp_path):
+    # prefs and prefs-db mount the file as a single file (a Compose secret with `file:`).
+    # A render that replaced it while they ran took it from prefs: FileNotFoundError on
+    # its next connection, and Me answered 503 (#706).
+    from lib import render_core
+
+    config = _installation(tmp_path, "keycloak,audit,me", "s3cret-value-of-prefs")
+    render_core.ensure_me_secrets(config)
+    path = config / "infra" / "me" / "secrets" / "prefs-db-password"
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+    before = path.stat()
+
+    render_core.ensure_me_secrets(config)
+
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert after.st_mode & 0o777 == 0o644
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+    # A changed value is written, with the same modes.
+    (config / "infra" / "me" / ".env").write_text("PREFS_DB_PASSWORD=other\n", "utf-8")
+    render_core.ensure_me_secrets(config)
+    assert path.read_text(encoding="utf-8") == "other"
+    assert path.stat().st_mtime_ns != before.st_mtime_ns
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert not list(path.parent.glob("*.tmp"))
+
+
 def test_no_password_file_while_me_is_off(tmp_path):
     from lib import render_core
 
@@ -219,11 +249,11 @@ def test_the_list_names_a_full_source_commit_and_the_pinned_image():
     assert services["me-web"]["image"] == services["prefs"]["image"] == listed["image"]
 
 
-# The published Me the core pins: papaia-me 0.2.1, built from its tag v0.2.1. The digest is
+# The published Me the core pins: papaia-me 0.3.0, built from its tag v0.3.0. The digest is
 # the published index (linux/amd64, linux/arm64).
-ME_RELEASE_COMMIT = "adc9f1a351857eea34504aabc3ec6bada8e67302"
-ME_RELEASE_DIGEST = "sha256:e563a1b38d33a95e09f19279e28bfc8543a25ea1349d163f7266ff6a1617f097"
-ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.2.1@{ME_RELEASE_DIGEST}"
+ME_RELEASE_COMMIT = "3d1173e8324fc7e195daec7225f058271ea2288b"
+ME_RELEASE_DIGEST = "sha256:b61d55b8edc8636a9e7b1d2901bd9aef23c5f243ed2c39faffdfa4cf59c0d392"
+ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.3.0@{ME_RELEASE_DIGEST}"
 
 
 def test_me_web_and_prefs_run_the_published_release():

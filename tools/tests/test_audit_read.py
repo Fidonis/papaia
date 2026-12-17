@@ -11,9 +11,12 @@ import base64
 import contextlib
 import io
 import json
+import ssl
 import subprocess
 import sys
+import threading
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +42,15 @@ DANA = "3b2c1d0e-9f8a-4b7c-8d6e-5f4a3b2c1d0e"  # papaia-auditor
 EMIL = "4c3d2e1f-0a9b-4c8d-9e7f-6a5b4c3d2e1f"  # papaia-auditor
 DORA = "5d4e3f2a-1b0c-4d9e-8f8a-7b6c5d4e3f2a"  # papaia-admin only
 CHECK = core.SubmissionCheck()
-STORED = Draft202012Validator(json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8")))
+SCHEMA = json.loads(core.SCHEMA_FILE.read_text(encoding="utf-8"))
+STORED = Draft202012Validator(SCHEMA)
+# The answer of the person route and the kit's vectors for it (contract/audit.md).
+PERSON_PAGE = Draft202012Validator(
+    {"$ref": "#/$defs/person_operations_page", "$defs": SCHEMA["$defs"]}
+)
+PERSON_VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures/audit/audit-person-operations.v1.json").read_text("utf-8")
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -208,12 +219,15 @@ class FakeStore:
     def open_queries(self, since: datetime):
         return [q for q in self.queries.values() if q.state == "open" and q.requested_at > since]
 
-    def decide_query(self, query_id, state, decided_by, at, build) -> bool:
+    def decide_query(self, query_id, state, decided_by, at, build, alone=False) -> bool:
         # One transaction: the decision is stored only together with its own event.
         query = self.queries[query_id]
         if query.state != "open":
             return False
         event = self._own_event(build)
+        # The database refuses a confirmation by the requester unless named alone.
+        assert state != "confirmed" or decided_by != query.requested_by or alone
+        assert alone == bool((event.get("detail") or {}).get("selbstfreigabe"))
         query.state, query.decided_by, query.decided_at = state, decided_by, at
         self.add("papaia-audit", event)
         return True
@@ -242,6 +256,19 @@ class FakeStore:
             ):
                 found.append((row.time, query))
         return sorted(found, key=lambda item: item[0], reverse=True)[:limit]
+
+    def operations_of(self, sub: str, before, limit: int) -> list[read.Row]:
+        found = [
+            r
+            for r in self.rows
+            if r.body["event"] == "operation"
+            and r.body.get("sub") == sub
+            and r.body.get("role") == "server"
+            and r.body.get("identity_kind") == "person"
+            and r.body.get("effect") in read.ME_OPERATION_EFFECTS
+            and (before is None or (r.time, r.source, r.seq) < before)
+        ]
+        return sorted(found, key=lambda r: (r.time, r.source, r.seq), reverse=True)[:limit]
 
     def own(self, event: str | None = None) -> list[dict[str, Any]]:
         return [
@@ -277,8 +304,10 @@ def _event(seq: int, sub: str | None, time: str, **changes: Any) -> dict[str, An
 class Api:
     def __init__(self, signer, store: FakeStore) -> None:
         self.signer, self.store, self.now = signer, store, NOW
+        self.four_eyes = True  # approvals.json of papaia-ctl
         self.api = read.ReadApi(
-            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now
+            store, lambda: signer.keys, PSEUDONYM_KEY, CHECK, clock=lambda: self.now,
+            four_eyes=lambda: self.four_eyes,
         )
 
     def call(
@@ -432,6 +461,8 @@ def test_only_the_reading_clients_reach_the_audit_routes(api):
     assert status == 404 and problem["class"] == "forbidden_or_not_found"
     assert api.call("GET", "/v1/events", caller="papaia-ctl")[0] == 200
     assert api.call("GET", "/v1/me/reads", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-manager")[0] == 404
+    assert api.call("GET", "/v1/me/operations", ANNA, roles=(), caller="papaia-ctl")[0] == 404
     assert api.call("GET", "/v1/unknown")[0] == 404
     assert api.call("DELETE", "/v1/events")[0] == 404
 
@@ -511,6 +542,8 @@ def test_grouping_or_counting_by_person_is_not_offered(api, query):
         "source=papaia-flow&source=papaia-data",
         "limit=501",
         "limit=0",
+        "limit=%C2%B2",
+        "page_token=999999999999999.papaia-flow.1",
         "from=2026-13-01",
         "from=2026-11-02&to=2026-11-01",
         "result=maybe",
@@ -622,15 +655,13 @@ def test_a_request_is_audited_and_shown_to_the_second_auditor_with_its_reason(ap
     assert ANNA not in json.dumps(listing) and DANA not in json.dumps(listing)
 
 
-@pytest.mark.parametrize("four_eyes", ["off", "on"])
-def test_self_confirmation_is_refused_whatever_the_four_eyes_setting(api, monkeypatch, four_eyes):
-    monkeypatch.setenv("PAPAIA_APPROVALS_FOUR_EYES", four_eyes)
+def test_self_confirmation_is_refused_while_four_eyes_is_on(api):
     query_id = _request(api)
 
     status, problem = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
 
     assert status == 403 and problem["code"] == "AUDIT-PERSON-SELF"
-    assert problem["message"].startswith("Sie können Ihren eigenen Antrag nicht bestätigen.")
+    assert problem["message"].startswith("Sie können Ihren eigenen Antrag nicht bestätigen,")
     assert "Audit-Log → Offene Anträge" in problem["hint"]
     assert problem["correlation_id"] == "corr-1"
     (event,) = api.store.own("audit_person_query_rejected")
@@ -641,9 +672,38 @@ def test_self_confirmation_is_refused_whatever_the_four_eyes_setting(api, monkey
     assert status == 403
 
 
-def test_the_read_module_knows_no_four_eyes_setting():
-    text = (SERVICE_DIR / "papaia_audit" / "read.py").read_text(encoding="utf-8")
-    assert "four_eyes" not in text and "FOUR_EYES" not in text
+def test_the_requester_confirms_alone_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    query_id = _request(api)
+
+    status, view = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
+
+    assert status == 200 and view["state"] == "confirmed"
+    (event,) = api.store.own("audit_person_query_confirmed")
+    assert event["sub"] == DANA and event["detail"] == {"selbstfreigabe": True}
+    status, _ = api.call("GET", "/v1/events", query=f"ticket={query_id}")
+    assert status == 200
+
+
+def test_a_second_auditor_is_no_self_approval_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    query_id = _request(api)
+
+    status, _ = api.call("POST", f"/v1/person-queries/{query_id}/confirm", EMIL)
+
+    assert status == 200
+    (event,) = api.store.own("audit_person_query_confirmed")
+    assert event["detail"] is None
+
+
+def test_the_setting_counts_at_the_decision(api):
+    api.four_eyes = False
+    query_id = _request(api)
+    api.four_eyes = True
+
+    status, problem = api.call("POST", f"/v1/person-queries/{query_id}/confirm", DANA)
+
+    assert status == 403 and problem["code"] == "AUDIT-PERSON-SELF"
 
 
 def test_confirmation_needs_a_fresh_sign_in(api):
@@ -780,6 +840,183 @@ def test_the_affected_person_sees_each_read_but_not_who_read(api):
     text = json.dumps(mine)
     assert DANA not in text and EMIL not in text and REASON not in text
     assert api.call("GET", "/v1/me/reads", BERT, roles=(), caller="papaia-me")[1] == {"reads": []}
+
+
+def _me_operations(api: Api, sub: str = ANNA, query: str = "") -> tuple[int, Any]:
+    return api.call("GET", "/v1/me/operations", sub, roles=(), query=query, caller="papaia-me")
+
+
+def _server_row(seq: int, sub: str | None, time: str, **changes: Any) -> dict[str, Any]:
+    """The tool server's row of an operation a person started through Work."""
+    fields: dict[str, Any] = {
+        "writer": "papaia-work",
+        "role": "server",
+        "azp": "papaia-work",
+        "correlation_id": f"w-{seq}",
+    }
+    return _event(seq, sub, time, **{**fields, **changes})
+
+
+def test_the_person_reads_the_servers_rows_of_their_own_changes_newest_first(api):
+    rows = [
+        _server_row(
+            1,
+            ANNA,
+            "2026-11-03T08:00:00.000Z",
+            catalog_id="espocrm.contacts",
+            operation="update_contact",
+            result="error",
+            error_code="UPSTREAM-503",
+            client_ip="192.0.2.20",
+            object_ref={"type": "contact", "id": "c-4711"},
+            data_class="partner_contact",
+            detail={"count": 3},
+        ),
+        _server_row(2, ANNA, "2026-11-04T08:00:00.000Z", effect="send", operation="send_mail"),
+        # Left out: a read, a check, the caller's row, a service's row, another person.
+        _server_row(3, ANNA, "2026-11-05T08:00:00.000Z", effect="read"),
+        _server_row(4, ANNA, "2026-11-05T09:00:00.000Z", effect="check"),
+        _server_row(5, ANNA, "2026-11-05T10:00:00.000Z", role="caller"),
+        _server_row(
+            6,
+            ANNA,
+            "2026-11-05T11:00:00.000Z",
+            identity_kind="service",
+            service_account="svc-work-sync",
+        ),
+        _server_row(7, BERT, "2026-11-05T12:00:00.000Z"),
+        _server_row(8, ANNA, "2026-11-06T08:00:00.000Z", effect="delete", operation="delete_note"),
+    ]
+    for row in rows:
+        api.store.add("papaia-work", row)
+
+    status, page = _me_operations(api)
+
+    assert status == 200
+    assert page == {
+        "operations": [
+            {
+                "time": "2026-11-06T08:00:00.000Z",
+                "catalog_id": "paperless.documents",
+                "operation": "delete_note",
+                "effect": "delete",
+                "result": "allowed",
+                "correlation_id": "w-8",
+            },
+            {
+                "time": "2026-11-04T08:00:00.000Z",
+                "catalog_id": "paperless.documents",
+                "operation": "send_mail",
+                "effect": "send",
+                "result": "allowed",
+                "correlation_id": "w-2",
+            },
+            {
+                "time": "2026-11-03T08:00:00.000Z",
+                "catalog_id": "espocrm.contacts",
+                "operation": "update_contact",
+                "effect": "write",
+                "result": "error",
+                "correlation_id": "w-1",
+                "object_type": "contact",
+                "data_class": "partner_contact",
+            },
+        ],
+        "next_page_token": None,
+    }
+    # The rows of the fixture are the caller's (Flow); no source, client, error code,
+    # object id, value, address or person is answered.
+    text = json.dumps(page)
+    for absent in (
+        "c-1", "c-3", "c-4", "papaia-work", "flow-engine", "UPSTREAM", "c-4711", "192.0.2",
+        "count", ANNA, BERT, '"sub"', "hash", "source", "azp", "error_code",
+    ):
+        assert absent not in text
+    # Reading the own rows is no read about the person: nothing is written.
+    assert api.store.own() == []
+
+
+def test_the_own_operations_are_paged_by_50_and_across_rows_of_the_same_time(api):
+    for seq in range(1, 4):
+        api.store.add("papaia-work", _server_row(seq, ANNA, "2026-11-03T08:00:00.291Z"))
+    api.store.add("papaia-work", _server_row(4, ANNA, "2026-11-04T08:00:00.000Z"))
+
+    seen: list[str] = []
+    query = "limit=2"
+    while True:
+        status, page = _me_operations(api, query=query)
+        assert status == 200 and len(page["operations"]) <= 2
+        seen.extend(op["correlation_id"] for op in page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit=2&page_token={page['next_page_token']}"
+
+    assert seen == ["w-4", "w-3", "w-2", "w-1"]
+    assert _me_operations(api, DORA)[1] == {"operations": [], "next_page_token": None}
+
+    for seq in range(5, 56):
+        api.store.add("papaia-work", _server_row(seq, ANNA, f"2026-11-05T08:00:{seq:02d}.000Z"))
+    status, page = _me_operations(api)
+    assert len(page["operations"]) == 50 and page["next_page_token"] is not None
+    assert len(_me_operations(api, query="limit=100")[1]["operations"]) == 55
+
+
+def test_the_own_operations_answer_the_vectors_of_the_kit_contract(api):
+    """contract/audit.md, Person route: the selection, its order, its pages and the shape
+    of every answer (`audit.v1` `person_operations_page`)."""
+    selection = PERSON_VECTORS["selection"]
+    api.store.rows = []
+    for item in selection["rows"]:
+        body = dict(item["row"])
+        source, seq, prev, own = (body.pop(k) for k in ("source", "seq", "prev_hash", "hash"))
+        moment = read._parse_time(body["time"])
+        api.store.rows.append(
+            read.Row(source, seq, *(bytes.fromhex(h.split(":")[1]) for h in (prev, own)),
+                     moment, body)
+        )  # fmt: skip
+
+    size, seen, query = selection["page_size"], [], f"limit={selection['page_size']}"
+    while True:
+        status, page = _me_operations(api, selection["sub"], query=query)
+        assert status == 200 and len(page["operations"]) <= size
+        assert not list(PERSON_PAGE.iter_errors(page)), page
+        seen.extend(page["operations"])
+        if page["next_page_token"] is None:
+            break
+        query = f"limit={size}&page_token={page['next_page_token']}"
+
+    assert seen == selection["operations"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"sub={BERT}",
+        "pseud=P-AAAAAAAA",
+        "source=papaia-flow",
+        "effect=read",
+        "limit=0",
+        "limit=101",
+        "limit=%C2%B2",
+        "page_token=nope",
+        "page_token=999999999999999.papaia-work.1",
+        "limit=1&limit=2",
+    ],
+)
+def test_the_own_operations_take_no_filter_but_the_page(api, query):
+    status, problem = _me_operations(api, query=query)
+    assert status == 400 and BERT not in json.dumps(problem)
+
+
+def test_the_own_operations_offer_no_grouping(api):
+    assert _me_operations(api, query="group_by=source")[0] == 403
+
+
+def test_the_own_operations_need_the_persons_token_through_papaia_me(api):
+    assert api.call("GET", "/v1/me/operations", None, caller="papaia-me")[0] == 401
+    token = api.signer(_claims(ANNA, (), sid=None))
+    assert api.call("GET", "/v1/me/operations", token=token, caller="papaia-me")[0] == 401
+    assert api.call("POST", "/v1/me/operations", ANNA, roles=(), caller="papaia-me")[0] == 404
 
 
 LIFECYCLE = "papaia-lifecycle"
@@ -1244,6 +1481,99 @@ def test_a_distributed_start_that_cannot_fetch_the_keys_fails_its_step(
     assert "public address" in capsys.readouterr().err
 
 
+def _ca(folder: Path, name: str) -> Path:
+    cert = folder / f"{name}.crt"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-nodes", "-days", "2", "-subj", f"/CN={name}", "-keyout", str(folder / f"{name}.key"),
+         "-out", str(cert), "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    return cert
+
+
+@contextlib.contextmanager
+def _realm_served_by(folder: Path, ca: Path, name: str = "localhost"):
+    """The realm's public address on this host with a certificate for `name` from `ca`:
+    yields OIDC_ISSUER."""
+    (folder / "leaf.ext").write_text(
+        f"subjectAltName=DNS:{name}\nbasicConstraints=critical,CA:FALSE\n"
+        "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n", encoding="ascii")  # fmt: skip
+    for argv in (
+        ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-subj", f"/CN={name}", "-keyout", "leaf.key", "-out", "leaf.csr"],
+        ["x509", "-req", "-in", "leaf.csr", "-CA", str(ca), "-CAkey",
+         str(ca.with_suffix(".key")), "-set_serial", "7", "-days", "1", "-extfile", "leaf.ext",
+         "-out", "leaf.crt"],
+    ):  # fmt: skip
+        subprocess.run(["openssl", *argv], cwd=folder, check=True, capture_output=True)
+
+    class Realm(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"path": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Realm)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "leaf.crt", folder / "leaf.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"https://localhost:{server.server_address[1]}/realms/papaia"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    "anchor", ["system", "certs/local-ca.crt", "certs/edge-ca.crt", "certs/trust/ca-bundle.pem"]
+)
+def test_the_realms_public_address_is_trusted_as_the_house_trusts_it(
+    tmp_path, monkeypatch, anchor
+):
+    """papaia/753: the edge serves the public address, with a certificate of a public CA, of
+    the edge CA or of the company, while certs/local-ca.crt signs Keycloak's own."""
+    from lib import cli
+
+    monkeypatch.setenv("no_proxy", "localhost")
+    config, made = tmp_path / "config", tmp_path / "made"
+    (config / "certs" / "trust").mkdir(parents=True)
+    made.mkdir()
+    (config / "certs" / "local-ca.crt").write_bytes(_ca(made, "platform").read_bytes())
+    (config / "certs" / "trust" / "ca-bundle.pem").write_text("", encoding="ascii")
+    other = _ca(made, "other")
+    with _realm_served_by(made, other) as issuer:
+        with pytest.raises(audit.AuditError, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._fetch_token_keys_from_issuer(config, {"OIDC_ISSUER": issuer})
+        if anchor == "system":
+            monkeypatch.setenv("SSL_CERT_FILE", str(other))
+        else:
+            (config / anchor).write_bytes(other.read_bytes())
+        discovery, jwks = cli._fetch_token_keys_from_issuer(config, {"OIDC_ISSUER": issuer})
+    assert discovery["path"].endswith("/.well-known/openid-configuration")
+    assert jwks["path"].endswith("/protocol/openid-connect/certs")
+
+
+def test_the_realms_public_address_needs_a_certificate_for_its_name(tmp_path, monkeypatch):
+    from lib import cli
+
+    monkeypatch.setenv("no_proxy", "localhost")
+    (tmp_path / "certs").mkdir()
+    ca = _ca(tmp_path, "house")
+    (tmp_path / "certs" / "edge-ca.crt").write_bytes(ca.read_bytes())
+    with _realm_served_by(tmp_path, ca, name="other.example.org") as issuer:
+        with pytest.raises(audit.AuditError, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._fetch_token_keys_from_issuer(tmp_path, {"OIDC_ISSUER": issuer})
+
+
 def test_on_the_host_the_one_shot_only_fetches_and_papaia_ctl_writes_the_file(
     tmp_path, signer, monkeypatch
 ):
@@ -1342,3 +1672,24 @@ def test_from_the_issuer_needs_the_realms_https_address(tmp_path, monkeypatch, i
     with (tmp_path / ".env").open("a", encoding="utf-8") as env:
         env.write(f"OIDC_ISSUER={issuer}\n")
     assert cli.main([*base, "audit-token-keys", "--from-issuer"]) == 1
+
+
+def test_the_approvals_file_keeps_four_eyes_unless_it_says_off(tmp_path):
+    path = tmp_path / "approvals.json"
+    four_eyes = read.ApprovalsFile(path)
+    assert four_eyes() is True  # missing
+    for text in ("not json", "[]", '{"format": "x", "four_eyes": "off"}',
+                 '{"format": "papaia.audit-approvals/1", "four_eyes": "no"}',
+                 '{"format": "papaia.audit-approvals/1", "four_eyes": "off", "x": 1}'):
+        path.write_text(text, encoding="utf-8")
+        assert four_eyes() is True, text
+    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "off"}',
+                    encoding="utf-8")
+    assert four_eyes() is False
+    # One byte shorter than the file before: the stamp (modification time, size) changes
+    # even where both writes fall into the same tick of the file system's clock.
+    path.write_text('{"format": "papaia.audit-approvals/1", "four_eyes": "on"}',
+                    encoding="utf-8")
+    assert four_eyes() is True
+    path.unlink()
+    assert four_eyes() is True

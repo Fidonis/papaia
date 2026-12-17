@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "papaia-ctl-addon-upgrade.schema.json",
   "title": "papaia-ctl addon upgrade --dry-run --json",
-  "description": "What moving an installed add-on to a new version would change. Printed when the compatibility gate refuses as well (\"blocked\": true). Additive changes keep schema_version; a breaking change increments it.",
+  "description": "What moving an installed add-on to a new version would change. Printed when the upgrade would be refused as well (\"blocked\": true). Additive changes keep schema_version; a breaking change increments it.",
   "type": "object",
   "required": [
     "schema_version",
@@ -153,7 +153,96 @@
     },
     "blocked": {
       "type": "boolean",
-      "description": "The compatibility gate or the image check would refuse the upgrade (exit status 2)."
+      "description": "The compatibility gate, the image check or the data check would refuse the upgrade (exit status 2)."
+    },
+    "image_pins": {
+      "type": "object",
+      "description": "Image references the add-on's .env names. One that still is what an installed version shipped follows the new version, every other one stays. They are not listed under env.removed and env.default_changed. Absent in plans of earlier versions.",
+      "required": ["replaced", "removed", "kept", "message", "warnings"],
+      "properties": {
+        "replaced": {
+          "type": "array",
+          "description": "Set to the value of the new .env.example.",
+          "items": {
+            "type": "object",
+            "required": ["key", "from", "to"],
+            "properties": {
+              "key": { "type": "string" },
+              "from": { "type": "string" },
+              "to": { "type": "string" }
+            }
+          }
+        },
+        "removed": {
+          "type": "array",
+          "description": "Removed: the new .env.example does not set the key, so the default of the compose file applies.",
+          "items": {
+            "type": "object",
+            "required": ["key", "from"],
+            "properties": { "key": { "type": "string" }, "from": { "type": "string" } }
+          }
+        },
+        "kept": {
+          "type": "array",
+          "description": "Set by the operator: the containers of the new version run this image.",
+          "items": {
+            "type": "object",
+            "required": ["key", "value", "default"],
+            "properties": {
+              "key": { "type": "string" },
+              "value": { "type": "string" },
+              "default": {
+                "type": ["string", "null"],
+                "description": "What the new version ships, if it names a default."
+              }
+            }
+          }
+        },
+        "message": {
+          "type": "null",
+          "description": "Nothing here blocks an upgrade."
+        },
+        "warnings": {
+          "type": "array",
+          "description": "One text per entry of kept.",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "description": "Data in the directory of a version, which a new version does not use. Absent in plans of earlier versions.",
+      "required": ["blocking", "message", "warnings"],
+      "properties": {
+        "blocking": {
+          "type": "array",
+          "description": "Folders in the directory of the installed version that the new version would start without. Any entry blocks the upgrade, an empty folder too, and --force does not change that.",
+          "items": {
+            "type": "object",
+            "required": ["path", "variable", "files"],
+            "properties": {
+              "path": { "type": "string" },
+              "variable": {
+                "type": ["string", "null"],
+                "description": "The variable of the compose file that moves the folder, if there is one."
+              },
+              "files": {
+                "type": "boolean",
+                "description": "The folder holds a file, or cannot be read."
+              }
+            }
+          }
+        },
+        "message": {
+          "type": ["string", "null"],
+          "description": "With blocking folders: the refusal with the steps to move them, several lines of text. Otherwise null."
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Files an earlier upgrade or a changed setting left in the directory of a version, one text each. They do not block.",
+          "items": { "type": "string" }
+        }
+      }
     },
     "images": {
       "type": "object",

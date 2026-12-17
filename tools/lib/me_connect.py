@@ -19,8 +19,9 @@ The core wires the two profiles only while both are on:
     profile `me` is on for the installation and taken out while it is off;
 - the exchange right itself is the pairing `papaia-me` -> `papaia-connect` with the
   effects r and d (lib/realm_sync.py `PAIRING_EFFECTS`): it comes from the bill of
-  materials, waits after `pairing confirm` and is assigned only after a second person's
-  `pairing approve`. Without it Me gets no token for the registry.
+  materials and is assigned once approved: with `pairing confirm` while approvals.four_eyes
+  is off, otherwise by a second person's `pairing approve`. Without it Me gets no token for
+  the registry.
 
 The file is written atomically, mode 0644, and removed when the registry does not run on
 this host. Every write and every removal is one `papaia.audit/1` row without content; a run

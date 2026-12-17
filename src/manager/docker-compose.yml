@@ -27,7 +27,7 @@ x-papaia-logging: &papaia-logging
 services:
   papaia-manager:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-manager:1.11.0@sha256:71f7f3d89e36633f684d75bbd4a69278db87f5323a0640f8bba2f71ff957d46e
+    image: ghcr.io/fidonis/papaia-manager:1.12.1@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
     restart: unless-stopped
     env_file:
       - ./.env
@@ -47,6 +47,9 @@ services:
       AUTH_PROVIDER:        ${AUTH_PROVIDER}
       MANAGER_OIDC_CLIENT_ID: papaia-manager
       MANAGER_HOST:         ${MANAGER_PUBLIC_URL}
+      # The domain of the frame cookie pk_ui after a change (setup derives it, empty:
+      # the manager's own host only), so the other modules follow (Fidonis/papaia#716).
+      PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}
       PAPAIA_CONFIG_DIR:    ${PAPAIA_CONFIG_DIR}
       PAPAIA_WORKSPACE_DIR: ${PAPAIA_WORKSPACE_DIR}
       PAPAIA_BACKUP_DIR:    ${PAPAIA_BACKUP_DIR}

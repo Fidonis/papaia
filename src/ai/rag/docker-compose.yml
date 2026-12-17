@@ -58,6 +58,8 @@ services:
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_JWT_SECRET}
       QDRANT__SERVICE__JWT_RBAC: "true"
+      # Usage statistics to the vendor are on by default.
+      QDRANT__TELEMETRY_DISABLED: "true"
     volumes:
       - qdrant-storage:/qdrant/storage
     healthcheck:
@@ -92,7 +94,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.2@sha256:8d193b5e8862902ea152438bf5c8b929ab1c929e31350a020b00c389931e1fed
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.5.3@sha256:c98a518806f6819508c587e65d05880681f75b029f2230c1ac1b5782cadc194c
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
@@ -175,7 +177,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.1.2@sha256:a15556f694011d822bcfbb99e60799f261326662b37951305d129528addcab60
+    image: ghcr.io/fidonis/qdrant-ingest:1.1.3@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s

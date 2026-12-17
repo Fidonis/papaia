@@ -105,6 +105,7 @@ next to it, even when it has an inline `:-` default.
 | `QDRANT_PUBLIC_URL` | Browser-facing Qdrant URL — the dashboard lives under `/dashboard` |
 | `QDRANT_INGEST_EXT_PORT` | Host port of the ingester's REST API and MCP endpoint (profile `rag`) with direct port access only, on `127.0.0.1`; the ingester has no web interface, papaia-manager manages it |
 | `WORK_PUBLIC_URL` | Browser-facing URL of the workplace (`work-web`, profile `work`), derived by setup as `work.<domain>` on the edge and behind an external proxy; never a port address, since `work-web` publishes no port. Without an https address the platform catalog leaves the workplace out of the module switcher; the profile's own settings are under [Workplace variables](#workplace-variables) |
+| `PAPAIA_COOKIE_DOMAIN` | Domain of the frame cookies `pk_ui` (language, appearance, etag of `prefs`) and `pk_sidebar`, always derived by setup as the common parent domain of `MANAGER_PUBLIC_URL`, `ME_PUBLIC_URL` and `WORK_PUBLIC_URL` (for example `papaia.example.org`), so a change in one module reaches the others at their next page. Every `setup` writes it again; a value set by hand is replaced. Empty, and every module keeps a cookie for its own host, with fewer than two different host names, without one common parent of at least two labels (not `localhost`), for an address, for a registry suffix such as `co.uk` or `duckdns.org`, when it is or lies inside `INGRESS_APP_DOMAIN`, or while Studio's apps share the platform's site (`INGRESS_APP_SINGLE_SITE=true` without a second domain). The manager reads it as `PREFS_COOKIE_DOMAIN`, the workplace as `WORK_COOKIE_DOMAIN` and Mein Bereich as `ME_COOKIE_DOMAIN`; the cookies carry no person and no secret ([#716](https://github.com/Fidonis/papaia/issues/716)) |
 
 The `OIDC_*` endpoint variables are provider-independent: they apply to
 `AUTH_PROVIDER=external_oidc` exactly as they do to the bundled Keycloak. Do not
@@ -300,16 +301,18 @@ Set in the compose file, not in `.env`:
 - It hands its `papaia.audit/1` rows to `papaia-audit` over mutual TLS with the certificate
   of the audit source `papaia-work` (`infra/audit/clients/papaia-work`, [audit](audit.md)).
 - Its module API for Mein Bereich (audience `papaia-work-me`) reads the azp allow-list in
-  `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed.
+  `security/addon-azp/papaia-work-me/`; while that list is missing, nobody is allowed. What
+  Mein Bereich shows of it comes from `src/infra/work/personal-settings.yaml`.
 - It takes a person's language, appearance and time zone from `prefs` at
   `http://prefs:8080` (`WORK_PREFS_URL`, the address `me-web` uses; papaia-work 0.3.0 and
   later read it), with the person's token exchanged for `papaia-prefs`. Reading needs the
   pairing `papaia-work` -> `papaia-prefs`; the language and appearance forms of its footer
-  and account menu need its effect `w` as well, approved by a second host account
+  and account menu need its effect `w` as well, a write pairing
   ([README](../README.md#workplace-work)). While `prefs` cannot be read, the values in
-  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. No cookie domain is set
-  (`WORK_PREFS_COOKIE_DOMAIN`, Fidonis/papaia#716): the workplace names its changes to the
-  other modules with a cookie of its own host and reads `prefs` again after a minute.
+  `work-db` fill in and the time zone is `WORK_TIME_ZONE`. `WORK_COOKIE_DOMAIN` takes
+  `PAPAIA_COOKIE_DOMAIN` while `WORK_PUBLIC_URL` is set, so a change in the workplace or in
+  the manager reaches the other at its next page. Empty, the workplace names its changes
+  with a cookie of its own host and reads `prefs` again after a minute.
 - With an external identity provider, the override of the local CA clears
   `WORK_OIDC_CA_FILE`, so the sign-in trusts the system's roots.
 
@@ -462,7 +465,10 @@ LibreChat, LiteLLM, LocalAI, papaia-manager and oauth2-proxy are computed from
 `DOMAIN_CLIENT` / `DOMAIN_SERVER`, `LITELLM_PUBLIC_URL`, `LOCALAI_PUBLIC_URL`,
 `MANAGER_PUBLIC_URL`, and `OAUTH2_PROXY_PUBLIC_URL` (with direct port access
 `PAPAIA_HOST:OAUTH2_PROXY_EXT_PORT`) and `NPM_ADMIN_HOST` (exact `/oauth2/callback`): `<URL>/*`, never `*` or `+`. Any other client keeps only entries with
-a fully named host and a wildcard at most as the last character of the path. A client
+a fully named host and a wildcard at most as the last character of the path. On a node
+without LibreChat's own `.env` (Keycloak's node in a distributed installation) the address
+of LibreChat is `LIBRECHAT_PUBLIC_URL` of the root `.env`, which the render writes into
+every node's bundle; without it the client keeps its addresses and the sync says so. A client
 policy `papaia-hardening` enforces PKCE and rejects the password grant and the implicit
 flow at every client with `papaia.managed=true`; Keycloak then refuses an update of such a
 client that does not name its switches and its PKCE method (send the whole client). A

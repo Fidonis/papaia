@@ -553,7 +553,9 @@ def test_a_claims_parameter_mapper_on_a_managed_client_is_reported_and_removed(t
     (row,) = _rows(tmp_path / "audit.jsonl")
     assert row["event"] == "exchange_right_changed"
     assert row["effect"] == "delete"
-    assert not realm.by_client_id("papaia-studio-gateway")["protocolMappers"]
+    # only the person id mapper of a client that issues tokens for persons stays
+    mappers = realm.by_client_id("papaia-studio-gateway")["protocolMappers"]
+    assert [m["name"] for m in mappers] == [rs.PERSON_ID_CLAIM]
     assert _run(realm, plan, apply=False) == []
 
 

@@ -483,15 +483,38 @@ def test_the_cookie_value_never_leaves_the_parser():
     assert "secret-value-1234" not in json.dumps(found)
 
 
-def test_no_platform_service_is_configured_with_a_cookie_domain():
-    """The identity provider, the forward-auth proxies and the core modules set host-only
-    cookies: nothing in the core's Compose files or settings names a cookie domain."""
+# The frame cookies pk_ui and pk_sidebar (language, appearance, sidebar; no person, no
+# secret) are the only ones with a domain. Setup derives it, and leaves it empty while the
+# apps share the platform's site (lib/resolve.py `cookie_domain`).
+FRAME_COOKIE_LINES = {
+    (
+        "src/infra/me/docker-compose.yml",
+        "ME_COOKIE_DOMAIN: ${ME_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}",
+    ),
+    ("src/.env.example", "PAPAIA_COOKIE_DOMAIN="),
+    ("src/manager/docker-compose.yml", "PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}"),
+    (
+        "src/infra/work/docker-compose.yml",
+        "WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}",
+    ),
+}
+
+
+def test_only_the_frame_cookies_are_configured_with_a_cookie_domain():
+    """The identity provider, the forward-auth proxies and the sessions of the core modules
+    set host-only cookies: nothing else in the core's Compose files or settings names a
+    cookie domain."""
     pattern = re.compile(r"cookie[-_]?domain", re.IGNORECASE)
-    found = []
+    found, frame = [], set()
     for path in sorted((REPO / "src").rglob("*")):
         if path.name not in ("docker-compose.yml", ".env.example") or not path.is_file():
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if pattern.search(line):
-                found.append(f"{path.relative_to(REPO)}:{number}")
+                entry = (path.relative_to(REPO).as_posix(), line.strip())
+                if entry in FRAME_COOKIE_LINES:
+                    frame.add(entry)
+                else:
+                    found.append(f"{entry[0]}:{number}")
     assert found == []
+    assert frame == FRAME_COOKIE_LINES

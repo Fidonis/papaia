@@ -51,6 +51,7 @@ from . import (
     hosted_model,
     keycloak_role_sync,
     knowledge_map,
+    local_ca,
     localai_native,
     me_profile,
     model_gateway,
@@ -306,6 +307,10 @@ def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
     ensure_relay_sender(config_dir, repo_root)
+    # The private keys of Keycloak's TLS out of certs/, which many services mount (an older
+    # release or restore point keeps them there), before any of them starts.
+    for name in local_ca.secure(config_dir):
+        print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -494,7 +499,10 @@ def ensure_me_secrets(config_dir: Path) -> None:
     """With the `me` profile, the file secrets of the profile exist before `up`, written
     from their generated values in infra/me/.env (src/infra/me/docker-compose.yml). The
     folder is the owner's alone; the file is readable inside the containers that mount
-    it (prefs as 10001, prefs-db as postgres), like the 0444 file of a Docker secret."""
+    it (prefs as 10001, prefs-db as postgres), like the 0444 file of a Docker secret.
+
+    The file is written only when the value changed: prefs and prefs-db mount it as a
+    single file, and a running prefs would lose it on every render (write_if_changed)."""
     if "me" not in _active_profiles(config_dir):
         return
     values = common.parse_env_file(config_dir / "infra" / "me" / ".env")
@@ -507,8 +515,8 @@ def ensure_me_secrets(config_dir: Path) -> None:
         path = config_dir / rel
         common.ensure_dir(path.parent)
         os.chmod(path.parent, 0o700)
-        common.atomic_write_private(path, value)
-        os.chmod(path, 0o644)
+        # The temp file is 0600 until it has the value; the folder is 0700 already.
+        common.write_if_changed(path, value, mode=0o644)
 
 
 RELAY_SENDER_WRITER = "papaia-ctl/relay-sender"
@@ -1255,7 +1263,10 @@ def _render_file(
     content = _effective_text(rel_path, repo_root, config_dir, active_addons)
     if content is None:
         return
-    common.atomic_write(config_dir / rel_path, content)
+    # Several targets are mounted as single files (keycloak.conf, librechat.yaml, the
+    # LiteLLM and SearXNG configuration, ...): an unchanged one keeps its file, so a
+    # render while the stack runs does not take it from the running container.
+    common.write_if_changed(config_dir / rel_path, content)
 
 
 def preview(config_dir: Path, repo_root: Path, rel_path: str, overlay_text: str | None) -> dict:
@@ -1459,5 +1470,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
+    # The file holds client secrets, and everyone may read it, for Keycloak. The folder above
+    # the mounts keeps the other accounts of the host out; Docker resolves the path as root.
+    common.restrict(config_dir / "infra/keycloak", 0o700)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
     common.share_tree(out_dir)

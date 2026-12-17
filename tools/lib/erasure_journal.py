@@ -61,7 +61,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import yaml
-from papaia_kit.erasure import JournalCorruptError, JournalUnavailableError, read_epoch
 
 from . import common
 
@@ -194,6 +193,14 @@ def file_problem(path: Path, owner: int) -> str | None:
 def _epoch(folder: Path):
     """The target's `epoch` through the kit's reader. ErasureJournalError when it cannot
     be read: then nobody can tell whether a journal existed."""
+    # Imported here: lib.node_shell and the steps it runs on a node reach this module, and a
+    # node has PyYAML but not papaia-kit, which only papaia-ctl's runtime environment carries.
+    try:
+        from papaia_kit.erasure import JournalCorruptError, JournalUnavailableError, read_epoch
+    except ModuleNotFoundError:
+        raise ErasureJournalError(
+            f"the erasure epoch in {folder} cannot be read: this Python has no papaia-kit"
+        ) from None
     try:
         return read_epoch(Path(folder))
     except (JournalUnavailableError, JournalCorruptError) as exc:

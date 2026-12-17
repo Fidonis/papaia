@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.13.0** release: the Lean Core is stable,
+This is the **1.14.0** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -56,7 +56,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
-| Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.0: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
+| Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.1: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
 | Workplace | `work` | — | The workplace papaia-work: conversations with the model, analyses, mail and the tools of the installed modules in one place (`work-web`, `papaia-work-bff`, `work-db`). Two pinned images, no host port; browsers reach it as `work.<domain>` through the proxy. A mandatory component, always on — see [Workplace](#workplace-work). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
@@ -92,7 +92,9 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 Per-service admin roles (`librechat-admin`, `litellm-admin`, `manager-admin`,
 `npm-admin`, ...) compose under one umbrella role, `papaia-admin` — grant that
 for "admin everywhere", or grant a single per-service role for narrower
-access. See `src/infra/keycloak/README.md` for the full role table.
+access. The admin roles of add-ons (`espocrm-admin`, `paperless-admin`, ...) join
+`papaia-admin` the same way; one taken out of `papaia-admin` by hand in Keycloak stays
+out. See `src/infra/keycloak/README.md` for the full role table.
 
 ---
 
@@ -178,11 +180,12 @@ Linux host:
   ```
 
   A local CA that `setup` creates can only sign for Keycloak's names (`keycloak`,
-  `localhost`, `host.docker.internal`), and its key `certs/local-ca.key` is readable by
+  `localhost`, `host.docker.internal`), and its key `keys/local-ca.key` is readable by
   its owner only. A CA from an earlier release keeps working without that limit. To
   replace it:
 
-  1. Delete `$PAPAIA_CONFIG_DIR/certs/` and run `setup` again.
+  1. Delete `$PAPAIA_CONFIG_DIR/certs/local-ca.crt`, `certs/keycloak.crt` and
+     `$PAPAIA_CONFIG_DIR/keys/` and run `setup` again.
   2. Restart the stack with `papaia-ctl stop` and `papaia-ctl start`, so that Keycloak
      and the containers that read `local-ca.crt` pick up the new files.
   3. Remove the trust of the old CA from the login keychain. Both CAs are named
@@ -231,7 +234,7 @@ The whole installation of a server; the core takes seven commands, and each modu
 row 6 of the question round takes one `addon install` more:
 
 ```bash
-git clone --branch v1.10.0 https://github.com/Fidonis/papaia.git papaia   # 1
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git papaia   # 1
 cd papaia && tools/papaia-ctl hostnames                                    # 2  DNS names to create
 tools/papaia-ctl doctor                                                    # 3  host check (size profile)
 tools/papaia-ctl setup                                                     # 4  question round
@@ -240,6 +243,17 @@ tools/papaia-ctl start                                                     # 6  
 tools/papaia-ctl doctor                                                    # 7  final check, exit code 0
 tools/papaia-ctl backup                                                    # 8  first restore point
 ```
+
+At its end, command 4 shows the exchange-right pairings of the signed bill of materials with
+the sha256 of the list and asks to confirm it (`setup -y` confirms only with
+`--approve-pairings=<sha256>`; `-y` alone confirms nothing). Confirming it confirms the read
+pairings and, while `approvals.four_eyes` is `off` (the default), also approves the write
+pairings by the same host account, audited as `selbstfreigabe`, so Mein Bereich and the
+workplace can store language and appearance right after `start`, whatever data class the
+audience serves. With `approvals.four_eyes on` (always in security profile `kritis`) every
+write pairing waits, and `setup` and `pairing confirm` print the exact `papaia-ctl pairing
+approve` command the second person runs for each of them
+([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 Row 6 of the question round checks the module list against this release's offer and records
 it in `setup-answers.yaml`; it installs nothing yet. Each chosen module is installed with
@@ -377,9 +391,12 @@ than the profile, the kernel's share of a host sold with that much.
 **1. Clone the repository**
 
 ```bash
-git clone https://github.com/Fidonis/papaia.git
+git clone --branch v1.14.0 https://github.com/Fidonis/papaia.git
 cd papaia
 ```
+
+Install a release tag, not `main`: the bill of materials of a release names the images of
+that release, and `main` may already pin newer ones, which `start` then refuses.
 
 Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
 contains the checkout) and the default backup target from it only under that name, and the
@@ -973,8 +990,8 @@ only. `--accept-unlisted-images=ADDON` applies the rule of `addon install` to on
 add-on during the upgrade:
 
 ```bash
-tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data --dry-run
-tools/papaia-ctl upgrade --version=1.13.0 --accept-unlisted-images=papaia-data \
+tools/papaia-ctl upgrade --version=1.14.0 --accept-unlisted-images=papaia-data --dry-run
+tools/papaia-ctl upgrade --version=1.14.0 --accept-unlisted-images=papaia-data \
   --accept-unlisted-images=papaia-flow -y
 ```
 
@@ -1125,6 +1142,13 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
   upgrade is not finished the write lock kept every write out, so no such confirmation is
   asked.
+- **From 1.14.0 to 1.13.0.** A rollback needs steps by hand. With the profile `lifecycle` on, it
+  deactivates every account whose password ever changed or that ever lost a role, often all
+  administrators: switch the profile off before the upgrade, never between the upgrade and the
+  rollback. With the profile off (the default), accounts deactivated since the upgrade are active
+  again, and papaia-flow, papaia-data and papaia-studio do not start until the profile is on. The
+  steps are in
+  [docs/de/wiederherstellung.md](docs/de/wiederherstellung.md#rückweg-von-1140-auf-1130).
 - `--restore-point` may only name R0 of the run; any other point is restored with
   [`restore`](#restore).
 - Not available for a distributed installation, and only back to a release that has the
@@ -1193,6 +1217,12 @@ Archives the complete installation into a timestamped subdirectory of the backup
 - **every named volume of an active add-on**, plus the host directories it bind-mounts for user
   data. An add-on that only talks to an existing external instance owns no volumes, so that
   external instance is never pulled into the backup.
+
+  papaia-manager runs a backup in a container that sees `PAPAIA_WORKSPACE_DIR`,
+  `PAPAIA_CONFIG_DIR` and `PAPAIA_BACKUP_DIR` only. A data folder elsewhere on the host is not in
+  such a restore point: the run warns and names it, its manifest and the catalogue list it under
+  `missing_dirs`, and [`doctor`](#doctor) (`addon_data`) reports it. The result stays `ok`. Keep
+  data folders below `PAPAIA_WORKSPACE_DIR`, or start the backup on the host.
 
 Never archived, whatever a manifest says: the delegation keys of the assistant and of flow
 (`assist-delegation-key`, `flow-delegation-key`), the signing key of the revocation list
@@ -1432,8 +1462,14 @@ restores, but only as a whole.
 
 The config directory is restored into the config directory currently in use, not the path
 recorded at backup time, so a snapshot can be replayed onto a host that keeps its bundle
-elsewhere. A bind-mount directory whose add-on is no longer installed is skipped with a warning
-rather than recreated.
+elsewhere. A bind-mount directory of an installed add-on that is missing, as on a new host, is
+created and restored with its owner and mode. The `deployment.yaml` of the restore point decides
+whether the add-on is installed; with `--only`, the one in use. The directory of an add-on that is
+not installed is skipped with a warning. A directory that cannot be created counts as a failed
+artifact and is named. A restore point holds each directory at the path it had then: one from
+before the directory was moved puts it back at the old path. **With `--only`, the add-on then
+does not see that data**: its `.env` is not restored and names the new path. `restore` warns about
+it before it asks. Take a new backup after the move, or restore the whole point.
 
 In a distributed installation, `restore` stops only what it replaces. `--only=node:NAME` puts
 back the data of one node, stops and starts only the services there whose data it replaces,
@@ -1480,7 +1516,23 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 `addon run` neither lists nor runs these two actions. Each run is one row
 (`module_action_run`, with add-on, action, trigger, restore point and exit code) in the host's
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
-(accounts, chat, model gateway) are applied by the core start gate, not here.
+(accounts, chat, model gateway) are not applied here. The core start gate applies them when
+its own state is older than they are: after a snapshot, on a new host and with
+`--restart-clean`. A restore without that flag leaves its state as it is, so it applies
+nothing; `person verify-erasures` then reports deleted and deactivated accounts and removed
+groups that are back, and `start` deletes revoked module keys again
+([docs/model-gateway.md](docs/model-gateway.md#revocation-and-the-erasure-journal)).
+Passwords, roles, pairings and secrets changed since the point are back as they were; repeat
+those changes.
+
+**Without the `lifecycle` profile** there is no journal at the backup target. The module then
+applies the copy it keeps itself, if its version can. Otherwise the add-on starts and
+`papaia-ctl` warns that what was deleted in it since the restore point may be back; `doctor`
+repeats it until you confirm with
+`papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. After `--restart-clean` and
+`rollback` that is always so: they delete the module's copy as well. An add-on whose journal
+does lie at the target stays down until the profile is on. See
+[docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
 
 **Each module reaches its own journal alone.** With the `lifecycle` profile, the core creates
 `<module>.jsonl` for every active add-on that writes a journal (empty, mode 0600, owned by the
@@ -1537,9 +1589,12 @@ after the point's `created_at` name objects the point brought back. A module pas
 exit code 0) and nothing is left due; it fails when no installed add-on replays the journal, the
 add-on declares no `erasure-replay`, the replay did not run or failed, or the journal cannot be
 read. A scoped restore checks the selected add-ons only. The journals of the core itself
-(`identity`, `core-chat`, `model-gateway`) are listed and left to the core start gate. One line
+(`identity`, `core-chat`, `model-gateway`) are listed only: a person erased since the point is
+back in the core until you erase that person again (`papaia-ctl person erase`). One line
 per module (`erasure probe: <module> pass|fail|core (<n> journaled since the point): <reason>`),
-one audit row `erasure_probe` and `erasure_probe=pass|fail` in `backup.log`; when it fails,
+one audit row `erasure_probe` and `erasure_probe=pass|open|fail` in `backup.log`. `open` names an
+add-on that started without its deletions applied (see above); it does not fail the restore.
+When the probe fails,
 `restore` exits with code 3. With `--no-restart` the probe does not run.
 
 **Erasure check.** After the probe, and after `rollback` and `recover-snapshot`, the restore
@@ -1555,7 +1610,8 @@ Run it by hand at any time; see
 
 **How long it took.** `restore` prints `Restore took N s` (from the confirmation to the stack
 being up again: the measured recovery time), logs `duration=Ns` and
-`module_actions=ok|pending|none` in `backup.log`, and writes one audit row `restore_applied`
+`module_actions=ok|pending|none` in `backup.log` (with `result=partial` when the stack or an
+add-on did not start again, although everything was written), and writes one audit row `restore_applied`
 with `duration_s`, the result, the artifact count and the state of `post-restore` and of the
 module actions.
 
@@ -1718,8 +1774,15 @@ profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFI
 `set approvals.four_eyes on` rewrites an `off` stored before the profile changed (the remedy
 `doctor approvals` names). Any profile other than `standard`, `kritis` or empty (for example
 `Kritis`) stops `settings`, the catalog render and `doctor approvals` instead of reading as
-`standard`. The setting never applies to the resolution of pseudonyms, the deletion lock or write pairings of data
-class `vertraulich`: they always need a second person.
+`standard`. papaia-audit follows it too (the resolution of pseudonyms, the deletion lock,
+the recertification of one's own row of the permission report, information and erasure of
+a person without an account); there the setting at the time of the decision counts.
+Every approval of the host follows it: write pairings (`papaia-ctl pairing approve`), chat
+opt-ins of add-ons (`addon chat allow`), data class ceilings (`catalog ceiling approve`) and
+service accounts at the Paperless gate (`paperless-gate approve`). While it is `off` the person
+who asked approves alone, whatever data class is concerned, and the audit row carries
+`selbstfreigabe`; such a self-approval counts only while the setting stays `off` and waits for
+a second person again once it is `on` ([ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 Every value is checked before anything is written (lengths, no control characters, mail and phone
 format, raster images only, since an SVG served from a module's origin could carry script).
@@ -1746,12 +1809,22 @@ Exchange rights: which module client may exchange a person's token for which aud
 with which effects (`r` read, `w` write, `d` delete, `x` module interface). `list` shows
 the pairings of the signed bill of materials, whether each reads or writes, its state and
 the sha256 of the list. `confirm` is the confirmation step of `setup`: it confirms the read
-pairings of exactly the list with that digest and records each write pairing as waiting for
-approval. `approve` confirms a pairing; one that writes or deletes is confirmed only when a
+pairings of exactly the list with that digest; while `approvals.four_eyes` is `off` it also
+approves each write pairing of the list as the confirming host account (`selbstfreigabe`);
+while it is `on` it records them as waiting for approval with the command the second person
+runs. `approve` confirms a pairing; one that writes or deletes is confirmed only when a
 second person approves it — another host account than the one that asked for it (as root,
-the login that called `sudo`). The same person is refused. `revoke` removes a pairing. None
+the login that called `sudo`) — or, while `approvals.four_eyes` is `off`, by the person who
+asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
+Otherwise the same person is refused. `revoke` removes a pairing. None
 of them takes `-y`. Each decision and each refusal is a `papaia.audit/1` row with the host
 account and the time; a decision takes effect with the next realm sync (`start` runs it).
+A confirmed pairing of Mein Bereich (`papaia-me`) or the workplace (`papaia-work`) with the
+audience of an active add-on also puts `me-web` or `papaia-work-bff` on the add-on's network
+(its front network for Paperless), and a revoked one takes it off: `start`,
+`keycloak-role-sync` and `realm sync` write the add-on's core override again and recreate
+the running service when its networks changed (Seam 1 in
+[`docs/architecture.md`](docs/architecture.md#seam-1--network-core-attaches-to-app)).
 Details: "Pairing approval" in [`docs/architecture.md`](docs/architecture.md).
 
 **The second person.** `security/pairings.yaml` belongs to the account that owns the
@@ -1792,11 +1865,14 @@ tools/papaia-ctl paperless-gate revoke  --account=svc-<module>-<purpose> [--conf
 
 Admits a module's service account to the Paperless gate. A service account declared with
 the audience `mcp-paperless` is not admitted by its declaration: the archive holds
-professional secrets, and an identity without a signed-in person reaches it only after two
-people decided so. The normal case for runs without a person stays a person's delegation.
-`approve` run by a first host account records the admission as requested; the same command
-run by a second host account (as root, the login that called `sudo`) approves it. The host
-account that requested it is refused. The only effect is `read`; `write` and `delete` are
+professional secrets, and an identity without a signed-in person reaches it only after an
+explicit decision. The normal case for runs without a person stays a person's delegation.
+While `approvals.four_eyes` is on (always in security profile `kritis`), `approve` run by a
+first host account records the admission as requested; the same command run by a second
+host account (as root, the login that called `sudo`) approves it, and the host account that
+requested it is refused. While it is off (the default) the first `approve` admits the
+account at once, audited as `selbstfreigabe`; the realm sync lists such an admission only
+while the setting stays off (ADR 0047). The only effect is `read`; `write` and `delete` are
 refused until the approval of destructive operations exists. `revoke` removes an admission,
 whatever its state; `list` shows them. None of them takes `-y`. Each decision, and a refused
 approval by the requester, is a `papaia.audit/1` row (event `approval_changed`) with the host
@@ -1887,7 +1963,8 @@ tools/papaia-ctl addon install   <name> --path=PATH [--version=VER] [--node=NAME
   [--insecure-images] [--accept-unlisted-images] [--config-dir=PATH]
 tools/papaia-ctl addon start     <name> [--force] [--insecure-images] [--config-dir=PATH]
 tools/papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] \
-  [--no-restart] [--answers-file=FILE] [--force] [--insecure-images] [-y] [--config-dir=PATH]
+  [--no-restart] [--answers-file=FILE] [--force] [--insecure-images | --accept-unlisted-images] \
+  [-y] [--config-dir=PATH]
 tools/papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force] \
   [--insecure-images] [-y] [--config-dir=PATH]
 tools/papaia-ctl addon list      [--json] [--config-dir=PATH]
@@ -1906,10 +1983,10 @@ tools/papaia-ctl addon chat list   [--json] [--config-dir=PATH]
 | Command | Effect |
 |---|---|
 | `install` | Registers the add-on in `deployment.yaml` as `active`, seeds `addons/<name>/.env` in the config directory, generates the network override, re-renders, and prints an identity-provider checklist. `--path` is required the first time. Before anything is registered, the add-on's images are checked against the signed bill of materials; an add-on outside it needs `--accept-unlisted-images` (see [Image pinning and signatures](#image-pinning-and-signatures)). Aborts if the add-on is incompatible with the current core; `--force` demotes INCOMPATIBLE to a warning and proceeds. Refused, whatever `--force` says, when the add-on would put a second server under an address the installation already has (see [Module selection](#module-selection)), and `paperless` only with its gate. A `--path` that re-points an installed add-on is refused, like `upgrade`, when the version there no longer meets a range another active add-on requires of it. |
-| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. On a single host with the core running, it then connects the add-on to the core without a `papaia-ctl start`: the running core services the add-on attaches (such as `papaia-work-bff` or the proxy of its host names) are recreated on its networks after the same image check `start` runs (a core service whose profile is off stays off), `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm sync gives the realm its clients, `aud-*` scopes and exchange policies, so a confirmed pairing takes effect. A step that fails is reported, not fatal: the add-on keeps running, and the message names the command that completes it. With the core down, or in a distributed installation, the next `papaia-ctl start` does this. |
+| `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. On a single host with the core running, it then connects the add-on to the core without a `papaia-ctl start`: the running core services the add-on attaches (such as `papaia-work-bff` or the proxy of its host names, and the services of confirmed pairings with its audiences, such as `me-web`) are recreated on its networks after the same image check `start` runs (a core service whose profile is off stays off), `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm sync gives the realm its clients, `aud-*` scopes and exchange policies, so a confirmed pairing takes effect. A step that fails is reported, not fatal: the add-on keeps running, and the message names the command that completes it. With the core down, or in a distributed installation, the next `papaia-ctl start` does this. |
 | `install --node=NAME` | Distributed installations only: the node the add-on runs on. Without it, the add-on goes to the node of the core services it attaches to. An add-on whose `networks.attach` names services on two nodes is **not placeable** and is refused whatever `--force` says: its network exists on one node only. On a remote node the add-on travels in the node's bundle, and `start`, `stop` and `start --addons` run it there. |
-| `upgrade` | Moves an installed add-on to another version of itself, kept in a directory of its own (`--path`). Nothing in the registered directory is touched: the registration is repointed and the old one is kept as `previous` ([ADR 0008](docs/adr/0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md)). Refused when the new version no longer meets a range another active add-on requires of it (`requires.addons`); `--force` proceeds with a warning. A `paperless` version without its gate is refused, not forcible (see [Module selection](#module-selection)). The images of the new version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. See [Upgrading an add-on](#upgrading-an-add-on). |
-| `rollback` | One step back: repoints the add-on at the version it had before the last upgrade and forgets `previous`. The add-on's data is left alone unless `--restore-data` restores the restore point the upgrade took. Refused, like `upgrade`, when the older version does not meet a range another active add-on requires of it, and for a `paperless` version without its gate. The images of the older version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. |
+| `upgrade` | Moves an installed add-on to another version of itself, kept in a directory of its own (`--path`). Nothing in the registered directory is touched: the registration is repointed and the old one is kept as `previous` ([ADR 0008](docs/adr/0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md)). Refused when the new version no longer meets a range another active add-on requires of it (`requires.addons`); `--force` proceeds with a warning. A `paperless` version without its gate is refused, not forcible (see [Module selection](#module-selection)). The images of the new version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. Recreated containers are connected to the running core as after `start`. See [Upgrading an add-on](#upgrading-an-add-on). |
+| `rollback` | One step back: repoints the add-on at the version it had before the last upgrade and forgets `previous`. The add-on's data is left alone unless `--restore-data` restores the restore point the upgrade took. Refused, like `upgrade`, when the older version does not meet a range another active add-on requires of it, and for a `paperless` version without its gate. The images of the older version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. Recreated containers are connected to the running core as after `start`. |
 | `list` | Read-only. Every registered add-on with its path, version (from the manifest), bundled components, the compatibility verdict `check` would give, and the `previous` version a rollback would go back to. `--json` prints `{"schema_version": 1, "core": {...}, "addons": [...]}`, described by [`tools/schemas/addon-list.schema.json`](tools/schemas/addon-list.schema.json). |
 | `stop` | Stops the add-on's containers. `--clean-up` removes them; volumes are kept. |
 | `remove` | Deactivates the add-on (`active: false`) and drops its integration fragments from the render. The config bundle and its secrets are **kept**, so `install` can reactivate it later. Refused while another active add-on lists it under `requires.addons`; `--force` proceeds with a warning. |
@@ -1932,9 +2009,11 @@ suite (`trust: addon` in the platform catalog) reaches it only through the core 
   outside the suite with an app network and one tool server for persons (`kind: mcp`,
   identity `person`) with at least one tool; refused for a module of the suite, an unknown name, an add-on that attaches
   `librechat` to one of its networks and an audience that exchanges tokens itself.
-- A tool that writes, sends or deletes, and every opt-in while `approvals.four_eyes` is on,
-  makes the opt-in wait for a second host account, who runs the same command; the same
-  account is refused.
+- While `approvals.four_eyes` is on (always in security profile `kritis`) every opt-in waits
+  for a second host account, who runs the same command; the same account is refused. While
+  it is off (the default) the opt-in takes effect at once; one with a tool that writes, sends
+  or deletes is audited as `selbstfreigabe` and waits for a second host account again once
+  the setting is on (ADR 0047).
 - A confirmed opt-in of a running add-on puts it on the relay's list
   (`$PAPAIA_CONFIG_DIR/chat-relay/servers.json`) and gives the chat an entry named after its
   audience that points to the relay, and the relay alone joins the add-on's app network
@@ -1960,6 +2039,23 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   2 and the conflict named, for example `service name 'qdrant' is used by the core and
   qdrant` for a Qdrant add-on next to the profile `rag`. Nothing is written; `--force` does
   not lift it. The check runs also before the installation has a catalog.
+- **An add-on serves only audiences of its own.** An `exposes` entry whose `audience` the
+  naming register gives the core (`papaia-prefs`, `papaia-audit`, `papaia-people`, ...)
+  or another module (for example `flow` of papaia-flow) ends `addon install` and `addon
+  start` with exit 2 and stops the catalog render, for example `claim: audience
+  'papaia-prefs' belongs to the core (papaia-me), not to claim`; no core service joins an
+  add-on network for a pairing with such an audience. The audience of a tool server belongs
+  to the add-ons that ship it, installed or not: `mcp-paperless` to `paperless` and
+  `paperless-connect`, `mcp-qdrant` to `qdrant` and `qdrant-connect`, `mcp-qdrant-ingest` to
+  `qdrant-ingest`, `mcp-espocrm` to `espocrm`. `mcp-mssql`, `mcp-wiki` and audiences outside
+  the register have no fixed add-on; there the first one installed keeps the audience, and a
+  second one that serves it is refused.
+- **A tile without an address is left out, not refused.** A `ui` entry whose host key
+  (`<HOST_KEY>_HOST`) has no https address in the add-on's `.env` or the root `.env`, and
+  that the core does not name itself (`integration.nginx` list form), takes the add-on's
+  own https public URL `<NAME>_PUBLIC_URL` from its `.env` (Paperless:
+  `PAPERLESS_PUBLIC_URL`). Without one the entry stays out of the module switcher with a
+  warning naming the key to set; `start` and the add-on commands go on.
 - **Soft dependencies.** An entry of `requires.addons` names an add-on by `name` (or `id`)
   and may carry `optional: true`: the add-on runs without it and only loses what the other
   one adds (Studio declares `{id: papaia-data, optional: true}` for the handover to Data).
@@ -1992,7 +2088,9 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
 | `--force` | Treat INCOMPATIBLE as a warning instead of a hard failure (exit 0). |
 
 After `addon install`, `addon upgrade`, `addon rollback` or `addon remove`, run
-`tools/papaia-ctl start` to apply the changed core configuration.
+`tools/papaia-ctl start` to apply the changed core configuration. `addon upgrade` and
+`addon rollback` of a running add-on already do the part `addon start` does (networks, proxy
+hosts and realm, see step 9 of [Upgrading an add-on](#upgrading-an-add-on)).
 
 When `addon remove` or `addon uninstall` takes away an add-on that contributed LibreChat
 agents or prompts, the command runs LibreChat's agent and prompt provisioning once in a
@@ -2024,13 +2122,18 @@ The steps, in this order:
 2. **Compatibility gate** against the current core (`--force` demotes INCOMPATIBLE to a warning).
    Nothing is changed up to and including step 5: `deployment.yaml`, the configuration bundle
    and the containers stay as they were.
+   An installed version with data in its own directory is refused here as well, and `--force` does
+   not change that (see [below](#data-in-the-directory-of-a-version)).
 3. **Plan.** New, removed and default-changed keys of `.env.example` (a new key is a generated
-   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the component
+   secret, a value to ask for, a Keycloak client secret to copy in, or a literal), the images
+   the add-on's `.env` names (see [below](#images-named-in-the-env-of-an-add-on)), the component
    delta, and what changed in the manifest (version, `requires.addon_api`, attached core services,
    new Keycloak clients). `--dry-run` prints it with the result of the image check of step 5
    and stops; `--dry-run --json` prints it for machines
    ([`tools/schemas/addon-upgrade.schema.json`](tools/schemas/addon-upgrade.schema.json), the
-   image check under `images`), also when the gate or the image check refuses
+   image check under `images`, data in the version's directory under `data`, the images of the
+   `.env` under `image_pins`), also when the
+   gate, the image check or the data check refuses
    (`"blocked": true`, exit 2). A dry run writes no audit row: with `--insecure-images`, or
    when the real run would recreate nothing, it leaves the images unchecked
    (`"status": "not-checked"`).
@@ -2041,17 +2144,17 @@ The steps, in this order:
 5. **Images** of the new version against the bill of materials (see [Image pinning and signatures](#image-pinning-and-signatures)),
    when the upgrade recreates the containers (the add-on runs, no `--no-restart`): listed with
    the `.env` the upgrade will leave in place, as `addon install` lists them, the bundle's
-   completed with the keys of the new `.env.example`. A refusal exits 2 before the
-   confirmation, the restore point or any write, with one audit row (`addon_upgrade`,
-   `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the check to the
-   next `addon start`.
+   completed with the keys of the new `.env.example`, its images moved to the new version. A
+   refusal exits 2 before the confirmation, the restore point or any write, with one audit row
+   (`addon_upgrade`, `"outcome": "images-refused"`). An upgrade that recreates nothing leaves the
+   check to the next `addon start`.
 6. **Restore point**, unless `--no-backup`: `backup --only=addon:NAME`. Its id is remembered in
    `previous`. An add-on with no volumes or data directories gets none. Failing to take it exits 3
    before anything changed.
-7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change), the
-   registered `path` and `version` are updated, the old ones are kept as `previous`, the core
-   configuration is re-rendered, and the bundle's `.env` is copied into the new directory. The
-   switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
+7. **Apply.** The new keys are added to `addons/<name>/.env` (existing values never change, except
+   the images the installed version shipped), the registered `path` and `version` are updated, the
+   old ones are kept as `previous`, the core configuration is re-rendered, and the bundle's `.env`
+   is copied into the new directory. The switch is one audit row (`addon_upgrade`, `"outcome": "switched"`).
 8. **Recreate.** If the add-on was running (and not `--no-restart`), its images are checked again
    with the bundle's `.env` and `docker compose up -d --remove-orphans` recreates it from the new
    directory. When that second check refuses, no container of the new version has started: the
@@ -2061,17 +2164,86 @@ The steps, in this order:
    "recreate-failed"`), and a retry with the same `--path` keeps `previous` and its restore point.
    A completed upgrade ends with `"outcome": "completed"`. All rows of one run share a correlation
    id.
+9. **Connect.** When the containers were recreated, the running core learns what the new version
+   declares, as after `addon start`: on a single host the core services it attaches are recreated
+   on its networks, `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm
+   sync gives the realm its clients, roles, `aud-*` scopes and exchange policies and registers the
+   public keys it declares under `client_keys`. A step that fails is a warning that names the
+   command that completes it; the upgrade stays completed. With `--no-restart`, or when the add-on
+   did not run, its next `addon start` does this; with the core down, or in a distributed
+   installation, the next `papaia-ctl start`.
 
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
 `install`.
 
+##### Images named in the `.env` of an add-on
+
+Some add-ons ship their images as active values of `.env.example`, for example
+`PAPAIA_FLOW_IMAGE=ghcr.io/fidonis/papaia-flow:0.1.0@sha256:…`. `addon install` copies them into
+`$PAPAIA_CONFIG_DIR/addons/<name>/.env`, where they win over the default of the compose file. An
+upgrade moves them, so that the new version does not run with the images of the old one:
+
+| Value in the `.env` | What the upgrade does |
+| --- | --- |
+| Still what the installed version shipped (or the one before it) | Replaced by the value of the new `.env.example`, or removed when that does not set the key, so that the default of the compose file applies |
+| Anything else, for example an image from a registry of your own | Stays. The containers of the new version run it, and a warning names the key, your value and what the new version ships |
+
+Only image references are touched: keys a compose file takes a whole image from, and values with
+a digest. The plan and `--dry-run` list every change. `addon rollback` puts the old values back,
+unless you changed them after the upgrade. `addon install --path=DIR` for an installed add-on
+follows the same rule.
+
+After an upgrade from before this rule, an add-on may still run the images of the version before:
+`docker ps` shows them. The next upgrade moves these values too. To do it at once, run
+`addon upgrade` with the directory the add-on is registered at; there is no way back from that.
+
+##### Data in the directory of a version
+
+A compose file can mount a folder by a relative path. Paperless does, unless the variables are set:
+`${MEDIA_DIRECTORY:-./data/media}`, and the same for `EXPORT_DIRECTORY` and `CONSUME_DIRECTORY`. The
+folder is then in the directory of the version. The next version is another directory and would
+start without the documents, and whoever deletes the old directory deletes them.
+
+So `addon upgrade`, and `addon install --path=DIR` for an installed add-on, refuse while there is
+such a folder, an empty one too: a network share or a scanner may still write to it. Nothing is
+moved automatically. The message names each folder and its variable with these steps:
+
+1. `papaia-ctl addon stop paperless`
+2. Move each folder to a fixed place below `PAPAIA_WORKSPACE_DIR`, with its owner and mode:
+
+   ```bash
+   sudo install -d -m 755 /srv/papaia/workspace/addon-data/paperless
+   sudo mv -T /srv/snapshots/4b1d7e90/paperless/data/media /srv/papaia/workspace/addon-data/paperless/media
+   ```
+
+   The same for `export` and `consume`. Not below `PAPAIA_CONFIG_DIR`, where a backup of the
+   add-on leaves folders out, and not elsewhere on the host, where papaia-manager cannot see them.
+   `-T` refuses a target that holds files; on macOS leave it out and check that the target does
+   not exist.
+3. Set the absolute paths in `$PAPAIA_CONFIG_DIR/addons/paperless/.env`, for example
+   `MEDIA_DIRECTORY=/srv/papaia/workspace/addon-data/paperless/media`.
+4. `papaia-ctl addon start paperless`, check that existing documents open, and take a new backup.
+   A restore point from before the move puts the folders back in their old place.
+5. Point network shares and scanners at the new folders.
+6. Repeat the upgrade.
+
+The place stays the same for every later version. No command deletes it: after `addon uninstall
+--purge-data`, delete it by hand.
+
+After an upgrade from before this check, the documents of that time are in the directory of the
+version before. The upgrade plan and `doctor` (`addon_data`) name the folder as long as that
+version is recorded as `previous`. Do not delete it: stop the add-on, bring its files to the
+folders the add-on uses now (`sudo cp -a -n <old>/. <new>/` adds what is missing and overwrites
+nothing), and start it again.
+
 `addon rollback` runs the same pipeline backwards: the gate against the current core, then the
-registration and the bundle's `.env` move back to `previous`, and the add-on is recreated. It says
-whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
+registration and the bundle's `.env`, with the images it names, move back to `previous`, and the
+add-on is recreated. It says whether data is reset. With `--restore-data` the restore point recorded by the upgrade is restored
 with `restore-scoped` (the add-on is taken down, its volumes are replaced, and it comes back up);
 data written since is lost. It cannot be combined with `--no-restart`, and it refuses, before
-anything changes, when no restore point was recorded or the point is gone.
+anything changes, when no restore point was recorded or the point is gone. Files the newer version
+keeps in its own directory stay there; the command names them before it asks and goes on.
 
 `deployment.yaml` records the step back:
 
@@ -2197,10 +2369,11 @@ raw values behind its summary in `details`.
 | `ports` | The host ports the active core services publish are not in use. A port held by a container of this installation counts as free. | `fail` if another process holds one |
 | `dns` | The public hostnames in the configuration resolve from this host. Local names and IP addresses are not looked up. | `warn` if a name does not resolve, `skip` if the resolver cannot be reached |
 | `time_sync` | The system clock is synchronized by NTP (`timedatectl`; inside a container the kernel's own state, see below). OIDC tokens and TLS certificates are only valid within a time window, so a drifting clock breaks logins in confusing ways. | `warn` if not synchronized; `skip` where neither is usable |
-| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. | `warn` below 30 days, `fail` below 7 days or expired |
+| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. Also: no private key in `certs/`, which services mount (`*.key` or a PEM private key block). | `warn` below 30 days, `fail` below 7 days or expired, or a private key in `certs/` |
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
+| `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
@@ -2213,7 +2386,7 @@ raw values behind its summary in `details`.
 | `source_protection` | Only with a SQL Server source (`mssql-mcp-rbac` add-on): the SQL Server version and the encryption in effect per database, as the server's own commissioning check reports them (`docker exec` of `selftest` in its container; it reads, it changes nothing). | `fail` for an unsupported version, weaker encryption than required, a failed login or a server container that does not run; `warn` for what the server reports as a warning (for example no TDS 8.0 on SQL Server 2019); `skip` without a SQL Server source |
 | `lifecycle` | Only while the `lifecycle` profile is on: the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md)), read with `docker exec`: the age of its last reconciliation independent of events, deactivated accounts still holding a consent, the revocation list, gap revokes and accounts it could not revoke. | `fail` when the last reconciliation is older than 2 h or none has run, a deactivated account holds a consent, the list is old, missing or does not verify, or the service does not run; `warn` for a gap revoke in the last 7 days, a parked event or an account outside the group of persons; `skip` while the profile is off or where the service runs on another node |
 | `startgate` | Only while the `lifecycle` profile is on: the core start gate from the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md#core-start-gate)): whether the edge is open, whether the state is behind the erasure journal, a failed replay, an override and accounts the replay deactivated. | `fail` while the gate is closed (checking, behind, target unreachable, replay failed) or a person of an override was locked afterwards (until `papaia-ctl startgate acknowledge`); `warn` while an override is in effect and for accounts deactivated by the replay (`credential_replay`, `role_replay`); `skip` while the profile is off or where the service runs on another node |
-| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
+| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
@@ -2227,7 +2400,8 @@ raw values behind its summary in `details`.
 | `edge_app_origin` | Studio app hosts at the edge (see [Studio app hosts at the edge](#studio-app-hosts-at-the-edge)): the bundled proxy holds the current refusal of writes from the app hosts in `http_top.conf` and `server_proxy.conf` (counting the refusals in its audit log), and no cookie an anonymous browser gets from a platform host, the sign-in included, carries a `Domain` that covers an app host. | `fail` for a missing or outdated refusal (run `npm-provision`), a covering cookie (named with its host, never its value) or an unusable app domain; `warn` for a host that could not be read, a proxy that does not run or an external proxy (it must refuse the writes itself); `skip` without a proxy, without host names or while the bundled proxy is not enabled |
 | `idp_console` | The window in which the bundled proxy serves Keycloak's admin console (see [Keycloak admin console window](#keycloak-admin-console-window)), from its record in `infra/keycloak/console-window.json`. | `warn` while a window is open (until when, by whom, why), for a record that cannot be read and for one the installation no longer allows; `pass` without an open window; `skip` where the installation has no windows (`KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` 0, `kritis`, another identity provider or proxy, distributed) |
 | `ctl_runtime` | The runtime environment `papaia-ctl` runs every command from (`tools/.runtime/current`): present, built for this checkout's `tools/runtime.lock`, writable by neither the group nor everyone and owned by root or the owner of `tools/` (the same for the base interpreter, standard library and shared Python library it runs on), its interpreter runs and imports the kit and PyYAML. `papaia-ctl doctor` builds a missing one first. | `fail` for a missing, stale or unsafe environment, with `papaia-ctl setup` as the fix; `skip` for a checkout without `runtime.lock` |
-| `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
+| `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. The realm import holds client secrets, so the folder `infra/keycloak` around it is 700; `.env` files are 600, no container reads them. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
+| `env_files` | The `.env` files of the core and of every active add-on, in `PAPAIA_CONFIG_DIR` and in the checkouts, and the folder `infra/keycloak`: they hold passwords and keys, and no container reads them (Compose passes the values as environment), so each file is 600 and the folder 700. | `fail` for a file or the folder the group or others may read or write, with `papaia-ctl start` (which narrows them) as the fix; `warn` for a file another account than the owner of its folder owns, which a run with sudo before 1.14.0 left to root (`sudo tools/papaia-ctl start` hands it back); `skip` on Windows |
 | `approvals` | The four-eyes rule `approvals.four_eyes` as the platform catalog publishes it (see [`settings`](#settings)): `on` or `off`, and whether it is the default, set, or fixed by security profile `kritis`. | `fail` for a malformed `overlay/platform/approvals.yaml` and for a stored `off` in profile `kritis` (the catalog states `on` all the same) |
 | `contact_point` | A contact point for users is set (`contact.name`, see [`settings`](#settings)); without one every module shows "Ansprechstelle nicht hinterlegt". | `warn` while none is set or while it is still the one `setup` derived (`Verwaltung von <domain>`), `fail` for a malformed `overlay/platform/branding.yaml` |
 
@@ -2463,7 +2637,8 @@ ${PAPAIA_CONFIG_DIR}/
 ├── .env                    # stack-wide variables (source of truth)
 ├── deployment.yaml         # installation manifest
 ├── deployed.lock           # JSON summary of the last setup run
-├── certs/                  # generated Keycloak CA + server certificate
+├── certs/                  # certificates only (local CA, Keycloak, edge CA, trust bundle); mounted into services
+├── keys/                   # keys of the local CA and of Keycloak (0700); see below
 ├── ai/                     # librechat · litellm · localai · jinaai
 ├── infra/                  # keycloak (incl. realm-import/) · nginx · oauth2-proxy
 ├── services/               # searxng · firecrawl
@@ -2473,6 +2648,19 @@ ${PAPAIA_CONFIG_DIR}/
 ├── overlay/                # customer config overrides (highest merge layer)
 └── overrides/              # auto-generated Compose overrides
 ```
+
+`certs/` is mounted read-only into many services of the core and of the add-ons, so it holds
+certificates only. The keys of the bundled Keycloak's TLS are in `keys/` (directory `0700`):
+`local-ca.key` (`0600`) is mounted into no container, and `keycloak.key` is mounted as a
+single file into Keycloak alone (`/opt/keycloak/conf/tls/keycloak.key`). Keycloak runs as
+uid 1000; its key is `0600` on Docker Desktop, when the key belongs to uid 1000, and when
+`papaia-ctl` runs as root in a configuration directory owned by root (the key is then
+handed to uid 1000); otherwise it is `0644` inside the private folder. Releases up to 1.13
+kept both keys in `certs/`: every render (`setup`, `upgrade`, `start`, also after the
+restore of an older restore point) moves them to `keys/`, and `doctor` fails its `certs`
+check while a private key is in `certs/`. An override or overlay that names
+`certs/local-ca.key`, `certs/keycloak.key` or `/opt/keycloak/conf/certs/keycloak.key`
+has to name the new place.
 
 To customise a rendered config, drop your changes into `overlay/` — mirroring the target's
 path — and run `tools/papaia-ctl start`. Overlay files survive every upgrade untouched.
@@ -3118,8 +3306,13 @@ core make up for that, in both modes:
   request id (the `X-Papaia-Correlation-Id` of the answer) as `correlation_id`. No person,
   origin value, path or body is written. Times are UTC; do not set `TZ` for the proxy
   (`doctor edge_app_origin` warns about lines without a UTC time).
-- **Platform cookies are host-only.** Neither the identity provider, the forward-auth
-  proxies nor the core modules set a cookie with a `Domain` attribute. [`doctor
+- **Platform cookies never reach an app host.** Neither the identity provider nor the
+  forward-auth proxies set a cookie with a `Domain` attribute, and no session cookie of a
+  core module has one. Only the frame cookies `pk_ui` (language, appearance) and
+  `pk_sidebar`, which name no person and hold no secret, may be set for the common parent
+  domain of the modules (`PAPAIA_COOKIE_DOMAIN`,
+  [`docs/configuration.md`](docs/configuration.md)); while the apps share the platform's site
+  they are host-only as well. [`doctor
   edge_app_origin`](#doctor) reads the cookies an anonymous browser gets from every
   platform host (following the redirects to the sign-in on the installation's hosts) and
   fails for one whose `Domain` covers an app host.
@@ -3471,12 +3664,14 @@ client redirects only to `<ME_PUBLIC_URL>/auth/callback`. With an external ident
 manual steps and leaves a placeholder in `ME_OIDC_CLIENT_SECRET` until you paste the client's
 secret there; the token exchange of each client on the allow-list to `papaia-prefs` is set up
 there as well. Mein Bereich may write to `prefs` only
-after its pairing is confirmed and, as a write pairing, approved by a second host account:
+after its pairing is confirmed and, as a write pairing, approved. While `approvals.four_eyes` is
+`off` (the default) confirming the list approves it as well (`prefs` serves data class
+`personal`); with `approvals.four_eyes on` a second host account approves it:
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-prefs waits
-# as another host account than the one that confirmed:
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # four eyes off: approved alone
+# four eyes on: papaia-me -> papaia-prefs waits; as another host account than the one that confirmed:
 tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-prefs --effects=rw
 tools/papaia-ctl start                                          # the realm sync assigns it
 ```
@@ -3501,9 +3696,9 @@ manager with `papaia-prefs` itself (effect `r`; `pairings.yaml` may still name t
 client `papaia-manager` gets the optional scope `aud-papaia-prefs` and `prefs` releases it with
 the effect read, so the manager renders its pages in the language and appearance a person chose
 in Mein Bereich. The manager's footer and account menu change them through the same exchange,
-which is a write: that effect is a pairing like Mein Bereich's, confirmed and approved by a
-second host account (`pairing approve --client=papaia-manager --audience=papaia-prefs
---effects=rw`), and joins the read on the list. Until then the manager only reads, and a
+which is a write: that effect is a pairing like Mein Bereich's, approved with the list while
+`approvals.four_eyes` is `off` and otherwise by a second host account (`pairing approve
+--client=papaia-manager --audience=papaia-prefs --effects=rw`), and joins the read on the list. Until then the manager only reads, and a
 change from its menus is refused.
 
 **Connection registry.** With the profile [`connect`](#connection-registry-connect)
@@ -3522,12 +3717,13 @@ while both are on:
   when `me` is off);
 - Me gets a token for the registry only through the pairing `papaia-me` -> `papaia-connect`
   with the effects `r` (list accounts, mandates and uses) and `d` (end a mandate). It is part of
-  the bill of materials and, because it ends mandates, needs a second host account:
+  the bill of materials; while `approvals.four_eyes` is `off` confirming the list approves it,
+  while it is `on` it waits for a second host account (ADR 0047):
 
 ```bash
 tools/papaia-ctl pairing list                                   # shows the list and its sha256
-tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # papaia-me -> papaia-connect waits
-# as another host account than the one that confirmed:
+tools/papaia-ctl pairing confirm --approve-pairings=<sha256>    # four eyes on: papaia-me -> papaia-connect waits
+# as another host account than the one that confirmed (only with approvals.four_eyes on):
 tools/papaia-ctl pairing approve --client=papaia-me --audience=papaia-connect --effects=rd
 tools/papaia-ctl start                                          # the realm sync assigns aud-papaia-connect
 ```
@@ -3541,10 +3737,18 @@ own, so a per-client operation limit at the registry is still open.
 
 **Module list.** `setup` and `start` write the module list of Mein Bereich,
 `personal-settings/registry.yaml` in the config directory, from the `personal_settings:`
-section of every active add-on whose section names the add-on itself; an inactive add-on has no
-entry, and `me-web` checks every entry again against the contract. For a module served over
+section of every active add-on whose section names the add-on itself, and of every core profile
+that is on and ships one (`personal-settings.yaml` next to its `exposes.yaml`; today the
+[workplace](#workplace-work)). An inactive add-on and a profile that is off have no entry, and
+`me-web` checks every entry again against the contract. It reads the list again when it
+changes, without a restart. For an add-on served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
-issued its endpoint with. Only `me-web` mounts the folder, read-only; it holds no secret.
+issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
+`addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
+place after its first `addon start`. `me-web` reads a module's CA when it first calls the
+module; on one host these commands, `keycloak-role-sync` and `realm sync` restart a running
+`me-web` that started before a module CA changed. Only `me-web` mounts the folder, read-only;
+it holds no secret.
 
 ### Workplace (`work`)
 
@@ -3598,7 +3802,10 @@ changes, so the gateway's class guard judges every call
 `work-db` is never attachable. Persons with `work-admin` approve each server and its tools.
 
 **Mein Bereich.** The workplace's personal settings appear in Mein Bereich through its module
-API (audience `papaia-work-me`). Mein Bereich may read, write and delete them only through the
+API (audience `papaia-work-me`). Under "Meine Daten" persons see their own conversations,
+analyses and mailboxes, export them and delete them themselves
+(`src/infra/work/personal-settings.yaml`, the workplace's own declaration); `papaia-ctl person`
+does not cover the workplace yet. Mein Bereich may read, write and delete them only through the
 pairing `papaia-me` -> `papaia-work-me`, which the bill of materials names; `start` writes the
 azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
 
@@ -3606,9 +3813,10 @@ azp allow-list of the audience to `security/addon-azp/papaia-work-me/`.
 appearance and time zone from `prefs` of [Mein Bereich](#mein-bereich-me), like the manager,
 with the person's token exchanged for `papaia-prefs` (pairing `papaia-work` ->
 `papaia-prefs`). Reading needs the effect `r`; the forms of its footer and account menu
-write, which needs `w` as well and so a second host account. Without the write they answer
-"not set up", and while `prefs` cannot be read the workplace shows the values it keeps
-itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
+write, which needs `w` as well: a write pairing, approved by the account that asks for it
+while `approvals.four_eyes` is `off`, otherwise by a second host account. Without the write
+they answer "not set up", and while `prefs` cannot be read the workplace shows the values it
+keeps itself. A bill of materials that lists the pair with other effects than `pairings.yaml`
 holds (for example `rw` after an installation that confirmed `r`) leaves the recorded
 pairing as it is; `pairing list` shows it as `confirmed with r`, and you give it the new
 effects yourself:
@@ -3616,12 +3824,12 @@ effects yourself:
 ```bash
 tools/papaia-ctl pairing revoke  --client=papaia-work --audience=papaia-prefs
 tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs --effects=rw
-# as another host account:
+# only with approvals.four_eyes on, as another host account:
 tools/papaia-ctl pairing approve --client=papaia-work --audience=papaia-prefs
 tools/papaia-ctl start                                          # the realm sync assigns it
 ```
 
-Between the revoke and the second approval the workplace reads nothing at `prefs`.
+Between the revoke and the approval the workplace reads nothing at `prefs`.
 
 **On disk, backup and upgrade.** The volume `work-pgdata` holds the conversations, analyses and
 the encrypted mail and tool credentials; `infra/work/.env` its generated values. Keep the `.env`
@@ -4255,12 +4463,18 @@ same correlation id.
 pre-release part, for example `1.10.0-rc.1`) can be tested end to end against a bill of
 materials of candidate images signed with a local test key. `start`, `upgrade`, `pairing
 list`, `pairing confirm`, `suite verify`, `setup`, `restore`, `restore-scoped`, `addon
-install` and `addon start` take `--test-trust-anchor=FILE`, a P-256 public key file as
-`cosign generate-key-pair` writes it. In `addon install` and `addon start` the option
-reaches only the check of the add-on's images before it is registered or started;
-`addon upgrade` and `addon rollback` refuse it, since they check the images when they
-recreate the containers, `addon upgrade` before it switches to the new version. To upgrade a candidate add-on, stop it, run `addon
-upgrade --no-restart` and start it with the option.
+install`, `addon start`, `addon upgrade` and `addon rollback` take
+`--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
+In the four `addon` commands the option reaches only the checks of the add-on's images and,
+except in `addon start`, the offer check (Paperless only when the bill of materials lists
+its gate):
+
+```bash
+papaia-ctl addon upgrade paperless --path=/opt/addons/paperless-1.7.0-rc.1 --test-trust-anchor=/path/to/test-key.pub
+papaia-ctl addon rollback paperless --test-trust-anchor=/path/to/test-key.pub
+```
+
+With the option, `addon upgrade --dry-run` writes the journal rows below too.
 In `restore` and `restore-scoped` the option reaches only the image checks of the restore:
 the images of the Keycloak profile (with the runner of the admin steps) before the pending
 post-restore step, the images of each restored add-on before it starts and, for a whole
@@ -4271,8 +4485,7 @@ the steps that read the bill of materials: the modules on offer in the question 
 (`--answers=FILE` or the questions on the terminal), the pairing step (`pairing list
 --digest`, `pairing list` and, with `--approve-pairings=SHA256` or a confirmation on the
 terminal, `pairing confirm`) and the module offer after it; every other step of setup is
-unchanged. In `addon install` it reaches the offer check as well (Paperless only when the
-bill of materials lists its gate).
+unchanged.
 Without the option, a candidate whose bill of materials has the scope `test` still stops
 setup with exit code 3. For that one command the bill of materials
 of the core's suite must have the scope `test`, be signed with exactly that key and name it;
@@ -4371,7 +4584,15 @@ An add-on whose image repositories the bill of materials does not list at all (o
 not part of the delivery) is refused with its origin, the image digests, the operations it
 declares with their effect and the networks it asks for. `upgrade` accepts such images with
 `--accept-unlisted-images=ADDON` (see *Add-ons outside the target's delivery* under
-[`upgrade`](#upgrade)). `addon install
+[`upgrade`](#upgrade)). `addon upgrade --accept-unlisted-images` does the same for the new
+version of one add-on: it shows the images of that version whose repositories the bill of
+materials does not list (with `--dry-run` as well, without recording anything), and once the
+add-on is switched to the new version it accepts exactly those digests for it, in addition to
+what the version before was accepted with, so that `addon rollback` still passes the image
+check. It is recorded with a `papaia.audit/1` row (event `addon_images_accepted`, with
+`"command": "addon-upgrade"`). An image of a repository the bill of materials lists is never
+accepted, and the option does not go with `--insecure-images`. Without it, `addon upgrade`
+refuses the new digests before anything changes. `addon install
 --accept-unlisted-images` accepts exactly those digests for that add-on: once the add-on is
 registered (a failed install accepts nothing) they are recorded in
 `$PAPAIA_CONFIG_DIR/trust/accepted-images.json` (mode `0600`) with a `papaia.audit/1` row

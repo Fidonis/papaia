@@ -54,6 +54,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    addon_core_env,
+    addon_data,
     audit_outbox,
     backup,
     catalog,
@@ -78,7 +80,9 @@ from . import (
     host_size,
     images,
     ingress,
+    local_ca,
     localai_native,
+    me_area,
     model_gateway,
     module_health,
     pki,
@@ -1873,6 +1877,27 @@ def _certificate_files(config_dir: Path) -> list[Path]:
 
 
 def check_certs(ctx: Context) -> CheckResult:
+    """Days until expiry of every certificate, and no private key in `certs/`: that folder
+    is mounted into many services (lib/local_ca.py), so a key there is readable in all of
+    them."""
+    result = _check_certificates(ctx)
+    exposed = [
+        path.relative_to(ctx.config_dir).as_posix()
+        for path in local_ca.keys_in_certs(ctx.config_dir)
+    ]
+    if not exposed:
+        return result
+    return CheckResult(
+        result.name,
+        FAIL,
+        f"private key in certs/, which services mount: {', '.join(exposed)}; "
+        f"'papaia-ctl start' moves the keys of Keycloak's TLS to {local_ca.KEYS_DIR}/, "
+        "move any other key out of certs/",
+        {**(result.details or {}), "private_keys": exposed},
+    )
+
+
+def _check_certificates(ctx: Context) -> CheckResult:
     name = "certs"
     files = _certificate_files(ctx.config_dir)
     if not files:
@@ -2079,6 +2104,90 @@ def check_addon_compat(ctx: Context) -> CheckResult:
     return CheckResult(
         name, overall, summary, {"mode": mode, "addons": items, "missing_joins": joins}
     )
+
+
+def check_addon_data(ctx: Context) -> CheckResult:
+    """Data an add-on can lose with the directory of a version, or that a backup does not
+    hold (lib/addon_data.py): folders inside the directory of the installed version, files
+    an upgrade left in the one before, and data folders the newest restore point lacks."""
+    name = "addon_data"
+    deployed = deployment.load(ctx.config_dir)
+    if not deployed:
+        return _not_set_up(name)
+    topo = topology.load(deployed)
+    # On another node the add-on has one directory for every version, and the controller
+    # does not see it.
+    entries = [
+        entry for entry in deployment.active_addons(deployed)
+        if not topo.distributed or topology.addon_node(topo, entry) == topo.controller
+    ]
+    if not entries:
+        return CheckResult(name, PASS, "no active add-ons")
+    root_env = common.parse_env_file(ctx.config_dir / ".env")
+    workspace = root_env.get("PAPAIA_WORKSPACE_DIR", "")
+    lacking = _data_missing_in_backups(root_env)
+    problems: list[str] = []
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        addon = str(entry.get("name"))
+        path = deployment.resolve_addon_path(entry, ctx.repo_root)
+        previous = entry.get("previous")
+        previous_path = (
+            deployment.resolve_addon_path(previous, ctx.repo_root)
+            if isinstance(previous, dict) and previous.get("path") else None
+        )
+        kept = addon_data.kept_in_version(addon, path, ctx.config_dir)
+        found = [addon_data.kept_warning(addon, kept)] if kept else []
+        found += addon_data.warnings(
+            addon, entry, path, previous_path, ctx.config_dir, blocked=kept
+        )
+        missing = [
+            str(p) for p in backup.addon_unreachable_dirs(
+                path,
+                addon_core_env.interpolation_env(
+                    root_env,
+                    common.parse_env_file(ctx.config_dir / "addons" / addon / ".env"),
+                    common.parse_env_file(path / ".env"),
+                ),
+                ctx.config_dir,
+            )
+        ]
+        if missing:
+            found.append(addon_data.missing_warning(addon, missing, workspace))
+        elif addon in lacking:
+            found.append(addon_data.missing_in_backup_warning(addon, *lacking[addon]))
+        problems += found
+        items.append({
+            "name": addon,
+            "in_version_directory": [folder.to_json() for folder in kept],
+            "not_reachable": missing,
+            "warnings": found,
+        })
+    if problems:
+        return CheckResult(name, WARN, " ".join(problems), {"addons": items})
+    return CheckResult(
+        name, PASS, "no add-on keeps data in the directory of its version", {"addons": items}
+    )
+
+
+def _data_missing_in_backups(root_env: dict[str, str]) -> dict[str, tuple[str, list[str]]]:
+    """Add-on -> (restore point, data folders it lacks), for each add-on whose newest
+    restore point could not reach one of its data folders."""
+    target = root_env.get("PAPAIA_BACKUP_DIR", "")
+    if common.is_placeholder(target):
+        return {}
+    try:
+        entries = backup.load_index(Path(target)).get("backups") or []
+    except (backup.BackupError, OSError):
+        return {}
+    newest: dict[str, tuple[str, list[str]]] = {}
+    for point in sorted(entries, key=lambda b: str(b.get("created_at", "")), reverse=True):
+        if point.get("result") == "failed":
+            continue
+        missing = backup.missing_by_addon(point.get("missing_dirs"))
+        for addon in point.get("addons") or []:
+            newest.setdefault(str(addon), (str(point.get("id", "")), missing.get(str(addon), [])))
+    return {addon: found for addon, found in newest.items() if found[1]}
 
 
 def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, str]]:
@@ -2931,7 +3040,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         read_epoch,
     )
 
-    from . import erasure_mirror, module_actions
+    from . import erasure_mirror, erasure_targetless, module_actions
 
     name = "state_epoch"
     if not ctx.configured:
@@ -2955,21 +3064,46 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                      if "erasure-replay" in a)
         if due:
             details["behind"] = due
-            fails.append(f"{', '.join(due)}: erasure journal not applied yet. {sentence}")
+        behind = []
+        for module in due:
+            try:
+                if erasure_targetless.find_target(ctx.config_dir, module) == \
+                        erasure_targetless.KEPT:
+                    behind.append(module)
+                else:
+                    fails.append(f"{module}: its deletions since the last restore are not applied "
+                                 f"again yet. Run 'papaia-ctl addon start {module}'")
+            except erasure_targetless.TargetRefused as exc:
+                fails.append(erasure_targetless.refusal(ctx.config_dir, module, exc))
+        if behind:
+            fails.append(f"{', '.join(behind)}: erasure journal not applied yet. {sentence}")
+
+    try:
+        not_applied = erasure_targetless.load(ctx.config_dir)
+    except ValueError as exc:
+        warns.append(str(exc))
+    else:
+        if not_applied:
+            details["not_applied"] = sorted(not_applied)
+        for module, records in sorted(not_applied.items()):
+            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
+                         f"{erasure_targetless.advice(module)}")
 
     epoch = None
+    kept = lifecycle_on or (target.parent.is_dir()
+                            and erasure_targetless.ever_kept(ctx.config_dir))
     try:
-        epoch = read_epoch(target)
+        epoch = read_epoch(target) if kept else None
     except JournalUnavailableError:
-        if not lifecycle_on and not target.parent.is_dir():
-            return CheckResult(name, SKIP, "no erasure journal on this installation")
         warns.append(f"the erasure journal at the backup target {target} is not reachable; "
                      "the comparison is provisional (see doctor lifecycle)")
     except JournalError:
         fails.append(f"{target}/epoch is damaged; the start gate stays closed")
     if epoch is None and not warns and not fails and not lifecycle_on:
         return CheckResult(name, SKIP,
-                           "no erasure journal epoch yet (the lifecycle profile is off)")
+                           "no erasure journal epoch yet (the lifecycle profile is off)" if kept
+                           else "no erasure journal on this installation (the lifecycle profile "
+                                "is off)")
 
     if lifecycle_on:
         found = _lifecycle_container(ctx)
@@ -3182,10 +3316,13 @@ class _ModuleScan:
     networks: dict[str, str | None]  # provider -> network it is probed from
     probes: dict[str, module_health.Probe]  # origin -> answer
     failures: dict[str, tuple[str, str]]  # network -> (status, text) of a probe that failed
-    refused: dict[str, str]  # origin -> why it is not probed (a host outside the stack)
+    # origin -> why it is not probed (a host outside the stack, https without a trust bundle)
+    refused: dict[str, str]
     # origin -> (status, text, why) of a core entry whose container is not on the network
     # the probe runs on: Docker's health of the container stands in for the probe.
     off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    # https origins verified against the CA of their module's own as well
+    own_ca: set[str] = field(default_factory=set)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
@@ -3283,7 +3420,9 @@ def _module_scan(ctx: Context) -> _ModuleScan:
     entries = module_health.load_entries(ctx.config_dir)
     addons = {a.name: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
     scan = _ModuleScan(entries, addons, {}, {}, {}, {})
-    by_network: dict[str, list[str]] = {}
+    # (network, CA of the module's own or None) -> origins: a module's own CA counts for the
+    # addresses of this module only, so they share no probe container with another module.
+    batches: dict[tuple[str, str | None], list[str]] = {}
     for entry in entries or []:
         network = _provider_network(ctx, entry.provider, addons)
         scan.networks[entry.provider] = network
@@ -3300,14 +3439,26 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             if off is not None:
                 scan.off_network[entry.origin] = off
                 continue
-        origins = by_network.setdefault(network, [])
+        untrusted = module_health.without_trust(ctx.config_dir, entry.origin)
+        if untrusted is not None:
+            scan.refused[entry.origin] = untrusted
+            continue
+        own_ca = None
+        if entry.origin.startswith("https://") and entry.provider in addons:
+            own_ca = me_area.module_ca(ctx.config_dir, entry.provider)
+            if own_ca is not None:
+                scan.own_ca.add(entry.origin)
+        origins = batches.setdefault((network, own_ca), [])
         if entry.origin not in origins:
             origins.append(entry.origin)
-    for network, origins in by_network.items():
+    for (network, own_ca), origins in batches.items():
         for start in range(0, len(origins), module_health.MAX_ORIGINS_PER_PROBE):
             batch = origins[start:start + module_health.MAX_ORIGINS_PER_PROBE]
             try:
-                argv = module_health.probe_argv(ctx.repo_root, network, batch)
+                argv = module_health.probe_argv(
+                    ctx.repo_root, network, batch,
+                    module_health.trust_bundle(ctx.config_dir), own_ca,
+                )
             except module_health.ModuleHealthError as exc:
                 scan.failures[network] = (WARN, f"cannot probe from network {network}: {exc}")
                 break
@@ -3348,35 +3499,37 @@ def _network_members(ctx: Context, network: str) -> set[str] | None:
 
 
 def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]]:
-    """One item per attached core service: is it on the add-on's app network (PLT-42-A2)?"""
+    """One item per attached core service: is it on the add-on's network the core attaches it
+    to (PLT-42-A2)? That is the app network, for Paperless also the front network."""
     items: list[dict[str, Any]] = []
     reachable = ctx.status_report().docker.reachable
     for service in addon.attach:
-        item: dict[str, Any] = {"neighbour": service, "network": addon.network}
+        network = addon.network_of(service)
+        item: dict[str, Any] = {"neighbour": service, "network": network}
         found = _core_container(ctx, service) if reachable else None
         if not reachable:
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
-        elif addon.network is None:
+        elif network is None:
             item.update(status=FAIL, text=f"attaches {service} but declares no app network")
         elif found is None:
             item.update(status=WARN, text=f"neighbour {service} does not run on this host")
         elif found[0] is None or found[1] != "running":
             item.update(status=FAIL, text=f"neighbour {service} is {found[1] or 'not created'}")
         else:
-            members = _network_members(ctx, addon.network)
+            members = _network_members(ctx, network)
             if members is None:
                 item.update(
                     status=FAIL,
-                    text=f"network {addon.network} does not exist; no network path to {service}",
+                    text=f"network {network} does not exist; no network path to {service}",
                 )
             elif found[0] not in members:
                 item.update(
                     status=FAIL,
                     text=f"no network path to neighbour {service}: {found[0]} is not on "
-                         f"network {addon.network}",
+                         f"network {network}",
                 )
             else:
-                item.update(status=PASS, text=f"{service} reachable on {addon.network}")
+                item.update(status=PASS, text=f"{service} reachable on {network}")
         items.append(item)
     return items
 
@@ -3441,7 +3594,9 @@ def check_modules(ctx: Context) -> CheckResult:
             else:
                 probe = scan.probes[origin]
                 by_container = _without_kit_endpoints(ctx, provider, probe)
-                verdict, text = by_container or module_health.health_verdict(probe, network)
+                verdict, text = by_container or module_health.health_verdict(
+                    probe, network, origin in scan.own_ca
+                )
                 item.update(status=verdict, text=text, health=probe.health,
                             http_status=probe.healthz_code)
                 if by_container is not None:
@@ -3628,7 +3783,10 @@ def _platform_cookies(
     """(cookies whose Domain covers an app host, hosts that could not be read)."""
     tree = {**ctx.tree, "": root}
     found = edge_guard.platform_urls(tree, ctx.config_dir, ctx.repo_root)
-    ca_file = ctx.config_dir / "certs" / "local-ca.crt"
+    # The edge's own certificates come from the edge CA where the installation has one.
+    ca_file = edge_pki.trust_bundle_path(ctx.config_dir)
+    if not ca_file.is_file():
+        ca_file = ctx.config_dir / "certs" / "local-ca.crt"
 
     def read(start: str) -> tuple[list[str], str | None]:
         return edge_guard.read_cookies(
@@ -3762,7 +3920,7 @@ def check_edge_app_origin(ctx: Context) -> CheckResult:
     return CheckResult(
         name,
         PASS,
-        f"writes from {', '.join(bases)} are refused and every platform cookie is host-only"
+        f"writes from {', '.join(bases)} are refused and no platform cookie covers them"
         + counted,
         details,
     )
@@ -4487,6 +4645,74 @@ def check_rendered_files(ctx: Context) -> CheckResult:
     )
 
 
+# ─── env_files ───────────────────────────────────────────────────────────
+
+# Paths shown in the summary of env_files; all of them are in the details.
+ENV_FILES_SHOWN = 3
+
+
+def env_file_paths(config_dir: Path, repo_root: Path) -> list[Path]:
+    """The `.env` files `start` writes and narrows: the core's in the configuration
+    directory and their copies in the checkout, and those of every active add-on in the
+    configuration directory and in its checkout."""
+    paths: list[Path] = []
+    for rel_dir in envtree.load_seed_tree(repo_root):
+        paths.append(config_dir / rel_dir / ".env" if rel_dir else config_dir / ".env")
+        paths.append(repo_root / "src" / rel_dir / ".env" if rel_dir
+                     else repo_root / "src" / ".env")
+    for entry in deployment.active_addons(deployment.load(config_dir)):
+        paths.append(config_dir / "addons" / (entry.get("name") or "") / ".env")
+        paths.append(deployment.resolve_addon_path(entry, repo_root) / ".env")
+    return [path for path in dict.fromkeys(paths) if path.is_file() and not path.is_symlink()]
+
+
+def check_env_files(ctx: Context) -> CheckResult:
+    """The `.env` files of the core and of the active add-ons (`doctor env_files`): they
+    hold passwords and keys, and no container reads them, since Compose passes the values
+    as environment. `fail` for a file the group or others may read or write and for the
+    folder `infra/keycloak` (the realm import in it holds client secrets) open to them;
+    `warn` for a file another account than the owner of its folder owns, which a run with
+    sudo before 1.14.0 left to root. `papaia-ctl start` narrows them and,
+    run with sudo, hands them back."""
+    name = "env_files"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if os.name == "nt":
+        return CheckResult(name, SKIP, "file modes are not checked on Windows")
+    try:
+        paths = env_file_paths(ctx.config_dir, ctx.repo_root)
+        open_paths = [str(p) for p in paths if p.stat().st_mode & 0o077]
+        foreign = [str(p) for p in paths if p.stat().st_uid != p.parent.stat().st_uid]
+        keycloak = ctx.config_dir / "infra" / "keycloak"
+        if keycloak.is_dir() and not keycloak.is_symlink() and keycloak.stat().st_mode & 0o077:
+            open_paths.append(str(keycloak))
+    except (OSError, ValueError) as exc:
+        return CheckResult(name, FAIL, f"the .env files cannot be checked: {exc}")
+    details = {"checked": len(paths), "open": open_paths, "other_owner": foreign}
+
+    def listed(found: list[str]) -> str:
+        more = len(found) - ENV_FILES_SHOWN
+        return ", ".join(found[:ENV_FILES_SHOWN]) + (f" (+{more} more)" if more > 0 else "")
+
+    if open_paths:
+        return CheckResult(
+            name, FAIL,
+            f"{len(open_paths)} path(s) with passwords or keys the group or others may read: "
+            f"{listed(open_paths)}; 'papaia-ctl start' narrows them (files 600, "
+            "infra/keycloak 700)",
+            details,
+        )
+    if foreign:
+        return CheckResult(
+            name, WARN,
+            f"{len(foreign)} .env file(s) another account owns: {listed(foreign)}; "
+            "'sudo tools/papaia-ctl start' hands them to the owner of their folder",
+            details,
+        )
+    return CheckResult(name, PASS, f"{len(paths)} .env file(s), each readable by its owner only",
+                       details)
+
+
 # ─── realm ───────────────────────────────────────────────────────────────
 
 # Lines `realm sync --check` prints for a deviation; more are cut off in the details.
@@ -4587,6 +4813,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("smtp", check_smtp),
     ("mail_answer_file", check_mail_answer_file),
     ("addon_compat", check_addon_compat),
+    ("addon_data", check_addon_data),
     ("container_health", check_container_health),
     ("model_gateway", check_model_gateway),
     ("model_ready", check_model_ready),
@@ -4617,6 +4844,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
     ("rendered_files", check_rendered_files),
+    ("env_files", check_env_files),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

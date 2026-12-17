@@ -89,8 +89,8 @@ NO_ROLE = _problem(
 OWN_REQUEST = _problem(
     403,
     "AUDIT-PERSON-REQ-SELF",
-    "Sie können Ihren eigenen Antrag nicht bestätigen. Auskunft und Löschung ohne Konto "
-    "brauchen immer eine zweite Person.",
+    "Sie können Ihren eigenen Antrag nicht bestätigen. Solange das Vier-Augen-Prinzip an "
+    "ist, brauchen Auskunft und Löschung ohne Konto eine zweite Person.",
     "Die im Antrag als bestätigend genannte Person bestätigt ihn im Manager.",
 )
 WRONG_STATE = _problem(
@@ -253,7 +253,7 @@ class PersonRequestApi(access.AccessApi):
             "can_confirm": (
                 self._state(item) == "open"
                 and item.confirmed_by == identity.sub
-                and item.requested_by != identity.sub
+                and (item.requested_by != identity.sub or not self.four_eyes())
             ),
         })
         return view
@@ -282,13 +282,14 @@ class PersonRequestApi(access.AccessApi):
         error_code: str | None = None,
         azp: str | None = None,
         moment: datetime | None = None,
+        alone: bool = False,
     ) -> Any:
         identity = Identity(sub, frozenset(), None, azp)
         return self._own_write(
             write, event, identity, cid, query_id=None, result=result, effect=effect,
             error_code=error_code, writer=WRITER, operation=operation,
             object_ref={"type": "person_request", "id": request_id}, moment=moment,
-            catalog_id=CATALOG_ID if event == "operation" else None,
+            catalog_id=CATALOG_ID if event == "operation" else None, alone=alone,
         )
 
     # -- manager ------------------------------------------------------------
@@ -307,8 +308,10 @@ class PersonRequestApi(access.AccessApi):
             raise read._not_found()
         if self._state(item) != "open":
             raise WRONG_STATE
+        alone = False
         if decision == "confirm":
-            if item.requested_by == identity.sub:
+            alone = item.requested_by == identity.sub == item.confirmed_by
+            if item.requested_by == identity.sub and (not alone or self.four_eyes()):
                 # A refused confirmation is an event too, like a refused deletion lock.
                 self._person_event(
                     self.store.append_own, "person_request_confirmed", identity.sub, cid,
@@ -334,6 +337,7 @@ class PersonRequestApi(access.AccessApi):
             operation=f"person_request.{item.operation}.{decision}",
             azp=identity.azp,
             moment=now,
+            alone=alone,
         )
         if not decided:
             raise WRONG_STATE
@@ -396,7 +400,10 @@ class PersonRequestApi(access.AccessApi):
             transfer_to = _sub(transfer_to, "die neue Eigentümerin")
             if document["operation"] != "erase" or transfer_to == sub:
                 raise read._invalid("die neue Eigentümerin")
-        if requested_by == confirmed_by:
+        # One person is named twice only while the four-eyes setting is off; the
+        # request then carries the self-approval from the start.
+        alone = requested_by == confirmed_by
+        if alone and self.four_eyes():
             raise OWN_REQUEST
         item = PersonRequest(
             str(uuid.uuid4()), document["operation"], sub, transfer_to, requested_by,
@@ -411,6 +418,7 @@ class PersonRequestApi(access.AccessApi):
             operation=f"person_request.{item.operation}.create",
             azp=HOST_CALLER,
             moment=item.requested_at,
+            alone=alone,
         )
         return read._json(201, self._view(item, None))
 

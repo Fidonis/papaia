@@ -15,9 +15,9 @@ components:
   - papaia-work
   # Studio, Data, Flow and the assistant are no part of suite 1.10.0. Suite 1.10.1 names
   # them, together with what the core adds for them (add-on contract generation 20).
-  # They are no part of suites 1.12.0 and 1.13.0 either: they vendor kit 0.1.0, and kit 0.3.0
+  # They are no part of suites 1.12.0 to 1.14.0 either: they vendor kit 0.1.0, and kit 0.3.0
   # changes how kit UI renders. Core 1.12.0 judges them by row 1.11.0 (core N accepts suites
-  # N and N-1); neither row of core 1.13.0 names them, so it judges an installed one by the
+  # N and N-1); no row of core 1.13.0 or later names them, so it judges an installed one by the
   # add-on contract alone and notes that the matrix lists no version of it.
   - papaia-studio
   - papaia-data
@@ -32,6 +32,9 @@ components:
   # installed 2.x add-on through the upgrade (core N accepts suites N and N-1).
   - qdrant
   - qdrant-connect
+  # The EspoCRM add-on joins the suite with 1.14.0: its roles, its tool server client and
+  # its exchange scope come from the naming register of kit 0.4.0 (generation 24).
+  - espocrm
 suites:
   - suite: 1.9.0
     status: released
@@ -115,3 +118,19 @@ suites:
       papaia-connect: ">=0.1.0,<0.2.0"
       qdrant: ">=3.0.0,<4.0.0"
       qdrant-connect: ">=3.0.0,<4.0.0"
+  - suite: 1.14.0
+    status: released
+    core: ">=1.14.0,<1.15.0"
+    addon_api:
+      min: 1
+      current: 24
+    # The manager, Me and the workplace render kit UI and move to kit 0.4.0 together.
+    versions:
+      manager: ">=1.12.0,<1.13.0"
+      papaia-me: ">=0.3.0,<0.4.0"
+      papaia-work: ">=0.4.0,<0.5.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.1.0,<0.2.0"
+      qdrant: ">=3.0.0,<4.0.0"
+      qdrant-connect: ">=3.0.0,<4.0.0"
+      espocrm: ">=0.1.0,<0.2.0"

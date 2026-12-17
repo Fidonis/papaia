@@ -14,6 +14,7 @@ clobbering a literal value that merely happens to sit under a *_KEY name.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import secrets
 import shutil
@@ -176,7 +177,99 @@ def write_env_file(
         for key in missing:
             out_lines.append(f"{key}={values[key]}")
 
-    atomic_write(path, "\n".join(out_lines) + "\n")
+    write_env_text(path, "\n".join(out_lines) + "\n")
+
+
+# An `.env` file holds secrets. papaia-ctl, papaia-manager (as the account that owns the
+# configuration directory) and Compose read it; a container gets its values as environment.
+ENV_FILE_MODE = 0o600
+
+
+def write_env_text(path: Path, content: str) -> None:
+    """atomic_write for an `.env` file: only its owner may read it.
+
+    A run as root (`sudo papaia-ctl start`) leaves the file with the account that had it, a
+    new one or one of root with the owner of its folder: papaia-manager and the next run
+    without sudo read it as that account. The temp file is always a new one, never a link
+    someone left there."""
+    ensure_owned_dir(path.parent)
+    owner = _env_owner(path)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.unlink(missing_ok=True)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ENV_FILE_MODE)
+    with os.fdopen(fd, "wb") as handle:
+        if owner is not None:
+            os.fchown(handle.fileno(), *owner)
+        handle.write(content.encode("utf-8"))
+    if path.is_dir():
+        shutil.rmtree(path)
+    os.replace(tmp_path, path)
+
+
+def _env_owner(path: Path) -> tuple[int, int] | None:
+    """The account a root run hands an `.env` file to; None for every other run."""
+    if os.name == "nt" or os.geteuid() != 0:
+        return None
+    st = os.stat(path.parent)
+    if path.is_file() and not path.is_symlink() and os.stat(path).st_uid != 0:
+        st = os.stat(path)
+    return st.st_uid, st.st_gid
+
+
+def ensure_owned_dir(path: Path) -> None:
+    """ensure_dir; a root run hands a folder it makes to the owner of the one it makes it in."""
+    made = [folder for folder in (path, *path.parents) if not folder.exists()]
+    ensure_dir(path)
+    if made and os.name != "nt" and os.geteuid() == 0:
+        st = os.stat(made[-1].parent)
+        for folder in made:
+            os.chown(folder, st.st_uid, st.st_gid, follow_symlinks=False)
+
+
+def copy_env_file(source: Path, target: Path) -> None:
+    """Copy an `.env` file over `target`, readable by the owner only. An existing target is
+    written in place: a container that mounts the single file keeps seeing it."""
+    if not target.is_file():
+        write_env_text(target, source.read_text(encoding="utf-8"))
+        return
+    restrict_env_file(target)
+    shutil.copyfile(source, target)
+
+
+def restrict_env_file(path: Path) -> None:
+    """Take from group and others what an earlier release gave them on an `.env` file. One
+    that a root run left behind becomes a file of the folder's owner."""
+    if not restrict(path, ENV_FILE_MODE):
+        with contextlib.suppress(PermissionError):
+            write_env_text(path, path.read_bytes().decode("utf-8"))
+
+
+def restrict(path: Path, mode: int) -> bool:
+    """Take every right beyond `mode` from a file or folder; none is added. A root run hands
+    what belongs to root to the owner of the folder it is in. A link and a file with a second
+    name are left alone. Returns False when it belongs to another account."""
+    if os.name == "nt":
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except PermissionError:
+        return False
+    except OSError:
+        return True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1):
+            return True
+        folder = os.stat(path.parent)
+        if os.geteuid() == 0 and st.st_uid == 0 and folder.st_uid != 0:
+            os.fchown(fd, folder.st_uid, folder.st_gid)
+        if stat.S_IMODE(st.st_mode) & ~mode:
+            os.fchmod(fd, stat.S_IMODE(st.st_mode) & mode)
+        return True
+    except PermissionError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def ensure_dir(path: Path) -> None:
@@ -259,9 +352,10 @@ def file_mode_problem(directory: Path) -> str | None:
 
 # The mode of a file papaia-ctl writes for the stack, whatever the umask of the shell that
 # runs it: a container that runs as an account of its own (Keycloak, LibreChat) reads the
-# configuration it mounts only when everyone may read it. A secret that only the host reads
-# is written with atomic_write_private or mode=0o600. A folder such a container mounts gets
-# SHARED_DIR_BITS (share_tree).
+# configuration it mounts only when everyone may read it. That is never an `.env` file: its
+# values reach every container as environment (write_env_text). A secret that only the host
+# reads is written with atomic_write_private or mode=0o600. A folder such a container mounts
+# gets SHARED_DIR_BITS (share_tree).
 SHARED_FILE_MODE = 0o644
 SHARED_DIR_BITS = 0o755
 
@@ -292,6 +386,31 @@ def atomic_write(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> N
     if path.is_dir():
         shutil.rmtree(path)
     os.replace(tmp_path, path)
+
+
+def write_if_changed(path: Path, content: str, *, mode: int = SHARED_FILE_MODE) -> bool:
+    """atomic_write, but a regular file that already holds `content` is left in place:
+    only its mode is set to `mode` when it differs. Returns whether the file was written.
+
+    A container that mounts a single file (a bind mount, or a Compose secret with `file:`)
+    holds the file it found at its start. atomic_write gives the path a new file, so a
+    running container keeps the old one, which on some hosts (Docker Desktop) is gone
+    from under it: the next read fails with FileNotFoundError until the container is
+    recreated. A render that runs while the stack is up must therefore not replace a file
+    whose content stays the same. A symbolic link, a directory or a file that cannot be
+    read is replaced as atomic_write does."""
+    data = content.encode("utf-8")
+    try:
+        st = os.lstat(path)
+        same = stat.S_ISREG(st.st_mode) and path.read_bytes() == data
+    except OSError:
+        same = False
+    if not same:
+        atomic_write(path, content, mode=mode)
+        return True
+    if stat.S_IMODE(st.st_mode) != mode:
+        os.chmod(path, mode)
+    return False
 
 
 def share_tree(top: Path) -> None:

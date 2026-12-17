@@ -1,0 +1,131 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.14.0
+entries:
+  - id: core.pairing-networks
+    kind: info
+    title: Realm sync joins core services to the add-on networks of their pairings
+    explanation: >
+      From this release on, a confirmed pairing of papaia-me or papaia-work with an
+      add-on's audience puts me-web or the workplace's backend into that add-on's network,
+      and a revoked pairing or a removed add-on takes it out again. `papaia-ctl
+      keycloak-role-sync` and `papaia-ctl realm sync` apply this right away and recreate
+      the running core services whose rendered definition changed, also changes still
+      pending from a `setup` without a following `start`. After a `docker compose up` by
+      hand without the override files, run `papaia-ctl keycloak-role-sync` again.
+  - id: core.pairing-self-approval
+    kind: info
+    title: Approvals of the host follow the four-eyes setting
+    explanation: >
+      From this release on, the host account that asks approves alone while
+      `approvals.four_eyes` is off (the default; never in profile kritis), whatever data
+      class is concerned, flagged `selbstfreigabe` in the audit row (ADR 0042, ADR 0047).
+      This holds for write pairings (`pairing approve`; confirming the list of the bill of
+      materials in `setup` or `pairing confirm` approves them the same way, also those that
+      waited since an earlier confirmation by the same account), chat opt-ins of add-ons
+      with write tools (`addon chat allow`), data class ceilings (`catalog ceiling approve`)
+      and service accounts at the Paperless gate (`paperless-gate approve`). Pairings that
+      wait for a second host account after an earlier `setup` (for example with
+      papaia-connect, papaia-work-me, mcp-paperless or mcp-qdrant) are approved by running
+      `papaia-ctl pairing confirm` again. A self-approval counts only while the setting
+      stays off. To keep the second person, run `papaia-ctl settings set approvals.four_eyes
+      on`. papaia-audit follows the setting as well (pseudonym resolution, deletion lock,
+      recertification of one's own row, requests about a person without an account);
+      there the setting at the time of the decision counts, and the store's schema is
+      migrated once at the next start.
+  - id: core.admin-composite-by-hand
+    kind: info
+    title: A module admin role taken out of papaia-admin by hand stays out
+    explanation: >
+      From this release on, the realm sync adds the admin role of a module (add-ons such
+      as espocrm-admin and paperless-admin included) to papaia-admin once and marks it
+      with the role attribute papaia.admin-composite. A role removed from papaia-admin in
+      Keycloak is no longer added back on the next start; `papaia-ctl realm sync --check`
+      names it in a note, and adding it back in Keycloak makes it a member again. The
+      first sync after the update marks every module admin role that is in papaia-admin
+      at that moment; until then `realm sync --check` reports one deviation per such role.
+      The core's own members of papaia-admin stay out once removed there by hand as well:
+      every start (`papaia-ctl keycloak-role-sync`) marks the realm roles
+      (librechat-admin, litellm-admin, manager-admin, npm-admin and the others) the same
+      way, lists the realm-management rights of the manager's Users page in the attribute
+      papaia.admin-composite-client-roles of papaia-admin, and names a removed member in a
+      note. `realm sync --check` does not compare these members and reports no deviation
+      for them.
+  - id: core.addon-audiences
+    kind: info
+    title: An add-on serves only audiences of its own
+    explanation: >
+      From this release on, an add-on whose `exposes` names an audience of the core, of
+      another module or of a tool server that other add-ons ship (mcp-paperless, mcp-qdrant,
+      mcp-qdrant-ingest, mcp-espocrm) is refused by `addon install` and `addon start`, and
+      the platform catalog is not rendered while it is active. The add-ons of the catalog are
+      not affected. Before the upgrade, give an add-on of your own that names such an audience
+      one of its own, or deactivate it.
+  - id: core.person-id-claim
+    kind: info
+    title: Exchanged tokens name the person
+    explanation: >
+      From this release on, the realm sync gives every managed client that signs persons in
+      or exchanges their tokens, such as papaia-me and papaia-work, a mapper for the claim
+      person_id, by which modules recognise the person of an exchanged token. Clients of
+      service accounts never get it. Until the first start or sync after the update,
+      `papaia-ctl realm sync --check` reports one deviation per such client.
+  - id: core.any-model-name
+    kind: info
+    title: Modules may need a model under any name of the model gateway
+    explanation: >
+      From this release on, every model_name of the rendered LiteLLM configuration gets a
+      data class (overlay value, otherwise PAPAIA_MODEL_MAX_CLASS, otherwise internal) and a
+      route, not only papaia-chat, papaia-structured, papaia-embed and other papaia- names.
+      A module need may name such a model, and the class guard judges it like an alias. The
+      first start after the update writes one config_changed audit row for every name that
+      gets a route this way, such as the LocalAI models under their own names. A name with
+      `*` (a wildcard route) gets no route. The catalog keeps listing only the papaia-
+      names until every module of the suite reads it with a kit that takes other names.
+  - id: core.rollback-by-hand
+    kind: info
+    title: A rollback to 1.13.0 needs steps by hand; copy the guide before this upgrade
+    explanation: >
+      After a rollback from 1.14.0 to 1.13.0, accounts deactivated since the upgrade are
+      active again, and papaia-flow, papaia-data and papaia-studio do not start at first when
+      the profile lifecycle is off (the default). docs/de/wiederherstellung.md of 1.14.0
+      ("Rückweg von 1.14.0 auf 1.13.0") says what to write down before the rollback and what
+      to do after it. The checkout then holds the guide of 1.13.0 without these steps, so
+      keep a copy.
+  - id: core.rollback-accounts
+    kind: info
+    title: Switch the profile lifecycle off before this upgrade
+    explanation: >
+      With the profile on, a rollback from 1.14.0 to 1.13.0 deactivates every account whose
+      password ever changed, that ever lost a role assigned directly or that was ever
+      deactivated, administrators and the break-glass account included. Stop here, switch the
+      profile off as docs/de/wiederherstellung.md of 1.14.0 describes ("Profil an: vor dem
+      Upgrade ausschalten") and start the upgrade again. Switch it on once a rollback is out
+      of the question, never between the upgrade and a rollback. Erase no person while it is
+      off. If it has to stay on, write down the active accounts now; the guide has the
+      commands to release them, also without a working administrator.
+    applies_to: {profiles: [lifecycle]}
+  - id: core.chat-file-search-gateway
+    kind: info
+    title: "Chat file search: replace the gateway key if files were uploaded"
+    explanation: >
+      Up to 1.13.0 the RAG API of the chat called an address outside the installation
+      instead of the model gateway when somebody uploaded a file for the file search, and
+      sent text of the file and the key of the gateway there. From 1.14.0 on these calls
+      stay inside. If somebody uploaded such a file, or if you cannot rule it out, replace
+      LITELLM_MASTER_KEY after this upgrade: the steps follow in a security advisory
+      published with the release. The RAG API also checks the token of the chat now and
+      keeps the files per person; files uploaded for the file search in a conversation
+      before have to be uploaded again.
+    applies_to: {profiles: [librechat]}
+  - id: core.keycloak-tls-keys
+    kind: info
+    title: The keys of Keycloak's TLS move from certs/ to keys/
+    explanation: >
+      `$PAPAIA_CONFIG_DIR/certs/` holds certificates only from this release on. The key of
+      the local CA and Keycloak's TLS key move to `$PAPAIA_CONFIG_DIR/keys/` (mode 0700) on
+      the first render; the CA and the certificates stay the same. Keycloak reads its key
+      from `/opt/keycloak/conf/tls/keycloak.key`, mounted as a single file. An override or
+      overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+      `/opt/keycloak/conf/certs/keycloak.key` must name the new place.
+    applies_to: {profiles: [keycloak]}

@@ -252,6 +252,32 @@ papaia-ctl startgate open --unverified --reason="<Grund>" \
 Den Ablauf mit frischer Anmeldung beschreibt
 [Wiederherstellung](../wiederherstellung.md#zurückgesetzter-server-vm--oder-volume-schnappschuss).
 
+Sind nach `papaia-ctl rollback` auf 1.13.0 viele Konten oder alle Administratoren deaktiviert,
+sind deaktivierte Konten wieder aktiv, oder startet ein Add-on mit „erasure-replay … failed“ nicht:
+[Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
+
+Endet `papaia-ctl recover-snapshot` mit Ausgang 3 und „flow-lifecycle erasure-replay: failed
+(trigger)“, läuft papaia Flow 0.1.0: Es kennt den Auslöser `recover-snapshot` nicht und bleibt
+aus, `papaia-ctl doctor state_epoch` meldet für papaia-flow weiter `fail`. Auf Kern 1.14.0 hebt
+`papaia-ctl addon upgrade papaia-flow --path=<Verzeichnis> --accept-unlisted-images` Flow auf
+0.2.0, danach läuft Flow wieder; den offenen Schritt holt erst ein weiteres
+`papaia-ctl recover-snapshot` nach. Auf 1.13.0 in diesem Zustand den Kern nicht
+heben: Der Schlussstart des Upgrades führt den Schritt erneut aus, Flow startet nicht, und das
+Upgrade bleibt mit Schreibsperre stehen. Weder `papaia-ctl upgrade --version=1.14.0` noch
+`upgrade --resume` führen weiter; der Ausweg ist `papaia-ctl rollback -y` zurück auf 1.13.0,
+danach läuft Flow 0.1.0 wieder, und der Schritt ist wieder offen.
+
+Vor dem Upgrade Flow mit `papaia-ctl addon remove papaia-flow` aus dem Start nehmen
+(Einstellungen und Daten bleiben; die laufenden Container von Flow laufen weiter, bis sie
+angehalten werden).
+Das nimmt auch die Proxy-Einträge, das Edge-Zertifikat und die Einträge von Flow im Realm heraus
+(Rollen in den Sammelrollen und Token-Umfängen, aud-Scopes, das Dienstkonto `svc-flow-notify`);
+die Clients bleiben.
+Nach dem Upgrade Flow mit
+`papaia-ctl addon install papaia-flow --path=<Verzeichnis> --accept-unlisted-images` wieder
+eintragen (das startet Flow nicht) und wie oben auf 0.2.0 heben, samt erneutem
+`papaia-ctl recover-snapshot`; der Realm-Abgleich legt dabei die Einträge von Flow wieder an.
+
 **Rückkehr.** `papaia-ctl doctor startgate` und `papaia-ctl doctor state_epoch` melden `pass`;
 danach die Neuerteilung der Vollmachten nach
 [Sicherung durch den Hypervisor](sicherung.md#sicherung-durch-den-hypervisor).

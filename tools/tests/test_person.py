@@ -309,7 +309,7 @@ def test_nothing_runs_without_the_confirmation_of_a_second_person(install, desk)
     with pytest.raises(person.PersonError, match="open"):
         person.run(install["config"], REPO, request=view["id"], gate=_gate(desk),
                    runner=modules)
-    # The requesting person cannot confirm it herself.
+    # The requesting person cannot confirm it alone.
     status, problem = desk.call("POST", f"/v1/person-requests/{view['id']}/confirm", DANA,
                                 roles=CONFIRM)
     assert status == 403 and problem["code"] == "AUDIT-PERSON-REQ-SELF"
@@ -317,7 +317,8 @@ def test_nothing_runs_without_the_confirmation_of_a_second_person(install, desk)
         person.run(install["config"], REPO, request=view["id"], gate=_gate(desk),
                    runner=modules)
     assert modules.steps == []
-    with pytest.raises(pr.RequestError, match="second person"):
+    # While four eyes is on, papaia-audit refuses one person named twice.
+    with pytest.raises(pr.RequestError, match="AUDIT-PERSON-REQ-SELF"):
         pr.create(_gate(desk), operation="erase", sub=ANNA, requested_by=DANA,
                   confirmed_by=DANA)
 

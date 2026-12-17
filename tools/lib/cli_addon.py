@@ -20,6 +20,8 @@ import yaml
 
 from . import (
     addon_core_env,
+    addon_data,
+    addon_image_pins,
     addon_upgrade,
     addons,
     audit,
@@ -444,6 +446,16 @@ def _bom_withholds(name: str, repo_root: Path,
     return True
 
 
+def _anchored(args: argparse.Namespace) -> tuple[Path, str, str | None] | None:
+    """The test trust anchor `_gate_refuses` reads the bill of materials with, or None for
+    the pinned release key. The option is checked where it is used: a release core refuses
+    it (lib/prerelease_anchor.py)."""
+    key_file = getattr(args, "test_trust_anchor", None)
+    if key_file is None:
+        return None
+    return Path(args.config_dir), key_file, getattr(args, "correlation_id", None)
+
+
 def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
@@ -452,6 +464,23 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
     Not forcible."""
     return _paperless_gate_missing(name, addon_path) or _bom_withholds(
         name, repo_root, anchored
+    )
+
+
+def _data_refusal(
+    name: str, current_path: Path, new_path: Path, config_dir: Path, repo_root: Path,
+    command: str,
+) -> tuple[list[addon_data.Folder], str | None]:
+    """The data folders that registering `new_path` would leave behind in the directory of
+    the installed version, and the refusal with the steps (lib/addon_data.py). Not
+    forcible: the new version would start without the data, and whoever deletes the old
+    directory later would delete it."""
+    folders = addon_data.blocking(name, current_path, new_path, config_dir)
+    if not folders:
+        return [], None
+    return folders, addon_data.refusal(
+        name, folders, new_path, config_dir, repo_root,
+        again=f"papaia-ctl {command} {name} --path={new_path}",
     )
 
 
@@ -805,9 +834,18 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    anchor = getattr(args, "test_trust_anchor", None)
-    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
-    if _gate_refuses(name, addon_path, repo_root, anchored):
+    if existing is not None and args.path:
+        # Registering another directory is an upgrade or a rollback by another route: the
+        # data in the registered one stays there (`addon upgrade` refuses it as well).
+        _, refusal = _data_refusal(
+            name, deployment.resolve_addon_path(existing, repo_root), addon_path,
+            config_dir, repo_root, "addon install",
+        )
+        if refusal:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+            return 2
+
+    if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
         return 2
 
     node = getattr(args, "node", None)
@@ -853,6 +891,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         print(f"WARNING: addon '{name}': {exc} -- continuing due to --force", file=sys.stderr)
         addon_defaults = {}
 
+    # Registering another version of an installed add-on moves the images its `.env` names,
+    # as `addon upgrade` does (lib/addon_image_pins.py).
+    pins = _moved_image_pins(existing, addon_path, config_dir, repo_root)
     if existing:
         # The Compose project stays the one the add-on runs under: for an entry of an
         # earlier core the name of the directory it was registered at, kept from now on
@@ -905,6 +946,12 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     # After the bundle .env: a UI surface's public host may be set there.
     if _catalog_refuses(config_dir, repo_root, deployed, name):
         return 2
+    addon_image_pins.apply(bundle_env_path, pins)
+    _print_image_pins(pins)
+    for pin in pins.kept:
+        warning = addon_image_pins.kept_warning(
+            pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
+        print(f"WARNING: {warning}", file=sys.stderr)
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
     # The add-on is registered; `addon start` tries again after a failure here.
@@ -1374,7 +1421,7 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root)):
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
         return None
     return deployed, candidate
 
@@ -1412,13 +1459,35 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     if images_status:
         plan["images"] = {"status": images_status}
     images_refused = images_status == addon_upgrade.IMAGES_REFUSED
-    plan["blocked"] = bool(exit_code) or images_refused
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    folders, data_refusal = _data_refusal(
+        args.name, candidate.current_path, candidate.new_path, config_dir, repo_root,
+        "addon upgrade",
+    )
+    data_warnings = addon_data.warnings(
+        args.name,
+        candidate.entry,
+        candidate.current_path,
+        candidate.previous_path,
+        config_dir,
+        blocked=folders,
+    )
+    plan["data"] = {
+        "blocking": [folder.to_json() for folder in folders],
+        "message": data_refusal,
+        "warnings": data_warnings,
+    }
+    plan["blocked"] = bool(exit_code) or images_refused or bool(folders)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
-    if exit_code or images_refused:
+    for warning in [*data_warnings, *plan["image_pins"]["warnings"]]:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    if data_refusal:
+        print(f"ERROR: {data_refusal}", file=sys.stderr)
+    if plan["blocked"]:
         return 2
 
     if args.answers_out:
@@ -1479,6 +1548,38 @@ def _print_upgrade_followups(
             print(f"  - {step}")
 
 
+def _bundle_env_text(config_dir: Path, name: str) -> str | None:
+    path = config_dir / "addons" / name / ".env"
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _moved_image_pins(
+    entry: dict | None, new_path: Path, config_dir: Path, repo_root: Path
+) -> addon_image_pins.Pins:
+    """What registering `new_path` does to the images the `.env` of the add-on `entry`
+    names; nothing for one that is not registered."""
+    if entry is None:
+        return addon_image_pins.Pins()
+    return addon_image_pins.plan(
+        deployment.resolve_addon_path(entry, repo_root), new_path,
+        common.parse_env_file(config_dir / "addons" / entry["name"] / ".env"),
+        addon_upgrade.previous_path(entry, repo_root),
+    )
+
+
+def _put_bundle_env_back(config_dir: Path, name: str, text: str | None) -> None:
+    """After a refusal that leaves the registration as it was: the bundle `.env` as it was,
+    too. With the image values of the other version the registered one would start that
+    version's images."""
+    if text is not None:
+        common.write_env_text(config_dir / "addons" / name / ".env", text)
+
+
+def _print_image_pins(pins: addon_image_pins.Pins) -> None:
+    for line in addon_image_pins.describe(pins.changes):
+        print(f"Image in the .env: {line}")
+
+
 def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     """Move the registration to the new version. Docker is bash's part: it has
     taken the restore point before this and recreates the containers after."""
@@ -1495,6 +1596,13 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         addon_path=candidate.new_path,
     ):
         return 2
+    # Once more, as the gate: a restore point was taken in between.
+    _, refusal = _data_refusal(
+        name, candidate.current_path, candidate.new_path, config_dir, repo_root, "addon upgrade"
+    )
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 2
     plan = addon_upgrade.build_plan(candidate, config_dir)
     try:
         given = addon_upgrade.read_answers(Path(args.answers_file)) if args.answers_file else {}
@@ -1503,10 +1611,12 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    env_before = _bundle_env_text(config_dir, name)
     addon_upgrade.apply_upgrade(
         candidate, plan, answers, config_dir=config_dir, restore_point=args.restore_point
     )
     if _catalog_refuses(config_dir, repo_root, deployed, name):
+        _put_bundle_env_back(config_dir, name, env_before)
         return 2
     deployment.save(config_dir, deployed)
     # The switch itself, before anything that may still fail after it: the configuration
@@ -1596,7 +1706,7 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, target, repo_root):
+    if _gate_refuses(args.name, target, repo_root, _anchored(args)):
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
@@ -1613,9 +1723,17 @@ def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     if found is None:
         return 2
     _, entry, target, manifest = found
-    current, _ = deployment.load_addon_manifest(
-        deployment.resolve_addon_path(entry, Path(args.repo_root))
-    )
+    current_path = deployment.resolve_addon_path(entry, Path(args.repo_root))
+    current, _ = deployment.load_addon_manifest(current_path)
+    # A way back must stay open while the newer version does not work, so this only warns.
+    # The folders stay where they are; nothing is registered there afterwards.
+    left = addon_data.left_behind(args.name, current_path, target, Path(args.config_dir))
+    if left:
+        print(f"WARNING: {addon_data.rollback_warning(args.name, left)}", file=sys.stderr)
+    env_file = Path(args.config_dir) / "addons" / args.name / ".env"
+    pins = addon_upgrade.rollback_image_pins(entry, current_path, target, Path(args.config_dir))
+    for pin in pins.kept:
+        print(f"WARNING: {addon_image_pins.kept_back_warning(pin, env_file)}", file=sys.stderr)
     print(f"FROM\t{addon_upgrade.manifest_version(current or {}) or entry.get('version', '')}")
     print(f"TO\t{addon_upgrade.manifest_version(manifest) or ''}")
     print(f"PATH\t{target}")
@@ -1631,11 +1749,18 @@ def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     old_version = entry.get("version") or "unknown"
 
-    addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir)
-    if _catalog_refuses(config_dir, Path(args.repo_root), deployed, args.name):
+    repo_root = Path(args.repo_root)
+    pins = addon_upgrade.rollback_image_pins(
+        entry, deployment.resolve_addon_path(entry, repo_root), target, config_dir
+    )
+    env_before = _bundle_env_text(config_dir, args.name)
+    addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir, pins=pins)
+    if _catalog_refuses(config_dir, repo_root, deployed, args.name):
+        _put_bundle_env_back(config_dir, args.name, env_before)
         return 2
     deployment.save(config_dir, deployed)
-    _render_integration(config_dir, Path(args.repo_root))
+    _render_integration(config_dir, repo_root)
+    _print_image_pins(pins)
     print(f"Addon rolled back: {args.name} {old_version} -> {entry.get('version') or 'unknown'}")
     return 0
 
@@ -2052,6 +2177,15 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
             host=True,
         )
 
+    # Read before the bundle goes; said at the end, after the data was really kept.
+    kept_folders = [
+        folder
+        for folder in addon_data.kept_in_version(
+            name, deployment.resolve_addon_path(entry, repo_root), config_dir
+        )
+        if folder.files
+    ]
+
     override_file = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
     override_file.unlink(missing_ok=True)
 
@@ -2078,6 +2212,8 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     _render_integration(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
+    if kept_folders:
+        print(f"WARNING: {addon_data.uninstall_warning(name, kept_folders)}", file=sys.stderr)
     return 0
 
 
@@ -2158,7 +2294,9 @@ _STAND_IN_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{0,31}\Z")
 def cmd_addon_image_env(args: argparse.Namespace) -> int:
     """Write the add-on env the image check lists with to --out, mode 0600 (it may hold the
     add-on's secrets). `--for=install`: the bundle .env completed with the keys of the
-    checkout's .env.example, each value set later replaced by --stand-in. `--for=start`:
+    checkout's .env.example, each value set later replaced by --stand-in, and for an
+    installed add-on the images its .env names moved to the version at --path, as the
+    upgrade or the install will leave them (lib/addon_image_pins.py). `--for=start`:
     the env `up` uses, a key the core fills after `up` and that is still empty replaced by
     --stand-in."""
     if not _STAND_IN_RE.match(args.stand_in):
@@ -2168,12 +2306,17 @@ def cmd_addon_image_env(args: argparse.Namespace) -> int:
     if not (addon_path / "docker-compose.yml").is_file():
         print(f"ERROR: {addon_path}/docker-compose.yml not found", file=sys.stderr)
         return 2
-    if getattr(args, "purpose", "install") == "start":
-        listing = addons.start_listing_env
-    else:
-        listing = addons.image_listing_env
+    config_dir = Path(args.config_dir)
     stand_in = f"papaia-listing-{args.stand_in}"
-    text = listing(addon_path, Path(args.config_dir), args.name, stand_in)
+    if getattr(args, "purpose", "install") == "start":
+        text = addons.start_listing_env(addon_path, config_dir, args.name, stand_in)
+    else:
+        deployed = deployment.load(config_dir) or {}
+        entry = next((a for a in deployed.get("addons") or [] if a.get("name") == args.name), None)
+        pins = _moved_image_pins(entry, addon_path, config_dir, Path(args.repo_root))
+        text = addons.image_listing_env(
+            addon_path, config_dir, args.name, stand_in, image_values=pins.values()
+        )
     common.atomic_write_private(Path(args.out), text)
     return 0
 

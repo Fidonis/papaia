@@ -94,7 +94,7 @@ def test_the_service_runs_the_listed_image_with_its_source_commit():
     commit = listed["source"]["commit"]
     assert len(commit) == 40 and int(commit, 16) >= 0
     assert _compose()["services"][SERVICE]["image"] == listed["image"]
-    assert listed["image"].startswith("ghcr.io/fidonis/papaia-knowledge-map:0.3.0@sha256:")
+    assert listed["image"].startswith("ghcr.io/fidonis/papaia-knowledge-map:0.3.1@sha256:")
     text = (PROFILE_DIR / "docker-compose.yml").read_text(encoding="utf-8")
     assert f"papaia-knowledge-map {commit[:7]}" in text
 

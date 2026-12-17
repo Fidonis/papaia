@@ -85,7 +85,6 @@ def test_a_ceiling_for_an_entry_or_one_operation_parses():
         (_row(justification="short"), "justification"),
         (_row(justification="two\nlines of text"), "one line"),
         (_row(state="confirmed"), "confirmed_by"),
-        (_row(state="confirmed", confirmed_by="host:anna"), "second person"),
         (_row(confirmed_by="host:bert"), "names no confirmed_by"),
         (_row(requested_by="anna"), "host:<login>"),
     ],
@@ -208,7 +207,7 @@ def test_a_waiting_ceiling_has_no_effect(tmp_path):
 def test_a_malformed_ceiling_file_stops_the_render_and_keeps_the_catalog(tmp_path):
     config_dir = _rendered(tmp_path)
     first = (config_dir / "platform" / "services.json").read_bytes()
-    _write(config_dir, _row(state="confirmed", confirmed_by="host:anna"))
+    _write(config_dir, _row(state="confirmed"))
 
     with pytest.raises(catalog.CatalogError, match="data class ceilings"):
         catalog.render(config_dir, REPO, now=NOW)
@@ -220,8 +219,44 @@ def test_a_malformed_ceiling_file_stops_the_render_and_keeps_the_catalog(tmp_pat
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def _four_eyes(config_dir, value: str) -> None:
+    path = config_dir / catalog.APPROVALS_OVERLAY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'four_eyes: "{value}"\n', encoding="utf-8")
+
+
+def test_with_four_eyes_off_the_requester_approves_and_it_counts_only_while_off(tmp_path):
+    config_dir = _rendered(tmp_path)
+
+    waiting = cc.request(config_dir, QDRANT, "search_collection", "internal",
+                         "Collections hold product manuals only.", person="host:anna")
+    confirmed = cc.approve(config_dir, QDRANT, "search_collection", person="host:anna")
+
+    assert confirmed.self_approved and confirmed.confirmed_by == "host:anna"
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _operations(config_dir)["search_collection"] == "internal"
+    row = _rows(config_dir)[-1]
+    assert (row["operation"], row["result"], row["detail"]) == (
+        "class_ceiling.approve", "allowed",
+        {"statement_hash": waiting.statement_hash(), "selbstfreigabe": True},
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+
+    # Four eyes on: the self-approval waits for a second person again.
+    _four_eyes(config_dir, "on")
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _operations(config_dir)["search_collection"] == "confidential"
+    with pytest.raises(cc.CeilingError, match="second person"):
+        cc.approve(config_dir, QDRANT, "search_collection", person="host:anna")
+    assert cc.approve(config_dir, QDRANT, "search_collection",
+                      person="host:bert").confirmed_by == "host:bert"
+    catalog.render(config_dir, REPO, now=NOW)
+    assert _operations(config_dir)["search_collection"] == "internal"
+
+
 def test_request_then_approval_by_a_second_account_lowers_the_class(tmp_path):
     config_dir = _rendered(tmp_path)
+    _four_eyes(config_dir, "on")
 
     waiting = cc.request(config_dir, QDRANT, "search_collection", "internal",
                          "Collections hold product manuals only.", person="host:anna")

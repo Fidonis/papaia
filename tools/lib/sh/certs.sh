@@ -60,12 +60,16 @@ _keycloak_cert_outdated() {
     return 1
 }
 
-# Issues the Keycloak server certificate for the key in $certs_dir, signed by the local CA.
+# Issues the Keycloak server certificate for the key in $keys_dir, signed by the local CA.
+# The certificates are in $certs_dir, which many services mount; the keys and the
+# intermediates of the signing step stay in $keys_dir, which only Keycloak's key leaves
+# (lib/local_ca.py).
 _issue_keycloak_cert() {
-    local certs_dir="$1"
-    local ca_key="$certs_dir/local-ca.key" ca_crt="$certs_dir/local-ca.crt"
-    local kc_key="$certs_dir/keycloak.key" kc_crt="$certs_dir/keycloak.crt"
-    local csr="$certs_dir/keycloak.csr" ext="$certs_dir/keycloak-san.ext"
+    local certs_dir="$1" keys_dir="$2"
+    local ca_key="$keys_dir/local-ca.key" ca_crt="$certs_dir/local-ca.crt"
+    local kc_key="$keys_dir/keycloak.key" kc_crt="$certs_dir/keycloak.crt"
+    local csr="$keys_dir/keycloak.csr" ext="$keys_dir/keycloak-san.ext"
+    local serial="$keys_dir/local-ca.srl"
 
     _openssl_step "Keycloak certificate request" req -new -key "$kc_key" -out "$csr" \
         -subj "/CN=keycloak/O=papAIa"
@@ -82,23 +86,42 @@ _issue_keycloak_cert() {
 
     # Written next to the old certificate first: a failed run leaves the old one in place.
     _openssl_step "Keycloak certificate signing" x509 -req -in "$csr" \
-        -CA "$ca_crt" -CAkey "$ca_key" -CAcreateserial \
+        -CA "$ca_crt" -CAkey "$ca_key" -CAserial "$serial" -CAcreateserial \
         -out "$kc_crt.new" -days "$_KEYCLOAK_CERT_DAYS" \
         -extfile "$ext"
     mv -f "$kc_crt.new" "$kc_crt"
 
-    # Readable by the Keycloak container user (UID 1000 inside the image)
-    chmod 644 "$kc_key" "$kc_crt"
+    # The certificate is public; the key keeps the mode `start` gives it (lib/local_ca.py).
+    chmod 644 "$kc_crt"
 
     # Remove ephemeral intermediates
-    rm -f "$csr" "$ext" "$certs_dir/local-ca.srl"
+    rm -f "$csr" "$ext" "$serial" "$certs_dir/local-ca.srl"
+}
+
+# A root run in the configuration directory of another account leaves keys/ and the keys in
+# it with that account, as lib/local_ca.py does: the next run without sudo and papaia-manager
+# set their modes as that account. A configuration directory root owns keeps them with root.
+_keys_to_config_owner() {
+    local keys_dir="$1" owner
+    [ "$(id -u)" -eq 0 ] || return 0
+    owner="$(ls -nd "$CONFIG_DIR" | awk '{print $3 ":" $4}')"
+    case "$owner" in
+        0:* | "") return 0 ;;
+    esac
+    chown "$owner" "$keys_dir"
+    local key
+    for key in "$keys_dir/local-ca.key" "$keys_dir/keycloak.key"; do
+        [ -f "$key" ] && chown "$owner" "$key"
+    done
+    return 0
 }
 
 _ensure_keycloak_certs() {
     local certs_dir="$CONFIG_DIR/certs"
-    local ca_key="$certs_dir/local-ca.key"
+    local keys_dir="$CONFIG_DIR/keys"
+    local ca_key="$keys_dir/local-ca.key"
     local ca_crt="$certs_dir/local-ca.crt"
-    local kc_key="$certs_dir/keycloak.key"
+    local kc_key="$keys_dir/keycloak.key"
     local kc_crt="$certs_dir/keycloak.crt"
 
     command -v openssl >/dev/null 2>&1 || {
@@ -106,8 +129,24 @@ _ensure_keycloak_certs() {
         exit 2
     }
 
-    # The CA key is read by papaia-ctl only; no container mounts it. A key from an older
-    # setup was world-readable. Not fatal: a file someone else owns keeps its mode.
+    # certs/ is mounted into many services and holds certificates only; the keys live in
+    # keys/ (0700). Releases up to 1.13 kept them in certs/: such a key is moved, and wins
+    # over one in keys/, since it belongs to the certificates beside it (lib/local_ca.py
+    # does the same on every render).
+    mkdir -p "$certs_dir" "$keys_dir"
+    chmod 700 "$keys_dir"
+    local name
+    for name in local-ca.key keycloak.key; do
+        if [ -f "$certs_dir/$name" ]; then
+            mv -f "$certs_dir/$name" "$keys_dir/$name"
+            info "Moved certs/$name to keys/$name."
+        fi
+    done
+
+    _keys_to_config_owner "$keys_dir"
+
+    # The CA key is read by papaia-ctl only; no container mounts it. Not fatal: a file
+    # someone else owns keeps its mode.
     [ -f "$ca_key" ] && { chmod 600 "$ca_key" 2>/dev/null || true; }
 
     if [ -f "$ca_key" ] && [ -f "$ca_crt" ] && [ -f "$kc_key" ] && [ -f "$kc_crt" ]; then
@@ -117,7 +156,7 @@ _ensure_keycloak_certs() {
         fi
         # Same CA and key: a browser or keychain that trusts the CA keeps trusting it.
         info "Renewing the Keycloak TLS certificate (signed by the existing local CA)..."
-        _issue_keycloak_cert "$certs_dir"
+        _issue_keycloak_cert "$certs_dir" "$keys_dir"
         success "Keycloak TLS certificate renewed in $certs_dir."
         warn "A running Keycloak keeps the old certificate until it restarts:" \
             "run 'papaia-ctl stop' and 'papaia-ctl start'."
@@ -125,15 +164,21 @@ _ensure_keycloak_certs() {
     fi
 
     info "Generating local CA and Keycloak TLS certificates..."
-    mkdir -p "$certs_dir"
 
     # Local CA key + self-signed certificate, limited to Keycloak's names
-    local constraints="" name
+    local constraints=""
     for name in $_LOCAL_CA_DNS_NAMES; do
         constraints="${constraints:+$constraints,}permitted;DNS:$name"
     done
+    # Both keys are created under umask 077: neither is readable by others for a moment.
+    local umask_before
+    umask_before="$(umask)"
+    umask 077
     _openssl_step "local CA key" genrsa -out "$ca_key" 4096
-    chmod 600 "$ca_key"
+    _openssl_step "Keycloak key" genrsa -out "$kc_key" 4096
+    umask "$umask_before"
+    chmod 600 "$ca_key" "$kc_key"
+    _keys_to_config_owner "$keys_dir"
     _openssl_step "local CA certificate" req -new -x509 -key "$ca_key" -out "$ca_crt" \
         -days 3650 \
         -subj "/CN=papaia-local-ca/O=papAIa" \
@@ -141,14 +186,14 @@ _ensure_keycloak_certs() {
         -addext "keyUsage=critical,keyCertSign,cRLSign" \
         -addext "nameConstraints=critical,$constraints"
 
-    # Keycloak server key + certificate
-    _openssl_step "Keycloak key" genrsa -out "$kc_key" 4096
-    _issue_keycloak_cert "$certs_dir"
+    # Keycloak's server certificate. Its key is 0600 here; `start` gives it the owner or
+    # mode Keycloak's container user needs (lib/local_ca.py).
+    _issue_keycloak_cert "$certs_dir" "$keys_dir"
 
     # The certificate is read by the containers that trust Keycloak; the key stays private.
     chmod 644 "$ca_crt"
 
-    success "Keycloak TLS certificates generated in $certs_dir."
+    success "Keycloak TLS certificates generated in $certs_dir (keys in $keys_dir)."
 }
 
 # macOS only, for a local auth host: browsers there check Keycloak's certificate against
@@ -226,7 +271,8 @@ _macos_edge_tls_steps() {
 # issues and renews on its own; `renew` is for a daily timer, `--force` issues every leaf
 # again; `rotate-ca` stages a new CA (made here, or one of the company PKI with
 # --cert/--key/--chain) and, run again, makes it the active one; `purge` deletes the
-# issued files (and with --ca the CA) while the stack is stopped.
+# issued files (and with --ca the CA) while the stack is stopped. `renew` and `rotate-ca`
+# restart a running me-web whose module CAs they changed (_me_web_reload_module_ca).
 cmd_pki() {
     local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" yes=0 ca=0
     shift || true
@@ -251,8 +297,8 @@ cmd_pki() {
     _require_setup_done
     case "$sub" in
         status)    py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
-        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
-        rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"} ;;
+        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
+        rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
         purge)
             if [ "$yes" -ne 1 ]; then
                 if ! is_tty; then
@@ -289,7 +335,7 @@ cmd_certs() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     case "$sub" in
-        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"} ;;
+        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
         status) py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
         *) error "Unknown 'certs' subcommand: '${sub:-<none>}'. Valid: renew, status."; exit 2 ;;
     esac

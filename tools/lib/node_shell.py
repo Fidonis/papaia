@@ -401,11 +401,17 @@ def _probe_links(ctx: Context) -> list[dict]:
     ]
 
 
+# Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
+# environment, which a node does not have (it has PyYAML only).
+# addon_data: on a node an add-on has one directory for every version.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
+
+
 def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=["addon_compat"])
+    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP)
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(
@@ -571,10 +577,10 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
-        shutil.copyfile(source, path / ".env")
+        common.copy_env_file(source, path / ".env")
         if any(addon_core_env.owned(key) for key in common.parse_env_file(source)):
             text = source.read_text(encoding="utf-8")
-            common.atomic_write_private(path / ".env", addon_core_env.with_core_values(text, root))
+            common.write_env_text(path / ".env", addon_core_env.with_core_values(text, root))
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
         common.atomic_write_private(core_env, addon_core_env.env_text(root))
@@ -593,10 +599,14 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
             raise Failed(f"add-on '{name}': the image mirror override: {exc}") from exc
-        return ctx.run(addon_compose_argv(
+        argv = addon_compose_argv(
             ctx, name, path, *args, core_env=core_env,
             mirror_override=mirror_file if mirrored else None,
-        ))
+        )
+        # When the add-on's files do not load, `stop`/`down`/`ps` fall back to
+        # COMPOSE_PROJECT_NAME, which Compose copies from the root .env over `-p`, and
+        # would act on the core stack (lib/sh/addon.sh, _addon_compose_with_env).
+        return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
