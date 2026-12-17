@@ -63,6 +63,7 @@ py_cli() {
             return @PLAN_RC@
             ;;
         addon-rollback-apply) return @ROLLBACK_RC@ ;;
+        image-accept) return @ACCEPT_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
         pki-issue) return @PKI_RC@ ;;
@@ -90,6 +91,10 @@ cmd_restore_scoped() { echo "cmd_restore_scoped $*" >> "@LOG@"; }
 # the checks, counted from 1, that refuse, as "[1]" or "[2]".
 _verify_images() {
     echo "image-verify $*" >> "@LOG@"
+    local a
+    for a in "$@"; do  # --accept-unlisted-images: the images handed over for the acceptance
+        case "$a" in --pending-file=*) echo "ref" > "${a#*=}" ;; esac
+    done
     local n
     n="$(grep -c '^image-verify' "@LOG@")"
     case "@IMAGES_REFUSE@" in *"[$n]"*) return 2 ;; esac
@@ -121,6 +126,7 @@ _DEFAULTS = {
     "DEPS_RC": "0",
     "PKI_RC": "0",
     "ROLLBACK_RC": "0",
+    "ACCEPT_RC": "0",
     "IMAGES_REFUSE": "",
     "CID": "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b",
 }
@@ -501,6 +507,107 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert "OK: addon upgrade complete" not in done.stdout
     # The containers of the old version still run: their certificates stay as they are.
     assert "py_cli pki-issue" not in calls
+
+
+# ── --accept-unlisted-images ─────────────────────────────────────────────────
+
+
+def test_accept_unlisted_images_records_after_the_switch_and_before_the_recreate(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y")
+
+    assert done.returncode == 0, done.stderr
+    v2 = (tmp_path / "v2" / "paperless").as_posix()
+    checks = [c for c in calls if c.startswith("image-verify")]
+    assert len(checks) == 2
+    # Before the switch the check shows and hands over the images; after it, they pass.
+    assert "--accept-unlisted-images" in checks[0] and "--pending-file=" in checks[0]
+    assert "--addon=paperless" in checks[0] and f"--addon-path={v2}" in checks[0]
+    assert "--accept-unlisted-images" not in checks[1]
+    verbs = _verbs(calls)
+    apply_at = verbs.index("py_cli addon-upgrade-apply")
+    accept_at = verbs.index("py_cli image-accept")
+    recreate_at = verbs.index("py_cli pki-issue")
+    assert apply_at < accept_at < recreate_at
+    accept = calls[accept_at]
+    assert "--addon=paperless" in accept and "--command=addon-upgrade" in accept
+    assert f"--correlation-id={_DEFAULTS['CID']}" in accept
+    assert "--test-trust-anchor" not in accept
+    assert calls[calls.index(next(c for c in calls if "addon-upgrade-record" in c))].endswith(
+        "--outcome=completed")
+
+
+def test_without_the_option_nothing_is_accepted(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y")
+
+    assert done.returncode == 0, done.stderr
+    assert not any("image-accept" in c or "--accept-unlisted-images" in c for c in calls)
+
+
+def test_a_refused_check_accepts_nothing(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       IMAGES_REFUSE="[1]")
+
+    assert done.returncode == 2
+    assert not any("image-accept" in c or "addon-upgrade-apply" in c for c in calls)
+
+
+def test_the_option_checks_an_add_on_that_is_not_running_too(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    checks = [c for c in calls if c.startswith("image-verify")]
+    assert len(checks) == 1 and "--accept-unlisted-images" in checks[0]
+    assert any(c.startswith("py_cli image-accept") for c in calls)
+
+
+def test_a_failed_acceptance_moves_the_registration_back(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y",
+                       ACCEPT_RC="2")
+
+    assert done.returncode == 3
+    assert not any(" up " in c for c in calls)
+    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-1].endswith("--outcome=rolled-back")
+
+
+def test_a_dry_run_with_the_option_shows_the_images_and_records_nothing(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(
+        tmp_path, "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images --dry-run",
+        RUNNING="0")
+
+    assert done.returncode == 0, done.stderr
+    assert any(c.startswith("image-verify") and "--accept-unlisted-images" in c for c in calls)
+    assert calls[-1].endswith("--images=verified")
+    assert not any("image-accept" in c or "addon-upgrade-apply" in c for c in calls)
+
+
+def test_the_option_does_not_go_with_insecure_images(tmp_path: Path) -> None:
+    done, calls = _run(
+        tmp_path,
+        "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images --insecure-images -y")
+
+    assert done.returncode == 2
+    assert "--insecure-images" in done.stderr
+    assert calls == []
+
+
+def test_the_acceptance_gets_the_test_anchor(tmp_path: Path) -> None:
+    done, calls = _run(
+        tmp_path,
+        _ANCHORED + "cmd_addon_upgrade paperless --path=@V2@ --accept-unlisted-images -y")
+
+    assert done.returncode == 0, done.stderr
+    accept = next(c for c in calls if c.startswith("py_cli image-accept"))
+    assert "--test-trust-anchor=/keys/test.pub" in accept
 
 
 # ── --test-trust-anchor=FILE (ADR 0030, amendment 5; trust.sh sets the variables) ──

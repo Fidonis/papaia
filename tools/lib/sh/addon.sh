@@ -1089,10 +1089,12 @@ _addon_switch_certificates() {
 cmd_addon_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" new_path="" answers_file=""
     local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
+    local accept_unlisted=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --insecure-images) insecure_images=1 ;;
+            --accept-unlisted-images) accept_unlisted=1 ;;
             --path=*) new_path="${1#*=}" ;;
             --answers-file=*) answers_file="${1#*=}" ;;
             --dry-run) dry_run=1 ;;
@@ -1108,7 +1110,11 @@ cmd_addon_upgrade() {
         shift
     done
     if [ -z "$addon_name" ] || [ -z "$new_path" ]; then
-        error "Usage: papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--force] [--insecure-images] [-y]"
+        error "Usage: papaia-ctl addon upgrade <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
+        exit 2
+    fi
+    if [ "$accept_unlisted" -eq 1 ] && [ "$insecure_images" -eq 1 ]; then
+        error "--accept-unlisted-images goes with the image check; --insecure-images skips it."
         exit 2
     fi
     if [ "$json" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
@@ -1129,6 +1135,17 @@ cmd_addon_upgrade() {
     local -a correlated=()
     [ -n "$IMAGES_CORRELATION_ID" ] && correlated+=(--correlation-id="$IMAGES_CORRELATION_ID")
     local -a record=(--name="$addon_name" --path="$new_path" ${correlated[@]+"${correlated[@]}"})
+    # --accept-unlisted-images: the images of the new version whose repositories the bill of
+    # materials does not list are shown and handed to this file by the check; they are
+    # recorded only once the add-on is switched (below), so a refused run accepts nothing.
+    local pending="" accept_check=()
+    if [ "$accept_unlisted" -eq 1 ]; then
+        pending="$(mktemp)"
+        _ADDON_TMPFILES+=("$pending")
+        trap _addon_cleanup EXIT INT TERM
+        accept_check=(--accept-unlisted-images --addon="$addon_name" --addon-path="$new_path"
+            --pending-file="$pending")
+    fi
 
     if [ "$dry_run" -eq 1 ]; then
         local -a extra=()
@@ -1142,12 +1159,14 @@ cmd_addon_upgrade() {
             images=not-checked
         elif [ ! -d "$new_path" ]; then
             images=not-checked  # the plan names the missing directory
-        elif ! _addon_upgrade_recreates "$addon_name" "$no_restart"; then
+        elif [ "$accept_unlisted" -eq 0 ] && ! _addon_upgrade_recreates "$addon_name" "$no_restart"; then
             images=not-checked  # nothing is recreated: `addon start` checks them
         elif [ "$json" -eq 1 ]; then
-            _addon_upgrade_images "$addon_name" "$new_path" 0 >&2 || images=refused
+            _addon_upgrade_images "$addon_name" "$new_path" 0 ${accept_check[@]+"${accept_check[@]}"} >&2 ||
+                images=refused
         else
-            _addon_upgrade_images "$addon_name" "$new_path" 0 || images=refused
+            _addon_upgrade_images "$addon_name" "$new_path" 0 ${accept_check[@]+"${accept_check[@]}"} ||
+                images=refused
         fi
         extra+=(--images="$images")
         py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} \
@@ -1173,8 +1192,12 @@ cmd_addon_upgrade() {
     # otherwise the next `addon start` checks them.
     local was_running=0
     _addon_upgrade_recreates "$addon_name" "$no_restart" && was_running=1
-    if [ "$was_running" -eq 1 ] &&
-            ! _addon_upgrade_images "$addon_name" "$new_path" "$insecure_images"; then
+    # With --accept-unlisted-images the check runs for an add-on that is down as well: the
+    # operator asked for these images to be shown and accepted, and `addon start` has no
+    # such option.
+    if { [ "$was_running" -eq 1 ] || [ "$accept_unlisted" -eq 1 ]; } &&
+            ! _addon_upgrade_images "$addon_name" "$new_path" "$insecure_images" \
+                ${accept_check[@]+"${accept_check[@]}"}; then
         py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=images-refused || true
         error "The images of the new version of $addon_name may not be started. Nothing was changed."
         exit 2
@@ -1205,6 +1228,20 @@ cmd_addon_upgrade() {
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
     py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} \
         ${correlated[@]+"${correlated[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
+
+    # The switch is done: the images shown above are accepted for this add-on, added to
+    # what the version before was accepted with, so `addon rollback` passes its check. A
+    # failure moves the registration back like a refused check.
+    if [ -n "$pending" ] && [ -s "$pending" ]; then
+        local -a accept=(--addon="$addon_name" --pending-file="$pending" --command=addon-upgrade
+            --correlation-id="$IMAGES_CORRELATION_ID")
+        [ -n "${TEST_TRUST_ANCHOR:-}" ] && accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+        if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
+            ADDON_RECREATE_STEP=images
+            error "The images of the new version of $addon_name could not be accepted."
+            _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
+        fi
+    fi
 
     if [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
@@ -1257,7 +1294,9 @@ _addon_upgrade_recreates() {
 # The image check of the new version of add-on $1 at $2 before the add-on is switched to it
 # ($3 1 for --insecure-images). Returns 2 when an image may not start.
 _addon_upgrade_images() {
-    ( ADDON_IMAGES_BEFORE_SWITCH=1 _verify_addon_images addon-upgrade "$3" "$1" "$2" )
+    local name="$1" path="$2" insecure="$3"
+    shift 3
+    ( ADDON_IMAGES_BEFORE_SWITCH=1 _verify_addon_images addon-upgrade "$insecure" "$name" "$path" "$@" )
 }
 
 # The containers of add-on $1 could not be recreated from the version it was just

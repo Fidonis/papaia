@@ -55,7 +55,7 @@ their images there; the table below covers the Core only.
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm` | |
 | `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
-| `ghcr.io/fidonis/jina-reranker-api` | 0.1.3 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
+| `ghcr.io/fidonis/jina-reranker-api` | 0.1.4 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
 | `qdrant/qdrant` | v1.20.3 | Apache-2.0 | `ai/rag` | vector database |
 | `ghcr.io/fidonis/qdrant-mcp-rbac` | 0.5.3 | MIT | `ai/rag` | Fidonis-maintained OIDC + RBAC MCP server in front of Qdrant |
 | `ghcr.io/fidonis/qdrant-ingest` | 1.1.3 | MIT | `ai/rag` | Fidonis-maintained scheduled ingestion service |

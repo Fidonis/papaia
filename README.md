@@ -1963,7 +1963,8 @@ tools/papaia-ctl addon install   <name> --path=PATH [--version=VER] [--node=NAME
   [--insecure-images] [--accept-unlisted-images] [--config-dir=PATH]
 tools/papaia-ctl addon start     <name> [--force] [--insecure-images] [--config-dir=PATH]
 tools/papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] \
-  [--no-restart] [--answers-file=FILE] [--force] [--insecure-images] [-y] [--config-dir=PATH]
+  [--no-restart] [--answers-file=FILE] [--force] [--insecure-images | --accept-unlisted-images] \
+  [-y] [--config-dir=PATH]
 tools/papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force] \
   [--insecure-images] [-y] [--config-dir=PATH]
 tools/papaia-ctl addon list      [--json] [--config-dir=PATH]
@@ -4583,7 +4584,15 @@ An add-on whose image repositories the bill of materials does not list at all (o
 not part of the delivery) is refused with its origin, the image digests, the operations it
 declares with their effect and the networks it asks for. `upgrade` accepts such images with
 `--accept-unlisted-images=ADDON` (see *Add-ons outside the target's delivery* under
-[`upgrade`](#upgrade)). `addon install
+[`upgrade`](#upgrade)). `addon upgrade --accept-unlisted-images` does the same for the new
+version of one add-on: it shows the images of that version whose repositories the bill of
+materials does not list (with `--dry-run` as well, without recording anything), and once the
+add-on is switched to the new version it accepts exactly those digests for it, in addition to
+what the version before was accepted with, so that `addon rollback` still passes the image
+check. It is recorded with a `papaia.audit/1` row (event `addon_images_accepted`, with
+`"command": "addon-upgrade"`). An image of a repository the bill of materials lists is never
+accepted, and the option does not go with `--insecure-images`. Without it, `addon upgrade`
+refuses the new digests before anything changes. `addon install
 --accept-unlisted-images` accepts exactly those digests for that add-on: once the add-on is
 registered (a failed install accepts nothing) they are recorded in
 `$PAPAIA_CONFIG_DIR/trust/accepted-images.json` (mode `0600`) with a `papaia.audit/1` row
