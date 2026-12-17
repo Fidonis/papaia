@@ -1759,8 +1759,8 @@ sudo tools/papaia-ctl checks timer enable|disable   # status without sudo
 
 Operator alerting: the checks the add-ons declare in their manifest (`checks:`) and the
 core's own (unhealthy or restarting containers, disk space against `ALERT_DISK_PERCENT`,
-certificates) run when they are due, and one digest mail goes through the mail relay to
-`ALERT_MAIL_TO` for a new problem, again after `ALERT_REPEAT_HOURS` while it persists, and
+certificates, a backup that ended partial or failed) run when they are due, and one digest
+mail goes through the mail relay to `ALERT_MAIL_TO` for a new problem, again after `ALERT_REPEAT_HOURS` while it persists, and
 once for its recovery; no mail while all is well. `checks timer enable` (root) writes and
 starts the systemd timer `papaia-checks-<project>` that runs `checks run` every five
 minutes; `doctor alerting` warns while `ALERT_MAIL_TO` is set and nothing runs the checks.

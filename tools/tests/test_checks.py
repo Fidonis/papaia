@@ -48,7 +48,7 @@ def config(tmp_path: Path) -> Path:
     config.mkdir()
     (config / ".env").write_text(
         "COMPOSE_PROJECT_NAME=papaia-itest\nALERT_MAIL_TO=ops@example.org\n"
-        "ALERT_CHECKS_DISABLED=core/containers,core/disk,core/certificates\n"
+        "ALERT_CHECKS_DISABLED=core/containers,core/disk,core/certificates,core/backups\n"
     )
     (config / "deployment.yaml").write_text(yaml.safe_dump({"addons": []}))
     return config
@@ -466,7 +466,7 @@ def test_a_check_runs_when_it_is_due_and_every_check_with_all(tmp_path, config, 
 
 def test_a_switched_off_check_does_not_run(tmp_path, config, relay):
     _env(config, ALERT_CHECKS_DISABLED="paperless/inbox-age,core/containers,core/disk,"
-         "core/certificates,paperless/gone")
+         "core/certificates,core/backups,paperless/gone")
     _addon(tmp_path, config, "paperless", PAPERLESS_CHECKS)
     docker = Docker()
     doc = _run(config, docker, Mailbox())
@@ -605,6 +605,52 @@ def test_a_core_check_maps_the_doctor_result(config, monkeypatch):
                           "container_health")
     assert checks._run_core_check(item, config, config.parent, Docker(), T0,
                                   checks.Settings.from_env({})) == ("warn", "papaia-x restarting")
+
+
+def _catalogue(target: Path, *points: dict) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "backup.yaml").write_text(yaml.safe_dump({"version": 1, "backups": list(points)}))
+
+
+def test_the_backup_check_judges_the_newest_restore_point(tmp_path, config):
+    target = tmp_path / "backup"
+    assert checks.check_backups(config)[0] == "skip"  # no target in the .env
+    _env(config, PAPAIA_BACKUP_DIR="CHANGE_ME")
+    assert checks.check_backups(config)[0] == "skip"  # a placeholder is no target
+    _env(config, PAPAIA_BACKUP_DIR=str(target))
+    assert checks.check_backups(config) == ("skip", "no restore point yet")
+    old = {"id": "20261210-0100", "created_at": "2026-12-10T01:00:00Z", "result": "partial"}
+    new = {"id": "20261211-0100", "created_at": "2026-12-11T01:00:00Z", "result": "ok"}
+    _catalogue(target, old, new)
+    assert checks.check_backups(config) == ("ok", "")  # a later good backup ends the problem
+    bad = {"id": "20261212-0100", "created_at": "2026-12-12T01:00:00Z", "result": "failed"}
+    _catalogue(target, old, new, bad)
+    state, reason = checks.check_backups(config)
+    assert state == "fail"
+    assert reason == "the newest restore point 20261212-0100 (2026-12-12T01:00:00Z) ended failed"
+    (target / "backup.yaml").write_text("backups: [")
+    assert checks.check_backups(config)[0] == "warn"
+
+
+def test_a_partial_backup_is_one_mail_and_its_recovery_another(tmp_path, config, relay):
+    target = tmp_path / "backup"
+    _env(config, PAPAIA_BACKUP_DIR=str(target), ALERT_CHECKS_DISABLED="core/containers,"
+         "core/disk,core/certificates")
+    _catalogue(target, {"id": "b1", "created_at": "2026-12-13T01:00:00Z", "result": "partial"})
+    docker, mailbox = Docker(), Mailbox()
+    doc = _run(config, docker, mailbox)
+    assert {(r["addon"], r["id"]): r["status"] for r in doc["checks"]} == {
+        ("core", "backups"): "fail",
+        ("core", "certificates"): "off",
+        ("core", "containers"): "off",
+        ("core", "disk"): "off",
+    }
+    assert mailbox.last()["Subject"] == "papaia alert: failing core/backups"
+    assert "ended partial" in mailbox.last().get_content()
+    _catalogue(target, {"id": "b2", "created_at": "2026-12-13T13:00:00Z", "result": "ok"})
+    _run(config, docker, mailbox, now=T0 + timedelta(hours=2))
+    assert mailbox.last()["Subject"] == "papaia alert: recovered core/backups"
+    assert len(mailbox.sent) == 2
 
 
 def test_one_run_at_a_time(config, capsys):

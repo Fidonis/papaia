@@ -33,6 +33,7 @@ A distributed installation has no checks yet: `checks` refuses there.
 | `core/containers` | `doctor container_health`: a container that is unhealthy or restarting | 5 minutes |
 | `core/disk` | `doctor disk_space`, and every measured path at least `ALERT_DISK_PERCENT` full (default 90) | 1 hour |
 | `core/certificates` | `doctor certs`: a certificate that has expired or ends soon | 1 day |
+| `core/backups` | the newest restore point in the backup catalogue (`backup.yaml` of `PAPAIA_BACKUP_DIR`) ended `partial` or `failed`; a later backup that ends `ok` ends the problem. Skipped without a backup target or a restore point | 1 hour |
 | `<add-on>/<id>` | what the add-on declares (below), run inside the running container of its service | as declared |
 
 A `fail` of a doctor check is a failure, a `warn` a warning; an add-on check with
@@ -42,8 +43,8 @@ add-on neither recovers nor fails anew. One run at a time (a lock in `state/`); 
 no further check after 15 minutes, the rest is due at the next run, and systemd ends a run
 after 30 minutes.
 
-The age of the last backup is not checked yet: the core records no last successful backup
-it could compare against.
+The age of the last backup is not judged, because no schedule is recorded that it could be
+compared with; a backup that never ran raises no alert.
 
 ## The mails
 
@@ -158,6 +159,7 @@ times of the last mails, is in `state/checks.json` (mode 0600).
 
 ## Not yet
 
-- A webhook next to the mail.
+- A webhook next to the mail: it would be a second outbound channel from the host, and a
+  webhook address usually carries a secret.
 - Distributed installations.
-- `core/backup-age`.
+- The age of the last backup (`core/backup-age`), which needs a recorded backup schedule.

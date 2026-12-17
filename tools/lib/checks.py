@@ -127,11 +127,12 @@ class Check:
 
 
 # The core's own checks: `papaia-ctl doctor` checks whose `fail` is a failure and `warn`
-# a warning. (id, doctor check, every)
+# a warning, and the native check of the backup catalogue (NATIVE_CORE). (id, source, every)
 CORE_CHECKS: tuple[tuple[str, str, int], ...] = (
     ("containers", "container_health", 300),
     ("disk", "disk_space", 3600),
     ("certificates", "certs", 86400),
+    ("backups", "backups", 3600),
 )
 
 
@@ -439,10 +440,43 @@ def _disk_over(details: dict, limit: int) -> list[str]:
     return over
 
 
+def check_backups(config_dir: Path) -> tuple[str, str]:
+    """The newest restore point of the backup catalogue (`backup.yaml` in the backup target)
+    must have ended `ok`: a `partial` or `failed` one is a failure until a later backup ends
+    well. Skipped while there is no target or no restore point; an unreadable catalogue is a
+    warning. The core records no schedule, so the age of the last backup is not judged."""
+    from . import backup  # backup is heavy; only a run needs it
+
+    target = common.parse_env_file(Path(config_dir) / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if not target or common.is_placeholder(target):
+        return SKIP, "no backup target set (PAPAIA_BACKUP_DIR)"
+    try:
+        points = backup.load_index(Path(target).expanduser()).get("backups") or []
+    except (backup.BackupError, OSError, AttributeError):
+        return WARN, "the backup catalogue (backup.yaml) cannot be read"
+    points = [point for point in points if isinstance(point, dict)]
+    if not points:
+        return SKIP, "no restore point yet"
+    newest = max(points, key=lambda point: str(point.get("created_at", "")))
+    outcome = str(newest.get("result", "?"))
+    if outcome == "ok":
+        return OK, ""
+    return FAIL, reason_of(
+        f"the newest restore point {_printable(str(newest.get('id', '?')))}"
+        f" ({_printable(str(newest.get('created_at', '?')))}) ended {_printable(outcome)}"
+    )
+
+
+NATIVE_CORE: dict[str, Callable[[Path], tuple[str, str]]] = {"backups": check_backups}
+
+
 def _run_core_check(
     item: Planned, config_dir: Path, repo_root: Path, run: Runner, now: datetime,
     settings: Settings,
 ) -> tuple[str, str]:
+    native = NATIVE_CORE.get(item.doctor or "")
+    if native is not None:
+        return native(config_dir)
     from . import doctor  # doctor is heavy; only a run needs it
 
     ctx = doctor.Context(config_dir, repo_root, run=run, probes=doctor.Probes(), now=now)
