@@ -18,7 +18,7 @@ Release of suite 1.14.0: the EspoCRM and Paperless add-ons get roles of their ow
 contract generation 24), an installation with one administrator approves its own write
 pairings, confirmed pairings and module certificates take effect without extra steps, and a
 person sees their own operations. papaia-manager 1.12.1, papaia-me 0.3.0 and the workplace
-papaia-work 0.4.0 move to papaia-kit 0.4.0 together with the core, and the add-on espocrm joins
+papaia-work 0.4.0 move to papaia-kit 0.4.0, the core to its patch release 0.4.1, and the add-on espocrm joins
 the suite. Studio, Data, Flow and the assistant are still no part of it.
 
 ### Upgrade notes
@@ -76,9 +76,8 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   still run the images of the previous version. `papaia-ctl addon upgrade <name>
   --path=<registered directory> --dry-run` lists `Image in the .env: KEY: old -> new`; without
   `--dry-run` the command moves them and recreates the containers, and `addon rollback` cannot
-  undo this. Tested with an add-on whose images the bill of materials lists, not with these three
-  modules: they are not part of suite 1.14.0, and `addon upgrade` refuses any of their digests
-  that was not accepted before ([#814](https://github.com/Fidonis/papaia/issues/814)).
+  undo this. These three modules are not part of suite 1.14.0: `addon upgrade` refuses their new
+  digests unless `--accept-unlisted-images` is given (see below).
 - The warning `KEY in <path>/.env is not a value the installed version shipped, so it stays` means
   that the containers run the image you set. If nobody set it on purpose, remove the line and run
   `papaia-ctl addon start <name>`.
@@ -102,8 +101,9 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   down and the message names these steps: add `lifecycle` to `COMPOSE_PROFILES`, run `papaia-ctl
   start`, then `papaia-ctl addon start <name>`.
 - papaia-flow 0.1.0 keeps running with 1.14.0 (`--accept-unlisted-images=papaia-flow` at the core
-  upgrade). Core 1.14.0 refuses `papaia-ctl addon upgrade papaia-flow` to 0.2.0
-  ([#814](https://github.com/Fidonis/papaia/issues/814)); the fix follows with 1.14.1.
+  upgrade). `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images` moves it
+  to 0.2.0; without the option the new digests are refused before any change
+  ([#814](https://github.com/Fidonis/papaia/issues/814)).
 - **papaia-data, papaia-flow, papaia-assist and papaia-studio are not part of suite 1.14.0
   either.** `upgrade` stops at its first check, before any change, while one of them is active;
   `--accept-unlisted-images=<name>` accepts the images of one named module for an upgrade that
@@ -165,6 +165,12 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   50), with time, `catalog_id`, `operation`, `effect`, `result`, `correlation_id` and,
   where present, `object_type` and `data_class` only, never the object's id, values,
   address, source or calling client (docs/audit.md, papaia-kit#103, #717).
+- `addon upgrade --accept-unlisted-images` shows the images of the new version whose repositories
+  the bill of materials does not list (with `--dry-run` too) and, once the add-on is switched,
+  accepts exactly these digests for it in addition to those of the version before, so `addon
+  rollback` still passes the image check. The decision is audited (`addon_images_accepted`,
+  `"command": "addon-upgrade"`). It does not go with `--insecure-images`
+  ([#814](https://github.com/Fidonis/papaia/issues/814)).
 - A module may name any model of the model gateway, not only the `papaia-` aliases: every
   `model_name` of the rendered LiteLLM configuration gets a data class and a route, and the class
   guard judges it like an alias. The first start after the upgrade writes one `config_changed`
@@ -289,6 +295,11 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
   refused that address. It uses the chat's public address now. A single host is not affected
   ([#754](https://github.com/Fidonis/papaia/issues/754)).
+- Pre-release cores only: `addon install --accept-unlisted-images --test-trust-anchor=FILE` and
+  the core `upgrade` with both options record the accepted images under that anchor, as the image
+  check before them read the bill of materials. The step failed with "signature: verification
+  failed" and left the add-on registered with its images not accepted
+  ([#765](https://github.com/Fidonis/papaia/issues/765)).
 
 ### Known issue: the core does not yet erase or export a person's data in the workplace
 
@@ -351,16 +362,6 @@ papaia Flow reads no list of persons from the core until the operator creates th
 `flow-directory`; until then its notifications reach nobody. The release notes of papaia Flow
 0.2.0 describe the account.
 
-### Known issue: core 1.14.0 refuses `addon upgrade` of papaia Flow to 0.2.0
-
-papaia Flow is not part of suite 1.14.0. papaia-flow 0.1.0 keeps running with 1.14.0: the core
-upgrade accepts its images with `--accept-unlisted-images=papaia-flow`. `papaia-ctl addon upgrade
-papaia-flow` to 0.2.0 is refused before any change: the bill of materials lists neither
-`ghcr.io/fidonis/papaia-flow` nor `alpine/socat`, the new digests of 0.2.0 were never accepted,
-and `addon upgrade` has no `--accept-unlisted-images` ([#814](https://github.com/Fidonis/papaia/issues/814)). The fix follows with
-1.14.1. A second defect of the acceptance concerns pre-release cores with a test trust anchor
-only ([#765](https://github.com/Fidonis/papaia/issues/765)).
-
 ### Known issue: some add-ons do not start after a rollback to 1.13.0
 
 This concerns the profile `lifecycle` off (the default) at the time of the upgrade.
@@ -415,11 +416,12 @@ paperless-mcp-rbac 0.3.1 still ships python-jose 3.5.0, for which a critical adv
 fixed version yet (see the known issue of 1.13.0); replacing the library is tracked in
 [Fidonis/paperless-mcp-rbac#38](https://github.com/Fidonis/paperless-mcp-rbac/issues/38).
 
-### Known issue: the manager image ships a Compose plugin with an advisory without a fix
+### Known issue: the manager image ships a Compose plugin with known advisories
 
 The image of papaia-manager 1.12.1 still contains the Docker Compose plugin 5.8.1 (see the known
-issue of 1.13.0). The manager uses the plugin only to drive the core's Compose project through
-the core's Docker gate.
+issue of 1.13.0). Its `golang.org/x/net` and Go standard library have known advisories; the fixes
+exist upstream but not in the published plugin 5.8.1. The manager uses the plugin only to drive
+the core's Compose project through the core's Docker gate.
 
 ### Known issue: the manager's card of an add-on's checks stays empty
 
