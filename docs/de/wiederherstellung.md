@@ -412,13 +412,14 @@ Unabhängig vom Profil ist zu tun:
 - **Dateisuche im Chat.** Auf 1.13.0 sendet sie wieder Text der Dateien und den Schlüssel des
   Modell-Gateways nach außen, und ein seit dem Upgrade getauschter `LITELLM_MASTER_KEY` ist
   wieder der alte. Vor dem nächsten Upload die Abhilfe aus dem Sicherheitshinweis zu
-  1.14.0 anlegen, dann den Schlüssel erneut tauschen.
+  1.14.0 ([GHSA-5m6g-c2fr-4v95](https://github.com/Fidonis/papaia/security/advisories/GHSA-5m6g-c2fr-4v95)) anlegen, dann den Schlüssel erneut tauschen.
 - **Modulschlüssel.** Ein seit dem Upgrade widerrufener Schlüssel des Modell-Gateways gilt
   wieder, und 1.13.0 löscht ihn nicht von selbst. In `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`
   die Zeile `PAPAIA_MODEL_KEY=` entfernen, dann `tools/papaia-ctl addon start <modul>`: Das
   Modul bekommt einen neuen, der alte wird gelöscht. Ein seit dem Upgrade deinstalliertes
   Add-on ist wieder installiert; erneut deinstallieren.
-- **`.env`-Dateien.** 1.13.0 macht sie wieder für alle Konten des Servers lesbar. Gibt es
+- **`.env`-Dateien.** 1.13.0 macht sie wieder für alle Konten des Servers lesbar
+  ([GHSA-cc5r-rgjx-hvg5](https://github.com/Fidonis/papaia/security/advisories/GHSA-cc5r-rgjx-hvg5)). Gibt es
   weitere Konten, die Ordner schließen: `chmod go-rwx "$PAPAIA_CONFIG_DIR"`, ebenso den Checkout.
 
 #### Profil nie an: drei Schritte
