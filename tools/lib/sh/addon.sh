@@ -90,7 +90,7 @@ cmd_addon_install() {
             --correlation-id="$IMAGES_CORRELATION_ID")
         # The acceptance is checked with the anchor the image check was given.
         [ -n "${TEST_TRUST_ANCHOR:-}" ] && accept+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
-        if ! py_cli image-accept "${accept[@]}"; then
+        if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
             error "The add-on is registered, but its images were not accepted; 'addon start'"
             error "refuses them. Re-run 'papaia-ctl addon install $addon_name --accept-unlisted-images'."
             exit 2
