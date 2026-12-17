@@ -1904,7 +1904,7 @@ def test_no_certificates_means_skip(stack):
 
 def test_a_private_key_in_the_mounted_certs_folder_fails_the_check(stack):
     # certs/ is mounted into many services; a key there is readable in all of them. Up to
-    # 1.12 the keys of Keycloak's TLS sat there, until a render moves them to keys/.
+    # 1.13 the keys of Keycloak's TLS sat there, until a render moves them to keys/.
     add_certs(stack, "keycloak.crt")
     (stack["config"] / "certs" / "keycloak.key").write_text("key\n", encoding="utf-8")
     check = result(run_doctor(stack, cert_enddate=_cert_days({"keycloak.crt": 365})), "certs")

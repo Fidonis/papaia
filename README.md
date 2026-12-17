@@ -2653,7 +2653,7 @@ certificates only. The keys of the bundled Keycloak's TLS are in `keys/` (direct
 single file into Keycloak alone (`/opt/keycloak/conf/tls/keycloak.key`). Keycloak runs as
 uid 1000; its key is `0600` on Docker Desktop, when the key belongs to uid 1000, and when
 `papaia-ctl` runs as root in a configuration directory owned by root (the key is then
-handed to uid 1000); otherwise it is `0644` inside the private folder. Releases up to 1.12
+handed to uid 1000); otherwise it is `0644` inside the private folder. Releases up to 1.13
 kept both keys in `certs/`: every render (`setup`, `upgrade`, `start`, also after the
 restore of an older restore point) moves them to `keys/`, and `doctor` fails its `certs`
 check while a private key is in `certs/`. An override or overlay that names

@@ -98,6 +98,24 @@ _issue_keycloak_cert() {
     rm -f "$csr" "$ext" "$serial" "$certs_dir/local-ca.srl"
 }
 
+# A root run in the configuration directory of another account leaves keys/ and the keys in
+# it with that account, as lib/local_ca.py does: the next run without sudo and papaia-manager
+# set their modes as that account. A configuration directory root owns keeps them with root.
+_keys_to_config_owner() {
+    local keys_dir="$1" owner
+    [ "$(id -u)" -eq 0 ] || return 0
+    owner="$(ls -nd "$CONFIG_DIR" | awk '{print $3 ":" $4}')"
+    case "$owner" in
+        0:* | "") return 0 ;;
+    esac
+    chown "$owner" "$keys_dir"
+    local key
+    for key in "$keys_dir/local-ca.key" "$keys_dir/keycloak.key"; do
+        [ -f "$key" ] && chown "$owner" "$key"
+    done
+    return 0
+}
+
 _ensure_keycloak_certs() {
     local certs_dir="$CONFIG_DIR/certs"
     local keys_dir="$CONFIG_DIR/keys"
@@ -112,7 +130,7 @@ _ensure_keycloak_certs() {
     }
 
     # certs/ is mounted into many services and holds certificates only; the keys live in
-    # keys/ (0700). Releases up to 1.12 kept them in certs/: such a key is moved, and wins
+    # keys/ (0700). Releases up to 1.13 kept them in certs/: such a key is moved, and wins
     # over one in keys/, since it belongs to the certificates beside it (lib/local_ca.py
     # does the same on every render).
     mkdir -p "$certs_dir" "$keys_dir"
@@ -124,6 +142,8 @@ _ensure_keycloak_certs() {
             info "Moved certs/$name to keys/$name."
         fi
     done
+
+    _keys_to_config_owner "$keys_dir"
 
     # The CA key is read by papaia-ctl only; no container mounts it. Not fatal: a file
     # someone else owns keeps its mode.
@@ -158,6 +178,7 @@ _ensure_keycloak_certs() {
     _openssl_step "Keycloak key" genrsa -out "$kc_key" 4096
     umask "$umask_before"
     chmod 600 "$ca_key" "$kc_key"
+    _keys_to_config_owner "$keys_dir"
     _openssl_step "local CA certificate" req -new -x509 -key "$ca_key" -out "$ca_crt" \
         -days 3650 \
         -subj "/CN=papaia-local-ca/O=papAIa" \

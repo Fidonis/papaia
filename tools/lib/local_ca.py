@@ -10,7 +10,7 @@ listener (tools/lib/sh/certs.sh) live beside it, in a folder of their own:
     <config>/keys/keycloak.key     Keycloak's server key: mounted into Keycloak alone, as
                                    a single file
 
-Releases up to 1.12 kept both keys in `certs/`. `secure` moves them on every render
+Releases up to 1.13 kept both keys in `certs/`. `secure` moves them on every render
 (`setup`, `upgrade`, `start`, a start after the restore of an older restore point) and
 sets the modes. A key in `certs/` replaces the one in `keys/`: it was written together with
 the certificates next to it, which an older release or a restore point brought back.
@@ -24,6 +24,7 @@ keeps it from the other accounts of the host, and no container but Keycloak moun
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import platform
@@ -37,7 +38,7 @@ CA_KEY = "local-ca.key"
 KEYCLOAK_KEY = "keycloak.key"
 # The user Keycloak runs as in quay.io/keycloak/keycloak.
 KEYCLOAK_UID = 1000
-# The keys that releases up to 1.12 wrote into certs/.
+# The keys that releases up to 1.13 wrote into certs/.
 LEGACY_KEYS = (CA_KEY, KEYCLOAK_KEY)
 
 
@@ -92,6 +93,24 @@ def _keycloak_key_mode(config_dir: Path, key: Path) -> int:
     return 0o600 if key.stat().st_uid == KEYCLOAK_UID else 0o644
 
 
+def _to_config_owner(config_dir: Path, path: Path) -> None:
+    # A root run in the configuration directory of another account (a pairing approved
+    # with sudo, `sudo papaia-ctl start`) leaves keys/ and its keys with that account, also
+    # those an earlier run with sudo left to root: the next run without sudo and
+    # papaia-manager set their modes as that account.
+    if not _is_root():
+        return
+    st = config_dir.stat()
+    if st.st_uid != 0 and path.stat().st_uid != st.st_uid:
+        os.chown(path, st.st_uid, st.st_gid)
+
+
+def _chmod(path: Path, mode: int) -> None:
+    # A file another account owns keeps its mode; `doctor` names a key left in certs/.
+    with contextlib.suppress(PermissionError):
+        os.chmod(path, mode)
+
+
 def secure(config_dir: Path) -> list[str]:
     """Moves the keys an older release left in `certs/` to `keys/` and sets the modes of
     `keys/` and of both keys. Returns the names of the keys it moved. Does nothing on a
@@ -108,13 +127,16 @@ def secure(config_dir: Path) -> list[str]:
     directory = keys_dir(config_dir)
     if not directory.is_dir():
         return moved
-    os.chmod(directory, 0o700)
+    _to_config_owner(config_dir, directory)
+    _chmod(directory, 0o700)
     ca_key = ca_key_path(config_dir)
     if ca_key.is_file():
-        os.chmod(ca_key, 0o600)
+        _to_config_owner(config_dir, ca_key)
+        _chmod(ca_key, 0o600)
     keycloak_key = keycloak_key_path(config_dir)
     if keycloak_key.is_file():
-        os.chmod(keycloak_key, _keycloak_key_mode(config_dir, keycloak_key))
+        _to_config_owner(config_dir, keycloak_key)
+        _chmod(keycloak_key, _keycloak_key_mode(config_dir, keycloak_key))
     return moved
 
 

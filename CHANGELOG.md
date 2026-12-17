@@ -35,6 +35,11 @@ based on merged pull requests; this file mirrors the published releases.
   from group and others (see Security below). Whoever gave a group this access on purpose, for
   example for a backup program, loses it then, and an ACL does not help. Run such a program as
   root or as the account that owns the files.
+- The keys of the local CA and of Keycloak's TLS move from `certs/` to `keys/` on the first
+  render (see Security below); the CA and the certificates stay the same. An override or
+  overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+  `/opt/keycloak/conf/certs/keycloak.key` has to name the new place. The add-on MediaWiki
+  loses the certificate of the local CA on its https port (see the known issue below).
 
 ### Security
 
@@ -50,6 +55,11 @@ based on merged pull requests; this file mirrors the published releases.
   the existing files. It also closes the folder `infra/keycloak`, whose realm import holds
   client secrets and has to stay readable for Keycloak. After `sudo tools/papaia-ctl start` the
   files stay with the account that owns the configuration (advisory GHSA-cc5r-rgjx-hvg5).
+- `certs/`, which many services of the core and of the add-ons mount read-only, holds
+  certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
+  They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
+  Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
+  in `certs/`.
 
 ### Added
 
@@ -126,6 +136,20 @@ break-glass account included, however old the entry. The same happens after
 before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
 release them after the rollback with the administrator of Keycloak's `master` realm, which is
 never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
+
+### Known issue: the add-on MediaWiki uses a self-signed certificate on its https port
+
+The add-on MediaWiki issues the certificate of its https port from the key of the local CA,
+which it read from `certs/`. That key is in `keys/` now, out of the add-on's reach. At its
+first start after the upgrade the add-on replaces a certificate of the local CA with a
+self-signed one, and a new installation, a changed host name and the renewal 30 days before
+the end get a self-signed one too. Browsers warn about it, and the chat refuses the wiki's
+MCP server at that address. This concerns a wiki addressed as `localhost`,
+`host.docker.internal` or by an IP address: for other host names no client accepted a
+certificate of the local CA before either (its name constraints). A reverse proxy with its
+own certificate in front of the wiki, on its plain-http port 80 in the add-on network, is
+not affected and is the way until a release of the add-on takes its certificate from the
+core.
 
 ## [1.13.0] - 2026-12-14
 

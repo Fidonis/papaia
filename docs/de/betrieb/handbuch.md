@@ -79,7 +79,7 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   dessen TLS-Zertifikat liegen in `certs/`, ihre Schlüssel aber in `keys/` (Verzeichnis
   0700): `keys/local-ca.key` (0600) bindet kein Dienst ein, `keys/keycloak.key` nur
   Keycloak selbst, als einzelne Datei unter `/opt/keycloak/conf/tls/keycloak.key`. Bis
-  1.12 lagen beide Schlüssel in `certs/`; jedes Rendern (`setup`, `upgrade`, `start`, auch
+  1.13 lagen beide Schlüssel in `certs/`; jedes Rendern (`setup`, `upgrade`, `start`, auch
   nach der Wiederherstellung eines älteren Wiederherstellungspunkts) verschiebt sie nach
   `keys/`, CA und Zertifikate bleiben dieselben. `papaia-ctl doctor` meldet `fail` in der
   Prüfung `certs`, solange ein privater Schlüssel in `certs/` liegt. Eine eigene

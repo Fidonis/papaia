@@ -121,7 +121,7 @@ def test_a_world_readable_ca_key_from_an_earlier_setup_is_closed(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason="file modes are not POSIX on Windows")
 def test_the_keys_an_earlier_release_kept_in_certs_are_moved_and_reused(tmp_path):
-    # Up to 1.12 both keys sat in certs/, which many services mount. They move to keys/,
+    # Up to 1.13 both keys sat in certs/, which many services mount. They move to keys/,
     # and the CA and Keycloak's certificate stay what they were.
     assert _ensure(tmp_path).returncode == 0
     certs, keys = tmp_path / "certs", tmp_path / "keys"
@@ -213,6 +213,32 @@ def test_a_current_certificate_is_left_alone(tmp_path):
     assert done.returncode == 0
     assert "already present" in done.stdout
     assert _digest(crt) == before
+
+
+def test_a_root_run_leaves_keys_and_their_folder_with_the_account_of_the_configuration(
+    tmp_path,
+):
+    # sudo in the configuration directory of another account: the new keys and keys/ go to
+    # that account, as lib/local_ca.py does on every render.
+    if os.geteuid() == 0:
+        pytest.skip("the configuration directory belongs to root here")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "id").write_text('#!/bin/sh\necho 0\n', encoding="utf-8")
+    log = tmp_path / "chown.log"
+    (fake / "chown").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n', encoding="utf-8")
+    for stub in fake.iterdir():
+        stub.chmod(0o755)
+    config = tmp_path / "cfg"
+    config.mkdir()
+
+    done = _ensure(config, {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"})
+
+    assert done.returncode == 0, done.stderr
+    owner = f"{os.getuid()}:{os.getgid()}"
+    calls = log.read_text(encoding="utf-8").splitlines()
+    for path in ("keys", "keys/local-ca.key", "keys/keycloak.key"):
+        assert f"{owner} {config / path}" in calls
 
 
 def test_a_failing_openssl_step_is_named_with_its_error(tmp_path):

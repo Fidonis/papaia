@@ -18,7 +18,7 @@ def _mode(path: Path) -> int:
 
 
 def _legacy(config: Path) -> Path:
-    """The layout of a configuration directory written by 1.12 or earlier."""
+    """The layout of a configuration directory written by 1.13 or earlier."""
     certs = config / "certs"
     (certs / "trust").mkdir(parents=True)
     (certs / "local-ca.crt").write_text("ca certificate\n", encoding="ascii")
@@ -55,7 +55,7 @@ def test_a_second_run_changes_nothing(tmp_path):
 
 
 def test_a_key_restored_into_certs_replaces_the_one_in_keys(tmp_path):
-    # A restore point of 1.12 brings the keys back into certs/, next to the certificates
+    # A restore point of 1.13 brings the keys back into certs/, next to the certificates
     # they belong to; the key a later release left in keys/ may belong to other ones.
     _legacy(tmp_path)
     keys = tmp_path / "keys"
@@ -138,6 +138,51 @@ def test_a_root_run_hands_keycloaks_key_to_keycloaks_user(tmp_path, monkeypatch)
     local_ca.secure(tmp_path)
     assert ("keycloak.key", local_ca.KEYCLOAK_UID) in owners
     assert _mode(local_ca.keycloak_key_path(tmp_path)) == 0o600
+
+
+def test_a_root_run_leaves_the_keys_with_the_account_of_the_configuration(
+    tmp_path, monkeypatch
+):
+    # sudo in the configuration directory of another account: keys/ and both keys, also
+    # those an earlier run with sudo left to root, go to that account, so that the next run
+    # without sudo and papaia-manager can set their modes.
+    _legacy(tmp_path)
+    owners: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(local_ca.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(local_ca, "_is_root", lambda: True)
+    real_stat = Path.stat
+
+    def stat_of_another_account(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == tmp_path:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 4242, 4343,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+
+    monkeypatch.setattr(Path, "stat", stat_of_another_account)
+    monkeypatch.setattr(local_ca.os, "chown",
+                        lambda path, uid, gid: owners.append((Path(path).name, uid, gid)))
+    local_ca.secure(tmp_path)
+    for name in ("keys", "local-ca.key", "keycloak.key"):
+        assert (name, 4242, 4343) in owners
+    assert not any(uid == local_ca.KEYCLOAK_UID for _, uid, _ in owners)
+
+
+def test_a_run_without_sudo_keeps_going_past_a_key_another_account_owns(
+    tmp_path, monkeypatch
+):
+    _legacy(tmp_path)
+    local_ca.secure(tmp_path)
+    real_chmod = os.chmod
+
+    def chmod_of_a_stranger(path, mode, *args, **kwargs):
+        if Path(path).name.endswith(".key"):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(local_ca, "_is_root", lambda: False)
+    monkeypatch.setattr(local_ca.os, "chmod", chmod_of_a_stranger)
+    assert local_ca.secure(tmp_path) == []
 
 
 def test_a_private_key_in_certs_is_found_by_name_and_by_content(tmp_path):
