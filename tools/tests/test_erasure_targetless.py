@@ -337,14 +337,16 @@ mode = Path("@MODE@").read_text().strip()
 if action == "post-restore":
     sys.exit(0)
 target = Path("@TARGET@") / "erasure-journal" / "flow.jsonl"
-if target.is_file() and target.stat().st_size:
+if target.is_file() and target.stat().st_size and mode != "target_behind":
     mode = "target"
 if mode == "refuse":
     print("journal_unavailable")
     sys.exit(1)
 (db / "doc-7").unlink(missing_ok=True)
 detail = {"count": 1, "by_kind": {"erase": 1}}
-if mode not in ("target", "silent"):
+if mode == "target_behind":  # the journal at the target ends before the module's data
+    detail.update(journal_end=0, journal_behind=True)
+elif mode not in ("target", "silent"):
     detail.update(source="local_copy", local_copy=mode)
 if mode != "silent":
     print(json.dumps({"event": "erasure_replayed", "result": "allowed", "detail": detail,
@@ -352,11 +354,12 @@ if mode != "silent":
 """
 
 
-def _without_lifecycle(tmp_path: Path, *, mode: str, label: bool) -> dict:
+def _without_lifecycle(tmp_path: Path, *, mode: str, label: bool,
+                       profiles: str = "chat") -> dict:
     """The stack of the harness in the default: the profile off, no journal folder."""
     stack = _stack(tmp_path)
     common.write_env_file(stack["config"] / ".env", {
-        "COMPOSE_PROFILES": "chat", "PAPAIA_BACKUP_DIR": str(stack["target"])})
+        "COMPOSE_PROFILES": profiles, "PAPAIA_BACKUP_DIR": str(stack["target"])})
     compose = stack["addons"] / "flow" / "docker-compose.yml"
     doc = yaml.safe_load(compose.read_text("utf-8"))
     doc["services"]["flow-migrate"] = {"image": "stub", **({"labels": LABEL} if label else {})}
@@ -527,3 +530,122 @@ def test_recover_snapshot_says_that_there_is_no_journal_to_apply(tmp_path):
     assert "keeps no erasure journal" in done.stderr and "mount" not in done.stderr
     assert not any("compose" in c for c in calls)
     assert module_actions.load(stack["config"]) is None
+
+
+# ── a journal at the target that ends too early ─────────────────────────────
+
+
+def _at_the_target(tmp_path: Path, *, behind: bool) -> dict:
+    """The profile is on and the journal of the add-on is at the backup target; the module
+    says in its row `erasure_replayed` whether that journal ends before its data."""
+    stack = _without_lifecycle(tmp_path, mode="target_behind" if behind else "complete",
+                               label=False, profiles="chat,lifecycle")
+    folder = stack["target"] / "erasure-journal"
+    folder.mkdir()
+    (folder / "flow.jsonl").write_text(_entry(at="2030-01-01T00:00:00.000Z"), "utf-8")
+    return stack
+
+
+def _journal_behind_is_warned_about(stack: dict, done, calls, trigger: str) -> None:
+    assert done.returncode == 0, done.stderr + done.stdout
+    _index(calls, "compose up flow")  # the add-on still starts
+    assert module_actions.load(stack["config"]) is None
+    assert "flow: deletions may not be applied: the erasure journal at the backup target ends " \
+        "before the state of the add-on's data" in done.stderr
+    assert "accept-loss --module=flow --confirm" in done.stderr
+    # Not the text of an add-on whose own copy is behind or missing.
+    assert "own copy" not in done.stderr and "may be back, because" not in done.stderr
+    (record,) = erasure_targetless.load(stack["config"])["flow"]
+    assert (record["reason"], record["trigger"]) == ("target_behind", trigger)
+    row = _replay_row(stack)
+    assert row["result"] == "allowed" and row["error_code"] is None
+    assert row["detail"]["target"] == "kept" and row["detail"]["not_applied"] == "target_behind"
+    assert row["detail"]["by_kind"] == {"erase": 1}
+
+
+def _journal_is_complete(stack: dict, done, calls) -> None:
+    assert done.returncode == 0, done.stderr + done.stdout
+    _index(calls, "compose up flow")
+    assert "may not be applied" not in done.stderr and "may be back" not in done.stderr
+    assert erasure_targetless.load(stack["config"]) == {}
+    assert "not_applied" not in _replay_row(stack)["detail"]
+
+
+def test_a_restore_warns_when_the_journal_at_the_target_ends_too_early(tmp_path):
+    stack = _at_the_target(tmp_path, behind=True)
+    _backup(tmp_path, stack)
+
+    done, calls = _restore(tmp_path, stack)
+
+    _journal_behind_is_warned_about(stack, done, calls, "restore")
+    assert [a["target"] for a in _actions(tmp_path)][0] is None  # the target was read
+    log = (stack["target"] / "backup.log").read_text("utf-8")
+    assert "module_actions=ok" in log and "erasure_probe=open" in log
+
+
+def test_a_restore_with_a_complete_journal_at_the_target_warns_about_nothing(tmp_path):
+    stack = _at_the_target(tmp_path, behind=False)
+    _backup(tmp_path, stack)
+
+    done, calls = _restore(tmp_path, stack)
+
+    _journal_is_complete(stack, done, calls)
+    assert "1 deletion(s), 0 revocation(s) applied again" in done.stdout
+
+
+@pytest.mark.parametrize("behind", [True, False])
+def test_an_add_on_start_settles_a_step_left_due_by_what_the_journal_says(tmp_path, behind):
+    stack = _at_the_target(tmp_path, behind=behind)
+    (stack["config"] / "module-actions.pending").write_text(json.dumps({
+        "format": "papaia.module-actions-pending/1", "trigger": "rollback",
+        "correlation_id": CID, "restore_point": POINT,
+        "modules": {"flow": ["erasure-replay", "post-restore"]},
+    }), "utf-8")
+
+    done, calls = _start_flow(tmp_path, stack)
+
+    if behind:
+        _journal_behind_is_warned_about(stack, done, calls, "rollback")
+        # The next start has nothing due: the warning is not repeated, doctor keeps it.
+        again, _calls = _start_flow(tmp_path, stack)
+        assert again.returncode == 0 and again.stderr == ""
+    else:
+        _journal_is_complete(stack, done, calls)
+
+
+@pytest.mark.parametrize("behind", [True, False])
+def test_recover_snapshot_with_a_journal_at_the_target(tmp_path, behind):
+    stack = _at_the_target(tmp_path, behind=behind)
+
+    done, calls = _run(tmp_path, stack, _start(tmp_path, stack) + "cmd_recover_snapshot")
+
+    if behind:
+        _journal_behind_is_warned_about(stack, done, calls, "recover-snapshot")
+        assert "the erasure journal is applied in every add-on" not in done.stdout
+        assert "deletions may be back" in done.stdout + done.stderr
+    else:
+        _journal_is_complete(stack, done, calls)
+        assert "the erasure journal is applied in every add-on" in done.stdout
+
+
+def test_doctor_and_accept_loss_keep_the_two_cases_of_one_add_on_apart(tmp_path, capsys):
+    stack = _at_the_target(tmp_path, behind=True)
+    _backup(tmp_path, stack)
+    done, _calls = _restore(tmp_path, stack)
+    assert done.returncode == 0, done.stderr
+    host = {"config": stack["config"], "tmp": stack["repo"]}
+
+    result = _doctor(host)
+    assert result.status == doctor.WARN
+    assert "flow: deletions may not be applied: the erasure journal at the backup target" \
+        in result.summary
+    assert "Repeat the deletions whose entries are missing from the journal in flow" \
+        in result.summary
+
+    assert _accept(host) == 2
+    out = capsys.readouterr()
+    assert "deletions may not be applied" in out.out and "nothing was changed" in out.err
+    assert _accept(host, "--confirm") == 0
+    assert _doctor(host).status == doctor.SKIP
+    assert erasure_targetless.load(stack["config"]) == {}
+    assert any("accept_loss" in json.dumps(r) for r in _audit(stack["config"]))

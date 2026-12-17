@@ -3087,7 +3087,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
             details["not_applied"] = sorted(not_applied)
         for module, records in sorted(not_applied.items()):
             warns.append(f"{erasure_targetless.describe(module, records[0])}. "
-                         f"{erasure_targetless.advice(module)}")
+                         f"{erasure_targetless.advice(module, [r['reason'] for r in records])}")
 
     epoch = None
     kept = lifecycle_on or (target.parent.is_dir()

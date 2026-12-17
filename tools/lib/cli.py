@@ -2415,7 +2415,7 @@ def _confirm_not_applied(config_dir: Path, module: str, records: list[dict],
     for record in records:
         print(f"WARNING: {erasure_targetless.describe(module, record)}.")
     if not confirmed:
-        print(f"{erasure_targetless.advice(module)}.")
+        print(f"{erasure_targetless.advice(module, [r['reason'] for r in records])}.")
         print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
               file=sys.stderr)
         return 2
@@ -2460,6 +2460,13 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 2
     for line in _loss_warning(folder, module, recorded):
         print(line)
+    try:
+        other_cases = erasure_targetless.load(config_dir).get(module, [])
+    except ValueError:
+        other_cases = []
+    for record in other_cases:
+        print(f"Another case is open for '{module}' and is confirmed on its own: "
+              f"{erasure_targetless.describe(module, record)}.")
     if not args.confirm:
         print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
               file=sys.stderr)  # fmt: skip
@@ -2510,6 +2517,9 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
           f"the add-on again ('{module}' opens), then re-run the erasures above that came "
           "after the restored backup (docs/lifecycle.md).")  # fmt: skip
+    if other_cases:
+        print(f"This did not confirm the other case of '{module}' above: run accept-loss "
+              "again for it once its deletions are repeated.")
     return 0
 
 
@@ -3375,13 +3385,16 @@ def cmd_module_actions_done(args: argparse.Namespace) -> int:
     lost = None
     try:
         without = None
-        if args.target == erasure_targetless.NONE and args.action == "erasure-replay":
+        replay = args.action == "erasure-replay"
+        if args.target == erasure_targetless.NONE and replay:
             without = module_actions.replay_knows_no_target(
                 config_dir, Path(args.repo_root), args.name)
         due = module_actions.load(config_dir)
         counts = module_actions.done(config_dir, args.name, args.action, args.exit_code,
                                      args.output, without_target=without)
-        if without is not None and due is not None:
+        # Without a target a step can end in a loss with any exit code; with the journal at
+        # the target only a run that ended well (its row said `journal_behind`) can.
+        if due is not None and replay and (without is not None or args.exit_code == 0):
             lost = erasure_targetless.of_run(config_dir, due["correlation_id"]).get(args.name)
     except module_actions.ReplayUnproven as exc:
         print(f"ERROR: {exc}.", file=sys.stderr)
@@ -3393,7 +3406,7 @@ def cmd_module_actions_done(args: argparse.Namespace) -> int:
         print(f"COUNT\t{module_actions.summary(counts)}")
     if lost is not None:
         print(f"WARN\t{erasure_targetless.describe(args.name, lost)}.")
-        print(f"WARN\t{erasure_targetless.advice(args.name)}.")
+        print(f"WARN\t{erasure_targetless.advice(args.name, [lost['reason']])}.")
         print("SETTLED")
     return 0
 
