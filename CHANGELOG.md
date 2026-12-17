@@ -27,9 +27,45 @@ based on merged pull requests; this file mirrors the published releases.
   every account whose password ever changed, that ever lost a role assigned directly or that was
   ever deactivated, often all administrators. Never switch the profile between the upgrade and a
   rollback.
+- If somebody uploaded a file for the file search in the chat, replace `LITELLM_MASTER_KEY`
+  after the upgrade (see Security below; the steps follow in a security advisory published
+  with the release). Files uploaded for the file search in a conversation before have to be
+  uploaded again; files kept as knowledge in the chat's builder are found as before.
+- The first `start` takes read access to every `.env` file and to the folder `infra/keycloak`
+  from group and others (see Security below). Whoever gave a group this access on purpose, for
+  example for a backup program, loses it then, and an ACL does not help. Run such a program as
+  root or as the account that owns the files.
+- The keys of the local CA and of Keycloak's TLS move from `certs/` to `keys/` on the first
+  render (see Security below); the CA and the certificates stay the same. An override or
+  overlay that names `certs/local-ca.key`, `certs/keycloak.key` or
+  `/opt/keycloak/conf/certs/keycloak.key` has to name the new place. The add-on MediaWiki
+  loses the certificate of the local CA on its https port (see the known issue below).
+
+### Security
+
+- The file search of the chat works through the model gateway now. Up to 1.13.0 its RAG API
+  called an address outside the installation instead, and sent text of the uploaded file and
+  the key of the gateway there.
+- The RAG API checks the token of the chat and keeps the files per person. Before, it answered
+  every call from the internal network `papaia-net`.
+- Only its owner can read an `.env` file that `papaia-ctl` writes (mode 600), in
+  `PAPAIA_CONFIG_DIR` and in the checkouts. Release 1.13.0 gave these files mode 644, earlier
+  releases the mode of the shell's umask: on a host with further accounts that can reach the
+  folders, those accounts could read the passwords and keys in them. The first `start` narrows
+  the existing files. It also closes the folder `infra/keycloak`, whose realm import holds
+  client secrets and has to stay readable for Keycloak. After `sudo tools/papaia-ctl start` the
+  files stay with the account that owns the configuration.
+- `certs/`, which many services of the core and of the add-ons mount read-only, holds
+  certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
+  They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
+  Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
+  in `certs/`.
 
 ### Added
 
+- `papaia-ctl doctor` checks the `.env` files of the core and of the active add-ons and the
+  folder `infra/keycloak` (check `env_files`): `fail` for one the group or others may read,
+  `warn` for a file another account owns, as a run with sudo before 1.14.0 left them.
 - papaia-audit answers `GET /v1/me/operations` to `papaia-me` with the person's own token:
   the person's own changes (the server's `operation` rows for the person with effect
   `write`, `send` or `delete`) of every source, newest first, 1 to 100 per page (default
@@ -71,6 +107,17 @@ based on merged pull requests; this file mirrors the published releases.
   chat's sign-in failed with "Invalid parameter: redirect_uri", and under `kritis` the sync
   refused that address. It uses the chat's public address now. A single host is not affected
   ([#754](https://github.com/Fidonis/papaia/issues/754)).
+- A module key of the model gateway that was revoked stays revoked after a restore. The
+  restored database and the restored `.env` agreed on the old key, so it was valid again and
+  back in use. Every `start` now deletes the keys the erasure journal `model-gateway` names
+  as revoked and gives the modules new ones (profile `lifecycle`; docs/model-gateway.md).
+  The documentation now also names what a restore brings back and nobody replays: changed
+  passwords, removed roles, revoked pairings and replaced secrets
+  (docs/de/wiederherstellung.md).
+- `papaia-ctl restore --restart-clean` and a restore after the loss of the host (profile
+  `lifecycle`) no longer deactivate every account whose password or role ever changed, only
+  those with a change after the restore point. The backup records the state of the
+  erasure journal for that, so it works with restore points of 1.14.0 and newer.
 
 ### Known issue: some add-ons do not start after a rollback to 1.13.0
 
@@ -91,11 +138,24 @@ With the profile `lifecycle` (off by default), `papaia-ctl rollback` from 1.14.0
 the code of 1.13.0. It starts with an empty volume and applies the whole erasure journal of the
 accounts again. Every account whose password ever changed, that ever lost a role assigned
 directly or that was ever deactivated is deactivated afterwards, administrators and the
-break-glass account included, however old the entry. The same happens after
-`restore --restart-clean` and after the loss of the host. No data is lost. Switch the profile off
+break-glass account included, however old the entry. No data is lost. Switch the profile off
 before the upgrade. Where it has to stay on, list the active accounts before the upgrade and
 release them after the rollback with the administrator of Keycloak's `master` realm, which is
 never affected: `docs/de/wiederherstellung.md`, "Konten nach dem Rückweg freigeben".
+
+### Known issue: the add-on MediaWiki uses a self-signed certificate on its https port
+
+The add-on MediaWiki issues the certificate of its https port from the key of the local CA,
+which it read from `certs/`. That key is in `keys/` now, out of the add-on's reach. At its
+first start after the upgrade the add-on replaces a certificate of the local CA with a
+self-signed one, and a new installation, a changed host name and the renewal 30 days before
+the end get a self-signed one too. Browsers warn about it, and the chat refuses the wiki's
+MCP server at that address. This concerns a wiki addressed as `localhost`,
+`host.docker.internal` or by an IP address: for other host names no client accepted a
+certificate of the local CA before either (its name constraints). A reverse proxy with its
+own certificate in front of the wiki, on its plain-http port 80 in the add-on network, is
+not affected and is the way until a release of the add-on takes its certificate from the
+core.
 
 ## [1.13.0] - 2026-12-14
 

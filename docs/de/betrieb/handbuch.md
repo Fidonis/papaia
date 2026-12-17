@@ -75,6 +75,16 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   nur der Manager, der `papaia-ctl` mit dem Docker-Socket ausführt, sieht wie bei der
   Plattform-CA das ganze Konfigurationsverzeichnis. Ein Zertifikatsschlüssel gelangt nur
   über die Schnittstelle des Proxys in den Proxy.
+- **Schlüssel des Anmeldedienstes.** Auch die lokale CA des mitgelieferten Keycloak und
+  dessen TLS-Zertifikat liegen in `certs/`, ihre Schlüssel aber in `keys/` (Verzeichnis
+  0700): `keys/local-ca.key` (0600) bindet kein Dienst ein, `keys/keycloak.key` nur
+  Keycloak selbst, als einzelne Datei unter `/opt/keycloak/conf/tls/keycloak.key`. Bis
+  1.13 lagen beide Schlüssel in `certs/`; jedes Rendern (`setup`, `upgrade`, `start`, auch
+  nach der Wiederherstellung eines älteren Wiederherstellungspunkts) verschiebt sie nach
+  `keys/`, CA und Zertifikate bleiben dieselben. `papaia-ctl doctor` meldet `fail` in der
+  Prüfung `certs`, solange ein privater Schlüssel in `certs/` liegt. Eine eigene
+  Override- oder Overlay-Datei, die `certs/local-ca.key`, `certs/keycloak.key` oder
+  `/opt/keycloak/conf/certs/keycloak.key` nennt, ist auf den neuen Ort umzustellen.
 - **Zertifikate je Hostname.** Je Proxy-Host, den `papaia-ctl` anlegt (Kern, Module,
   Paperless, Hauptadresse), ein Zertifikat nur für `serverAuth` mit genau dessen Namen,
   90 Tage gültig. `setup`, `start`, `addon start` und `certs renew` stellen fehlende aus,
@@ -111,7 +121,7 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   wird entfernt.
 - **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
   Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
-- **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
+- **Sicherung.** `certs/`, `keys/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
   Wiederherstellung auf dieselben Namen bleibt das Vertrauen erhalten.
 
 ## Start

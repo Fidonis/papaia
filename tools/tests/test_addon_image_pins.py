@@ -467,18 +467,18 @@ def test_install_creates_the_env_for_the_owner_only(world):
 
 
 @posix_modes
-@pytest.mark.parametrize("mode", [0o600, 0o640])
-def test_upgrade_and_rollback_keep_the_mode(world, with_new_keys, mode):
-    _env_file(world).chmod(mode)
+@pytest.mark.parametrize("before", [0o600, 0o640])
+def test_upgrade_and_rollback_leave_the_env_to_its_owner(world, with_new_keys, before):
+    _env_file(world).chmod(before)
 
     assert _upgrade_with_answer(world, with_new_keys) == 0
     assert _images(world) == (APP3, DB3)
     assert _env(world)["FLOW_REGION"] == "north" and _env(world)["FLOW_TOKEN"]
-    assert _mode(_env_file(world)) == mode
+    assert _mode(_env_file(world)) == 0o600
 
     assert _run(world, "addon-rollback-apply") == 0
     assert _images(world) == (APP1, DB1)
-    assert _mode(_env_file(world)) == mode
+    assert _mode(_env_file(world)) == 0o600
 
 
 @posix_modes

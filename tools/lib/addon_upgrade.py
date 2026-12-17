@@ -446,7 +446,7 @@ def apply_upgrade(
         if item["class"] == KEY_CHANGE_ME and item["key"] not in chosen and item["default"]:
             chosen[item["key"]] = item["default"]
     if chosen:
-        common.write_env_file(bundle_env_path, chosen, mode=common.kept_mode(bundle_env_path))
+        common.write_env_file(bundle_env_path, chosen)
     # A managed Keycloak client whose secret is still a placeholder gets one now, before the
     # checkout copy is written: the containers recreated after this must not start with it.
     keycloak_role_sync.fill_client_secrets(candidate.new_manifest, bundle_env_path, name)

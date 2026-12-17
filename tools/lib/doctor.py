@@ -80,6 +80,7 @@ from . import (
     host_size,
     images,
     ingress,
+    local_ca,
     localai_native,
     me_area,
     model_gateway,
@@ -1876,6 +1877,27 @@ def _certificate_files(config_dir: Path) -> list[Path]:
 
 
 def check_certs(ctx: Context) -> CheckResult:
+    """Days until expiry of every certificate, and no private key in `certs/`: that folder
+    is mounted into many services (lib/local_ca.py), so a key there is readable in all of
+    them."""
+    result = _check_certificates(ctx)
+    exposed = [
+        path.relative_to(ctx.config_dir).as_posix()
+        for path in local_ca.keys_in_certs(ctx.config_dir)
+    ]
+    if not exposed:
+        return result
+    return CheckResult(
+        result.name,
+        FAIL,
+        f"private key in certs/, which services mount: {', '.join(exposed)}; "
+        f"'papaia-ctl start' moves the keys of Keycloak's TLS to {local_ca.KEYS_DIR}/, "
+        "move any other key out of certs/",
+        {**(result.details or {}), "private_keys": exposed},
+    )
+
+
+def _check_certificates(ctx: Context) -> CheckResult:
     name = "certs"
     files = _certificate_files(ctx.config_dir)
     if not files:
@@ -4623,6 +4645,74 @@ def check_rendered_files(ctx: Context) -> CheckResult:
     )
 
 
+# ─── env_files ───────────────────────────────────────────────────────────
+
+# Paths shown in the summary of env_files; all of them are in the details.
+ENV_FILES_SHOWN = 3
+
+
+def env_file_paths(config_dir: Path, repo_root: Path) -> list[Path]:
+    """The `.env` files `start` writes and narrows: the core's in the configuration
+    directory and their copies in the checkout, and those of every active add-on in the
+    configuration directory and in its checkout."""
+    paths: list[Path] = []
+    for rel_dir in envtree.load_seed_tree(repo_root):
+        paths.append(config_dir / rel_dir / ".env" if rel_dir else config_dir / ".env")
+        paths.append(repo_root / "src" / rel_dir / ".env" if rel_dir
+                     else repo_root / "src" / ".env")
+    for entry in deployment.active_addons(deployment.load(config_dir)):
+        paths.append(config_dir / "addons" / (entry.get("name") or "") / ".env")
+        paths.append(deployment.resolve_addon_path(entry, repo_root) / ".env")
+    return [path for path in dict.fromkeys(paths) if path.is_file() and not path.is_symlink()]
+
+
+def check_env_files(ctx: Context) -> CheckResult:
+    """The `.env` files of the core and of the active add-ons (`doctor env_files`): they
+    hold passwords and keys, and no container reads them, since Compose passes the values
+    as environment. `fail` for a file the group or others may read or write and for the
+    folder `infra/keycloak` (the realm import in it holds client secrets) open to them;
+    `warn` for a file another account than the owner of its folder owns, which a run with
+    sudo before 1.14.0 left to root. `papaia-ctl start` narrows them and,
+    run with sudo, hands them back."""
+    name = "env_files"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if os.name == "nt":
+        return CheckResult(name, SKIP, "file modes are not checked on Windows")
+    try:
+        paths = env_file_paths(ctx.config_dir, ctx.repo_root)
+        open_paths = [str(p) for p in paths if p.stat().st_mode & 0o077]
+        foreign = [str(p) for p in paths if p.stat().st_uid != p.parent.stat().st_uid]
+        keycloak = ctx.config_dir / "infra" / "keycloak"
+        if keycloak.is_dir() and not keycloak.is_symlink() and keycloak.stat().st_mode & 0o077:
+            open_paths.append(str(keycloak))
+    except (OSError, ValueError) as exc:
+        return CheckResult(name, FAIL, f"the .env files cannot be checked: {exc}")
+    details = {"checked": len(paths), "open": open_paths, "other_owner": foreign}
+
+    def listed(found: list[str]) -> str:
+        more = len(found) - ENV_FILES_SHOWN
+        return ", ".join(found[:ENV_FILES_SHOWN]) + (f" (+{more} more)" if more > 0 else "")
+
+    if open_paths:
+        return CheckResult(
+            name, FAIL,
+            f"{len(open_paths)} path(s) with passwords or keys the group or others may read: "
+            f"{listed(open_paths)}; 'papaia-ctl start' narrows them (files 600, "
+            "infra/keycloak 700)",
+            details,
+        )
+    if foreign:
+        return CheckResult(
+            name, WARN,
+            f"{len(foreign)} .env file(s) another account owns: {listed(foreign)}; "
+            "'sudo tools/papaia-ctl start' hands them to the owner of their folder",
+            details,
+        )
+    return CheckResult(name, PASS, f"{len(paths)} .env file(s), each readable by its owner only",
+                       details)
+
+
 # ─── realm ───────────────────────────────────────────────────────────────
 
 # Lines `realm sync --check` prints for a deviation; more are cut off in the details.
@@ -4754,6 +4844,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("idp_console", check_idp_console),
     ("ctl_runtime", check_ctl_runtime),
     ("rendered_files", check_rendered_files),
+    ("env_files", check_env_files),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

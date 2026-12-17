@@ -1740,7 +1740,8 @@ Before, papaia-assist's `PAPAIA_PKI_DIR=` blanked the PKI directory, so Compose 
     ├── ai/litellm/config.yaml           # GENERATED
     ├── infra/keycloak/realm-import/     # GENERATED (secrets baked in, always render-owned)
     ├── manager/                         # papaia-manager state: catalogs · installed · tiles · jobs
-    ├── certs/                           # GENERATED local CA + Keycloak server certificate
+    ├── certs/                           # GENERATED certificates only (local CA, Keycloak, edge CA, trust bundle); mounted into services
+    ├── keys/                            # GENERATED keys of the local CA and of Keycloak (0700); only keycloak.key is mounted, into Keycloak
     ├── migrations/applied.json          # Which release migrations have run
     ├── overrides/                       # GENERATED docker-compose.<name>.override.yml
     └── overlay/                         # Customer overlay (hand-authored, survives re-render)
@@ -2201,7 +2202,7 @@ papaia-manager:
     - ${PAPAIA_WORKSPACE_DIR}:${PAPAIA_WORKSPACE_DIR}    # host path === container path
     - ${PAPAIA_CONFIG_DIR}:${PAPAIA_CONFIG_DIR}
     - ${PAPAIA_BACKUP_DIR}:${PAPAIA_BACKUP_DIR}          # restore-point catalogue
-    - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro               # local CA for internal TLS
+    - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro               # certificates only (local CA)
   user: "${UID}:${GID}"                                  # writes match setup's owner
   group_add: ["${DOCKER_GID}"]                           # access to docker.sock
 ```

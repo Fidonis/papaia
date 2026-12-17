@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 import pytest
 import yaml
@@ -474,9 +476,12 @@ class FakeLiteLLM:
             self.keys[token] = {"token": token, **body}
             return 200, {"key": key, "token": token, "key_alias": body["key_alias"]}
         if method == "GET" and path.startswith("/key/list?"):
-            alias = path.split("key_alias=", 1)[1].split("&", 1)[0]
-            rows = [k for k in self.keys.values() if k["key_alias"] == alias]
-            return 200, {"keys": rows, "total_count": len(rows)}
+            query = dict(parse_qsl(path.split("?", 1)[1]))
+            alias, size = query.get("key_alias"), int(query.get("size", 10))
+            rows = [k for k in self.keys.values() if alias in (None, k["key_alias"])]
+            first = (int(query.get("page", 1)) - 1) * size
+            return 200, {"keys": rows[first : first + size], "total_count": len(rows),
+                         "total_pages": -(-len(rows) // size)}
         if method == "POST" and path == "/key/delete":
             assert isinstance(body, dict)
             found = [t for t in body["keys"] if t in self.keys]
@@ -484,7 +489,8 @@ class FakeLiteLLM:
                 return 404, {"error": {"message": "No keys found"}}
             for token in found:
                 del self.keys[token]
-            return 200, {"deleted_keys": found}
+            # As the pinned LiteLLM answers: every id asked for, once one of them exists.
+            return 200, {"deleted_keys": body["keys"]}
         raise AssertionError(f"unexpected call {method} {path}")
 
 
@@ -947,6 +953,103 @@ def test_addon_uninstall_revokes_the_module_key(repo_root, config_dir, tmp_path,
     new_key = common.parse_env_file(config_dir / "addons" / "flow" / ".env")["PAPAIA_MODEL_KEY"]
     assert new_key.startswith("sk-synthetic-") and new_key != old_key
     assert len(gateway.keys) == 1
+
+
+def _point(config_dir: Path, gateway: FakeLiteLLM) -> tuple[dict, str]:
+    """What a restore brings back: the gateway's database and the add-on's `.env`."""
+    return (copy.deepcopy(gateway.keys),
+            (config_dir / "addons" / "flow" / ".env").read_text(encoding="utf-8"))
+
+
+def _restore(config_dir: Path, gateway: FakeLiteLLM, point: tuple[dict, str]) -> None:
+    gateway.keys = copy.deepcopy(point[0])
+    (config_dir / "addons" / "flow" / ".env").write_text(point[1], encoding="utf-8")
+
+
+def _active_flow(repo_root: Path, config_dir: Path, tmp_path: Path, *, journal: bool) -> Path:
+    _setup(repo_root, config_dir)
+    addon = _write_module(tmp_path, [_need("papaia-chat")], name="flow")
+    target = _key_config(config_dir, tmp_path, journal=journal)
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [{"name": "flow", "path": str(addon), "active": True}]
+    deployment.save(config_dir, deployed)
+    return target
+
+
+def test_a_revoked_key_a_restore_brings_back_is_deleted_at_the_next_sync(
+    repo_root, config_dir, tmp_path
+):
+    """The database and the `.env` come back with the old key: the two agree, so only the
+    journal tells that the key was revoked. A key of a module that is gone as well."""
+    target = _active_flow(repo_root, config_dir, tmp_path, journal=True)
+    gateway = FakeLiteLLM()
+    assert model_gateway.sync(config_dir, repo_root, gateway) == (["flow"], [])
+    old = _env(config_dir)["PAPAIA_MODEL_KEY"]
+    old_id = hashlib.sha256(old.encode()).hexdigest()
+    gone = {"token": "ab" * 32, "key_alias": "module-gone", "models": ["papaia-chat"]}
+    gateway.keys[gone["token"]] = gone
+    point = _point(config_dir, gateway)
+    (config_dir / "addons" / "gone").mkdir()
+    (config_dir / "addons" / "gone" / ".env").write_text("X=1\n", encoding="utf-8")
+
+    # Replaced (its value was taken out of the .env), and the other add-on uninstalled.
+    (config_dir / "addons" / "flow" / ".env").write_text("FLOW_SETTING=1\n", encoding="utf-8")
+    assert model_gateway.sync(config_dir, repo_root, gateway) == (["flow"], [])
+    assert model_gateway.revoke_module_key(
+        config_dir, repo_root, "gone", gateway, reason="addon_uninstall") == "revoked"
+    assert {e["object_ref"] for e in _journal_lines(target)} == {old_id, gone["token"]}
+    _restore(config_dir, gateway, point)
+    assert set(gateway.keys) == {old_id, gone["token"]}
+
+    assert model_gateway.sync(config_dir, repo_root, gateway, correlation=CORRELATION) == (
+        ["flow"], [])
+    new = _env(config_dir)["PAPAIA_MODEL_KEY"]
+    assert new != old
+    assert set(gateway.keys) == {hashlib.sha256(new.encode()).hexdigest()}
+    replayed = [r["detail"] for r in _audit(config_dir)
+                if r["detail"].get("reason") == "journal_replay"]
+    assert {d["key_id"] for d in replayed} == {old_id, gone["token"]}
+
+    # Nothing is back at the next start: the key stays, no row is written.
+    rows = len(_audit(config_dir))
+    assert model_gateway.sync(config_dir, repo_root, gateway) == ([], [])
+    assert _env(config_dir)["PAPAIA_MODEL_KEY"] == new and len(_audit(config_dir)) == rows
+
+
+def test_the_local_copy_names_the_revocations_while_the_target_is_away(
+    repo_root, config_dir, tmp_path
+):
+    target = _active_flow(repo_root, config_dir, tmp_path, journal=True)
+    gateway = FakeLiteLLM()
+    model_gateway.sync(config_dir, repo_root, gateway)
+    old = _env(config_dir)["PAPAIA_MODEL_KEY"]
+    point = _point(config_dir, gateway)
+    model_gateway.revoke_module_key(config_dir, repo_root, "flow", gateway, reason="test")
+    _restore(config_dir, gateway, point)
+    target.rename(target.with_name("away"))
+    assert model_gateway.sync(config_dir, repo_root, gateway) == (["flow"], [])
+    assert _env(config_dir)["PAPAIA_MODEL_KEY"] != old
+
+
+def test_a_damaged_journal_stops_the_sync_before_any_key(repo_root, config_dir, tmp_path):
+    target = _active_flow(repo_root, config_dir, tmp_path, journal=True)
+    (target / "model-gateway.jsonl").write_text("{broken}\n", encoding="utf-8")
+    gateway = FakeLiteLLM()
+    with pytest.raises(model_gateway.ModelGatewayError, match="damaged"):
+        model_gateway.sync(config_dir, repo_root, gateway)
+    assert gateway.calls == []
+
+
+def test_many_revocations_are_deleted_in_batches(config_dir, tmp_path, monkeypatch):
+    ids = [f"{n:064x}" for n in range(250)]
+    monkeypatch.setattr(model_gateway, "_revoked_ids", lambda *a: ids)
+    gateway = FakeLiteLLM()
+    others = [f"{n:064x}" for n in range(1000, 1120)]  # two pages of the list
+    gateway.keys = {i: {"token": i, "key_alias": f"module-{i}"} for i in [*others, ids[120]]}
+    assert model_gateway.replay_revocations(
+        config_dir, REAL_REPO, gateway, CORRELATION) == [ids[120]]
+    assert set(gateway.keys) == set(others)
+    assert [len(b["keys"]) for m, _, b in gateway.calls if m == "POST"] == [100, 100, 50]
 
 
 def test_sync_goes_on_past_a_malformed_module_and_reports_it(

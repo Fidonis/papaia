@@ -277,6 +277,7 @@ _RUNNING_CHECK = [
     "py_cli addon-path",
     "py_cli addon-project",  # the add-on's Compose project, for every call below
     "py_cli addon-image-mirror",  # PAPAIA_IMAGE_MIRROR, also for every call below
+    "docker compose",  # config -q: do its files load? (test_addon_compose_unloadable.py)
     "docker compose",  # ps: is it running?
 ]
 
@@ -713,6 +714,7 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-path",
         "py_cli addon-project",
         "py_cli addon-image-mirror",
+        "docker compose",  # config -q
         "docker compose",  # ps
         "py_cli addon-rollback-apply",
         "py_cli addon-path",

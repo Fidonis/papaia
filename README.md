@@ -180,11 +180,12 @@ Linux host:
   ```
 
   A local CA that `setup` creates can only sign for Keycloak's names (`keycloak`,
-  `localhost`, `host.docker.internal`), and its key `certs/local-ca.key` is readable by
+  `localhost`, `host.docker.internal`), and its key `keys/local-ca.key` is readable by
   its owner only. A CA from an earlier release keeps working without that limit. To
   replace it:
 
-  1. Delete `$PAPAIA_CONFIG_DIR/certs/` and run `setup` again.
+  1. Delete `$PAPAIA_CONFIG_DIR/certs/local-ca.crt`, `certs/keycloak.crt` and
+     `$PAPAIA_CONFIG_DIR/keys/` and run `setup` again.
   2. Restart the stack with `papaia-ctl stop` and `papaia-ctl start`, so that Keycloak
      and the containers that read `local-ca.crt` pick up the new files.
   3. Remove the trust of the old CA from the login keychain. Both CAs are named
@@ -1515,7 +1516,14 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 `addon run` neither lists nor runs these two actions. Each run is one row
 (`module_action_run`, with add-on, action, trigger, restore point and exit code) in the host's
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
-(accounts, chat, model gateway) are applied by the core start gate, not here.
+(accounts, chat, model gateway) are not applied here. The core start gate applies them when
+its own state is older than they are: after a snapshot, on a new host and with
+`--restart-clean`. A restore without that flag leaves its state as it is, so it applies
+nothing; `person verify-erasures` then reports deleted and deactivated accounts and removed
+groups that are back, and `start` deletes revoked module keys again
+([docs/model-gateway.md](docs/model-gateway.md#revocation-and-the-erasure-journal)).
+Passwords, roles, pairings and secrets changed since the point are back as they were; repeat
+those changes.
 
 **Without the `lifecycle` profile** there is no journal at the backup target. The module then
 applies the copy it keeps itself, if its version can. Otherwise the add-on starts and
@@ -2361,7 +2369,7 @@ raw values behind its summary in `details`.
 | `ports` | The host ports the active core services publish are not in use. A port held by a container of this installation counts as free. | `fail` if another process holds one |
 | `dns` | The public hostnames in the configuration resolve from this host. Local names and IP addresses are not looked up. | `warn` if a name does not resolve, `skip` if the resolver cannot be reached |
 | `time_sync` | The system clock is synchronized by NTP (`timedatectl`; inside a container the kernel's own state, see below). OIDC tokens and TLS certificates are only valid within a time window, so a drifting clock breaks logins in confusing ways. | `warn` if not synchronized; `skip` where neither is usable |
-| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. | `warn` below 30 days, `fail` below 7 days or expired |
+| `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. Also: no private key in `certs/`, which services mount (`*.key` or a PEM private key block). | `warn` below 30 days, `fail` below 7 days or expired, or a private key in `certs/` |
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
@@ -2392,7 +2400,8 @@ raw values behind its summary in `details`.
 | `edge_app_origin` | Studio app hosts at the edge (see [Studio app hosts at the edge](#studio-app-hosts-at-the-edge)): the bundled proxy holds the current refusal of writes from the app hosts in `http_top.conf` and `server_proxy.conf` (counting the refusals in its audit log), and no cookie an anonymous browser gets from a platform host, the sign-in included, carries a `Domain` that covers an app host. | `fail` for a missing or outdated refusal (run `npm-provision`), a covering cookie (named with its host, never its value) or an unusable app domain; `warn` for a host that could not be read, a proxy that does not run or an external proxy (it must refuse the writes itself); `skip` without a proxy, without host names or while the bundled proxy is not enabled |
 | `idp_console` | The window in which the bundled proxy serves Keycloak's admin console (see [Keycloak admin console window](#keycloak-admin-console-window)), from its record in `infra/keycloak/console-window.json`. | `warn` while a window is open (until when, by whom, why), for a record that cannot be read and for one the installation no longer allows; `pass` without an open window; `skip` where the installation has no windows (`KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` 0, `kritis`, another identity provider or proxy, distributed) |
 | `ctl_runtime` | The runtime environment `papaia-ctl` runs every command from (`tools/.runtime/current`): present, built for this checkout's `tools/runtime.lock`, writable by neither the group nor everyone and owned by root or the owner of `tools/` (the same for the base interpreter, standard library and shared Python library it runs on), its interpreter runs and imports the kit and PyYAML. `papaia-ctl doctor` builds a missing one first. | `fail` for a missing, stale or unsafe environment, with `papaia-ctl setup` as the fix; `skip` for a checkout without `runtime.lock` |
-| `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
+| `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. The realm import holds client secrets, so the folder `infra/keycloak` around it is 700; `.env` files are 600, no container reads them. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
+| `env_files` | The `.env` files of the core and of every active add-on, in `PAPAIA_CONFIG_DIR` and in the checkouts, and the folder `infra/keycloak`: they hold passwords and keys, and no container reads them (Compose passes the values as environment), so each file is 600 and the folder 700. | `fail` for a file or the folder the group or others may read or write, with `papaia-ctl start` (which narrows them) as the fix; `warn` for a file another account than the owner of its folder owns, which a run with sudo before 1.14.0 left to root (`sudo tools/papaia-ctl start` hands it back); `skip` on Windows |
 | `approvals` | The four-eyes rule `approvals.four_eyes` as the platform catalog publishes it (see [`settings`](#settings)): `on` or `off`, and whether it is the default, set, or fixed by security profile `kritis`. | `fail` for a malformed `overlay/platform/approvals.yaml` and for a stored `off` in profile `kritis` (the catalog states `on` all the same) |
 | `contact_point` | A contact point for users is set (`contact.name`, see [`settings`](#settings)); without one every module shows "Ansprechstelle nicht hinterlegt". | `warn` while none is set or while it is still the one `setup` derived (`Verwaltung von <domain>`), `fail` for a malformed `overlay/platform/branding.yaml` |
 
@@ -2628,7 +2637,8 @@ ${PAPAIA_CONFIG_DIR}/
 ├── .env                    # stack-wide variables (source of truth)
 ├── deployment.yaml         # installation manifest
 ├── deployed.lock           # JSON summary of the last setup run
-├── certs/                  # generated Keycloak CA + server certificate
+├── certs/                  # certificates only (local CA, Keycloak, edge CA, trust bundle); mounted into services
+├── keys/                   # keys of the local CA and of Keycloak (0700); see below
 ├── ai/                     # librechat · litellm · localai · jinaai
 ├── infra/                  # keycloak (incl. realm-import/) · nginx · oauth2-proxy
 ├── services/               # searxng · firecrawl
@@ -2638,6 +2648,19 @@ ${PAPAIA_CONFIG_DIR}/
 ├── overlay/                # customer config overrides (highest merge layer)
 └── overrides/              # auto-generated Compose overrides
 ```
+
+`certs/` is mounted read-only into many services of the core and of the add-ons, so it holds
+certificates only. The keys of the bundled Keycloak's TLS are in `keys/` (directory `0700`):
+`local-ca.key` (`0600`) is mounted into no container, and `keycloak.key` is mounted as a
+single file into Keycloak alone (`/opt/keycloak/conf/tls/keycloak.key`). Keycloak runs as
+uid 1000; its key is `0600` on Docker Desktop, when the key belongs to uid 1000, and when
+`papaia-ctl` runs as root in a configuration directory owned by root (the key is then
+handed to uid 1000); otherwise it is `0644` inside the private folder. Releases up to 1.13
+kept both keys in `certs/`: every render (`setup`, `upgrade`, `start`, also after the
+restore of an older restore point) moves them to `keys/`, and `doctor` fails its `certs`
+check while a private key is in `certs/`. An override or overlay that names
+`certs/local-ca.key`, `certs/keycloak.key` or `/opt/keycloak/conf/certs/keycloak.key`
+has to name the new place.
 
 To customise a rendered config, drop your changes into `overlay/` — mirroring the target's
 path — and run `tools/papaia-ctl start`. Overlay files survive every upgrade untouched.

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -147,6 +148,9 @@ class BackupPlan:
     # each as {"addon", "path"}: not part of this restore point.
     missing_dirs: list[dict] = field(default_factory=list)
     recipients: list[Recipient] = field(default_factory=list)
+    # What the erasure journal `identity` held before any volume was read
+    # (lib/startgate_seed.py); None when there is none.
+    journal: dict | None = None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -984,6 +988,7 @@ def write_plan(plan: BackupPlan) -> None:
                 "excluded": plan.excluded,
                 "missing_dirs": plan.missing_dirs,
                 "recipients": [{"name": r.name, "key": r.key} for r in plan.recipients],
+                "journal": plan.journal,
                 "artifacts": [
                     {
                         "kind": a.kind,
@@ -1031,6 +1036,7 @@ def read_plan(snapshot: Path) -> BackupPlan:
         addons=list(data.get("addons") or []),
         skipped=list(data.get("skipped") or []),
         scope=[str(s) for s in (data.get("scope") or [])],
+        journal=data["journal"] if isinstance(data.get("journal"), dict) else None,
         excluded=[
             {"volume": str(e.get("volume", "")), "reason": str(e.get("reason", ""))}
             for e in (data.get("excluded") or [])
@@ -1079,7 +1085,8 @@ def read_results(snapshot: Path) -> dict[str, str]:
 
 
 def write_manifest(
-    snapshot: Path, plan: BackupPlan, results: dict[str, str], *, papaia_version: str
+    snapshot: Path, plan: BackupPlan, results: dict[str, str], *, papaia_version: str,
+    sign_journal: Callable[[dict, dict | None], dict] | None = None,
 ) -> dict:
     """Write the snapshot's self-describing manifest.
 
@@ -1123,6 +1130,8 @@ def write_manifest(
         # A partial snapshot says so, because a restore of the whole stack
         # replaces the configuration directory from it and has none to use.
         manifest["scope"] = plan.scope
+    if sign_journal is not None:
+        manifest.update(sign_journal(manifest, plan.journal))
     common.atomic_write(
         snapshot / MANIFEST_NAME,
         yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False, allow_unicode=True),

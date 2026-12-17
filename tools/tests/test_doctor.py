@@ -246,6 +246,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # idp_console: no windows (the bundled proxy is not enabled)
         SKIP,  # ctl_runtime: the fixture checkout has no tools/runtime.lock
         SKIP,  # rendered_files: nothing rendered in the fixture
+        PASS,  # env_files: the fixture checkout ships no .env.example
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -302,6 +303,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "idp_console",
         "ctl_runtime",
         "rendered_files",
+        "env_files",
     )
 
 
@@ -1900,6 +1902,30 @@ def test_an_expired_service_certificate_of_the_platform_pki_fails_the_check(stac
 
 def test_no_certificates_means_skip(stack):
     assert result(run_doctor(stack), "certs").status == SKIP
+
+
+def test_a_private_key_in_the_mounted_certs_folder_fails_the_check(stack):
+    # certs/ is mounted into many services; a key there is readable in all of them. Up to
+    # 1.13 the keys of Keycloak's TLS sat there, until a render moves them to keys/.
+    add_certs(stack, "keycloak.crt")
+    (stack["config"] / "certs" / "keycloak.key").write_text("key\n", encoding="utf-8")
+    check = result(run_doctor(stack, cert_enddate=_cert_days({"keycloak.crt": 365})), "certs")
+
+    assert check.status == FAIL
+    assert "certs/keycloak.key" in check.summary
+    assert check.details["private_keys"] == ["certs/keycloak.key"]
+    assert check.details["certificates"][0]["status"] == PASS
+
+
+def test_keys_in_their_own_folder_leave_the_check_alone(stack):
+    add_certs(stack, "keycloak.crt")
+    keys = stack["config"] / "keys"
+    keys.mkdir()
+    (keys / "keycloak.key").write_text("key\n", encoding="utf-8")
+    check = result(run_doctor(stack, cert_enddate=_cert_days({"keycloak.crt": 365})), "certs")
+
+    assert check.status == PASS
+    assert "private_keys" not in check.details
 
 
 def test_unreadable_certificates_skip_the_check_with_the_reason(stack):

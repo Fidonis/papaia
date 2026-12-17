@@ -51,6 +51,7 @@ from . import (
     hosted_model,
     keycloak_role_sync,
     knowledge_map,
+    local_ca,
     localai_native,
     me_profile,
     model_gateway,
@@ -306,6 +307,10 @@ def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
     ensure_relay_sender(config_dir, repo_root)
+    # The private keys of Keycloak's TLS out of certs/, which many services mount (an older
+    # release or restore point keeps them there), before any of them starts.
+    for name in local_ca.secure(config_dir):
+        print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -1465,5 +1470,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
 
     out_dir = config_dir / REALM_IMPORT_DIR
     common.ensure_dir(out_dir)
+    # The file holds client secrets, and everyone may read it, for Keycloak. The folder above
+    # the mounts keeps the other accounts of the host out; Docker resolves the path as root.
+    common.restrict(config_dir / "infra/keycloak", 0o700)
     common.atomic_write(out_dir / "papaia-realm.json", resolved)
     common.share_tree(out_dir)

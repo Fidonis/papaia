@@ -470,6 +470,8 @@ its node and it was restarted there. This version does not carry them over to ot
 | `<config>/certs/trust/ca-bundle.pem` | The one trust bundle: platform CA and company roots |
 | `<config>/certs/trust/company.pem` | The imported company roots |
 | `<config>/certs/edge-ca.crt` | The edge CA's certificate; distribute it |
+| `<config>/certs/local-ca.crt`, `keycloak.crt` | The bundled Keycloak's local CA and server certificate |
+| `<config>/keys/local-ca.key`, `keycloak.key` | Their keys (directory 0700): the CA key is mounted nowhere, Keycloak's key into Keycloak alone |
 | `<config>/pki/edge/ca.key`, `ca.json` | The edge CA's key and domains; papaia-ctl only |
 | `<config>/pki/edge/leaves/<name>/` | The leaf of one proxy host (`tls.crt`, `tls.key`) |
 | `<config>/pki/edge/npm-certificates.json` | The ids of the uploads in the proxy |
