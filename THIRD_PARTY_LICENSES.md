@@ -50,7 +50,7 @@ their images there; the table below covers the Core only.
 | `getmeili/meilisearch` | v1.35.1 | MIT | `ai/librechat` | MIT core; BUSL-1.1 covers Enterprise Edition components |
 | `pgvector/pgvector` | 1.0.0-pg15-trixie | PostgreSQL License | `ai/librechat` | |
 | `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.9.2 | MIT | `ai/librechat` | |
-| `ghcr.io/berriai/litellm` | 1.113.4 | MIT | `ai/litellm` | |
+| `ghcr.io/berriai/litellm` | 1.114.0 | MIT | `ai/litellm` | |
 | `postgres` | 16 | PostgreSQL License | `ai/litellm` | LiteLLM database |
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm` | |
 | `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
