@@ -16,6 +16,10 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 # compose file, service -> the pinned reference
 BUMPED = {
+    ("ai/jinaai", "jina-reranker-api"): (
+        "ghcr.io/fidonis/jina-reranker-api:0.1.4"
+        "@sha256:b39f775baaa902f8447807cc977fc4e7e7f4e999cafb05142ff9fd5d7c5e1444"
+    ),
     ("ai/librechat", "librechat"): (
         "ghcr.io/librechat-ai/librechat:v0.8.9"
         "@sha256:4a3967a47031c1fdba8302a6a341be7671101e40b617f7934ba25aac69fcea2b"
