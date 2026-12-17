@@ -15,9 +15,12 @@ entry or for one operation of it ("this archive holds at most `confidential`"):
   consumers (Flow, the assistant, the chat relay) read the effective class from the
   catalog unchanged. Without a confirmed ceiling the catalog shows the declared classes.
 - `papaia-ctl catalog ceiling request` records a ceiling as waiting, with a justification;
-  `approve` confirms it, only by another host account than the one that requested it,
-  whatever `approvals.four_eyes` says; `revoke` removes it (back to the declared class,
-  no second person needed); `list` shows them.
+  `approve` confirms it: while `approvals.four_eyes` is on (always in profile kritis)
+  only another host account than the one that requested it; while it is off (the
+  default) also the requester, audited as `selbstfreigabe` (ADR 0047). The catalog
+  applies such a self-approved ceiling only while the setting is off; once it is on, the
+  ceiling waits for a second person again. `revoke` removes it (back to the declared
+  class, no second person needed); `list` shows them.
 
 The acting person is the host account that runs papaia-ctl (`host:<login>`, as for
 pairings). Every change and every refused attempt is one `papaia.audit/1` row: writer
@@ -91,6 +94,16 @@ class Ceiling:
         target = self.entry if self.operation is None else f"{self.entry} {self.operation}"
         return f"{target} at most {self.data_class}"
 
+    @property
+    def self_approved(self) -> bool:
+        """Confirmed by the host account that requested it (approvals.four_eyes off)."""
+        return self.confirmed and self.confirmed_by == self.requested_by
+
+    def counts(self, self_approval: bool) -> bool:
+        """Whether the catalog applies it: confirmed, and a self-approval only while
+        `self_approval` (approvals.four_eyes off) holds."""
+        return self.confirmed and (self_approval or not self.self_approved)
+
     def statement_hash(self) -> str:
         body = {
             "entry": self.entry,
@@ -159,11 +172,6 @@ def check_row(row: object, label: str) -> Ceiling:
     confirmed_by = row.get("confirmed_by")
     if confirmed:
         confirmed_by = _person(confirmed_by, f"{label}: confirmed_by")
-        if confirmed_by == requested_by:
-            raise CeilingError(
-                f"{label}: confirmed by the host account that requested it; a second person "
-                "confirms a ceiling ('papaia-ctl catalog ceiling approve')"
-            )
     elif confirmed_by is not None:
         raise CeilingError(f"{label}: a waiting ceiling names no confirmed_by")
     return Ceiling(
@@ -249,17 +257,21 @@ def _row(ceiling: Ceiling) -> dict:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def apply(entries: dict[str, dict], ceilings: list[Ceiling]) -> list[str]:
+def apply(
+    entries: dict[str, dict], ceilings: list[Ceiling], *, self_approval: bool = False
+) -> list[str]:
     """Lower the `data_class_max` of the catalog entries in `entries` (by id) to the
     confirmed ceilings that name them, never raise one; returns the ids of the entries it
-    changed (their content hash is stale then). A ceiling of an entry or operation the
+    changed (their content hash is stale then). A self-approved ceiling counts only with
+    `self_approval` (approvals.four_eyes off). A ceiling of an entry or operation the
     catalog does not hold has no effect."""
+    ceilings = [c for c in ceilings if c.counts(self_approval)]
     changed: list[str] = []
-    for entry_id in sorted({c.entry for c in ceilings if c.confirmed}):
+    for entry_id in sorted({c.entry for c in ceilings}):
         entry = entries.get(entry_id)
         if entry is None:
             continue
-        mine = [c for c in ceilings if c.confirmed and c.entry == entry_id]
+        mine = [c for c in ceilings if c.entry == entry_id]
         whole = next((c.data_class for c in mine if c.operation is None), None)
         named = {c.operation: c.data_class for c in mine if c.operation is not None}
         lowered = False
@@ -390,7 +402,7 @@ def _audit(config_dir: Path, person: str, place):
 
 
 def _write_row(log, operation: str, ceiling: Ceiling, result: str,
-               error_code: str | None = None) -> None:
+               error_code: str | None = None, *, alone: bool = False) -> None:
     """One row of the host account, with the ceiling as `data_class`."""
     log.append({
         "role": "caller",
@@ -411,7 +423,8 @@ def _write_row(log, operation: str, ceiling: Ceiling, result: str,
         "result": result,
         "error_code": error_code,
         "client_ip": None,
-        "detail": {"statement_hash": ceiling.statement_hash()},
+        "detail": {"statement_hash": ceiling.statement_hash()}
+        | ({"selbstfreigabe": True} if alone else {}),
         "event": EVENT,
     })
 
@@ -464,8 +477,10 @@ def request(config_dir: Path, entry: str, operation: str | None, data_class: str
 
 
 def approve(config_dir: Path, entry: str, operation: str | None, *, person: str) -> Ceiling:
-    """Confirm a waiting ceiling; only another host account than the one that requested
-    it, whatever the four-eyes setting says."""
+    """Confirm a waiting ceiling: by another host account than the one that requested it,
+    or by that one while approvals.four_eyes is off (`selbstfreigabe`). A self-approval
+    made while it was allowed is confirmed again by a second person once it is not."""
+    alone_allowed = rs.self_approval_allowed(Path(config_dir))
     with _locked(config_dir) as place:
         current = _load_at(config_dir, place)
         index = next((i for i, c in enumerate(current) if c.key == (entry, operation)), None)
@@ -473,21 +488,24 @@ def approve(config_dir: Path, entry: str, operation: str | None, *, person: str)
             raise CeilingError(f"no ceiling recorded for {entry}"
                                + (f" {operation}" if operation else ""))
         recorded = current[index]
-        if recorded.confirmed:
+        if recorded.counts(alone_allowed):
             return recorded
-        if person == recorded.requested_by or not rs._PAIRING_PERSON_RE.match(person):
+        alone = person == recorded.requested_by and alone_allowed
+        if (not alone and person == recorded.requested_by) or not rs._PAIRING_PERSON_RE.match(
+            person
+        ):
             with _audit(config_dir, person, place) as log:
                 _write_row(log, "approve", recorded, "denied", "same_person")
             raise CeilingError(
                 f"{recorded.describe()} was requested by {recorded.requested_by}: a second "
-                "person must approve it"
+                "person must approve it (approvals.four_eyes is on)"
             )
         confirmed = replace(recorded, confirmed=True, confirmed_by=person)
         updated = list(current)
         updated[index] = confirmed
         with _audit(config_dir, person, place) as log:
             _store(config_dir, updated, place)
-            _write_row(log, "approve", confirmed, "allowed")
+            _write_row(log, "approve", confirmed, "allowed", alone=alone)
     return confirmed
 
 
@@ -514,9 +532,10 @@ def revoke(config_dir: Path, entry: str, operation: str | None, *, person: str) 
 def _list_rows(config_dir: Path) -> list[dict]:
     with pa._place(config_dir, create=False) as place:
         ceilings = _load_at(config_dir, place)
+    alone_allowed = rs.self_approval_allowed(Path(config_dir))
     return [
         {"entry": c.entry, "operation": c.operation, "class": c.data_class,
-         "state": "confirmed" if c.confirmed else "waiting for approval",
+         "state": "confirmed" if c.counts(alone_allowed) else "waiting for approval",
          "requested_by": c.requested_by, "confirmed_by": c.confirmed_by,
          "justification": c.justification}
         for c in sorted(ceilings, key=lambda c: (c.entry, c.operation or ""))
@@ -555,8 +574,13 @@ def cmd_request(args: argparse.Namespace) -> int:
                           args.justification, person=pa.acting_person())
     except CeilingError as exc:
         return _report(exc)
-    print(f"waiting for approval: {ceiling.describe()}; a second host account confirms it "
-          "with 'papaia-ctl catalog ceiling approve' and the same names.")
+    if rs.self_approval_allowed(Path(args.config_dir)):
+        print(f"waiting for approval: {ceiling.describe()}; approvals.four_eyes is off, so "
+              "'papaia-ctl catalog ceiling approve' with the same names confirms it, also "
+              "by you (audited as selbstfreigabe).")
+    else:
+        print(f"waiting for approval: {ceiling.describe()}; a second host account confirms "
+              "it with 'papaia-ctl catalog ceiling approve' and the same names.")
     return 0
 
 

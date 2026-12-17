@@ -37,10 +37,19 @@ SUBMISSION = Draft202012Validator(
 ACCOUNT = "svc-flow-events"
 
 
-def _config(tmp_path: Path) -> Path:
+def _config(tmp_path: Path, four_eyes: str = "on") -> Path:
+    """A configuration directory; four eyes on unless a test asks for off (the default of
+    an installation)."""
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
+    _four_eyes(config, four_eyes)
     return config
+
+
+def _four_eyes(config: Path, value: str) -> None:
+    path = config / "overlay" / "platform" / "approvals.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'four_eyes: "{value}"\n', encoding="utf-8")
 
 
 def _rows(config_dir: Path) -> list[dict]:
@@ -106,7 +115,6 @@ def test_an_approved_and_a_requested_admission_are_read():
         (_doc(_row(effects=[])), "effects must be distinct values"),
         (_doc(_row(state="pending")), "state must be requested or approved"),
         (_doc(_row(state="requested")), "names no approved_by"),
-        (_doc(_row(approved_by="host:anna")), "a second person must approve it"),
         (_doc(_row(approved_by=None)), "approved_by must name a host account"),
         (_doc(_row(requested_by="anna")), "requested_by must name a host account"),
     ],
@@ -183,6 +191,38 @@ def test_the_person_who_requested_never_approves(tmp_path):
         "paperless_gate.approve", "denied", "same_person"
     )
     assert list(SUBMISSION.iter_errors(denied)) == []
+
+
+def test_with_four_eyes_off_the_requester_approves_at_once_and_it_counts_only_while_off(
+    tmp_path,
+):
+    config = _config(tmp_path, "off")
+
+    assert pgs.approve(config, ACCOUNT, person="host:anna") == "approved"
+    assert _file(config)["admissions"] == [_row(approved_by="host:anna")]
+    row = _rows(config)[-1]
+    assert (row["operation"], row["result"], row["detail"]) == (
+        "paperless_gate.approve", "allowed", {"selbstfreigabe": True}
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+    assert pgs.load(config) == [pgs.Admission(ACCOUNT, ("read",), "host:anna", "host:anna")]
+
+    # Four eyes on: the self-approval waits for a second person again.
+    _four_eyes(config, "on")
+    assert pgs.load(config) == [pgs.Admission(ACCOUNT, ("read",), "host:anna")]
+    with pytest.raises(pgs.GateServiceError, match="a second person must approve it"):
+        pgs.approve(config, ACCOUNT, person="host:anna")
+    assert pgs.approve(config, ACCOUNT, person="host:ben") == "approved"
+    assert pgs.load(config) == [pgs.Admission(ACCOUNT, ("read",), "host:anna", "host:ben")]
+
+
+def test_with_four_eyes_off_a_waiting_admission_is_approved_by_its_requester(tmp_path):
+    config = _config(tmp_path)
+    assert pgs.approve(config, ACCOUNT, person="host:anna") == "requested"
+    _four_eyes(config, "off")
+
+    assert pgs.approve(config, ACCOUNT, person="host:anna") == "approved"
+    assert _rows(config)[-1]["detail"] == {"selbstfreigabe": True}
 
 
 def test_an_unnamed_person_neither_requests_nor_approves(tmp_path):
@@ -346,13 +386,13 @@ def test_the_realm_sync_refuses_an_unusable_file_before_any_change(tmp_path, cap
     config = _config(tmp_path)
     path = pgs.operator_path(config)
     path.parent.mkdir(mode=0o700)
-    path.write_text(yaml.safe_dump(_doc(_row(approved_by="host:anna"))), encoding="utf-8")
+    path.write_text(yaml.safe_dump(_doc(_row(state="pending"))), encoding="utf-8")
     os.chmod(path, 0o600)
 
     assert rs.sync({"": {}}, config, config) == 2
 
     err = capsys.readouterr().err
-    assert "Realm sync refused" in err and "a second person must approve it" in err
+    assert "Realm sync refused" in err and "state must be requested or approved" in err
 
 
 # ─── commands ────────────────────────────────────────────────────────────

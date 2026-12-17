@@ -845,11 +845,8 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   pairings, so a write pairing of the bill of materials reaches no client until
   `papaia-ctl pairing approve` is run by another host account than the one that
   requested it. The same person is refused while `approvals.four_eyes` is `on` (always
-  in profile `kritis`); while it is `off` (the default) the person who asked approves it, flagged `detail.selbstfreigabe` ([ADR 0042](adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md)).
-  Never alone, whatever the setting: a write pairing whose audience serves data class
-  `confidential` (`vertraulich`) or above, or whose class cannot be determined from the
-  active declarations (the highest `data_class_max` of the audience's operations).
-  The realm sync honours such a self-approval only while both hold; otherwise
+  in profile `kritis`); while it is `off` (the default) the person who asked approves it, flagged `detail.selbstfreigabe`, whatever data class the audience serves ([ADR 0042](adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
+  The realm sync honours such a self-approval only while the setting is `off`; otherwise
   it waits for a second person again and `pairing list` shows it as waiting. Every reader
   of `pairings.yaml` counts it the same way (`realm_sync.counted_pairings`).
 - `pairing approve --client --audience --effects` for a pairing outside the bill of
@@ -903,8 +900,8 @@ the account that owns the configuration directory ([ADR 0034](adr/0034-let-a-sec
   account than the one that requested it (as root, `SUDO_USER`, believed only then); the
   same person is refused and audited (`same_person`) while `approvals.four_eyes` is on
   (ADR 0042); the realm sync refuses a confirmed write pairing that does not name both
-  accounts and honours one naming the same account twice only while four eyes is off and
-  its audience serves no data class from `confidential` up. The audit row of the approval names the
+  accounts and honours one naming the same account twice only while four eyes is off
+  (ADR 0047). The audit row of the approval names the
   second account.
 
 The limit of the control: the account that owns the configuration directory holds the
@@ -1199,12 +1196,15 @@ admissions:
     effects: [read]
     state: approved            # requested | approved
     requested_by: host:anna
-    approved_by: host:ben      # another host account than requested_by
+    approved_by: host:ben      # another host account; the same one only while four eyes are off
 ```
 
 - Decisions: `papaia-ctl paperless-gate approve --account=...` by a first host account records
-  the admission as `requested`; by a second one it becomes `approved`. The same account is
-  refused (audit row `paperless_gate.approve`, result `denied`, error `same_person`).
+  the admission as `requested`; by a second one it becomes `approved`. While
+  `approvals.four_eyes` is on the same account is refused (audit row
+  `paperless_gate.approve`, result `denied`, error `same_person`); while it is off the first
+  run approves it (`approved_by` equals `requested_by`, audit `selbstfreigabe`), and the
+  realm sync takes such an admission as waiting once the setting is on (ADR 0047).
   `revoke` removes an admission. The only effect is `read`; `write` and `delete` are refused
   until the approval of destructive operations exists (Fidonis/papaia-kit#77). The account
   must be a service account of the naming register.
@@ -1554,7 +1554,7 @@ No Core changes required.
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
 | `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
-| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves those below data class `confidential` as the confirming account (ADR 0042) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
+| `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Exit 2 when refused (same person, other effects or roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
 | `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |

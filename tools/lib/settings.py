@@ -14,12 +14,11 @@ the platform catalog (`platform/services.json`), which every module reads:
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
 `selbstfreigabe`. The default is `off`; in security profile `kritis` it is always `on`,
-and switching it off is refused. The setting decides approvals of the modules only; it
-never applies to the resolution of pseudonyms, the deletion lock or write pairings of
-data class `vertraulich`, which always need a second person.
-Other write pairings of the host follow it as well (ADR 0042): a write pairing whose
-audience serves `confidential` (`vertraulich`) or above, or whose class cannot be
-determined, needs a second person whatever the setting (`realm_sync.counted_pairings`).
+and switching it off is refused. It decides the approvals of the modules and every
+approval of the host (write pairings, chat opt-ins, data class ceilings, the Paperless gate;
+ADR 0042, ADR 0047), whatever data class is concerned. The requests papaia-audit decides
+(the resolution of pseudonyms, the deletion lock, recertification, requests about a person
+without an account) do not follow it yet and always need a second person.
 
 Every value is checked before anything is written. A change is written atomically,
 leaves one `papaia.audit/1` row and renders the catalog at once; setting a value that is
