@@ -563,8 +563,14 @@ way: its `alpine-fixes` stage on the build platform has apk fetch the fixed
 package for the target architecture (`--arch`) in its exact version from the
 Alpine repositories of the base, check it with the base's signing keys and
 install it into a copy of the target base (`--root`, `--no-scripts`) without
-running any of its programs; the final stage copies only the package's files
-and the apk database. Today these are `krb5-libs` `1.22.4-r0` (CVE-2026-107364,
+running any of its programs; the final stage starts from `scratch` and copies the
+whole prepared file system, so apk's removal of the files of the version it
+replaced holds: no file of an older version (a library carries its version in its
+name) stays next to the new one. The final stage sets the environment of the base
+itself. apk keeps no log and no index cache, so the build stays reproducible.
+`tests/test_own_images_registry.py` reads the built image back and fails on a file
+that an older package version listed and no package lists any more, in this image
+and in the Debian-based ones. Today these are `krb5-libs` `1.22.4-r0` (CVE-2026-107364,
 CVE-2026-112315 to CVE-2026-112323, CVE-2026-118380, CVE-2026-119079,
 CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200, fixed from
 `1.22.3-r0` on; `1.22.4-r0` is the version the repositories of the base serve),
