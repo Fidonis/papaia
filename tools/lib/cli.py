@@ -1708,7 +1708,9 @@ def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
     shown with what the add-on would bring and refused, or, with
     --accept-unlisted-images, handed to --pending-file. Nothing is accepted here:
     addon.sh records the acceptance with `image-accept` once the add-on is
-    registered, so a failed install leaves nothing accepted. Exit code."""
+    registered, so a failed install leaves nothing accepted. At `addon upgrade` it is the
+    same, with the new version's directory: recorded once the add-on is switched to it,
+    in addition to what the version before was accepted with. Exit code."""
     addon_path = Path(args.addon_path or ".")
     manifest, error = deployment.load_addon_manifest(addon_path)
     if manifest is None or not isinstance(manifest, dict):
@@ -1729,8 +1731,10 @@ def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
     for line in images.addon_disclosure(args.addon, addon_path, manifest, refs):
         print(line)
     _write_pending(Path(args.pending_file), refs)
+    when = ("switched to the new version" if args.command == "addon-upgrade"
+            else "registered")
     print(f"{len(refs)} image(s) of add-on {args.addon} outside the bill of materials are "
-          "accepted once the add-on is registered.")
+          f"accepted once the add-on is {when}.")
     return 0
 
 
@@ -1777,12 +1781,18 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
         print("ERROR: --from-checkout checks every pin of the tree, --as-installed what the "
               "installation runs; pass one of them", file=sys.stderr)
         return 2
-    if (args.command == "addon-install") != bool(args.addon and args.addon_path):
-        print("ERROR: --addon and --addon-path go with --command=addon-install, and only "
-              "there", file=sys.stderr)
+    # `addon upgrade --accept-unlisted-images` names its add-on and the new version's
+    # directory like `addon install` does; any other check of an add-on takes neither.
+    names_addon = (args.command == "addon-install"
+                   or (args.command == "addon-upgrade" and args.accept_unlisted_images))
+    if names_addon != bool(args.addon and args.addon_path):
+        print("ERROR: --addon and --addon-path go with --command=addon-install, and with "
+              "--command=addon-upgrade and --accept-unlisted-images, and only there",
+              file=sys.stderr)
         return 2
-    if args.accept_unlisted_images and args.command != "addon-install":
-        print("ERROR: --accept-unlisted-images is for addon install", file=sys.stderr)
+    if args.accept_unlisted_images and args.command not in ("addon-install", "addon-upgrade"):
+        print("ERROR: --accept-unlisted-images is for addon install and addon upgrade",
+              file=sys.stderr)
         return 2
     if args.accept_unlisted_images != bool(args.pending_file):
         print("ERROR: --accept-unlisted-images and --pending-file go together",
@@ -1849,7 +1859,7 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"ERROR: image check: {exc}", file=sys.stderr)
         return 2
-    if (args.command == "addon-install" and problems
+    if (args.command in ("addon-install", "addon-upgrade") and args.addon and problems
             and all(p.unlisted for p in problems)
             and all(owner == args.addon for owner in owners)):
         return _addon_unlisted(args, problems, mirror)
@@ -1861,6 +1871,11 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
         _print_refusal(problems, total)
         if args.command == "upgrade":
             _unlisted_hint(problems, owners)
+        elif args.command == "addon-upgrade" and all(p.unlisted for p in problems):
+            print("The new version brings images whose repositories the bill of materials does "
+                  "not list. If you trust it, re-run 'papaia-ctl addon upgrade' with "
+                  "--accept-unlisted-images: exactly these digests are then accepted for this "
+                  "add-on and the decision is audited.", file=sys.stderr)
         print(f"Nothing was started. To start anyway for this one command, re-run "
               f"'{_retry_hint(args.command)}' with --insecure-images.", file=sys.stderr)
         return 2
