@@ -157,7 +157,7 @@ the suite. Studio, Data, Flow and the assistant are still no part of it.
   certificates only. Up to 1.13.0 it also held the keys of the local CA and of Keycloak's TLS.
   They are in `keys/` (mode 700) now: the key of the CA is mounted into no container,
   Keycloak's key into Keycloak alone. `doctor` fails its check `certs` while a private key is
-  in `certs/`. A security advisory follows.
+  in `certs/` ([GHSA-hpwc-rm76-xh7c](https://github.com/Fidonis/papaia/security/advisories/GHSA-hpwc-rm76-xh7c)).
 - jina-reranker-api 0.1.4 (profile `rag`, search result reranking) takes starlette 1.10.0, which
   fixes CVE-2026-48818 and CVE-2026-54283, and the fixed Debian 13 packages libzstd1, glibc,
   openssl and shadow; its base image is pinned by digest. No change to its API or configuration.
@@ -405,10 +405,10 @@ moves to it (see the upgrade notes).
 `papaia-ctl recover-snapshot` ends with exit status 3 while papaia-flow 0.1.0 is installed:
 `flow-lifecycle erasure-replay: failed (trigger)`. papaia-flow 0.1.0 knows the triggers
 `restore` and `rollback` only, not `recover-snapshot`, which the core passes since 1.13.0. Flow
-stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports `fail` for it. On
+stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports the step as open. On
 core 1.14.0, `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
-moves Flow to 0.2.0, which starts again; the step stays open until `papaia-ctl recover-snapshot`
-runs once more.
+moves Flow to 0.2.0, which starts again; `papaia-ctl recover-snapshot` run once more is meant to
+complete the open step (it passed with Flow 0.2.0 after `papaia-ctl addon start`).
 
 On 1.13.0, do not upgrade the core while this step is open. The final start of the upgrade runs
 the step again, Flow does not start, and the upgrade stops with the write lock on, so the
