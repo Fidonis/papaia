@@ -3989,6 +3989,13 @@ plane: `/v1` takes a static token and `/mcp` takes OIDC. Do not publish it throu
 The three volumes (`qdrant-storage`, `qdrant-ingest-cache`, `qdrant-ingest-state`) belong to the
 module `rag`, so `papaia-ctl backup` includes them and `restore --only=module:rag` restores them.
 
+The ingester runs as the account in `UID` and `GID` of the root `.env`, while a new volume takes the
+owner its image presets (1000:1000). The one-shot service `qdrant-ingest-init` therefore hands
+`qdrant-ingest-cache` and `qdrant-ingest-state` to that account before every start of the ingester;
+it changes only what does not belong to it yet, so it writes nothing on later starts. It makes an
+existing installation with another UID work after the next `papaia-ctl start`, with no manual
+`chown`.
+
 ### Outbound mail
 
 The `smtp` profile adds one service, `smtp-relay`, a Postfix relay that every service of the stack

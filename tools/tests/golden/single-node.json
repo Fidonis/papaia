@@ -1,6 +1,6 @@
 {
   "connect": {
-    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
+    "backup_manifest": "bd1175dce9f92a521dbd23e8162bc11e88908597906937331f331c758bd78075",
     "compose": {
       "config": "b2daf2d416c89df957f11a9578cc4a6bd83373dc7fab683e2e2df0d556383502",
       "version": "5.6.0"
@@ -95,7 +95,7 @@
     }
   },
   "default": {
-    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
+    "backup_manifest": "bd1175dce9f92a521dbd23e8162bc11e88908597906937331f331c758bd78075",
     "compose": {
       "config": "3225d611d11a71d6be1ef6e8f73bf1581b63fd7fb0202055e200846c4c8c1681",
       "version": "5.6.0"
@@ -187,7 +187,7 @@
     }
   },
   "external-oidc": {
-    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
+    "backup_manifest": "bd1175dce9f92a521dbd23e8162bc11e88908597906937331f331c758bd78075",
     "compose": {
       "config": "e5f32fca423dfde808b84e88cd263cb7b2cf47dc66f7fe08f42da9a922c58a05",
       "version": "5.6.0"
@@ -279,9 +279,9 @@
     }
   },
   "full": {
-    "backup_manifest": "42ae5afc7010ecea1ac1e1e7c6624d9f48c44bf9ecc32240a2ff5237c9d83ac1",
+    "backup_manifest": "bd1175dce9f92a521dbd23e8162bc11e88908597906937331f331c758bd78075",
     "compose": {
-      "config": "4faddf9a3604cb11a89e6ce0eec8a8bea7de348c80ac9eea4fa68e6e5da8ceef",
+      "config": "7a6645c8f5cb2303746668364cf4eabed970d67de1eff8987bc3e65b5e98fba8",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.14.0\nCONFIG_SEEDED=true\n",
@@ -293,7 +293,7 @@
       "deployed.lock",
       "deployment.yaml"
     ],
-    "status_json": "99331e5f1a2832f655663615e250b62cc3bcd60ea4f92442df5c884ee9ff01bf",
+    "status_json": "741e17dc31c68df46efa901c11bac6f8ae77a7b6ebdfc75623679c0b18f8fa6c",
     "tree": {
       ".env": "481cbdd36f8386117ece160ba31d51c0f98123c9863f80d52dbd5e20b46ada2a",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
