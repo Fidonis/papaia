@@ -57,7 +57,7 @@ RUN set -eu; \
         *) echo "unsupported platform $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     test "$(cat /target/etc/apk/arch)" = "$arch"; \
-    apk add --root=/target --arch="$arch" --no-scripts --no-logfile --no-cache --no-interactive \
+    apk add --root=/target --arch="$arch" --no-scripts --logfile=no --no-cache --no-interactive \
         "krb5-libs=1.22.4-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
         "busybox=$busybox" "busybox-binsh=$busybox" "ssl_client=$busybox" \
         "sqlite-libs=$sqlite"; \

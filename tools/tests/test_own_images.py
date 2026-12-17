@@ -253,7 +253,7 @@ def test_every_alpine_own_image_takes_the_fixed_packages():
         # with its signature checks on and without running any program of the target.
         # Without a log: apk puts the time of the run into /var/log/apk.log, which the
         # final stage copies, and the digest would change with every build.
-        for flag in ("--root=/target", '--arch="$arch"', "--no-scripts", "--no-logfile"):
+        for flag in ("--root=/target", '--arch="$arch"', "--no-scripts", "--logfile=no"):
             assert flag in run, f"{image.dockerfile}: apk runs without {flag}"
         assert "--allow-untrusted" not in run
         # Exactly the fixed packages in exactly the fixed versions, nothing else.
