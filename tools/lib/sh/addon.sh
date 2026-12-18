@@ -710,6 +710,23 @@ _addon_connect_core() {
     done
 }
 
+# Adds to the caller's `services` array the services that reach a listed one by its name.
+# work-web (nginx) resolves papaia-work-bff when it starts and keeps that address; `up
+# --no-deps` of the backend alone leaves it on the address of the container that is gone
+# (the workplace answers 502). Named in the same `up`, Compose restarts it when it recreates
+# the backend (`depends_on.restart` of work-web) and leaves it alone otherwise.
+_add_fronts_of_services() {
+    local service has_work_bff=0 has_work_web=0
+    for service in ${services[@]+"${services[@]}"}; do
+        [ "$service" = "papaia-work-bff" ] && has_work_bff=1
+        [ "$service" = "work-web" ] && has_work_web=1
+    done
+    if [ "$has_work_bff" -eq 1 ] && [ "$has_work_web" -eq 0 ]; then
+        services+=("work-web")
+    fi
+    return 0
+}
+
 # Step 1 of _addon_connect_core. $1 = addon name, $2 = 1 for --insecure-images,
 # rest = the `docker compose` file and env arguments of the core
 _addon_attach_core() {
@@ -739,6 +756,7 @@ _addon_attach_core() {
         fi
     done <<< "$listed"
     [ "${#services[@]}" -gt 0 ] || return 0
+    _add_fronts_of_services
     info "Joining ${services[*]} to the networks of $addon_name"
     local list verified=0
     list="$(mktemp)"
@@ -796,6 +814,7 @@ _core_rejoin_addon_networks() {
         fi
     done <<< "$listed"
     [ "${#services[@]}" -gt 0 ] || return 0
+    _add_fronts_of_services
     info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"
     local list verified=0
     list="$(mktemp)"
