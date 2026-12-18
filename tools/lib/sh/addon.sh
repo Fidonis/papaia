@@ -1654,8 +1654,9 @@ cmd_addon_uninstall() {
 # project of this installation (#768, #822). The add-on is deregistered by now and its
 # overrides are gone, so nothing joins the networks again: every network that still carries
 # the add-on's Compose project label is freed and removed.
-# - A container of the core project is detached from it (`docker network disconnect`); it
-#   keeps running, and a later recreate no longer joins the network.
+# - A container of the core project, running or stopped, is detached from it (`docker
+#   network disconnect`); it keeps running, and a later recreate no longer joins the network.
+#   A stopped leftover of the add-on itself is detached the same way.
 # - A network that another project's container still uses (another add-on's, or one that is
 #   not a Compose container at all) is kept and named, with the command that removes it.
 # Nothing without the add-on's label is touched. Nothing here fails the uninstall, which is
@@ -1676,7 +1677,7 @@ _addon_release_networks() {
         return 0
     fi
     local -a kept=()
-    local members member_name member_project users
+    local members member_name member_state member_project users
     while IFS=$'\t' read -r owner net; do
         # The listing is filtered by the label already; checking it again keeps a network of
         # another project out even if the filter was not applied.
@@ -1684,14 +1685,17 @@ _addon_release_networks() {
         # Stopped containers too: Docker removes a network under them, and they would then
         # fail to start with "network not found".
         if ! members="$(docker ps -a --filter "network=$net" \
-                --format "{{.Names}}"$'\t'"{{.Label \"com.docker.compose.project\"}}")"; then
+                --format "{{.Names}}"$'\t'"{{.State}}"$'\t'"{{.Label \"com.docker.compose.project\"}}")"; then
             kept+=("$net (its containers could not be listed: docker ps -a --filter network=$net)")
             continue
         fi
         users=""
-        while IFS=$'\t' read -r member_name member_project; do
+        while IFS=$'\t' read -r member_name member_state member_project; do
             [ -n "$member_name" ] || continue
-            if [ -n "$core_project" ] && [ "$member_project" = "$core_project" ]; then
+            # A stopped leftover of the add-on itself (a one-off `run`, for one) is detached
+            # like a core container; a running one is named.
+            if { [ -n "$core_project" ] && [ "$member_project" = "$core_project" ]; } \
+                    || { [ "$member_project" = "$project" ] && [ "$member_state" != "running" ]; }; then
                 if docker network disconnect "$net" "$member_name" >/dev/null; then
                     info "Detached $member_name from network $net."
                 else

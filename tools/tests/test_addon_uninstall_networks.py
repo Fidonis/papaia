@@ -73,7 +73,9 @@ docker() {
             ;;
         "ps -a")
             local net="${4#network=}"
-            awk -F'\\t' -v n="$net" '$3 == n { print $1 "\\t" $2 }' "@STATE@/members.tsv"
+            # A container name ending in -stopped stands for one that is not running.
+            awk -F'\\t' -v n="$net" '$3 == n { s = ($1 ~ /-stopped$/) ? "exited" : "running"
+                print $1 "\\t" s "\\t" $2 }' "@STATE@/members.tsv"
             ;;
         "network disconnect")
             [ "$4" != "@DISCONNECT_FAILS@" ] || { echo "disconnect refused" >&2; return 1; }
@@ -247,6 +249,18 @@ def test_a_container_that_cannot_be_detached_keeps_its_network_and_is_named(
     assert "docker network rm importer_net" not in calls
     assert f"docker network disconnect importer_net {CORE}-edge-1" in done.stderr
     assert "OK: addon uninstall complete: importer" in done.stdout
+
+
+def test_a_stopped_leftover_of_the_add_on_does_not_keep_the_network(tmp_path: Path) -> None:
+    done, calls, state = _run(
+        tmp_path,
+        [("importer_net", ADDON)],
+        [("importer-job-stopped", ADDON, "importer_net")],
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "docker network disconnect importer_net importer-job-stopped" in calls
+    assert _left(state) == []
 
 
 def test_networks_of_other_projects_are_never_touched(tmp_path: Path) -> None:
