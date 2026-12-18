@@ -366,6 +366,15 @@ def print_keycloak_checklist(
     # Clients named under `client_secrets` are created by `start` (keycloak_role_sync);
     # the others remain a manual import.
     managed_entries = keycloak_role_sync.managed_clients(manifest)
+    # In a distributed installation the sync runs on Keycloak's node with that node's
+    # bundle: the clients of an add-on on another node are not created there, so they stay
+    # the manual import they are without `client_secrets`, and the step says why.
+    from . import deployment, topology  # topology imports the render path, which imports this
+
+    elsewhere = topology.off_keycloak_node(deployment.load(config_dir), name)
+    by_hand: list[dict] = []
+    if elsewhere and managed_entries:
+        by_hand, managed_entries = managed_entries, []
     managed = [c["path"] for c in managed_entries]
     clients = [c for c in keycloak_cfg.get("clients") or [] if c not in managed]
     mappers = keycloak_cfg.get("client_mappers") or {}
@@ -436,6 +445,12 @@ def print_keycloak_checklist(
             print(f"   {addon_path / rel}")
         print()
         print("   Keycloak Admin UI → Clients → Import client.")
+        if by_hand and elsewhere:
+            print()
+            node, keycloak = elsewhere
+            print(f"   Add-on '{name}' runs on node '{node}', Keycloak on node '{keycloak}'.")
+            print("   'papaia-ctl start' creates the clients of add-ons on Keycloak's node only,")
+            print("   so its clients are imported by hand.")
         print()
         step += 1
     if mappers:
@@ -463,6 +478,8 @@ def print_keycloak_checklist(
         key_w = max(len(k) for k in replace_keys) + 2
         for key in replace_keys:
             hint = (replace_secret_cfg.get(key) or {}).get("hint", "")
+            if not hint and any(c["secret_env"] == key for c in by_hand):
+                hint = "the secret of the client you imported (Clients → <client> → Credentials)"
             suffix = f"  {hint}" if hint else ""
             print(f"   {key:<{key_w}}{suffix}")
         print()

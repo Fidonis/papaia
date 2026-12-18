@@ -1278,6 +1278,32 @@ def addon_node(topo: Topology, entry: dict) -> str:
     return str(entry.get("node") or "") or topo.controller
 
 
+def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | None:
+    """In a distributed installation with the bundled Keycloak: (the node of add-on `name`,
+    Keycloak's node) when the add-on does not run on Keycloak's node, else None.
+
+    `keycloak-role-sync` runs as a hook on Keycloak's node with that node's bundle, which
+    carries only the add-ons placed there, so the Keycloak clients of an add-on on another
+    node are not created by `start` or by that command (docs/architecture.md): they are
+    imported by hand. None on a single host, without the bundled Keycloak (an external
+    identity provider has no clients of the core's making either), for an add-on that is
+    not registered and for a topology that cannot be read (`validate` reports it)."""
+    try:
+        topo = load(deployed)
+    except TopologyError:
+        return None
+    if not topo.distributed:
+        return None
+    profiles = ((deployed or {}).get("core") or {}).get("profiles") or []
+    if "keycloak" not in active_services(profiles):
+        return None
+    entry = next((a for a in (deployed or {}).get("addons") or [] if a.get("name") == name), None)
+    if entry is None:
+        return None
+    node, keycloak = addon_node(topo, entry), topo.node_of("keycloak")
+    return (node, keycloak) if node != keycloak else None
+
+
 def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     """The catalogue services whose containers an add-on's Seam-1 override attaches to its
     network (`networks.attach`). Names the core does not have are left to the
