@@ -126,6 +126,33 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 (catalog entry `qdrant.collections`). The pinned 0.5.3 ignores all of these settings and does
 not offer the operation; they take effect with the pin of 0.6.0 (Fidonis/papaia#864).
 
+## Operations of the search server
+
+The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
+the search server; its `operations.json` is generated from that file. Besides the operations
+of 0.5.x and `set_collection_class` of 0.6.0, it declares those of qdrant-mcp-rbac 0.7.0:
+
+| Operation | Effect | Highest data class | What it does |
+|---|---|---|---|
+| `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
+| `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
+| `read_document` | read | `confidential` | the pieces of one document in order, paged |
+| `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
+| `add_personal_document` | write | `personal` | stores a text in the person's own collection |
+| `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
+| `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
+| `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
+
+The personal operations take no collection name: the server derives the collection
+(`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
+it, not even for an administrator. The pinned 0.5.3 does not offer any of these operations
+and refuses a call as unknown; they take effect with the pin of 0.7.0 (Fidonis/papaia#864).
+
+**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
+The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that
+carries them, and no operation of the entry answers in the shape a widget reads (`count`, or
+`items` with `title`); `list_collections` answers with `collections`.
+
 ## Encryption at rest
 
 The vectors in Qdrant carry the texts of the documents in their payload, and the ingester

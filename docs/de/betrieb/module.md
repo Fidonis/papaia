@@ -567,7 +567,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
   dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.
 
-Die Datenklasse je Sammlung, die Audit-Zeilen des Suchservers (Quelle `mcp-qdrant`) und
-docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten
+Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.7.0: die
+Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
+Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
+(`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch
+Sammlungsverwalter (`export_personal_data`, `erase_personal_data`).
+
+Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
+`mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten
 (Fidonis/papaia#864). Bis dahin ignorieren die eingesetzten Versionen die Einstellungen;
 `--rag-docling` bleibt bis dahin besser aus.
