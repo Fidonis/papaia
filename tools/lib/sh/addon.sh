@@ -1716,7 +1716,7 @@ _addon_release_networks() {
     if [ "${#kept[@]}" -gt 0 ]; then
         warn "Addon $addon_name is uninstalled, but not every network it created was removed:"
         local item
-        for item in "${kept[@]}"; do
+        for item in ${kept[@]+"${kept[@]}"}; do
             warn "  $item"
         done
         warn "Once nothing uses a network any more, 'docker network rm <network>' removes it;"
