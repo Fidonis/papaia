@@ -30,10 +30,11 @@ def _generated_overrides_carry_the_marker(monkeypatch):
 
     def checked(path, content, *, mode=common.SHARED_FILE_MODE):
         path = Path(path)
+        folder = path.parent.parts[-2:]
         generated = (
             path.name.startswith("docker-compose.")
             and path.name.endswith(".override.yml")
-            and (path.parent.name == "overrides" or path.parent.parts[-2:] == ("overrides", "addons"))
+            and (folder[-1:] == ("overrides",) or folder == ("overrides", "addons"))
         )
         assert not generated or common.is_generated_override(content), (
             f"{path.name} is written without the marker line (common.generated_override_text)"
