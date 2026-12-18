@@ -103,6 +103,10 @@ RAG_CATCH_ALL = "rag.qdrant"
 RAG_SERVER = "Qdrant"
 RAG_KEY_TOOLS = ("search_collection_by_text",)
 MAX_RAG_COLLECTIONS = 200
+# What the render derives from the ingest catalog: kept current over an operator's own
+# entry of the same id, whose texts (system, coverage, topics, examples, not covered) win.
+# The operator opens an entry for more roles in overrides.yaml.
+RAG_GENERATED_FIELDS = ("access", "required_roles", "governance_proposal")
 
 _VALID_ON_DENIED = ("hidden", "acknowledge")
 
@@ -544,12 +548,25 @@ def collect_sources(
     if RAG_PROFILE in active_profiles:
         collections, collection_warnings = rag_collection_sources(config_dir)
         rejection_warnings.extend(collection_warnings)
-        taken = [c for c in collections if c["id"] in entries]
-        for entry in taken:
-            rejection_warnings.append(
-                f"knowledge map: {entry['id']} is declared already "
-                f"({origins[entry['id']]}); the entry of the collection is left out"
-            )
+        for generated in [c for c in collections if c["id"] in entries]:
+            source_id = generated["id"]
+            if origins[source_id] != "operator":
+                rejection_warnings.append(
+                    f"knowledge map: {source_id} is declared already "
+                    f"({origins[source_id]}); the entry of the collection is left out"
+                )
+                continue
+            # The operator's own entry for the collection (papaia-manager saves a drafted
+            # one under this id): its texts stay, the fields the render derives from the
+            # ingest catalog stay current.
+            merged = {k: v for k, v in entries[source_id].items() if k != "provenance"}
+            merged.update({k: generated[k] for k in RAG_GENERATED_FIELDS})
+            merged = rename_servers(merged, names)
+            _validate_entry(merged, f"module:{RAG_PROFILE}+operator")
+            merged["provenance"] = {"declared_by": f"module:{RAG_PROFILE}",
+                                    "operator_text": True}
+            entries[source_id] = merged
+            origins[source_id] = f"module:{RAG_PROFILE}"
         _add([c for c in collections if c["id"] not in entries], f"module:{RAG_PROFILE}")
 
     inventory_warnings = _add_inventory(config_dir, repo_root, entries)

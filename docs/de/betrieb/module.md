@@ -577,7 +577,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
   ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
-  nennt.
+  nennt. Ein eigener Eintrag des Betreibers mit derselben Kennung (der Manager speichert dort
+  einen Entwurf) behält seine Texte; Zugriffsweg, Rollen und Vorschlag bleiben aktuell.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).

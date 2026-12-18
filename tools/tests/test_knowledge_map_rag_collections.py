@@ -117,16 +117,40 @@ def test_an_operator_override_opens_an_entry_and_adds_topics(workspace):
     assert entries["rag.alpha"]["topics"][0]["id"] == "finance.reports"
 
 
-def test_an_operator_source_with_the_same_id_wins(workspace):
+def test_an_operator_entry_with_the_same_id_keeps_its_texts_and_gets_current_fields(
+    workspace,
+):
+    # papaia-manager saves a drafted entry for a collection under rag.<collection>.
     repo, config = workspace
-    _catalog(config, [_job("a", "alpha")])
+    _catalog(config, [_job("a", "alpha", schedule={"every": "1h"})])
     own = config / knowledge_map.SOURCES_REL_PATH
     own.parent.mkdir(parents=True, exist_ok=True)
-    own.write_text(yaml.safe_dump({"sources": [
-        {"id": "rag.alpha", "system": "Alpha", "coverage": "the operator's own entry"},
+    own.write_text(yaml.safe_dump({"sources": [{
+        "id": "rag.alpha", "system": "Alpha", "coverage": "the operator's own entry",
+        "topics": [{"id": "alpha.reports", "label": "Reports"}],
+        "access": [{"via": "rag", "target": "Qdrant", "collection": "alpha",
+                    "freshness": "stale text"}],
+        "required_roles": ["everyone"],
+    }]}), encoding="utf-8")
+    entries, warnings = knowledge_map.collect_sources(repo, config, {"rag"}, [])
+    alpha = entries["rag.alpha"]
+    assert warnings == []
+    assert alpha["coverage"] == "the operator's own entry"
+    assert alpha["topics"] == [{"id": "alpha.reports", "label": "Reports"}]
+    assert alpha["access"][0]["freshness"].endswith("refreshed by a (every 1h)")
+    assert alpha["required_roles"] == ["qdrant-admin"]
+    assert alpha["provenance"] == {"declared_by": "module:rag", "operator_text": True}
+
+
+def test_an_add_on_entry_with_the_same_id_wins_with_a_warning(workspace, tmp_path):
+    repo, config = workspace
+    _catalog(config, [_job("a", "alpha")])
+    (repo / "src/ai/rag/knowledge.yaml").write_text(yaml.safe_dump({"sources": [
+        {"id": "rag.qdrant", "system": "Document search", "coverage": "every collection"},
+        {"id": "rag.alpha", "system": "Alpha", "coverage": "declared by the module"},
     ]}), encoding="utf-8")
     entries, warnings = knowledge_map.collect_sources(repo, config, {"rag"}, [])
-    assert entries["rag.alpha"]["provenance"]["declared_by"] == "operator"
+    assert entries["rag.alpha"]["coverage"] == "declared by the module"
     assert any("rag.alpha is declared already" in w for w in warnings)
 
 

@@ -101,7 +101,11 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   suggests `internal`, until the operator names its roles in `overrides.yaml` and its class
   in `governance.yaml`. A collection removed from the catalog leaves the map on the next
   render; a collection whose id would collide with another entry gets none and a render
-  warning, and an operator declaration with the same id wins.
+  warning. An operator declaration in `sources.yaml` with the same id (papaia-manager saves a
+  drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
+  queries, not covered) win, and `access`, `required_roles` and `governance_proposal` stay
+  as the render derives them; a module or add-on declaration with the same id wins with a
+  warning.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents
