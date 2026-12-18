@@ -138,6 +138,13 @@ everyone. So after `setup`,
 matter), and a second account, for example the one that approves pairings, needs only read
 access to the checkout. `doctor ctl_runtime` reports the environment.
 
+The management panel runs `papaia-ctl` in its own container against the mounted checkout,
+where the host's interpreter, on which the environment is built, does not exist. Only in that
+case (inside a container, and the environment's base interpreter is not there) `lib.cli`
+runs on the container's Python (`PAPAIA_PYTHON` or the first one on `PATH` at 3.12 or
+newer), which has to import the kit and PyYAML and pass the same ownership and write-bit
+checks as the environment. `tools/.runtime` stays as the host built it.
+
 #### macOS
 
 papAIa runs on Docker Desktop for Mac, on Apple Silicon and Intel. What differs from a

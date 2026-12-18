@@ -4536,7 +4536,8 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
         # the environment there is built on the host's interpreter, which the image does
         # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
         problem = ctl_runtime.image_problem(str(tools))
-        built = f"the environment ({target[:12]}) was built on an interpreter this container does not have"
+        built = (f"the environment ({target[:12]}) was built on an interpreter this "
+                 "container does not have")
         if problem:
             return CheckResult(
                 name, FAIL,

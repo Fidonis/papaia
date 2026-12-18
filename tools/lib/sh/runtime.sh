@@ -113,12 +113,11 @@ _ctl_runtime_in_container() {
 # ctl_runtime.built_elsewhere). On the host that is a broken environment; in a container it is
 # the host's, whose interpreter lives under another path than the image's.
 _ctl_runtime_built_elsewhere() {
-    local link="$1" record="$1/papaia-ctl-base" path count=0
+    local link="$1" record="$1/papaia-ctl-base" path
     [ -d "$link" ] && [ -f "$record" ] || return 1
     [ -x "$link/bin/python" ] || return 0
     while IFS= read -r path || [ -n "$path" ]; do
         case "$path" in /*) ;; *) continue ;; esac
-        count=$((count + 1))
         [ -e "$path" ] || return 0
     done < "$record"
     return 1
