@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lib import cli_addon, compat, doctor
 from lib import pairing_approval as pa
@@ -499,6 +500,30 @@ def test_an_older_target_core_names_the_generation_the_audience_needs():
     )
     account["audiences"] = ["mcp-flow"]
     assert [g for _, g in compat.manifest_generation_features(manifest)] == [7]
+
+
+def test_an_installed_add_on_declares_its_fields_in_the_manifest(tmp_path):
+    addon, config = tmp_path / "papaia-flow", tmp_path / "config"
+    addon.mkdir()
+    config.mkdir(mode=0o700)
+    manifest = {
+        "name": "papaia-flow", "version": "0.5.0", "requires": {"addon_api": [28]},
+        "module_members": {"fields": ["mail"]}, "exposes": _declaring().exposes,
+    }
+    (addon / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (config / "deployment.yaml").write_text(yaml.safe_dump(
+        {"addons": [{"name": "papaia-flow", "path": str(addon), "active": True}]}
+    ), encoding="utf-8")
+
+    (account,) = pm.declared(config, REPO)["papaia-flow"]
+    assert (account.id, account.person_fields) == (ACCOUNT, ("mail",))
+    # the gate takes the key with a core of generation 28 and refuses an older one
+    assert ("module_members", 28) in compat.manifest_generation_features(manifest)
+    del manifest["exposes"]  # the gate reads a full catalog entry, not this realm fixture
+    for current, fits in ((28, True), (27, False)):
+        result = compat.evaluate_addon(
+            "papaia-flow", manifest, compat.CoreTarget(addon_api=(1, current)))
+        assert (result.status == compat.STATUS_OK) is fits, result
 
 
 @posix
