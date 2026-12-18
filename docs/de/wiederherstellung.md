@@ -159,7 +159,9 @@ höchstens 60 Minuten.
   Startete ein Add-on ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen, warnt die
   Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
-  `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie.
+  `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
+  auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
+  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
