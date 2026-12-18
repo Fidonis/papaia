@@ -2700,6 +2700,14 @@ per active add-on, attaching the core containers to that add-on's isolated bridg
 `docker-compose.litellm-config.override.yml`, which labels LiteLLM with a hash of its rendered
 configuration so that `start` recreates it when the configuration changes.
 
+Every generated override starts with the line `# papaia-ctl: generated override, do not edit`
+(one header for all generators; a generator's own comment may follow it). Do not edit these
+files: the next render writes them again. A file you add to `overrides/` or `overrides/addons/`
+yourself is yours and is recognised by the missing first line. Name it
+`overrides/docker-compose.<own-name>.override.yml` (core) or
+`overrides/addons/docker-compose.<add-on>-<own-name>.override.yml` (add-on), with a name of your
+own that is neither an add-on's nor the name of a generated file.
+
 **Directory layout of `$PAPAIA_CONFIG_DIR`** — it mirrors `src/`:
 
 ```
@@ -2716,7 +2724,7 @@ ${PAPAIA_CONFIG_DIR}/
 │                           #   tiles.yaml · jobs/ · audit.log
 ├── addons/<name>/.env      # per-add-on secrets
 ├── overlay/                # customer config overrides (highest merge layer)
-└── overrides/              # auto-generated Compose overrides
+└── overrides/              # Compose overrides: generated ones start with a marker line
 ```
 
 `certs/` is mounted read-only into many services of the core and of the add-ons, so it holds
@@ -4806,7 +4814,7 @@ Common failure modes — OIDC redirect mismatches, cookie loops behind oauth2-pr
 └── papaia-config/             ← PAPAIA_CONFIG_DIR (generated, never committed)
     ├── deployment.yaml         # installation manifest
     ├── overlay/                # customer config overrides (highest merge layer)
-    └── overrides/              # auto-generated Compose overrides
+    └── overrides/              # Compose overrides: generated ones start with a marker line
 ```
 
 ---

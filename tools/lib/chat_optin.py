@@ -593,7 +593,8 @@ def _override(network: str, addon: str) -> bytes:
         "services": {RELAY: {"networks": [network]}},
         "networks": {network: {"external": True}},
     }
-    return (head + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)).encode()
+    body = head + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
+    return common.with_generated_marker(body).encode()
 
 
 def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:

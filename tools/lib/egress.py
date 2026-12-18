@@ -574,8 +574,6 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             },
             "networks": {network: {"external": True}},
         }
-        common.atomic_write(
-            out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
-        )
+        common.atomic_write(out, common.generated_override_text(override))
         written.append(out)
     return written

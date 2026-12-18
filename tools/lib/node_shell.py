@@ -461,7 +461,7 @@ def materialize(ctx: Context) -> None:
         override = {"services": {link.GATEWAY_SERVICE: {"user": f"{os.getuid()}:{os.getgid()}"}}}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
-            json.dumps(override, indent=2) + "\n",
+            common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
         )
 
 

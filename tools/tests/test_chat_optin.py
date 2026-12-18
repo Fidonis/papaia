@@ -25,7 +25,7 @@ import yaml
 from install_helpers import REPO, Installation
 from jsonschema import Draft202012Validator
 
-from lib import catalog, chat_optin, cli, cli_addon, render_core
+from lib import catalog, chat_optin, cli, cli_addon, common, render_core
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
 from tests.test_ctl_standalone_commands import BASH, needs_bash
@@ -570,7 +570,9 @@ def test_the_relay_joins_the_app_network_of_a_served_add_on_only(tmp_path):
 
     _allow(inst, ANNA)
     gen_override.generate_overrides(inst.config, inst.repo)
-    doc = yaml.safe_load((inst.config / OVERRIDE).read_text(encoding="utf-8"))
+    text = (inst.config / OVERRIDE).read_text(encoding="utf-8")
+    assert text.startswith(common.GENERATED_MARKER + "\n")
+    doc = yaml.safe_load(text)
     assert doc == {
         "services": {RELAY: {"networks": ["papaia-probe-net"]}},
         "networks": {"papaia-probe-net": {"external": True}},

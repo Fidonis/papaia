@@ -1,3 +1,4 @@
+# papaia-ctl: generated override, do not edit
 services:
   nginx-proxy-manager:
     networks:

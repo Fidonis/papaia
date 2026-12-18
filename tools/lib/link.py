@@ -710,7 +710,7 @@ def write_node_files(
     )
     common.atomic_write(
         staging / "overrides" / GATEWAY_OVERRIDE,
-        yaml.safe_dump(gateway_override(plan_, node, bundle_root, image), sort_keys=False),
+        common.generated_override_text(gateway_override(plan_, node, bundle_root, image)),
     )
 
 

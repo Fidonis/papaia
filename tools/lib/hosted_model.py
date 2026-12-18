@@ -544,7 +544,7 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
         },
         "networks": {net: {"name": net, "internal": True}},
     }
-    common.atomic_write(out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False))
+    common.atomic_write(out, common.generated_override_text(override))
     return out
 
 
