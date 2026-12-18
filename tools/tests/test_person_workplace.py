@@ -17,12 +17,12 @@ from tests.test_audit_person_requests import CONFIRM
 from tests.test_audit_read import DANA, EMIL
 from tests.test_audit_read import signer as signer  # noqa: F401 - the shared fixture
 from tests.test_person import (
+    _BASH,
     ANNA,
     CORE_PROFILES,
     REPO,
     SUBMISSION,
     Modules,
-    _BASH,
     _bash,
     _erase,
     _export,
