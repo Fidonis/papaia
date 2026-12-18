@@ -71,9 +71,9 @@ conversation uses. So the render gives the chat's MCP entry `Qdrant` one static 
 - One hosted model at `public` lowers the class for the whole chat: from then on the chat
   finds only `public` collections. Keep hosted models in a separate installation, or set the
   header yourself (below) knowing that every model of the chat then reads what it returns.
-- An endpoint of the chat that does not lead to the gateway (an `openAI` section, a `custom`
-  entry with another address) has no route class: the header is then `public`. So it is
-  without the profile `litellm` or without any route.
+- An endpoint of the chat that does not lead to the gateway (a provider section with its own
+  key or address, a `custom` entry with another address) has no route class: the header is
+  then `public`. So it is without the profile `litellm` or without any route.
 - The header follows the gateway configuration of the same render: `papaia-ctl start` after a
   change of a route class sets it again.
 

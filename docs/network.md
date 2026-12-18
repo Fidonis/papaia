@@ -167,11 +167,14 @@ tools/papaia-ctl start
 - **The pool** (`PAPAIA_SUBNET_POOL` in the root `.env`, sticky) is a private IPv4 range
   inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. It is cut into blocks of
   `/PAPAIA_SUBNET_BLOCK` (24 to 28, default 24, `--subnet-block=N`) and must hold at least
-  16 of them: /8 to /20 for blocks of /24, up to /24 for blocks of /28.
+  16 of them: /8 to /20 for blocks of /24, up to /24 for blocks of /28. The 16 core networks
+  fill such a pool on their own; the exits and the networks of add-ons need more blocks, so
+  choose a pool of at least 32 blocks (/19 for blocks of /24, /23 for blocks of /28).
 - **The core networks** take the first blocks in a fixed order: `papaia-net` the first,
   then `papaia-egress-net`, the three audit networks, `papaia-lifecycle-net`, the three
   replay networks, `papaia-chat-relay-net`, `papaia-docker-gate-net`,
-  `papaia-prefs-db-net` and the two networks of the connection registry. Their addresses
+  `papaia-prefs-db-net`, the two networks of the connection registry, `papaia-work-db-net`
+  and `papaia-rag-extract-net`. Their addresses
   depend on the pool alone and do not change from start to start.
 - **Every other network** gets the next free block once and keeps it
   (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, papaia-audit and

@@ -49,13 +49,18 @@ def test_one_public_route_lowers_the_class_for_the_whole_chat():
 
 @pytest.mark.parametrize("chat", [
     _chat(GATEWAY, {"name": "Hosted", "baseURL": "https://api.example.invalid/v1"}),
-    _chat(GATEWAY, openAI={"apiKey": "user_provided"}),
+    _chat(GATEWAY, hostedProvider={"apiKey": "user_provided"}),
     _chat({"name": "Near", "baseURL": "http://litellm:40000/v1"}),
 ])
 def test_an_endpoint_outside_the_gateway_makes_the_chat_public(chat):
     gateway = _routes(**{"papaia-chat": "professional_secret"})
     assert rag_chat.outside_endpoints(chat)
     assert rag_chat.chat_route_class(chat, gateway) == "public"
+
+
+def test_a_section_that_only_configures_the_chat_is_no_provider():
+    chat = _chat(GATEWAY, all={"streamRate": 25}, assistants_like={"disableBuilder": True})
+    assert rag_chat.outside_endpoints(chat) == []
 
 
 @pytest.mark.parametrize("gateway", [None, {"model_list": []},

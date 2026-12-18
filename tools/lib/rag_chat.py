@@ -31,10 +31,10 @@ SERVER = "Qdrant"
 PROFILE = "rag"
 # The address of the gateway as the chat's custom endpoint names it.
 GATEWAY_BASE = "http://litellm:4000"
-# Endpoint sections of librechat.yaml that name no model provider: they only configure the
-# chat. Every other section is a provider of its own; `custom` entries are judged by their
-# address.
-_CHAT_SECTIONS = frozenset({"custom", "all", "agents"})
+# A section of `endpoints` other than `custom` is a model provider of its own when it names
+# a key, an address or models; sections that only configure the chat name none of these.
+# `custom` entries are judged by their address.
+_PROVIDER_FIELDS = ("apiKey", "baseURL", "models")
 # The web search of the chat and the MCP entry of its scraper. Both are in the shipped
 # librechat.yaml and work while the profile librechat-websearch runs their services
 # (src/services/searxng, src/services/firecrawl, src/ai/mcp-firecrawl).
@@ -59,7 +59,11 @@ def outside_endpoints(librechat: object) -> list[str]:
     endpoints = librechat.get("endpoints") if isinstance(librechat, dict) else None
     if not isinstance(endpoints, dict):
         return []
-    found = sorted(k for k in endpoints if isinstance(k, str) and k not in _CHAT_SECTIONS)
+    found = sorted(
+        name for name, section in endpoints.items()
+        if isinstance(name, str) and name != "custom" and isinstance(section, dict)
+        and any(field in section for field in _PROVIDER_FIELDS)
+    )
     custom = endpoints.get("custom")
     for index, entry in enumerate(custom if isinstance(custom, list) else ()):
         if not _gateway_endpoint(entry):

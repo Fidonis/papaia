@@ -35,7 +35,7 @@ def _rag_env(config_dir: Path) -> dict[str, str]:
 
 
 def _model(name: str, **info) -> dict:
-    entry: dict = {"model_name": name, "litellm_params": {"model": f"openai/{name}"}}
+    entry: dict = {"model_name": name, "litellm_params": {"model": f"hosted_vllm/{name}"}}
     if info:
         entry["model_info"] = info
     return entry

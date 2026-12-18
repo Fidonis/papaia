@@ -193,6 +193,10 @@ def test_the_networks_of_the_project_lie_in_the_pool(installation, tmp_path, cap
         free = [
             str(b) for b in pool.subnets(new_prefix=BLOCK) if str(b) not in expected.values()
         ]
+        if not free:
+            # The core networks fill the smallest pool (16 blocks) on their own.
+            assert len(subnet_pool.CORE_NETWORKS) >= len(list(pool.subnets(new_prefix=BLOCK)))
+            return
         _docker("network", "create", "--subnet", free[-1], foreign)
         problems = subnet_pool.start_problems(inst.config, inst.repo)
         assert any(foreign in p and free[-1] in p for p in problems), problems
