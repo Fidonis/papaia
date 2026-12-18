@@ -694,10 +694,13 @@ tools/scan-images gate --report=r.json --artifact=<ref> --no-fix=no-fix.txt
 most 90 days ahead, countersigned by the security officer. A CRITICAL finding
 with a fix of an own image is never excepted.
 
-**Exceptions for a third-party image** are allowed only for a finding with a
-fix whose distribution already ships the fixed package while the upstream
-image is not rebuilt yet. The entry is scoped to the scanned digest, which the
-checkout must pin, and ends at most 14 days after it was added:
+**Exceptions for any other image** (a third-party image, or an image of the
+project that the core does not build, see below) are allowed only for a finding
+with a fix that the image cannot take in yet: its distribution already ships
+the fixed package while the upstream image is not rebuilt, or a component of
+the image has no release with the fix yet. The entry is scoped to the scanned
+digest, which the checkout must pin, and ends at most 14 days after it was
+added:
 
 ```yaml
   - image: docker.io/library/postgres@sha256:<digest>  # the pinned digest, no tag
@@ -712,11 +715,48 @@ checkout must pin, and ends at most 14 days after it was added:
 ```
 
 The gate refuses such an entry without a digest, with a tag, with a longer
-term, with an `added` date in the future, for an own image or for a digest the
-checkout no longer pins; it waives nothing for another digest. Re-pin the
-rebuilt upstream image before the entry expires; an expired entry fails the
-scan. The third-party pins of the core are reported by
-`.github/workflows/image-scan.yml`, which is report-only and not a gate.
+term, with an `added` date in the future, for an own image, for a digest the
+checkout no longer pins and, for an image under `ghcr.io/fidonis/`, with the
+severity CRITICAL; it waives nothing for another digest. Re-pin the rebuilt
+image before the entry expires; an expired entry fails the scan of its image.
+An entry for one digest never fails or waives the scan of another image.
+
+**Pinned images the core does not build.** The images of the own-image
+declaration are built and scanned by "Core images". Every other image the
+compose files pin is scanned by `.github/workflows/image-scan.yml` on a pull
+request that changes `src/`, `security/exceptions.yaml` or the scanner, every
+Monday and on demand. The workflow splits the list by where the image is
+published:
+
+- An image under `ghcr.io/fidonis/` (the module images the core pins, such as
+  `papaia-me`, `papaia-manager` or `qdrant-mcp-rbac`) is built in a repository of
+  the project and can be rebuilt on a fixed base like an own image. A CRITICAL
+  or HIGH finding with a fix fails the job of the image, decided by the same
+  gate (`tools/scan-images pinned`) and the rule above, with the exceptions of
+  this file: the entries for the digest of the image (at most 14 days, HIGH
+  only). The rebuild is done in the image's repository; pin its new digest in
+  the compose files afterwards. A CRITICAL finding with a fix always fails.
+- Any other image is an upstream image: a new upstream tag fixes it, so its job
+  only reports. The list of fixable CRITICAL findings is in the log of the job
+  and the counts are in the step summary.
+
+The list comes from the pins of the compose files: a new `ghcr.io/fidonis/`
+pin is gated without a change to the workflow. A "Gate self test" job of the
+workflow checks on every run that a seeded finding with a fix fails an image
+under `ghcr.io/fidonis/` and passes any other image.
+
+The step summary of each run has one table with a line per image: its scope,
+the repository its `org.opencontainers.image.source` label names, the counts
+of CRITICAL and HIGH findings with a fix, the findings excepted, the findings
+without a fix and the result (`fails`, `passes`, `report only`). When an image
+fails, the summary names it with its repository, which is the one to rebuild; an
+image without the label is named as such. The Trivy report of each image is
+kept for 90 days as the artefact `trivy-<image>`. Locally:
+
+```sh
+tools/scan-images pinned --report=trivy-<image>.json --artifact=<ref>
+tools/scan-images summary --reports=reports/ --images=images.json
+```
 
 **Monthly review.** On the first working day of each month a maintainer reads
 `no-fix.txt` of the latest "Core images" run on the milestone branch (or the
