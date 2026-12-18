@@ -36,6 +36,10 @@ MAX_SERVICES = 8
 WRITER = "papaia-ctl/revocations"
 
 _SERVICE_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\Z")
+# The volume of the add-ons under any project name, and no volume that only ends like it.
+_PROJECT_COPY_RE = re.compile(
+    r"\A\$(?:\{PAPAIA_PROJECT(?:[:?-][^}]*)?\}|PAPAIA_PROJECT)-revocations\Z"
+)
 _DEFAULT_REF_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-([^}]*))?\}")
 
 
@@ -83,7 +87,7 @@ def unknown_services(manifest: dict, addon_path: Path) -> list[str]:
 def _core_volume(name: str) -> bool:
     """Whether `name`, as a compose file writes it, is one of the two volumes of the list
     under whatever project name."""
-    if name.startswith("${PAPAIA_PROJECT") and name.endswith("-revocations"):
+    if _PROJECT_COPY_RE.match(name):
         return True
     plain = _DEFAULT_REF_RE.sub(lambda match: match.group(1) or "", name)
     return plain in (VOLUME, CORE_VOLUME) or plain.endswith(f"_{CORE_VOLUME}")
@@ -190,7 +194,6 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     one of every other add-on, and of all while the profile `lifecycle` is off. Returns the
     overrides that exist afterwards."""
     from . import deployment  # deployment imports compat, which imports this module
-    from . import realm_sync as rs  # the audit log; needs the runtime environment
 
     config_dir = Path(config_dir)
     env = common.parse_env_file(config_dir / ".env")
@@ -218,6 +221,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     pending += [(out, None) for out in _orphans(config_dir, names)]
     if not pending:
         return kept
+    from . import realm_sync as rs  # the audit log; needs the runtime environment
+
     try:
         with rs.AuditLog(
             rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER

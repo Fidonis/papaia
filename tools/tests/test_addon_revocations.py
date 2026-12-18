@@ -181,6 +181,7 @@ def test_the_gate_refuses_a_service_the_compose_file_does_not_have(tmp_path):
     {"papaia-revocations": {"external": True}},
     {"list": {"external": True, "name": "papaia-revocations"}},
     {"list": {"external": True, "name": "${PAPAIA_PROJECT:-papaia}-revocations"}},
+    {"list": {"external": True, "name": "${PAPAIA_PROJECT}-revocations"}},
     {"list": {"external": True, "name": "papaia_papaia-security-state"}},
     {"papaia-security-state": {"external": True}},
     {"list": {"driver_opts": {
@@ -205,7 +206,11 @@ def test_a_mount_of_the_folder_of_the_core_volume_is_refused(tmp_path):
 def test_a_volume_of_the_add_on_with_a_similar_name_is_its_own(tmp_path):
     compose = {
         "services": {"alpha-mcp": {"image": "x", "volumes": ["revocations:/data"]}},
-        "volumes": {"revocations": None, "token-revocations": {}},
+        "volumes": {
+            "revocations": None,
+            "token-revocations": {},
+            "own": {"name": "${PAPAIA_PROJECT:-papaia}-alpha-revocations"},
+        },
     }
 
     assert _check(tmp_path, {}, compose).status != compat.STATUS_ERROR

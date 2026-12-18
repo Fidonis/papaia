@@ -65,7 +65,7 @@ Image und Volume einmal gezählt.
 | `knowledge-map` | 1 | 1 | 1 | 0 | KI-Landkarte |
 | `librechat` | 6 | 6 | 6 | 0 | Chat mit Datenbanken und Weiterleitung zu Werkzeugservern außerhalb der Suite (`papaia-chat-relay`) |
 | `librechat-websearch` | 8 | 8 | 2 | 0 | Websuche für den Chat |
-| `lifecycle` | 4 | 2 | 2 | 0 | Entzug, Löschjournal des Anmeldedienstes, Startsperre, Nachspielen von Löschungen in Chat und Modell-Gateway (`papaia-replay`) |
+| `lifecycle` | 4 | 2 | 3 | 0 | Entzug, Löschjournal des Anmeldedienstes, Startsperre, Nachspielen von Löschungen in Chat und Modell-Gateway (`papaia-replay`) |
 | `litellm` | 3 | 3 | 2 | 0 | Modell-Gateway mit Datenbank und Messwerten |
 | `localai` | 2 | 2 | 2 | 0 | lokales Modell (Profil `small`; nativ auf einem Mac ohne Container) |
 | `manager` | 2 | 2 | 0 | 0 | Manager und `papaia-docker-gate` |
@@ -77,7 +77,7 @@ Image und Volume einmal gezählt.
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
 | `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
-| `gesamt` | 54 | 44 | 27 | 3 | alle Kern-Profile |
+| `gesamt` | 54 | 44 | 28 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 
