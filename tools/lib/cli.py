@@ -593,7 +593,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
         backup_override = round_record["answers"]["backup_target"]
-    tree = envtree.stamp_backup_dir(tree, override=backup_override)
+    # A root .env an earlier setup wrote (PAPAIA_VERSION) keeps its backup target whatever
+    # path it names; only a first setup derives the default.
+    tree = envtree.stamp_backup_dir(
+        tree, override=backup_override, configured=bool(stored_before.get("PAPAIA_VERSION"))
+    )
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
     # The first writes. The root .env goes last: until it is there, the next setup is still
@@ -886,6 +890,19 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
         )
         return 1
     try:
+        # A job of this installation that runs holds the port legitimately; with none, a
+        # listener on the port is somebody else's and the job would only restart in a loop
+        # on "address already in use" while `start` waits for a download.
+        current = localai_native.state(label)
+        conflict = localai_native.port_conflict(
+            root, own_pid=current.pid if current.running else None
+        )
+        if conflict:
+            print(
+                f"ERROR: native LocalAI not started: {conflict}. The launchd job was not loaded.",
+                file=sys.stderr,
+            )
+            return 1
         result = localai_native.start_job(
             home, label, localai_native.plist_path(label), restart=args.restart
         )
@@ -904,13 +921,31 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
     if localai_native.wait_ready(url, timeout):
         print(f"LocalAI answers on {url}")
         return 0
-    print(
-        f"WARNING: LocalAI does not answer on {url} after {timeout:g} s. It keeps starting in"
-        " the background (the first start downloads the Metal backend). Log: "
-        f"{result.log}; state: launchctl print {localai_native.service_target(label)}",
-        file=sys.stderr,
-    )
+    print(_not_ready_message(url, timeout, home, label, result.log), file=sys.stderr)
     return 0
+
+
+def _not_ready_message(url: str, timeout: float, home: Path, label: str, log: Path) -> str:
+    """What to tell the operator when /readyz stayed silent: the last lines of the job's log,
+    which show a refused bind or a failing download, instead of a guess. The first start's
+    backend download is named only while no backend is on disk."""
+    tail = localai_native.log_tail(home)
+    lines = [f"WARNING: LocalAI does not answer on {url} after {timeout:g} s."]
+    if tail:
+        lines.append(f"Last lines of {log}:")
+        lines.extend(f"    {line}" for line in tail)
+    else:
+        lines.append(f"The log {log} is empty or missing.")
+    if not localai_native.backend_downloaded(home):
+        lines.append(
+            "No backend is installed yet: the first start downloads the Metal backend, which"
+            " needs internet access and can take a while."
+        )
+    lines.append(
+        f"The job keeps retrying in the background; state: launchctl print"
+        f" {localai_native.service_target(label)}"
+    )
+    return "\n".join(lines)
 
 
 def _launchd_or_skip(root: dict[str, str], verb: str) -> bool:
@@ -2122,7 +2157,12 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
-    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root):
+    # The profiles of a partial `start` (--profiles=LIST); without them, every profile of
+    # the installation counts.
+    started = (
+        {p.strip() for p in args.profiles.split(",") if p.strip()} if args.profiles else None
+    )
+    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root, started):
         return 1
     return 0
 
@@ -2649,6 +2689,24 @@ def cmd_breakglass(args: argparse.Namespace) -> int:
     return breakglass.main(
         args.action, tree, config_dir, address=args.address,
         test_password_file=args.test_password_file, repo_root=Path(args.repo_root),
+    )
+
+
+def cmd_breakglass_step(args: argparse.Namespace) -> int:
+    """The step of `breakglass create|rotate|status` that runs in the one-shot container
+    (lib/breakglass.py `_run_in_container`). The password of `create` and `rotate` is read
+    from standard input, one line; a terminal on standard input is refused."""
+    config_dir = Path(args.config_dir)
+    password = None
+    if args.action != "status":
+        if sys.stdin is None or sys.stdin.isatty():
+            print("Refused: the password is read from a pipe, not a terminal", file=sys.stderr)
+            return 2
+        password = sys.stdin.readline().strip()
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return breakglass.run_step(
+        args.action, tree, config_dir, address=args.address,
+        correlation=args.correlation_id, password=password,
     )
 
 
@@ -5080,6 +5138,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy_list.set_defaults(func=cmd_proxy_list)
 
     p_npm = sub.add_parser("npm-provision")
+    p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
 
     p_secrets_rotate = sub.add_parser("secrets-rotate")
@@ -5183,6 +5242,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_breakglass.add_argument("--address", default=None)
     p_breakglass.add_argument("--test-password-file", default=None)
     p_breakglass.set_defaults(func=cmd_breakglass)
+
+    # What the one-shot container runs for `breakglass` (lib/keycloak_admin_path.py).
+    p_breakglass_step = sub.add_parser("breakglass-step")
+    p_breakglass_step.add_argument(
+        "--action", choices=("create", "rotate", "status"), required=True
+    )
+    p_breakglass_step.add_argument("--address", default=None)
+    p_breakglass_step.add_argument("--correlation-id", default=None)
+    p_breakglass_step.set_defaults(func=cmd_breakglass_step)
 
     p_kc_console = sub.add_parser("keycloak-console")
     p_kc_console.add_argument("--action", choices=("open", "close", "status"), required=True)

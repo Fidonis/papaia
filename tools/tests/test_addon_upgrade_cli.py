@@ -56,13 +56,14 @@ py_cli() {
             for a in "$@"; do
                 case "$a" in --answers-file=*) cp "${a#*=}" "@LOG@.answers" ;; esac
             done
+            @APPLY_HOOK@
             return @APPLY_RC@
             ;;
         addon-rollback-plan)
             printf 'FROM\\t1.1.0\\nTO\\t1.0.0\\nPATH\\t@ADDON_PATH@\\nRESTORE_POINT\\t@POINT@\\n'
             return @PLAN_RC@
             ;;
-        addon-rollback-apply) return @ROLLBACK_RC@ ;;
+        addon-rollback-apply) @APPLY_HOOK@; return @ROLLBACK_RC@ ;;
         image-accept) return @ACCEPT_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
@@ -73,6 +74,8 @@ py_cli() {
 docker() {
     echo "docker $*" >> "@LOG@"
     case " $* " in
+        *" ps "*" papaia-egress "*) [ "@EGRESS_RUNNING@" = 1 ] && echo e9 || true ;;
+        *" up -d --no-deps papaia-egress "*) return @EGRESS_UP_RC@ ;;
         *" -f @ROOT@/src/docker-compose.yml "*" ps "*)  # the core
             [ "@CORE_RUNNING@" = 1 ] && echo c0re || true ;;
         *" ps "*) [ "@RUNNING@" = 1 ] && echo abc123 || true ;;
@@ -100,7 +103,15 @@ _verify_images() {
     case "@IMAGES_REFUSE@" in *"[$n]"*) return 2 ;; esac
 }
 # lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
-_core_overrides() { CORE_OVERRIDES=(); }
+# The files that exist stand for the usable ones (their networks exist).
+_core_overrides() {
+    local f
+    CORE_OVERRIDES=()
+    for f in "$CONFIG_DIR"/overrides/docker-compose.*.override.yml; do
+        [ -f "$f" ] && CORE_OVERRIDES+=(-f "$f")
+    done
+    return 0
+}
 # lifecycle.sh's npm-provision and keycloak-role-sync; test_addon_start_core.py covers what
 # connects an add-on to the core. STEP_FAILS names the step that fails.
 _provisioning_step() {
@@ -128,6 +139,10 @@ _DEFAULTS = {
     "ROLLBACK_RC": "0",
     "ACCEPT_RC": "0",
     "IMAGES_REFUSE": "",
+    # What the apply step does to the egress attachment (test_addon_upgrade_egress.py).
+    "APPLY_HOOK": ":",
+    "EGRESS_RUNNING": "0",
+    "EGRESS_UP_RC": "0",
     "CID": "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b",
 }
 
