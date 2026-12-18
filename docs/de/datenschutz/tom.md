@@ -58,7 +58,7 @@ Abnahmebericht der Version.
 |---|---|---|---|
 | Abnahmebericht je Version mit allen Kriterien dieser Unterlage | PLT-70 | Lieferunterlagen | Plattform |
 | Verzeichnis der Verarbeitungstätigkeiten wird aus den Erklärungen der Module erzeugt und im CI auf Gleichlauf geprüft | EXK-PLT-65-A2 | [Verzeichnis Kern](vvt/kern.md) | Plattform |
-| Schwachstellen-Scan der eigenen Images beim Build bei jeder Änderung und täglich (erneuter Scan des Stands des Standardzweigs); Schwachstellen-Scan der Fremd-Images wöchentlich und bei jeder Änderung unter `src/` | EXK-PLT-71-A4 | [Lizenz und Bezug](../betrieb/lizenz-und-bezug.md#5-unterstützung-und-sicherheitskorrekturen) | Plattform |
+| Schwachstellen-Scan der eigenen Images beim Build bei jeder Änderung und täglich (erneuter Scan des Stands des Standardzweigs); Schwachstellen-Scan der Fremd-Images wöchentlich und bei jeder Änderung unter `src/`; ein Modul-Image von Fidonis (`ghcr.io/fidonis/`) besteht den Scan nur ohne kritischen oder hohen Befund mit verfügbarer Korrektur, bei einem Fremd-Image wird nur berichtet | EXK-PLT-71-A4 | [Lizenz und Bezug](../betrieb/lizenz-und-bezug.md#5-unterstützung-und-sicherheitskorrekturen) | Plattform |
 | Regelmäßige Durchsicht der Rollen und der Audit-Abfragen | PLT-64 | [Protokollierung](protokollierung.md) | Betreiber |
 
 ## Pseudonymisierung

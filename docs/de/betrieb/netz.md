@@ -93,6 +93,18 @@ tools/papaia-ctl start
 - Für eine verteilte Installation steht die Option nicht zur Verfügung. Alternative ohne
   papaia-ctl: `default-address-pools` im Docker-Daemon; das startet alle Container des
   Hosts neu.
+- **Netz eines deinstallierten Moduls:** Ein Dienst des Kerns, der an einem Netz eines Moduls
+  hängt (der Edge-Proxy, ein Dienst, den eine Kopplung erreicht, `papaia-egress`), behält es nach
+  dem eigenen `down` des Moduls („Resource is still in use“). Das Netz behält den Bereich aus dem
+  Pool, gehört zu keinem Projekt der Installation mehr, und `start` lehnt mit „overlaps the Docker
+  network … which does not belong to this installation“ ab. `addon uninstall` löst deshalb die
+  Container des Kerns von jedem Netz, das das Compose-Projekt des Moduls als Label trägt, und
+  entfernt es; der Kern läuft weiter. Ein Netz, das noch ein Container eines anderen Projekts
+  nutzt, bleibt stehen und wird mit dem Befehl zum Entfernen genannt. Hat ein früheres Release ein
+  solches Netz hinterlassen, von Hand entfernen und neu starten:
+  `docker network inspect <Netz> --format '{{range .Containers}}{{.Name}} {{end}}'`, je Container
+  `docker network disconnect <Netz> <Container>`, dann `docker network rm <Netz>` und
+  `papaia-ctl start`.
 - **Standard-Pools erschöpft:** Ohne eigenen Pool nimmt jedes Netz eines Moduls, das keinen
   eigenen Bereich festlegt, einen Bereich aus den Standard-Pools von Docker, neben den Netzen
   aller anderen Compose-Projekte des Hosts. Paperless 3.1.0 (papaia-addons 1.6.0) legt
