@@ -10,11 +10,13 @@ Uses only Python stdlib — no third-party dependencies.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,6 +34,7 @@ from . import (
     proxies,
     sign_in,
     startgate,
+    status,
     uninstall_journal,
 )
 from .envtree import EnvTree
@@ -674,6 +677,106 @@ def _paperless_route(
 NPM_API_IN_STACK = "http://nginx-proxy-manager:81"
 
 
+# The labels Compose puts on every container, and the proxy manager's service name.
+_PROJECT_LABEL = "com.docker.compose.project"
+_SERVICE_LABEL = "com.docker.compose.service"
+NPM_SERVICE = "nginx-proxy-manager"
+_PS_TIMEOUT_SECONDS = 20
+_PS_FORMAT = "\t".join(
+    ("{{.Names}}", '{{.Label "' + _PROJECT_LABEL + '"}}', '{{.Label "' + _SERVICE_LABEL + '"}}',
+     "{{.Ports}}")
+)  # fmt: skip
+# One published mapping of `docker ps`: `127.0.0.1:8181->81/tcp`, `:::8181->81/tcp`, a range
+# `0.0.0.0:8180-8182->8180-8182/tcp`.
+_PUBLISHED = re.compile(r":(\d+)(?:-(\d+))?->")
+
+
+@dataclass(frozen=True)
+class PortHolder:
+    """A running container that publishes a host port: its name and the Compose project
+    and service it belongs to (empty for a container Compose did not start)."""
+
+    name: str
+    project: str
+    service: str
+
+    def describe(self) -> str:
+        project = f"project '{self.project}'" if self.project else "no Compose project"
+        return f"container {self.name} ({project})"
+
+
+def _publishes(ports: str, port: int) -> bool:
+    for match in _PUBLISHED.finditer(ports):
+        first = int(match.group(1))
+        last = int(match.group(2) or first)
+        if first <= port <= last:
+            return True
+    return False
+
+
+def _published_by(port: str) -> list[PortHolder] | None:
+    """The running containers that publish the host port `port`; None when Docker cannot
+    be asked (no CLI, no daemon access), so the caller does not guess."""
+    if not port.isdigit():
+        return None
+    result = status.run_command(["docker", "ps", "--format", _PS_FORMAT], _PS_TIMEOUT_SECONDS)
+    if result.returncode != 0:
+        return None
+    found: list[PortHolder] = []
+    for line in result.stdout.splitlines():
+        fields = line.rstrip("\r").split("\t")
+        if len(fields) == 4 and _publishes(fields[3], int(port)):
+            found.append(PortHolder(fields[0], fields[1], fields[2]))
+    return found
+
+
+def _project(root: dict[str, str]) -> str:
+    return root.get("COMPOSE_PROJECT_NAME", "").strip() or status.DEFAULT_PROJECT
+
+
+def _is_own(holder: PortHolder, project: str) -> bool:
+    return holder.project == project and holder.service == NPM_SERVICE
+
+
+def own_proxy_runs(root: dict[str, str], nginx: dict[str, str]) -> bool:
+    """Whether this installation's own proxy manager is known to run: on the host, its
+    container publishes `NPM_API_LOCAL_PORT`. Inside a container (papaia-manager) the
+    proxy manager is the service on the stack's own network and is taken as running."""
+    if common.in_container():
+        return True
+    holders = _published_by(nginx.get("NPM_API_LOCAL_PORT", "8181")) or []
+    return any(_is_own(h, _project(root)) for h in holders)
+
+
+def own_proxy_problem(root: dict[str, str], nginx: dict[str, str]) -> str | None:
+    """Why the proxy manager that answers on `NPM_API_LOCAL_PORT` is not this installation's,
+    or None.
+
+    The port defaults to 8181 for every installation, so a second installation on the host
+    would log in to the first one's proxy manager and, with matching credentials, write its
+    proxy hosts there. Where `docker ps` names the containers that publish the port, one of
+    them has to be the `nginx-proxy-manager` of this installation's Compose project. Where
+    Docker cannot be asked, or no running container publishes the port, nothing is known
+    against it and the provisioning goes on. Not asked inside a container
+    (papaia-manager): there the proxy manager is the service on the stack's own network."""
+    if common.in_container():
+        return None
+    port = nginx.get("NPM_API_LOCAL_PORT", "8181")
+    holders = _published_by(port)
+    if not holders:
+        return None
+    project = _project(root)
+    if any(_is_own(h, project) for h in holders):
+        return None
+    elsewhere = "; ".join(h.describe() for h in holders)
+    return (
+        f"NPM_API_LOCAL_PORT {port} is published by {elsewhere}, not by the proxy manager of"
+        f" this installation (Compose project '{project}'). Nothing was provisioned. Give this"
+        f" installation a port of its own with NPM_API_LOCAL_PORT in {_NGINX_NODE}/.env and run"
+        " 'papaia-ctl start' again"
+    )
+
+
 def _api_base_url(nginx: dict[str, str]) -> str:
     """Where this process reaches the NPM admin API.
 
@@ -988,11 +1091,18 @@ class _EdgeCertificates:
 
 
 def provision_npm_hosts(
-    tree: EnvTree, config_dir: Path | None = None, repo_root: Path | None = None
+    tree: EnvTree,
+    config_dir: Path | None = None,
+    repo_root: Path | None = None,
+    started: set[str] | None = None,
 ) -> bool:
     """Create NPM proxy hosts for all active services, skipping existing ones.
 
-    No-op when REVERSE_PROXY_PROVIDER is not 'internal_nginx'.
+    No-op when REVERSE_PROXY_PROVIDER is not 'internal_nginx', or when `started` (the
+    profiles of a partial `start`) does not name `nginx` and this installation's own proxy
+    manager is not known to run (`own_proxy_runs`): switching a module on starts its
+    profile alone and still needs its host. Stops with False when the proxy manager on
+    `NPM_API_LOCAL_PORT` is another installation's (`own_proxy_problem`).
     Idempotent: already-existing domain names are silently skipped.
     With `config_dir`, also puts the header strip into the proxy's `server_proxy.conf`
     and creates or corrects the Paperless route (lib/paperless_gate.py); with
@@ -1003,6 +1113,17 @@ def provision_npm_hosts(
     """
     root = tree.get("", {})
     if root.get("REVERSE_PROXY_PROVIDER") != "internal_nginx":
+        return True
+    if (
+        started is not None
+        and "nginx" not in started
+        and not own_proxy_runs(root, tree.get(_NGINX_NODE, {}))
+    ):
+        print(
+            "NPM provisioning skipped: the nginx profile is not part of this start and this"
+            " installation's proxy manager is not running.",
+            flush=True,
+        )
         return True
 
     # With several proxies, the hosts of this one (lib/proxies.py); None serves every host.
@@ -1037,6 +1158,11 @@ def provision_npm_hosts(
         _wait_for_npm(base_url)
     except TimeoutError as exc:
         print(f"NPM provisioning skipped: {exc}", file=sys.stderr, flush=True)
+        return False
+
+    foreign = own_proxy_problem(root, nginx)
+    if foreign:
+        print(f"ERROR: NPM provisioning: {foreign}", file=sys.stderr, flush=True)
         return False
 
     token = _get_token(base_url, email, password)
@@ -1219,6 +1345,11 @@ def correct_idp_host(tree: EnvTree, config_dir: Path) -> bool:
         domain, fwd_host, fwd_port, fwd_scheme, ssl_verify, ws, admin_until=admin_until
     )
     route = ingress.Route("core", label, (domain,), url, fwd_host, fwd_port, fwd_scheme, "")
+    foreign = own_proxy_problem(root, nginx)
+    if foreign:
+        print(f"ERROR: the proxy host of {domain} was not corrected: {foreign}",
+              file=sys.stderr, flush=True)  # fmt: skip
+        return False
     try:
         _wait_for_npm(base_url, timeout=30)
         token = _get_token(base_url, nginx.get("NPM_ADMIN_EMAIL", "admin@papaia.local"), password)

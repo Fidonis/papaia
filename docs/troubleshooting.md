@@ -174,9 +174,16 @@ launchctl print "gui/$(id -u)/de.fidonis.papaia.<project>.localai"
   persists means the file served is not the published one.
 - **The first start hangs**: LocalAI downloads its Metal backend on the first start, which
   needs internet access. The models come from the init job (`docker logs` of
-  `localai-model-init`); a 5.4 GB model can take an hour or more.
-- **The port is busy**: another process listens on `LOCALAI_EXT_PORT`. Stop it, or change the
-  port and re-run `setup` and `start`.
+  `localai-model-init`); a 5.4 GB model can take an hour or more. When `start` gives up
+  waiting for `/readyz`, it quotes the last lines of `logs/localai.log` and mentions the
+  backend download only while no backend is installed yet; read those lines before waiting.
+- **The port is busy**: another process listens on `LOCALAI_EXT_PORT`. Before it loads the
+  launchd job, `start` tries to bind `127.0.0.1:<LOCALAI_EXT_PORT>`; where the port is taken
+  it loads nothing, names the port and (where `lsof` can see it) the process, and the native
+  LocalAI stays off while the rest of the stack starts. Stop that process, or change the port
+  and re-run `setup` and `start`. A job of this installation that already runs holds the port
+  legitimately and is left alone. A busy port that `start` did not catch (a process that took
+  it after the check) shows as `bind: address already in use` in the quoted log lines.
 - **Models in LiteLLM answer 404 or connection refused**: LiteLLM reaches the process at
   `http://host.docker.internal:<LOCALAI_EXT_PORT>/v1`, which only Docker Desktop resolves.
 - **Models in LiteLLM answer 401**: LocalAI still runs with an older `LOCALAI_API_KEY`. Run

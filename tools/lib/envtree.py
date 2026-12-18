@@ -278,7 +278,9 @@ def workspace_dir_warning(tree: EnvTree, repo_root: Path) -> str | None:
 _BACKUP_DIR_PLACEHOLDER = "/srv/papaia/backup"
 
 
-def stamp_backup_dir(tree: EnvTree, *, override: str | None = None) -> EnvTree:
+def stamp_backup_dir(
+    tree: EnvTree, *, override: str | None = None, configured: bool = False
+) -> EnvTree:
     """Populate the root .env's PAPAIA_BACKUP_DIR -- the default target of
     `papaia-ctl backup` -- from `setup --backup-dir=PATH`, or derive it as
     <PAPAIA_WORKSPACE_DIR>/backup.
@@ -286,6 +288,11 @@ def stamp_backup_dir(tree: EnvTree, *, override: str | None = None) -> EnvTree:
     Precedence: an explicit --backup-dir always wins; otherwise a real value
     already in the tree is kept (sticky, like stamp_workspace_dir), and only
     the shipped placeholder or an empty value is replaced by the derived path.
+
+    `configured` says that an earlier setup wrote the root .env (it holds PAPAIA_VERSION):
+    every value in it was stamped or chosen then, so a non-empty one is kept even when it
+    equals the placeholder. An operator who passed `--backup-dir=/srv/papaia/backup` chose
+    that path, and the next setup without the flag must not move it below the workspace.
 
     This lives here rather than in resolve.py because the derived default hangs
     off the *stamped* PAPAIA_WORKSPACE_DIR, which is only final after every
@@ -297,8 +304,8 @@ def stamp_backup_dir(tree: EnvTree, *, override: str | None = None) -> EnvTree:
         root["PAPAIA_BACKUP_DIR"] = override
         return tree
     current = root.get("PAPAIA_BACKUP_DIR", "")
-    if current and current != _BACKUP_DIR_PLACEHOLDER:
-        return tree  # operator-customised -- leave it sticky
+    if current and (configured or current != _BACKUP_DIR_PLACEHOLDER):
+        return tree  # chosen or stamped by an earlier setup -- leave it sticky
     workspace = root.get("PAPAIA_WORKSPACE_DIR", "")
     if workspace:
         root["PAPAIA_BACKUP_DIR"] = f"{workspace.rstrip('/')}/backup"
