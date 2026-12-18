@@ -1590,7 +1590,8 @@ applies the copy it keeps itself, if its version can. Otherwise the add-on start
 `papaia-ctl` warns that what was deleted in it since the restore point may be back; `doctor`
 repeats it until you confirm with
 `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. After `--restart-clean` and
-`rollback` that is always so: they delete the module's copy as well. An add-on whose journal
+`rollback` that is so unless the add-on names the volume of its copy (label
+`de.fidonis.erasure.volume`), which they then keep. An add-on whose journal
 does lie at the target stays down until the profile is on. See
 [docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
 

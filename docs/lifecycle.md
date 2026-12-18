@@ -318,8 +318,8 @@ key when it is empty; one with content stops `render`.
 
 With the profile off there is no journal at the backup target: a module has only its own copy,
 in a volume no backup holds. A plain `restore` leaves that volume alone. `restore
---restart-clean`, and so `rollback`, deletes it with every other named volume: the copy is
-`missing` afterwards. Each of them and `recover-snapshot` leave the module's `erasure-replay`
+--restart-clean`, and so `rollback`, deletes it with every other named volume, and the copy is
+`missing` afterwards, unless the add-on names that volume (below). Each of them and `recover-snapshot` leave the module's `erasure-replay`
 due as ever, and the core decides what that comes to when the add-on starts (`start`, `addon
 start`). This also settles a step an earlier core left due.
 
@@ -329,6 +329,26 @@ start`). This also settles a step an earlier core left due.
 | Profile off, no journal of the add-on was ever there | The action runs with `PAPAIA_ERASURE_TARGET=none`; see below. |
 | Profile off, entries of the add-on: in its journal, counted in `epoch`, at the target recorded in `security/erasure-journal-target`, or in the mirror | The add-on stays down, the action does not run. Add `lifecycle` to `COMPOSE_PROFILES`, then `papaia-ctl start` and `papaia-ctl addon start <name>`. |
 | Profile off, nobody can tell: the target or the mirror is not reachable, the folder cannot be read or was there once and is gone, `epoch` is damaged | The add-on stays down, the action does not run. Make it readable, then `papaia-ctl addon start <name>`. |
+
+**The volume of the copy.** An add-on whose own copy lies in a volume of its own names it
+on the service of its `erasure-replay` action:
+
+```yaml
+services:
+  migrate:                                   # the service of `erasure-replay`
+    labels:
+      de.fidonis.erasure.local-copy: "1"
+      de.fidonis.erasure.volume: "erasure"   # a key under `volumes:` of this file
+volumes:
+  erasure:
+```
+
+`restore --restart-clean`, and so `rollback`, then removes the add-on's containers, deletes its
+other named volumes one by one and leaves this one in place; the module applies it afterwards.
+A restore point that holds the volume does not overwrite it, unless it is empty. The volume has
+to hold nothing but the journal: whatever else is in it survives a "clean" restore as well. A
+label that names no key under `volumes:` leaves every volume of that add-on in place, with a
+warning. Add-ons without the label are deleted as a whole, as before.
 
 What the module answers to `PAPAIA_ERASURE_TARGET=none`:
 

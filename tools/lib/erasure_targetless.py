@@ -3,9 +3,10 @@
 The journals lie at the target only while the `lifecycle` profile is on
 (lib/erasure_journal.py). Without it a module keeps its deletions in a local copy, a volume
 no backup holds. A plain `restore` leaves that volume alone; `restore --restart-clean`, and so
-`rollback`, deletes it with the others. All of them and `recover-snapshot` leave each add-on's
-`erasure-replay` due, and a module that takes the journal at the target for the only complete
-one refuses then: the add-on would never start again.
+`rollback`, deletes it with the others, unless the add-on names it with the label
+`de.fidonis.erasure.volume` (journal_volumes). All of them and `recover-snapshot` leave each
+add-on's `erasure-replay` due, and a module that takes the journal at the target for the only
+complete one refuses then: the add-on would never start again.
 
 What can be missing then is only what was deleted in the module itself:
 `papaia-ctl person erase` refuses without the journal folder.
@@ -54,6 +55,9 @@ from . import common, erasure_journal
 ENV = "PAPAIA_ERASURE_TARGET"
 KEPT, NONE = "kept", "none"
 LABEL = "de.fidonis.erasure.local-copy"
+# On the service of the add-on's `erasure-replay` action: the key under `volumes:` of the
+# volume that holds its own copy of its erasure journal. `restore --restart-clean` keeps it.
+VOLUME_LABEL = "de.fidonis.erasure.volume"
 # Written by lib/render_core.py (JOURNAL_TARGET_FILE) once the folder exists at a target.
 TARGET_FILE = Path("security") / "erasure-journal-target"
 MIRROR_VAR = "PAPAIA_ERASURE_MIRROR_DIR"
@@ -205,6 +209,51 @@ def refusal(config_dir: Path, module: str, why: TargetRefused) -> str:
         f"{env_file} to the target in use, then run 'papaia-ctl addon start {module}' "
         "(docs/lifecycle.md)"
     )
+
+
+# ── the add-on's own copy ────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Volumes:
+    """What `restore --restart-clean` does with the volumes of an add-on that names the copy
+    of its erasure journal: `keep` and `drop` are (key under `volumes:`, volume name), the
+    name empty where the compose file does not spell it out. `problem`: why the named volume
+    cannot be told apart from the others; nothing of the add-on is deleted then."""
+
+    keep: tuple[str, str] | None = None
+    drop: tuple[tuple[str, str], ...] = ()
+    problem: str | None = None
+
+
+def journal_volumes(addon_path: Path, service: str, project: str) -> Volumes | None:
+    """None when `service`, that of the add-on's `erasure-replay` action, names no volume:
+    every volume is deleted as ever."""
+    try:
+        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text(encoding="utf-8"))
+        definition = doc["services"].get(service) or {}
+        labels = definition.get("labels") or {}
+        declared = doc.get("volumes") or {}
+        if isinstance(labels, list):
+            labels = dict(str(item).partition("=")[::2] for item in labels)
+        if VOLUME_LABEL not in labels:
+            return None
+        named = str(labels[VOLUME_LABEL])
+        if named not in declared:
+            return Volumes(problem=f"the label {VOLUME_LABEL} of service {service} names "
+                                   f"{named!r}, which is no key under volumes:")
+        keep, drop = None, []
+        for key, spec in declared.items():
+            spec = spec or {}
+            name = str(spec.get("name") or (key if spec.get("external") else f"{project}_{key}"))
+            name = "" if "$" in name else name
+            if key == named:
+                keep = (str(key), name)
+            elif not spec.get("external"):
+                drop.append((str(key), name))
+    except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return Volumes(problem="its docker-compose.yml cannot be read")
+    return Volumes(keep=keep, drop=tuple(drop))
 
 
 # ── the answer of the module ─────────────────────────────────────────────────

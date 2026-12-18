@@ -926,7 +926,8 @@ cmd_restore() {
     fi
     if [ "$restart_clean" -eq 1 ]; then
         warn "  --restart-clean: named volumes are DELETED first. Any volume not in"
-        warn "  this restore point loses its data permanently."
+        warn "  this restore point loses its data permanently. Kept: the copy of its erasure"
+        warn "  journal an add-on names (label de.fidonis.erasure.volume)."
     fi
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
@@ -1702,10 +1703,85 @@ _restore_teardown() {
     else
         info "Stopping and removing containers (core + addons)..."
     fi
+    _RESTORE_KEPT_VOLUMES=""
     if [ -f "$CONFIG_DIR/deployment.yaml" ]; then
-        _addon_compose_all down ${extra[@]+"${extra[@]}"}
+        if [ "$with_volumes" -eq 1 ]; then
+            _restore_teardown_addons_clean
+        else
+            _addon_compose_all down
+        fi
     fi
     docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
+}
+
+# The volumes `--restart-clean` left in place as an add-on's own copy of its erasure journal.
+_RESTORE_KEPT_VOLUMES=""
+
+# The volume names of the Compose volume $2 of project $1: the name the compose file gives
+# it ($3), or, where that is not spelled out, the volumes carrying Compose's labels.
+_addon_volume_names() {
+    if [ -n "$3" ]; then
+        docker volume ls -q --filter "name=$3" | grep -x -- "$3" || true
+        return 0
+    fi
+    docker volume ls -q --filter "label=com.docker.compose.project=$1" \
+        --filter "label=com.docker.compose.volume=$2"
+}
+
+# `down -v` of every add-on, except for the volume an add-on names as its own copy of its
+# erasure journal (lib/erasure_targetless.py): its containers and anonymous volumes go
+# first, then its other volumes one by one. Where the named volume cannot be told apart,
+# nothing of that add-on is deleted.
+_restore_teardown_addons_clean() {
+    local addon_name addon_path plan kind key name volume project
+    while IFS= read -r addon_name; do
+        addon_name="${addon_name%$'\r'}"
+        [ -z "$addon_name" ] && continue
+        addon_path="$(_addon_path "$addon_name")"
+        plan="$(py_cli erasure-volumes --name="$addon_name" --path="$addon_path" \
+            < /dev/null)" || plan="ALL"
+        plan="${plan//$'\r'/}"
+        if [ -z "$plan" ]; then
+            info "  addon $addon_name: docker compose down"
+            _addon_compose down "$addon_name" "$addon_path" -v < /dev/null
+            continue
+        fi
+        info "  addon $addon_name: docker compose down"
+        _addon_compose rm "$addon_name" "$addon_path" --stop --force --volumes < /dev/null \
+            || warn "  addon $addon_name: its anonymous volumes were not removed"
+        _addon_compose down "$addon_name" "$addon_path" < /dev/null
+        if [ "$plan" = "ALL" ]; then
+            warn "  addon $addon_name: none of its volumes is deleted, so the copy of its erasure"
+            warn "  journal cannot be lost; remove the others with 'docker volume rm' if wanted."
+            continue
+        fi
+        project=""
+        while IFS=$'\t' read -r kind key name; do
+            case "$kind" in
+                PROJECT) project="$key" ;;
+                KEEP)
+                    for volume in $(_addon_volume_names "$project" "$key" "$name"); do
+                        _RESTORE_KEPT_VOLUMES="${_RESTORE_KEPT_VOLUMES:+$_RESTORE_KEPT_VOLUMES,}$volume"
+                        info "  addon $addon_name: keeping volume $volume, its copy of its erasure journal"
+                    done
+                    ;;
+                DROP)
+                    for volume in $(_addon_volume_names "$project" "$key" "$name"); do
+                        docker volume rm "$volume" < /dev/null > /dev/null \
+                            || warn "  addon $addon_name: volume $volume was not removed"
+                    done
+                    ;;
+            esac
+        done <<< "$plan"
+    done < <(py_cli active-addons 2>/dev/null)
+}
+
+# Whether the volume $1 holds anything. Unreadable counts as holding something.
+_volume_has_files() {
+    local found
+    found="$(_docker_run -v "$1:/volume:ro" "$BACKUP_IMAGE" \
+        sh -c 'find /volume -type f -size +0 | head -n 1' < /dev/null)" || return 0
+    [ -n "$found" ]
 }
 
 # Empties /target, except the entry named by $KEEP, and unpacks $ARCHIVE into it without
@@ -1794,6 +1870,12 @@ _restore_artifact() {
 
     case "$kind" in
         volume)
+            # A copy that was kept is at least as new as the one of the point.
+            if _list_contains "${_RESTORE_KEPT_VOLUMES:-}" "$target" \
+                    && _volume_has_files "$target"; then
+                info "  volume $target ($owner): kept as it is, the add-on's copy of its erasure journal"
+                return 0
+            fi
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
             if [ "$encrypted" -eq 1 ]; then

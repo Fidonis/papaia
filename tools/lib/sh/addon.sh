@@ -249,7 +249,7 @@ _addon_compose_with_env() {
     # by its project name alone, as when its compose file is missing.
     local rc=0
     case "$verb" in
-        stop|down|ps)
+        stop|down|ps|rm)
             if ! COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" \
                     ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} \
                     config -q > /dev/null 2>&1; then
