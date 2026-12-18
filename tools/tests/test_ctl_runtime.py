@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -745,35 +746,45 @@ def test_an_environment_whose_base_is_not_here_was_built_elsewhere(tmp_path):
     assert ctl_runtime.built_elsewhere(str(elsewhere))
 
 
-def _package(folder: Path, monkeypatch, *, mode: int) -> None:
-    """A package `panelpkg` in `folder`, the one import `image_problem` demands."""
-    (folder / "panelpkg").mkdir(parents=True)
-    (folder / "panelpkg" / "__init__.py").write_text("")
-    (folder / "panelpkg" / "__init__.py").chmod(mode)
-    monkeypatch.syspath_prepend(str(folder))
-    monkeypatch.delitem(sys.modules, "panelpkg", raising=False)
-    monkeypatch.setattr(ctl_runtime, "REQUIRED_IMPORTS", ("panelpkg",))
+def _packages(folder: Path, monkeypatch, *, mode: int) -> None:
+    """`yaml` and `papaia_kit` as `image_problem` finds them, installed in `folder`; the
+    package files of `yaml` have `mode`."""
+    modules = {}
+    for name in ("yaml", "papaia_kit", "papaia_kit.erasure"):
+        package = folder / name.replace(".", "/")
+        package.mkdir(parents=True, exist_ok=True)
+        package.chmod(0o755)
+        (package / "__init__.py").write_text("")
+        (package / "__init__.py").chmod(mode if name == "yaml" else 0o644)
+        modules[name] = types.ModuleType(name)
+        modules[name].__file__ = str(package / "__init__.py")
+        monkeypatch.setitem(sys.modules, name, modules[name])
+    modules["papaia_kit"].erasure = modules["papaia_kit.erasure"]
+    folder.chmod(0o755)
     monkeypatch.setattr(ctl_runtime, "_unsafe_base_paths", lambda paths, owners: None)
 
 
 def test_the_interpreter_of_a_container_passes_the_checks_of_the_environment(
     tmp_path, monkeypatch
 ):
-    _package(tmp_path / "site", monkeypatch, mode=0o644)
-    (tmp_path / "site").chmod(0o755)
-    (tmp_path / "site" / "panelpkg").chmod(0o755)
+    _packages(tmp_path / "site", monkeypatch, mode=0o644)
     assert ctl_runtime.image_problem(str(TOOLS)) is None
 
 
 def test_a_group_writable_package_of_the_container_is_refused(tmp_path, monkeypatch):
-    _package(tmp_path / "site", monkeypatch, mode=0o664)
+    _packages(tmp_path / "site", monkeypatch, mode=0o664)
     problem = ctl_runtime.image_problem(str(TOOLS))
-    assert problem == f"{tmp_path}/site/panelpkg/__init__.py is group- or world-writable"
+    assert problem == f"{tmp_path}/site/yaml/__init__.py is group- or world-writable"
 
 
-def test_an_interpreter_below_the_floor_or_without_an_import_is_refused(monkeypatch):
-    monkeypatch.setattr(ctl_runtime, "REQUIRED_IMPORTS", ("no_such_module_of_the_panel",))
-    assert ctl_runtime.image_problem(str(TOOLS)) == "cannot import no_such_module_of_the_panel"
+@pytest.mark.parametrize("name", ["yaml", "papaia_kit"])
+def test_a_container_interpreter_that_lacks_an_import_is_refused(monkeypatch, name):
+    missing = "papaia_kit.erasure" if name == "papaia_kit" else name
+    monkeypatch.setitem(sys.modules, missing, None)
+    assert ctl_runtime.image_problem(str(TOOLS)) == f"cannot import {name}"
+
+
+def test_an_interpreter_below_the_floor_is_refused(monkeypatch):
     monkeypatch.setattr(ctl_runtime, "MIN_PYTHON", (99, 0))
     assert "below 99.0" in ctl_runtime.image_problem(str(TOOLS))
 

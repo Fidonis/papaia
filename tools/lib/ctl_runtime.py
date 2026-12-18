@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import os
 import re
@@ -309,16 +308,20 @@ def image_problem(tools: str) -> str | None:
         owners = allowed_owners(tools)
     except OSError as exc:
         return f"{tools} cannot be read: {exc.strerror}"
+    # The imports of REQUIRED_IMPORTS, written out as in check().
+    try:
+        import yaml
+    except ImportError:
+        return "cannot import yaml"
+    try:
+        import papaia_kit.erasure
+    except ImportError:
+        return "cannot import papaia_kit"
     packages: list[str] = []
-    for name in REQUIRED_IMPORTS:
-        top = name.split(".")[0]
-        try:
-            importlib.import_module(name)
-        except ImportError:
-            return f"cannot import {top}"
-        location = getattr(sys.modules[top], "__file__", None)
+    for module in (yaml, papaia_kit):
+        location = getattr(module, "__file__", None)
         if not location:
-            return f"cannot locate {top}"
+            return f"cannot locate {module.__name__}"
         package = os.path.dirname(os.path.realpath(location))
         if package not in packages:
             packages.append(package)
