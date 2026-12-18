@@ -123,6 +123,16 @@ def _no_real_launchd(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_real_docker_for_the_npm_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The NPM provisioning asks `docker ps` which container publishes NPM_API_LOCAL_PORT.
+    A test must not depend on the containers of the machine it runs on (a developer's own
+    stack publishes 8181): without a statement of its own, Docker cannot be asked."""
+    from lib import npm_provision
+
+    monkeypatch.setattr(npm_provision, "_published_by", lambda port: None)
+
+
 @pytest.fixture(scope="session")
 def ctl_wheelhouse(request: pytest.FixtureRequest, tmp_path_factory) -> Path:
     """The wheels of tools/runtime.lock for this platform, downloaded once by hash."""

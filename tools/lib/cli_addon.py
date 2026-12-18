@@ -1542,6 +1542,10 @@ def _print_upgrade_followups(
             hint = (hints.get(item["key"]) or {}).get("hint")
             suffix = f" ({hint})." if hint else "."
             steps.append(f"Set {item['key']} in {bundle_env_path}{suffix}")
+    # A note the new version adds (`install_notes`): what `addon install` would have listed
+    # for it. A plan of an earlier shape has none.
+    for note in plan["manifest"].get("install_notes_added") or []:
+        steps.append(note.replace("\n", "\n    "))
     if steps:
         print("\nStill to do by hand for this version:")
         for step in steps:

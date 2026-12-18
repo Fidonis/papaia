@@ -114,12 +114,15 @@ def test_the_running_services_of_the_overrides_are_brought_up_after_the_sync(
     assert _core_ups(calls) == [
         f"compose|-f|{tmp_path}/src/docker-compose.yml|-f|{override}|"
         f"--env-file|{tmp_path}/src/.env|up|-d|--no-deps|papaia-work-bff|nginx-proxy-manager|"
-        "me-web|"
+        "me-web|work-web|"
     ]
     sync = next(i for i, c in enumerate(calls) if c.startswith(("py_cli|keycloak-role-sync",
                                                                  "py_cli|realm-sync")))
     assert sync < calls.index("py_cli|addon-core-joins|") < calls.index(_core_ups(calls)[0])
-    assert "Bringing papaia-work-bff nginx-proxy-manager me-web onto the networks" in done.stdout
+    assert (
+        "Bringing papaia-work-bff nginx-proxy-manager me-web work-web onto the networks"
+        in done.stdout
+    )
 
 
 def test_the_images_are_checked_before_the_services_are_recreated(tmp_path):

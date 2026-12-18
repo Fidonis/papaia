@@ -289,6 +289,11 @@ def _manifest_delta(old: dict, new: dict) -> dict:
             for k in (new.get("env_replace_secrets") or {})
             if k not in (old.get("env_replace_secrets") or {})
         ],
+        # The notes of the installed version were shown at its install: only a note this
+        # version adds is news. Same text, same note.
+        "install_notes_added": [
+            n for n in addons.install_notes(new) if n not in addons.install_notes(old)
+        ],
         "keycloak": {
             "clients_added": [c for c in new_clients if c not in old_clients],
             "mappers_added": {
@@ -613,6 +618,11 @@ def format_plan(plan: dict) -> str:
             "client under client_secrets (applying the upgrade creates it, or the next "
             "'start' or 'addon start' when Keycloak is not reachable)."
         )
+    notes = man.get("install_notes_added") or []
+    if notes:
+        lines.append(f"New install notes of this version ({len(notes)}):")
+        for note in notes:
+            lines.append("  - " + note.replace("\n", "\n    "))
     if plan["needs_input"]:
         lines.append("Needs a value before it can run: " + ", ".join(plan["needs_input"]))
     blocking = (plan.get("data") or {}).get("blocking")

@@ -11,6 +11,7 @@ import base64
 import contextlib
 import io
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -1693,3 +1694,59 @@ def test_the_approvals_file_keeps_four_eyes_unless_it_says_off(tmp_path):
     assert four_eyes() is True
     path.unlink()
     assert four_eyes() is True
+
+
+APPROVALS_OFF = '{"format": "papaia.audit-approvals/1", "four_eyes": "off"}'
+# "on" is one byte shorter than "off"; a trailing space makes the two files equally long.
+APPROVALS_ON = '{"format": "papaia.audit-approvals/1", "four_eyes": "on"} '
+
+
+def _replace(path: Path, text: str) -> None:
+    """Replace `path` the way papaia-ctl writes it (a new file renamed into place), with
+    the modification time of the file it replaces: two writes inside one tick of the file
+    system's clock."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text, encoding="utf-8")
+    stamp = path.stat().st_mtime_ns
+    os.utime(new, ns=(stamp, stamp))
+    new.replace(path)
+
+
+def test_a_replaced_approvals_file_is_read_again_at_the_same_size_and_time(tmp_path):
+    """The stamp (modification time, size) alone stays the same when a file of the same
+    size replaces the old one within one tick; the file's identity tells them apart."""
+    assert len(APPROVALS_ON) == len(APPROVALS_OFF)
+    path = tmp_path / "approvals.json"
+    path.write_text(APPROVALS_OFF, encoding="utf-8")
+    four_eyes = read.ApprovalsFile(path)
+    assert four_eyes() is False
+    for text, expected in ((APPROVALS_ON, True), (APPROVALS_OFF, False), (APPROVALS_ON, True)):
+        old = path.stat()
+        _replace(path, text)
+        new = path.stat()
+        assert (new.st_size, new.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+        assert new.st_ino != old.st_ino
+        assert four_eyes() is expected
+
+
+def test_the_stamp_of_a_setting_file_names_file_size_and_both_times():
+    from types import SimpleNamespace
+
+    base = dict(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=5)
+    stamp = read.file_stamp(SimpleNamespace(**base))
+    for field, value in (("st_dev", 9), ("st_ino", 9), ("st_size", 9), ("st_mtime_ns", 9),
+                         ("st_ctime_ns", 9)):
+        assert read.file_stamp(SimpleNamespace(**{**base, field: value})) != stamp, field
+
+
+def test_every_setting_file_of_papaia_audit_is_stamped_by_file_stamp():
+    """sources.json (which certificate belongs to which source) and token-keys.json (which
+    keys sign a token) are read again on the same stamp as approvals.json."""
+    for source in sorted((SERVICE_DIR / "papaia_audit").glob("*.py")):
+        text = source.read_text(encoding="utf-8")
+        if source.name == "read.py":
+            assert text.count("st_mtime_ns") == 1  # file_stamp itself
+        else:
+            assert "st_mtime_ns" not in text, source.name
+    main = (SERVICE_DIR / "papaia_audit" / "__main__.py").read_text(encoding="utf-8")
+    assert main.count("read.file_stamp(self.path.stat())") == 2
