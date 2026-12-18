@@ -774,7 +774,13 @@ the manual import for the same clients, so an add-on can use it without raising
 In a distributed installation, `keycloak-role-sync` runs on Keycloak's node
 with that node's bundle, which carries only the add-ons placed on that node.
 The clients of add-ons placed on other nodes are therefore not created by
-`start`; until that is supported, import them by hand as before.
+`start`; until that is supported, import them by hand as before. The install
+checklist of such an add-on lists its clients as the manual import (with the
+step to enter the client secrets in the bundle `.env`) and says why, instead of
+claiming `start` creates them, and when `addon start` or `addon upgrade` cannot
+create them it names that import instead of `papaia-ctl keycloak-role-sync`,
+which would not create them either. A single host and an add-on on Keycloak's
+node see no change.
 
 ### Realm sync of declared clients
 
