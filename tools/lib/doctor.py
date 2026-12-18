@@ -4608,6 +4608,26 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
     env = runtime / target
+    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+        # papaia-manager runs papaia-ctl in its own container against the host's checkout:
+        # the environment there is built on the host's interpreter, which the image does
+        # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
+        problem = ctl_runtime.image_problem(str(tools))
+        built = (f"the environment ({target[:12]}) was built on an interpreter this "
+                 "container does not have")
+        if problem:
+            return CheckResult(
+                name, FAIL,
+                f"{built}, and the container's Python {sys.executable} is refused: {problem}",
+            )
+        version = ".".join(str(part) for part in sys.version_info[:3])
+        return CheckResult(
+            name, PASS,
+            f"{built}; lib.cli runs on the container's Python {version} ({sys.executable}), "
+            "kit and PyYAML import",
+            {"lock_sha256": target, "python": version, "base": sys.executable,
+             "in_container": True},
+        )
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
         problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)
