@@ -602,6 +602,47 @@ def test_a_key_without_alias_or_hash_is_the_unidentified_key(gw):
     assert row["sub"] == row["azp"] == row["service_account"] == "unidentified-key"
 
 
+@pytest.mark.parametrize(
+    "code, alias, headers",
+    [
+        ("class_exceeded", "papaia-chat", {}),
+        ("class_exceeded", "papaia-chat", {"x-papaia-data-class": "confidential"}),
+        ("route_class_unknown", "papaia-not-routed", {}),
+        ("route_class_unknown", "sk-" + "A" * 24, {}),
+        ("invalid_data_class", "papaia-chat", {"x-papaia-data-class": "bogus"}),
+        ("invalid_data_class", "papaia-chat", {"x-papaia-data-class": ""}),
+    ],
+)
+@pytest.mark.parametrize(
+    "key",
+    [
+        Key(alias="module-flow", metadata={}),
+        Key(alias=None, metadata={}),
+        Key(alias="", metadata={}),
+        Key(alias="abc def", metadata={}),
+        Key(alias="a" * 129, metadata={}),
+        Key(alias="sk-" + "A" * 24, metadata={}),
+        Key(alias=None, metadata={}, api_key=None),
+        Key(alias=None, metadata=None),
+    ],
+    ids=["alias", "no-alias", "empty-alias", "space", "long", "key-shaped", "no-hash",
+         "no-metadata"],
+)
+def test_every_refusal_row_the_guard_can_write_is_accepted_by_the_audit_schema(
+    gw, code, alias, headers, key
+):
+    """papaia-audit refuses a row the schema does not take with 422 and the delivery would
+    hold every later row of the source: whatever the key and the request, a refusal writes a
+    row `papaia.audit/1` accepts, with an actor in sub, azp and service_account."""
+    gw.refused(key, alias, headers)
+    (row,) = gw.rows()
+    _valid_audit(row)
+    assert row["error_code"] == code
+    assert isinstance(row["sub"], str) and row["sub"]
+    assert row["sub"] == row["azp"] == row["service_account"]
+    assert row["identity_kind"] == "service" and row["event"] == "operation"
+
+
 def test_source_seq_is_gapless_and_survives_a_drained_outbox(gw, hooks):
     for _ in range(3):
         gw.refused(Key(metadata={}))

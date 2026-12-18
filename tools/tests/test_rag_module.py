@@ -287,6 +287,10 @@ def test_the_ingester_waits_for_the_job_that_hands_over_its_volumes():
     assert sorted(init["volumes"]) == sorted(
         v for v in ingest["volumes"] if v.startswith(("qdrant-ingest-cache:", "qdrant-ingest-state:"))
     )
+    # Without nocopy Docker gives a volume that is still empty the image's owner again when
+    # a container is created for it, after the job handed it over.
+    assert len(init["volumes"]) == 2
+    assert all(v.endswith(":nocopy") for v in init["volumes"])
     script = " ".join(init["command"])
     for needle in ("/data/state", "/data/cache", "${UID:-1000}", "${GID:-1000}", "chown -h"):
         assert needle in script

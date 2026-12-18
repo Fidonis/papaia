@@ -595,7 +595,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). `--no-librechat` also switches the web search off. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
 | `--web-search` / `--no-web-search` | _(prompted while the chat is on, default on)_ | Toggle the `librechat-websearch` profile. `--web-search` is refused while the chat is off |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
-| `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR` |
+| `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR`. A later `setup` without the flag keeps the stored value, whatever path it names |
 | `--subnet-pool=CIDR` | _(Docker's default pools)_ | Private IPv4 range every network of the installation takes its range from, stored as `PAPAIA_SUBNET_POOL` ([Address range of the networks](docs/network.md#address-range-of-the-networks)). Refused when it overlaps a Docker network of another stack |
 | `--subnet-block=N` / `--no-subnet-pool` | `24` | Prefix length of one block of the pool (24 to 28); `--no-subnet-pool` returns to Docker's default pools |
 | `--local-ai` / `--no-local-ai` | _(prompted, default on)_ | Toggle the `localai` profile |
@@ -740,6 +740,14 @@ the release ships with.
 The active add-ons start **before** the core, so that the add-on
 networks exist by the time the core's generated override files are applied. An override whose
 network does not exist yet is skipped rather than failing the start.
+
+**Exit status.** `start` ends with 0 when everything came up. A step after `up` that fails
+(the realm sync, the model keys, the chat role of papaia-replay) makes it end with 3 after
+the other steps ran. When the core runs and the only failure is an add-on that did not
+start, it ends with 4: the add-ons are named on stderr with the command that starts each
+one (`papaia-ctl addon start <name>`), the core and the other add-ons run. A script that
+treats every non-zero status as a failed start keeps working; [`upgrade`](#upgrade) takes 4
+as a warning and goes on.
 
 `start` runs the compatibility check of [`addon check`](#addon) against all active add-ons
 before bringing up the core, with or without `--addons`. If any add-on is INCOMPATIBLE the
@@ -891,7 +899,9 @@ The run, in order:
    that run.
 6. Runs the pending migration scripts (see below), re-renders the configuration
    through the sticky setup pass — every answered question is kept — and starts the
-   stack again.
+   stack again. A start that ends with status 4 (the core runs, only add-ons did not
+   start, see [`start`](#start)) does not stop the upgrade: it names the add-ons, notes
+   that they stay down, and the stages go on (see *Add-ons that do not start* below).
 7. Runs the module stages and ends the write lock.
 
 `--dry-run` stops after step 3 and prints the current version, the target version, the
@@ -1064,6 +1074,29 @@ module stages. The state of the run is in `$PAPAIA_CONFIG_DIR/state/upgrade.json
 change of state (begin, each stage, a blocked module, finish, lock released) writes one
 `papaia.audit/1` row with the run's correlation id.
 
+**Continuing a failed core stage.** When stage 2 fails after the checkout moved (a
+migration, the render or the start), the failure report names `papaia-ctl upgrade --resume`.
+It runs stage 2 again from the target's checkout: the migrations the ledger records are
+skipped (with migrations still pending, the stack is stopped first, in case it was started
+since), the configuration is applied again and the stack starts, then the module stages and
+the finish stage follow, which end the write lock. `papaia-ctl upgrade --version=X.Y.Z`
+(the same target) does the same when the target's configuration is stamped already and
+the command would otherwise report "Already at X.Y.Z". `--resume` takes `--identity=FILE`
+for a run without a rollback key and `--insecure-images` as the upgrade itself does.
+
+**Add-ons that do not start.** The final start of stage 2 can end with status 4: the core
+runs and only add-ons did not start. A module that may hold erased records does not start
+while a step is due in `$PAPAIA_CONFIG_DIR/module-actions.pending` (left by
+`recover-snapshot`, `restore` and `rollback`) and the step fails, for example because the
+add-on's version does not know the trigger. The upgrade then goes on: it names the add-ons,
+records stage 2 as done, runs the module stages and the finish stage and ends the write lock.
+The add-on stays down and its step stays due; start it with `papaia-ctl addon start <name>`
+once the cause is fixed, or upgrade it to a version that starts. Every other failure of the
+start (status 3) keeps the write lock on, as above. Stage 0 names every add-on with a step
+due before anything is stopped (a warning, not a refusal), so it can be settled first with
+`papaia-ctl addon start <name>`, or the add-on upgraded; like the other checks of stage 0,
+it acts from the upgrade after the one that adds it.
+
 **First upgrade into the staged release.** The first phase of an upgrade (stage 0, the
 restore point, the stop and the checkout) always runs from the installed release. Coming
 from a release without staged upgrades (1.9.0 and earlier, including 1.8.0), that is the
@@ -1095,6 +1128,10 @@ installed first phase and therefore lacks these; check them by hand beforehand:
   crosses that line, and the installed first phase of such a release neither stops nor
   accepts the option (unknown option, exit code 2). Before that upgrade, move the proxy off
   the core ports as described under [External reverse proxy](#external-reverse-proxy).
+- The warning for an add-on with a step due in `module-actions.pending`. An installed first
+  phase without it says nothing; before the upgrade run `papaia-ctl doctor state_epoch` and
+  settle such a step with `papaia-ctl addon start <name>`, or upgrade the add-on (see
+  *Add-ons that do not start*).
 
 The stop at an incomplete R0 and `--exclude-volume` apply from the first upgrade that starts
 from 1.12.0 on.
@@ -1991,7 +2028,7 @@ tools/papaia-ctl addon chat list   [--json] [--config-dir=PATH]
 | `stop` | Stops the add-on's containers. `--clean-up` removes them; volumes are kept. |
 | `remove` | Deactivates the add-on (`active: false`) and drops its integration fragments from the render. The config bundle and its secrets are **kept**, so `install` can reactivate it later. Refused while another active add-on lists it under `requires.addons`; `--force` proceeds with a warning. |
 | `run` | Runs a maintenance action the add-on declares under `actions:` — `docker compose run --rm <service> <args>` in the add-on's project, with the files and env of `addon start` — and exits with the action's code. Only declared actions with their fixed arguments run; without an action, lists the declared ones (`--json` for tools). The restore steps `erasure-replay` and `post-restore` are neither listed nor run here: only [`restore`](#restore) runs them. Single host only. |
-| `uninstall` | Removes the add-on's containers and networks, its override files and its entry in `deployment.yaml`, and revokes its model key if it has one. Its config bundle (`addons/<name>/` in the config directory) stays with every generated secret, so a later `install` meets the kept volumes with the secrets they were created with; only the revoked model key leaves it, and the next `addon start` makes a new one. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes and its config bundle, and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes and the config bundle stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. What the add-on contributed to the running LibreChat is removed from it right away (see below). Leaves one audit row. |
+| `uninstall` | Removes the add-on's containers and networks, its override files and its entry in `deployment.yaml`, and revokes its model key if it has one. A network that a core service (the proxy, a service a pairing reaches, `papaia-egress`) still joined survives the add-on's own `down`; the uninstall then detaches the core containers from every network that carries the add-on's Compose project and removes it, so `PAPAIA_SUBNET_POOL` does not refuse the next `start` for it. The core containers keep running. A network that a container of another project still uses (another add-on's, for one) is kept and named, with the command that removes it; the uninstall does not fail for it. A distributed installation is not touched by this step. Its config bundle (`addons/<name>/` in the config directory) stays with every generated secret, so a later `install` meets the kept volumes with the secrets they were created with; only the revoked model key leaves it, and the next `addon start` makes a new one. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes and its config bundle, and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes and the config bundle stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. What the add-on contributed to the running LibreChat is removed from it right away (see below). Leaves one audit row. |
 | `components` | Read-only. Lists the software each registered add-on bundles, from the `components` of its manifest: name, version, role (`primary` or `sidecar`) and the image variable that carries it. An add-on's own version counts changes to the bundle, this says what runs inside it. A tag the add-on's `.env` pins instead of the catalog's is shown as overridden, and a floating tag (`postgres:18`) is marked. `<name>` narrows the list to one add-on, `--json` prints `{"schema_version": 1, "addons": [...]}`. `install` prints the same list for the add-on it just registered. An add-on whose manifest declares no components is listed without any. |
 | `check` | Evaluates all active add-ons against the current core for compatibility and prints a status table (OK / INCOMPATIBLE / UNKNOWN). Exit 0 when all add-ons are compatible, exit 2 if any are INCOMPATIBLE. `--target-core=PATH` checks against a different core checkout for a dry-run before an upgrade. When the core ships the suite matrix `compat/suite.yaml`, every add-on it names must have a version of the core's suite or the suite before it (axis `matrix`, see [`docs/compatibility.md`](docs/compatibility.md)). `--json` prints machine-readable output. `--force` demotes INCOMPATIBLE to a warning (exit 0). An add-on built against a newer contract generation than the target serves is reported with every missing generation and its meaning, for example `missing generations 4, 5, 6, 7, 8, 9, 10, 11, 12; 12: add-on ingress integration.nginx (ADR 0023)`; see the generation table in [`ADDON_API`](ADDON_API). |
 
@@ -2165,13 +2202,16 @@ The steps, in this order:
    A completed upgrade ends with `"outcome": "completed"`. All rows of one run share a correlation
    id.
 9. **Connect.** When the containers were recreated, the running core learns what the new version
-   declares, as after `addon start`: on a single host the core services it attaches are recreated
-   on its networks, `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm
+   declares, as after `addon start`: on a single host `papaia-egress` follows the add-on's egress
+   (it joins the egress network of a version that declares one under `egress`, and leaves the
+   network of a version that does not; see [The single exit](docs/egress.md)), the core services
+   the version attaches are recreated on its networks, `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm
    sync gives the realm its clients, roles, `aud-*` scopes and exchange policies and registers the
    public keys it declares under `client_keys`. A step that fails is a warning that names the
-   command that completes it; the upgrade stays completed. With `--no-restart`, or when the add-on
-   did not run, its next `addon start` does this; with the core down, or in a distributed
-   installation, the next `papaia-ctl start`.
+   command that completes it (`papaia-ctl start` for the egress step); the upgrade stays completed.
+   With `--no-restart`, or when the add-on did not run, nothing of the core is touched and its next
+   `addon start` does this; with the core down, or in a distributed installation, the next
+   `papaia-ctl start`. `addon rollback` runs the same step for the version it goes back to.
 
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
@@ -3011,6 +3051,11 @@ Only the edge proxy publishes ports. It listens on `HOST_IP` on `INGRESS_HTTP_EX
 already holds 80/443 — set other values in `.env` and put the port into the public URLs.
 `INGRESS_HOST_IP` binds the edge alone to another address; leave it empty on a single host.
 The Nginx Proxy Manager API stays on `127.0.0.1` (`NPM_API_LOCAL_PORT`) for `papaia-ctl`.
+The port defaults to 8181 for every installation; give a second installation on the same host
+a port of its own in `infra/nginx/.env`. A start with `--profiles` that does not name `nginx`
+provisions the proxy hosts only while this installation's own proxy manager runs, and the
+provisioning stops before it logs in when the container that publishes the port belongs to
+another Compose project.
 
 Keycloak, LibreChat, LiteLLM, LocalAI, oauth2-proxy, papaia-manager, Qdrant and the NPM admin
 UI publish no port of their own: browsers reach them by host name through the edge (below),
@@ -3989,12 +4034,13 @@ plane: `/v1` takes a static token and `/mcp` takes OIDC. Do not publish it throu
 The three volumes (`qdrant-storage`, `qdrant-ingest-cache`, `qdrant-ingest-state`) belong to the
 module `rag`, so `papaia-ctl backup` includes them and `restore --only=module:rag` restores them.
 
-The ingester runs as the account in `UID` and `GID` of the root `.env`, while a new volume takes the
-owner its image presets (1000:1000). The one-shot service `qdrant-ingest-init` therefore hands
-`qdrant-ingest-cache` and `qdrant-ingest-state` to that account before every start of the ingester;
-it changes only what does not belong to it yet, so it writes nothing on later starts. It makes an
-existing installation with another UID work after the next `papaia-ctl start`, with no manual
-`chown`.
+The ingester runs as the account in `UID` and `GID` of the root `.env`, while its image presets
+1000:1000 as the owner of the folders the two volumes are mounted at. The one-shot service
+`qdrant-ingest-init` therefore hands `qdrant-ingest-cache` and `qdrant-ingest-state` to that
+account before every start of the ingester; it changes only what does not belong to it yet, so it
+writes nothing on later starts. Both services mount the two volumes with `nocopy`, so that Docker
+does not give a volume that is still empty the image's owner again. An existing installation with
+another UID works after the next `papaia-ctl start`, with no manual `chown`.
 
 ### Outbound mail
 
