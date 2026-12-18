@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -115,6 +116,8 @@ def cmd_pki_issue(args: argparse.Namespace) -> int:
 def _give_back(config_dir: Path, repo_root: Path) -> None:
     """Run as root: what this run left root's goes back to the owner of the configuration
     directory (lib/config_owner.py); the files of a service that runs as root stay."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
     try:
         keep = {
             pki.pki_dir(config_dir) / request.module / request.name

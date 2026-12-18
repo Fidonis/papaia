@@ -36,6 +36,12 @@ def _cannot_read(key: Path, uid: int) -> bool:
     return info.st_uid != uid and not info.st_mode & stat.S_IROTH
 
 
+def _owner_is_ignored() -> bool:
+    """Docker Desktop on Linux shares files through a VM that does not enforce the owner.
+    Inside WSL 2 the distribution's own files keep theirs, also with Docker Desktop."""
+    return "microsoft" not in platform.release().lower() and envtree._is_docker_desktop()
+
+
 def _elsewhere(config_dir: Path, repo_root: Path) -> set[str]:
     """The `module/service` labels and audit sources whose services run on another node than
     this one: their files here are not read by them."""
@@ -54,7 +60,7 @@ def unreadable(
 ) -> list[str]:
     """One line per certificate directory and audit client folder that a service of the
     enabled profiles (`profiles`, else the installation's) cannot read. Empty as root,
-    outside Linux and on Docker Desktop, whose file sharing does not enforce the owner."""
+    outside Linux and where the file sharing does not enforce the owner."""
     euid = _euid()
     if euid in (None, 0) or platform.system() != "Linux":
         return []
@@ -85,6 +91,6 @@ def unreadable(
             folder = audit.audit_dir(config_dir) / "clients" / source
             if _cannot_read(folder / "client.key", uid):
                 found.append(f"audit client folder of {source} (service uid {uid}): {folder}")
-    if found and envtree._is_docker_desktop():
+    if found and _owner_is_ignored():
         return []
     return found

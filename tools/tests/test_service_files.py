@@ -131,7 +131,7 @@ def test_what_only_root_can_write_is_refused_with_the_command(install, monkeypat
 def linux_operator(monkeypatch):
     monkeypatch.setattr(service_files.platform, "system", lambda: "Linux")
     monkeypatch.setattr(service_files, "_euid", os.geteuid)
-    monkeypatch.setattr(envtree, "_is_docker_desktop", lambda: False)
+    monkeypatch.setattr(service_files, "_owner_is_ignored", lambda: False)
     if os.geteuid() in (0, 999, 10001):
         pytest.skip("needs an account that is none of the service users")
 
@@ -181,9 +181,20 @@ def test_nothing_is_refused_where_the_owner_does_not_count(
     test_pki._issue(install)
     monkeypatch.setattr(service_files, "_euid", lambda: euid)
     monkeypatch.setattr(service_files.platform, "system", lambda: system)
-    monkeypatch.setattr(envtree, "_is_docker_desktop", lambda: desktop)
+    monkeypatch.setattr(service_files, "_owner_is_ignored", lambda: desktop)
 
     assert _unreadable(install) == []
+
+
+@pytest.mark.parametrize(
+    ("release", "ignored"),
+    [("6.6.87.2-microsoft-standard-WSL2", False), ("6.12.0-generic", True)],
+)
+def test_docker_desktop_keeps_the_owner_inside_wsl_only(monkeypatch, release, ignored):
+    monkeypatch.setattr(service_files.platform, "release", lambda: release)
+    monkeypatch.setattr(envtree, "_is_docker_desktop", lambda: True)
+
+    assert service_files._owner_is_ignored() is ignored
 
 
 def test_the_command_names_the_one_step_that_needs_root(

@@ -193,8 +193,8 @@ directory. A handed-over directory is `0711`: the service opens its files, and t
 operator's later runs read the public ones (certificates, `request.json`, `generation`)
 but write nothing there. A certificate that becomes due in it is reported with the same
 command and stays in place; a missing one stops the run. A new CA (`pki rotate-ca`) and
-`pki purge` need root as well. Docker Desktop's file sharing does not enforce the owner,
-so nothing is refused there.
+`pki purge` need root as well. The file sharing of Docker Desktop on macOS and on Linux
+does not enforce the owner, so nothing is refused there; inside WSL 2 the owner counts.
 
 ## The CA key
 
