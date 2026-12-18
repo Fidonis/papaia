@@ -890,6 +890,19 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
         )
         return 1
     try:
+        # A job of this installation that runs holds the port legitimately; with none, a
+        # listener on the port is somebody else's and the job would only restart in a loop
+        # on "address already in use" while `start` waits for a download.
+        current = localai_native.state(label)
+        conflict = localai_native.port_conflict(
+            root, own_pid=current.pid if current.running else None
+        )
+        if conflict:
+            print(
+                f"ERROR: native LocalAI not started: {conflict}. The launchd job was not loaded.",
+                file=sys.stderr,
+            )
+            return 1
         result = localai_native.start_job(
             home, label, localai_native.plist_path(label), restart=args.restart
         )
@@ -908,13 +921,31 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
     if localai_native.wait_ready(url, timeout):
         print(f"LocalAI answers on {url}")
         return 0
-    print(
-        f"WARNING: LocalAI does not answer on {url} after {timeout:g} s. It keeps starting in"
-        " the background (the first start downloads the Metal backend). Log: "
-        f"{result.log}; state: launchctl print {localai_native.service_target(label)}",
-        file=sys.stderr,
-    )
+    print(_not_ready_message(url, timeout, home, label, result.log), file=sys.stderr)
     return 0
+
+
+def _not_ready_message(url: str, timeout: float, home: Path, label: str, log: Path) -> str:
+    """What to tell the operator when /readyz stayed silent: the last lines of the job's log,
+    which show a refused bind or a failing download, instead of a guess. The first start's
+    backend download is named only while no backend is on disk."""
+    tail = localai_native.log_tail(home)
+    lines = [f"WARNING: LocalAI does not answer on {url} after {timeout:g} s."]
+    if tail:
+        lines.append(f"Last lines of {log}:")
+        lines.extend(f"    {line}" for line in tail)
+    else:
+        lines.append(f"The log {log} is empty or missing.")
+    if not localai_native.backend_downloaded(home):
+        lines.append(
+            "No backend is installed yet: the first start downloads the Metal backend, which"
+            " needs internet access and can take a while."
+        )
+    lines.append(
+        f"The job keeps retrying in the background; state: launchctl print"
+        f" {localai_native.service_target(label)}"
+    )
+    return "\n".join(lines)
 
 
 def _launchd_or_skip(root: dict[str, str], verb: str) -> bool:
