@@ -623,13 +623,16 @@ While the profile `lifecycle` is on and the add-on is active, the core renders
 `<project>-revocations` read-only at `/var/lib/papaia-security-state` into these services
 and sets `PAPAIA_REVOCATIONS_DIR` to that path. `addon start` includes the file; without
 the profile or after the add-on was removed the next render takes it away. Each write and
-each removal is one audit row (`revocations.override.write` / `.delete`).
+each removal is one audit row (`revocations.override.write` / `.delete`). The volume exists
+once `papaia-lifecycle` has been brought up: after switching the profile on, run
+`papaia-ctl start` before `addon start`.
 
 The mount alone checks nothing: the server has to read the list from that folder, verify
 the signature and refuse listed tokens, and it must treat an empty folder (the lifecycle
 service has not published yet) like a missing list.
 
-Only the core mounts the two volumes. An add-on whose compose file mounts one itself, or
+Only the core mounts the two volumes. An add-on whose compose file mounts one itself, uses
+the volume key `papaia-revocations`, or
 names a service under `revocations:` that the file does not have, is refused, also with
 `--force`. The volume holds no key, and backups leave it out. An add-on that declares
 `revocations:` can only be placed on the node of `papaia-lifecycle`: a volume does not
