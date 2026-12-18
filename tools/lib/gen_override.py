@@ -872,10 +872,16 @@ _SSL_CERT_SERVICES = (
 )
 
 
-# Core services that name the local CA in a variable of their own: cleared like
-# SSL_CERT_FILE, so they trust the system's roots for the external provider.
+# Core services that name the local CA or another part of the bundled Keycloak in a
+# variable of their own: cleared like SSL_CERT_FILE, so they trust the system's roots and
+# reach the external provider instead.
 _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     "papaia-work-bff": ("WORK_OIDC_CA_FILE",),
+    # The internal address of the bundled Keycloak's signing keys (OIDC_JWKS_URL of the
+    # root .env), which an external provider leaves pointing at a Keycloak that does not
+    # run: cleared, the servers read the keys of the provider's discovery document.
+    "qdrant-mcp": ("OIDC_JWKS_URL",),
+    "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
 }
 
 
@@ -1284,15 +1290,14 @@ def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
         out_path.unlink(missing_ok=True)
         return
 
-    override = {
-        "services": {
-            **{svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES},
-            **{
-                svc: {"environment": dict.fromkeys(variables, "")}
-                for svc, variables in _LOCAL_CA_VARIABLES.items()
-            },
-        }
+    services: dict[str, dict] = {
+        svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES
     }
+    for svc, variables in _LOCAL_CA_VARIABLES.items():
+        services.setdefault(svc, {"environment": {}})["environment"].update(
+            dict.fromkeys(variables, "")
+        )
+    override = {"services": services}
     common.atomic_write(
         out_path, common.generated_override_text(override)
     )

@@ -48,7 +48,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, model_routes
+from . import common, images, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +86,19 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
 ROUTE_NEEDS: dict[str, tuple[str, str]] = {
     "papaia-rag-search": ("embeddings", "internal"),
     "papaia-rag-ingest": ("embeddings", "internal"),
+}
+# The search server keeps a personal collection per person from qdrant-mcp-rbac 0.7.0 on,
+# embedded with one model (PERSONAL_EMBEDDING_MODEL) and with the class `personal` in
+# `x-papaia-data-class`. From that pinned release on its need of that model declares at
+# least `personal`, so `start` and `doctor model_gateway_classes` name a route below it,
+# which would refuse those requests with `class_exceeded`. Before it the need stays at
+# ROUTE_NEEDS: the pinned release sends no header, and its requests would be judged at the
+# declared class (ADR 0048 decision 8).
+PERSONAL_NEEDS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
+    "papaia-rag-search": (
+        rag_images.PERSONAL_EMBEDDING_MODEL, "personal", rag_images.SEARCH_SERVICE,
+        rag_images.SEARCH_PERSONAL,
+    ),
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
@@ -1134,6 +1147,11 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str) -> dict:
     except model_routes.ModelRoutesError as exc:
         raise ModelGatewayError(str(exc)) from None
     needs = [{"alias": alias, "features": [feature], "max_class": declared} for alias in aliases]
+    personal = PERSONAL_NEEDS.get(module)
+    if personal is not None and rag_images.at_least(Path(repo_root), personal[2], personal[3]):
+        for need in needs:
+            if need["alias"] == personal[0]:
+                need["max_class"] = model_routes.highest((need["max_class"], personal[1]))
     return {"exposes": [{"models": {"needs": needs}}]} if needs else {"exposes": []}
 
 

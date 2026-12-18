@@ -361,7 +361,9 @@ aliases: a collection may name any embedding route of the gateway.
 - Each need declares `internal`, the default class of a collection. The pinned images send no
   `x-papaia-data-class`, so the class guard judges every request at the declared class; a
   declaration above the default route class would refuse every embedding of a fresh
-  installation. The declaration rises to `professional_secret` together with the images that
+  installation. One exception follows the pinned release: from qdrant-mcp-rbac 0.7.0 on, the
+  search server's need of its personal model `papaia-embed` declares at least `personal`
+  ([ADR 0048](0048-separate-the-rag-system-by-network-key-and-route-class.md) decision 8). The declaration rises to `professional_secret` together with the images that
   name the class of each collection per request (Fidonis/papaia#864). Until then a route below
   `internal` (a hosted route at `public`) refuses the servers' embeddings, and a collection
   above `internal` is embedded on a route the operator raised, judged as `internal`.

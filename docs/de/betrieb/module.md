@@ -563,6 +563,14 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Chats Sammlungen bis zu dieser Klasse.
 - **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
   einer Routenklasse über `public`, warnt `doctor rag`.
+- **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
+  Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
+  gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route
+  von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der Betreiber hebt sie im
+  Overlay (`model_info.papaia_max_class: personal`), nur wenn das Modell in der Installation
+  bleibt.
+- **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
+  Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
   Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
   dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.

@@ -152,3 +152,57 @@ def test_the_profile_off_makes_no_key(config_dir):
     gateway = FakeLiteLLM()
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
     assert gateway.keys == {}
+
+
+def _pinned_search(monkeypatch, release: tuple[int, int, int]) -> None:
+    from lib import rag_images
+
+    real = rag_images.pinned_version
+    monkeypatch.setattr(
+        rag_images, "pinned_version",
+        lambda root, service: release if service == rag_images.SEARCH_SERVICE
+        else real(root, service),
+    )
+
+
+def test_the_pinned_search_server_keeps_every_need_internal(config_dir):
+    # 0.5.3 sends no class header: a need above internal would refuse its embeddings on a
+    # route at the default class.
+    _config(config_dir, models=MODELS)
+    _, classes = model_gateway.core_module_needs(REAL_REPO, SEARCH, config_dir)
+    assert set(classes.values()) == {"internal"}
+
+
+def test_from_0_7_0_the_personal_model_is_declared_personal(config_dir, monkeypatch):
+    _pinned_search(monkeypatch, (0, 7, 0))
+    _config(config_dir, models=MODELS)
+    _, classes = model_gateway.core_module_needs(REAL_REPO, SEARCH, config_dir)
+    assert classes["papaia-embed"] == "personal"
+    assert classes["nomic-embed-text"] == classes["hosted-embed"] == "internal"
+    _, ingest = model_gateway.core_module_needs(REAL_REPO, INGEST, config_dir)
+    assert set(ingest.values()) == {"internal"}
+
+
+def test_the_compose_file_names_the_personal_model_and_the_internal_keys():
+    from lib import rag_images
+
+    doc = yaml.safe_load((REAL_REPO / rag_images.COMPOSE).read_text(encoding="utf-8"))
+    search = doc["services"]["qdrant-mcp"]["environment"]
+    ingest = doc["services"]["qdrant-ingest"]["environment"]
+    assert search["PERSONAL_EMBEDDING_MODEL"] == rag_images.PERSONAL_EMBEDDING_MODEL
+    assert search["OIDC_JWKS_URL"] == ingest["QI_OIDC_JWKS_URL"] == "${OIDC_JWKS_URL:-}"
+    assert rag_images.pinned_version(REAL_REPO, "qdrant-mcp") is not None
+    assert rag_images.pinned_version(REAL_REPO, "no-such-service") is None
+
+
+def test_an_external_provider_clears_the_internal_key_address(config_dir):
+    from lib import gen_override
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    gen_override.generate_ssl_cert_override(config_dir, "external_oidc")
+    path = config_dir / "overrides" / "docker-compose.ssl-cert.override.yml"
+    services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+    assert services["qdrant-mcp"]["environment"] == {"SSL_CERT_FILE": "", "OIDC_JWKS_URL": ""}
+    assert services["qdrant-ingest"]["environment"] == {
+        "SSL_CERT_FILE": "", "QI_OIDC_JWKS_URL": "",
+    }

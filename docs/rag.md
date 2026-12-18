@@ -26,11 +26,16 @@ fails when an extractor runs on a network that is not internal.
 The other services keep `papaia-net` for now:
 
 - **The search server and the ingester** validate the tokens of the chat against the public
-  issuer (`OIDC_ISSUER`): they read its discovery document and signing keys from the public
-  URL, which an internal network does not reach. Both take the issuer from one setting only;
-  once they can be given the internal address of the signing keys (`OIDC_JWKS_URL`, which the
-  root `.env` already holds for the bundled Keycloak), they can move onto an internal network
-  with the gateway and the identity provider as their peers.
+  issuer (`OIDC_ISSUER`): the pinned releases read its discovery document and signing keys
+  from the public URL, which an internal network does not reach. The profile already hands
+  both the internal address of the signing keys, `OIDC_JWKS_URL` of the root `.env`
+  (`OIDC_JWKS_URL` for the search server, `QI_OIDC_JWKS_URL` for the ingester); the `iss`
+  of a token is still checked against the public issuer. qdrant-mcp-rbac 0.7.0 and the
+  ingester release after 1.1.3 read it, the pinned ones ignore it (Fidonis/papaia#864). With
+  an external identity provider (`AUTH_PROVIDER=external_oidc`) the override
+  `docker-compose.ssl-cert.override.yml` clears both, and the servers read the provider's
+  discovery document. Once the new releases are pinned, the two servers can move onto an
+  internal network with the gateway and the identity provider as their peers.
 - **The ingester** also fetches the documents of its remote sources (WebDAV, S3, SFTP and the
   others). Its sources are kept in the catalog the manager writes, not in a manifest, so an
   allow list for the single exit ([egress.md](egress.md)) would have to follow the catalog;
@@ -53,6 +58,23 @@ The pinned images send no class per request, so every request counts as `interna
 default class of a collection. Once they name the class of the collection in
 `x-papaia-data-class`, the declared class rises to `professional_secret` and the gateway
 judges each request by the collection it embeds for (Fidonis/papaia#864).
+
+**Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
+collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set
+to the gateway's local embedding alias `papaia-embed`, and with the class `personal` in
+`x-papaia-data-class`. From that pinned release on, the need of `papaia-rag-search` for
+`papaia-embed` declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor
+model_gateway_classes` name the route while its class is below `personal`; the gateway would
+refuse those requests with `class_exceeded`. Give the route that class only when it stays
+inside the installation:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: papaia-embed
+    model_info:
+      papaia_max_class: personal
+```
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.

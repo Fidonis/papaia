@@ -55,6 +55,15 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
 7. **Audit rows of the search server.** The profile issues the audit certificate of the
    source `mcp-qdrant`, the audience it serves itself, and gives the search server an outbox
    volume and the audit network; the search server writes rows from 0.6.0 on.
+8. **Personal collections.** The search server embeds the personal collections of 0.7.0 with
+   the gateway's local embedding alias `papaia-embed` (`PERSONAL_EMBEDDING_MODEL`). The class
+   its module key declares for that alias follows the pinned release: `internal` while the
+   pinned release sends no class header, at least `personal` from 0.7.0 on, so that `start`
+   names a route below `personal`. The core never raises the class of the route itself; the
+   operator decides whether the model may receive personal data (ADR 0031).
+9. **Internal signing keys.** Both servers get the internal address of the identity
+   provider's signing keys (`OIDC_JWKS_URL` of the root `.env`), cleared for an external
+   provider. The issuer is still checked against the public URL.
 
 ## Consequences
 
@@ -65,7 +74,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
 - Decisions 3, 6 and 7 take effect with the pins of qdrant-mcp-rbac 0.6.0 and of the ingester
   that reads `QI_DOCLING_URL` (Fidonis/papaia#864); until then the settings are ignored.
 - The search server and the ingester still have a route out of the host; moving them onto an
-  internal network needs an internal address of the issuer's signing keys in both images.
+  internal network needs the releases that read the internal address of the issuer's signing
+  keys (decision 9) to be pinned.
+- Decisions 8 and 9 take effect with the pin of qdrant-mcp-rbac 0.7.0 and of the ingester
+  release after 1.1.3 (Fidonis/papaia#864). Until the operator raises the route of
+  `papaia-embed` to `personal`, the gateway refuses the embeddings of personal documents.
 - Known gap: an add-on may still attach Tika (`networks.attach`), which puts it on a network
   of the add-on beside the extraction network; `doctor rag` then fails. Closing it means
   adding Tika to `compat.NEVER_ATTACHABLE`, a change of the add-on contract that refuses
