@@ -160,7 +160,7 @@ def generate_override(
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
     out_path = override_path(config_dir, name)
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return out_path
 
@@ -296,7 +296,7 @@ def _write_front_override(name: str, active: bool, path: Path, config_dir: Path)
         "networks": {key: {"name": front_network_name(name, config_dir)}},
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -624,7 +624,7 @@ def generate_addon_join_overrides(
                 "networks": external,
             }
             common.atomic_write(
-                out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+                out_path, common.generated_override_text(override)
             )
         _write_offer_overrides(name, path, joins, manifests, active, config_dir, deployed)
     # The direct route of `mcp-mssql` to the SQL source (lib/sql_uplink.py), also an
@@ -683,7 +683,7 @@ def generate_addon_logging_overrides(config_dir: Path, repo_root: Path) -> None:
             continue
         override = {"services": {service: {"logging": LOGGING} for service in services}}
         common.atomic_write(
-            out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+            out_path, common.generated_override_text(override)
         )
 
 
@@ -803,7 +803,7 @@ def _write_offer_overrides(
                 )
             body = {DOCKING_KEY: DOCKING_OPTIONAL, **body}
         common.atomic_write(
-            out, yaml.safe_dump(body, sort_keys=False, default_flow_style=False)
+            out, common.generated_override_text(body)
         )
 
 
@@ -929,7 +929,7 @@ def generate_addon_ssl_cert_overrides(
             }
         }
         common.atomic_write(
-            out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+            out_path, common.generated_override_text(override)
         )
 
 
@@ -1008,7 +1008,7 @@ def generate_localai_gpu_override(
 
     override = {"services": {"localai": service}}
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1044,7 +1044,7 @@ def generate_localai_runtime_override(config_dir: Path, runtime: str, home: Path
         }
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1112,7 +1112,7 @@ def generate_voice_gpu_override(
 
     override = {"services": {"chatterbox": service}}
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1155,7 +1155,7 @@ def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: st
         }
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1214,7 +1214,7 @@ def write_addon_image_mirror_override(
     if override is None:
         return False
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return True
 
@@ -1257,7 +1257,7 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
         out_path.unlink(missing_ok=True)
         return None
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return out_path
 
@@ -1286,5 +1286,5 @@ def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
         }
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )

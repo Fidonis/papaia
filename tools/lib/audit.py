@@ -533,7 +533,7 @@ def generate_siem_override(config_dir: Path) -> Path | None:
         })
         override["services"][smtp.SERVICE] = {"networks": {"papaia-net": {}, net: {}}}
     out.parent.mkdir(parents=True, exist_ok=True)
-    common.atomic_write(out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False))
+    common.atomic_write(out, common.generated_override_text(override))
     return out
 
 

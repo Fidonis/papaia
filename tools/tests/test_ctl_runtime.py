@@ -21,10 +21,11 @@ import stat
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
-from runtime_helpers import checkout_copy, pip_offline
+from runtime_helpers import TOOLS, checkout_copy, pip_offline
 
 from lib import ctl_runtime, doctor
 from lib.doctor import Context, Probes
@@ -642,3 +643,175 @@ def test_prune_removes_nothing_when_a_release_tag_is_missing(tmp_path, capsys):
     assert left == sorted([old, new, other])
     assert "v1.9.0" in err
     assert "git fetch --tags" in err
+
+
+# --- the management panel's container: an environment built on the host's interpreter --------
+
+HOST_PYTHON = "/nonexistent/host/python3.12"
+
+
+def _host_environment(repo: Path, *, base: str = HOST_PYTHON) -> Path:
+    """A checkout whose tools/.runtime/current was built on an interpreter at `base`, as the
+    host built it: bin/python points there and the base record names it."""
+    digest = "a" * 64
+    env = repo / "tools" / ".runtime" / digest
+    (env / "bin").mkdir(parents=True)
+    (env / "bin" / "python").symlink_to(base)
+    (env / ctl_runtime.BASE_PATHS).write_text(f"{base}\n")
+    (env.parent / "current").symlink_to(digest)
+    return env
+
+
+def _fake_checkout(root: Path) -> Path:
+    repo = root / "papaia"
+    (repo / "tools" / "lib").mkdir(parents=True)
+    for rel in ("lib/ctl_runtime.py", "runtime.lock"):
+        shutil.copyfile(TOOLS / rel, repo / "tools" / rel)
+    return repo
+
+
+def _require(repo: Path, *, container: bool, python: str):
+    """`ctl_runtime_require` of lib/sh/runtime.sh on `repo`, inside a container or not."""
+    sh = TOOLS / "lib" / "sh"
+    inside = "return 0" if container else "return 1"
+    script = f"""
+set -euo pipefail
+REPO_ROOT="{repo}"
+error() {{ printf '%s\\n' "$*" >&2; }}
+source "{sh}/python.sh"
+source "{sh}/runtime.sh"
+_ctl_runtime_in_container() {{ {inside}; }}
+ctl_runtime_require
+echo "BIN=$PYTHON_BIN"
+"""
+    env = {"PATH": SYSTEM_PATH, "HOME": str(repo), "PAPAIA_PYTHON": python}
+    return subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True,
+                          text=True, timeout=120, check=False)
+
+
+def test_a_container_runs_its_own_interpreter_for_an_environment_of_the_host(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    env = _host_environment(repo)
+
+    done = _require(repo, container=True, python=sys.executable)
+
+    assert done.returncode == 0, done.stderr
+    assert f"BIN={sys.executable}" in done.stdout
+    assert os.readlink(env / "bin" / "python") == HOST_PYTHON, "the host's environment stays"
+
+
+def test_the_host_still_refuses_an_environment_whose_base_is_missing(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+
+    done = _require(repo, container=False, python=sys.executable)
+
+    assert done.returncode == 2
+    assert f"{HOST_PYTHON} (the base) is missing; run 'papaia-ctl setup'" in done.stderr
+
+
+def test_a_container_refuses_an_environment_that_is_broken_in_another_way(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    env = _host_environment(repo, base=os.path.realpath(sys.executable))
+    env.chmod(0o775)
+
+    done = _require(repo, container=True, python=sys.executable)
+
+    assert done.returncode == 2
+    assert "group- or world-writable" in done.stderr
+    assert "BIN=" not in done.stdout
+
+
+def test_a_container_interpreter_without_the_imports_is_refused(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+    bare = _bare_python(tmp_path / "bare") / "python3"
+
+    done = _require(repo, container=True, python=str(bare))
+
+    assert done.returncode == 2
+    assert f"the interpreter of the container ({bare}) is refused: cannot import yaml" \
+        in done.stderr
+
+
+def test_an_environment_whose_base_is_not_here_was_built_elsewhere(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    here = _host_environment(repo, base=os.path.realpath(sys.executable))
+    assert not ctl_runtime.built_elsewhere(str(here))
+
+    (here / ctl_runtime.BASE_PATHS).write_text(f"{sys.executable}\n{HOST_PYTHON}\n")
+    assert ctl_runtime.built_elsewhere(str(here))
+
+    elsewhere = _host_environment(_fake_checkout(tmp_path / "other"))
+    assert ctl_runtime.built_elsewhere(str(elsewhere))
+
+
+def _packages(folder: Path, monkeypatch, *, mode: int) -> None:
+    """`yaml` and `papaia_kit` as `image_problem` finds them, installed in `folder`; the
+    package files of `yaml` have `mode`."""
+    modules = {}
+    for name in ("yaml", "papaia_kit", "papaia_kit.erasure"):
+        package = folder / name.replace(".", "/")
+        package.mkdir(parents=True, exist_ok=True)
+        package.chmod(0o755)
+        (package / "__init__.py").write_text("")
+        (package / "__init__.py").chmod(mode if name == "yaml" else 0o644)
+        modules[name] = types.ModuleType(name)
+        modules[name].__file__ = str(package / "__init__.py")
+        monkeypatch.setitem(sys.modules, name, modules[name])
+    modules["papaia_kit"].erasure = modules["papaia_kit.erasure"]
+    folder.chmod(0o755)
+    monkeypatch.setattr(ctl_runtime, "_unsafe_base_paths", lambda paths, owners: None)
+
+
+def test_the_interpreter_of_a_container_passes_the_checks_of_the_environment(
+    tmp_path, monkeypatch
+):
+    _packages(tmp_path / "site", monkeypatch, mode=0o644)
+    assert ctl_runtime.image_problem(str(TOOLS)) is None
+
+
+def test_a_group_writable_package_of_the_container_is_refused(tmp_path, monkeypatch):
+    _packages(tmp_path / "site", monkeypatch, mode=0o664)
+    problem = ctl_runtime.image_problem(str(TOOLS))
+    assert problem == f"{tmp_path}/site/yaml/__init__.py is group- or world-writable"
+
+
+@pytest.mark.parametrize("name", ["yaml", "papaia_kit"])
+def test_a_container_interpreter_that_lacks_an_import_is_refused(monkeypatch, name):
+    missing = "papaia_kit.erasure" if name == "papaia_kit" else name
+    monkeypatch.setitem(sys.modules, missing, None)
+    assert ctl_runtime.image_problem(str(TOOLS)) == f"cannot import {name}"
+
+
+def test_an_interpreter_below_the_floor_is_refused(monkeypatch):
+    monkeypatch.setattr(ctl_runtime, "MIN_PYTHON", (99, 0))
+    assert "below 99.0" in ctl_runtime.image_problem(str(TOOLS))
+
+
+@pytest.mark.parametrize("problem", [None, "cannot import yaml"])
+def test_doctor_in_a_container_reports_the_interpreter_that_runs(
+    tmp_path, monkeypatch, problem
+):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+    monkeypatch.setattr(doctor.common, "in_container", lambda: True)
+    monkeypatch.setattr(ctl_runtime, "image_problem", lambda tools: problem)
+
+    result = _doctor(repo, tmp_path / "config")
+
+    assert "built on an interpreter this container does not have" in result.summary
+    if problem:
+        assert result.status == doctor.FAIL
+        assert f"is refused: {problem}" in result.summary
+    else:
+        assert result.status == doctor.PASS
+        assert result.details["in_container"] is True
+
+
+def test_doctor_on_the_host_still_fails_for_a_missing_base(tmp_path, monkeypatch):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+    monkeypatch.setattr(doctor.common, "in_container", lambda: False)
+
+    assert _doctor(repo, tmp_path / "config").status == doctor.FAIL

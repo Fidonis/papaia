@@ -1163,3 +1163,60 @@ def test_the_runtime_override_belongs_to_the_core():
 def test_the_litellm_config_override_belongs_to_the_core():
     """LiteLLM may run on another node; its label must travel with its configuration."""
     assert "docker-compose.litellm-config.override.yml" in topology.CORE_OVERRIDES
+
+
+# ── where the Keycloak clients of an add-on are created ──────────────────────
+
+
+def _clients_deployment(**fields) -> dict:
+    """A distributed installation: Keycloak on `hub`, the add-ons `wiki` (no `node`: the
+    controller `hub`) and `crm` (on `edge`)."""
+    block = {
+        "mode": "distributed",
+        "controller": "hub",
+        "nodes": {"hub": {"address": "10.0.0.1", "executor": "local"}, "edge": {"address": "e"}},
+        "placement": {"keycloak": "hub"},
+    }
+    block.update(fields)
+    return {
+        "core": {"profiles": ["keycloak", "librechat"]},
+        "topology": block,
+        "addons": [{"name": "wiki"}, {"name": "crm", "node": "edge"}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("crm", ("edge", "hub")), ("wiki", None), ("unknown", None)],
+)
+def test_an_addon_off_the_node_of_keycloak_is_named_with_both_nodes(name, expected):
+    assert topology.off_keycloak_node(_clients_deployment(), name) == expected
+
+
+def test_keycloak_may_run_on_another_node_than_the_controller():
+    deployed = _clients_deployment(placement={"keycloak": "edge"})
+
+    assert topology.off_keycloak_node(deployed, "wiki") == ("hub", "edge")
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_on_a_single_host():
+    deployed = _clients_deployment()
+    del deployed["topology"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+    assert topology.off_keycloak_node({}, "crm") is None
+    assert topology.off_keycloak_node(None, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_without_the_bundled_keycloak():
+    deployed = _clients_deployment()
+    deployed["core"]["profiles"] = ["librechat"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_a_topology_that_cannot_be_read_names_no_node():
+    deployed = _clients_deployment(nodes=["hub"])
+
+    assert topology.off_keycloak_node(deployed, "crm") is None

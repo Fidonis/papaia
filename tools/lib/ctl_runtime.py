@@ -12,6 +12,7 @@ else and refuses a Python below the floor with a plain message instead of a trac
 
     build --tools=DIR [--runtime=DIR] [--no-switch]   build (or reuse) and switch `current`
     check --tools=DIR                                 run by the environment's interpreter
+    check-image --tools=DIR                           run by the interpreter of a container
     prune --runtime=DIR [--keep=SHA256 ...]           remove environments nobody needs
 """
 
@@ -260,6 +261,20 @@ def unsafe_base(env: str, owners: set[int]) -> str | None:
     paths = base_paths(env)
     if not paths:
         return f"{os.path.join(env, BASE_PATHS)} is missing"
+    return _unsafe_base_paths(paths, owners)
+
+
+def built_elsewhere(env: str) -> bool:
+    """Whether the environment `env` was built on an interpreter that is not here: its own
+    `bin/python`, or a path of its base record, does not exist on this machine. That is the
+    environment of the host seen from a container (papaia-manager runs papaia-ctl in its
+    own, against the mounted checkout); it cannot run there whatever its content."""
+    if not os.access(env_python(env), os.X_OK):
+        return True
+    return any(not os.path.exists(path) for path in base_paths(env))
+
+
+def _unsafe_base_paths(paths: list[str], owners: set[int]) -> str | None:
     for path in paths:
         try:
             found = _unsafe_one(path, owners)
@@ -276,6 +291,53 @@ def unsafe_base(env: str, owners: set[int]) -> str | None:
         except OSError as exc:
             return f"{path} cannot be checked: {exc.strerror}"
     return None
+
+
+def image_problem(tools: str) -> str | None:
+    """Run by the interpreter of a container (`check-image`): why it cannot run lib.cli
+    for the checkout's tools/ directory in place of the environment under tools/.runtime,
+    or None. The panel's image carries PyYAML and the kit in its own Python, and the
+    checkout's environment is built on the host's interpreter, which the image does not
+    have. The same demands as on the environment apply to what runs: Python at the floor,
+    the imports of REQUIRED_IMPORTS, and the interpreter, its standard library, the
+    packages it imports them from and the directory they sit in owned by root or the owner
+    of tools/ and writable by neither the group nor everyone."""
+    if sys.version_info[:2] < MIN_PYTHON:
+        return f"runs Python {_version(sys.version_info[:2])}, below {_version(MIN_PYTHON)}"
+    try:
+        owners = allowed_owners(tools)
+    except OSError as exc:
+        return f"{tools} cannot be read: {exc.strerror}"
+    # The imports of REQUIRED_IMPORTS, written out as in check().
+    try:
+        import yaml
+    except ImportError:
+        return "cannot import yaml"
+    try:
+        import papaia_kit.erasure
+    except ImportError:
+        return "cannot import papaia_kit"
+    packages: list[str] = []
+    for module in (yaml, papaia_kit):
+        location = getattr(module, "__file__", None)
+        if not location:
+            return f"cannot locate {module.__name__}"
+        package = os.path.dirname(os.path.realpath(location))
+        if package not in packages:
+            packages.append(package)
+    base = [os.path.realpath(sys.executable), os.path.realpath(sysconfig.get_path("stdlib"))]
+    shared = base_shared_library()
+    if shared:
+        base.append(shared)
+    try:
+        found = _unsafe_base_paths(base, owners)
+        for package in packages:
+            found = found or unsafe(package, owners)
+        for site in dict.fromkeys(os.path.dirname(package) for package in packages):
+            found = found or unsafe(site, owners, recursive=False)
+    except OSError as exc:
+        return f"cannot be checked: {exc.strerror}"
+    return found
 
 
 def _clear_group_write(path: str) -> None:
@@ -518,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--no-switch", action="store_true")
     p_check = sub.add_parser("check")
     p_check.add_argument("--tools", required=True)
+    p_image = sub.add_parser("check-image")
+    p_image.add_argument("--tools", required=True)
     p_prune = sub.add_parser("prune")
     p_prune.add_argument("--runtime", required=True)
     p_prune.add_argument("--keep", action="append", default=[])
@@ -528,8 +592,9 @@ def main(argv: list[str] | None = None) -> int:
             env = build(args.tools, runtime, switch_current=not args.no_switch,
                         log=lambda text: print(text, file=sys.stderr))
             print(env_python(env))
-        elif args.action == "check":
-            problem = check(os.path.abspath(args.tools))
+        elif args.action in ("check", "check-image"):
+            tools = os.path.abspath(args.tools)
+            problem = check(tools) if args.action == "check" else image_problem(tools)
             if problem:
                 print(problem)
                 return 1

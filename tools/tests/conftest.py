@@ -18,6 +18,32 @@ def _no_audit_delivery(monkeypatch):
     monkeypatch.setenv("PAPAIA_CTL_NO_AUDIT_DELIVERY", "1")
 
 
+@pytest.fixture(autouse=True)
+def _generated_overrides_carry_the_marker(monkeypatch):
+    """Every Compose override papaia-ctl writes into `overrides/` or `overrides/addons/`
+    starts with common.GENERATED_MARKER (ADR 0039). A generator that writes through
+    `common.atomic_write` without the helper fails the test that exercises it; the files
+    an operator adds by hand are never written through it."""
+    from lib import common
+
+    real = common.atomic_write
+
+    def checked(path, content, *, mode=common.SHARED_FILE_MODE):
+        path = Path(path)
+        folder = path.parent.parts[-2:]
+        generated = (
+            path.name.startswith("docker-compose.")
+            and path.name.endswith(".override.yml")
+            and (folder[-1:] == ("overrides",) or folder == ("overrides", "addons"))
+        )
+        assert not generated or common.is_generated_override(content), (
+            f"{path.name} is written without the marker line (common.generated_override_text)"
+        )
+        real(path, content, mode=mode)
+
+    monkeypatch.setattr(common, "atomic_write", checked)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",

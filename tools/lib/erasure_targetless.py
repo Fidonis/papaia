@@ -28,6 +28,12 @@ due is settled too:
   restore replaces. `doctor state_epoch` warns until the operator confirms it with
   `papaia-ctl erasure-journal accept-loss`. After `recover-snapshot` that is always so: the
   local copy came back with the snapshot, as old as the data.
+
+With a journal at the target (KEPT) the module applies that journal. When its row
+`erasure_replayed` says `detail.journal_behind: true`, the journal ends before the state of
+the module's data: entries are missing from it, so deletions may not be applied. The add-on
+still starts; the case is kept like the others, with the reason TARGET_BEHIND, until it is
+confirmed.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,12 +66,16 @@ FIRST_FOREIGN_EXIT = 125
 
 # Why deletions since the restore point are not proven to be applied again.
 OMITTED, BEHIND, MISSING, SNAPSHOT = "omitted", "behind", "missing", "snapshot"
+# The journal at the backup target was read and is incomplete (not the add-on's own copy).
+TARGET_BEHIND = "target_behind"
 REASONS = {
     OMITTED: "the add-on could not apply its deletions again without an erasure journal at the "
              "backup target",
     BEHIND: "the add-on's own copy of its erasure journal ends before the restore point",
     MISSING: "the add-on has no copy of its own of its erasure journal",
     SNAPSHOT: "the add-on's own copy of its erasure journal came back with the snapshot",
+    TARGET_BEHIND: "the erasure journal at the backup target ends before the state of the "
+                   "add-on's data, so entries are missing from it",
 }
 
 _MODULE_RE = re.compile(r"\A[a-z][a-z0-9-]{0,39}\Z")
@@ -311,15 +322,23 @@ def of_run(config_dir: Path, correlation_id: str) -> dict[str, dict]:
 
 
 def describe(module: str, record: dict) -> str:
+    if record["reason"] == TARGET_BEHIND:
+        # Another case than a lost journal entry (accept-loss says which one it confirms)
+        # and than an add-on's own copy that is behind: the journal at the target was read.
+        return (f"{module}: deletions may not be applied: {REASONS[TARGET_BEHIND]}, and what "
+                "they deleted may be back")
     since = "the returned snapshot" if record["trigger"] == "recover-snapshot" \
         else f"restore point {record['restore_point']}"
     return (f"{module}: what was deleted in it since {since} may be back, because "
             f"{REASONS[record['reason']]}")
 
 
-def advice(module: str) -> str:
+def advice(module: str, reasons: Iterable[str] = ()) -> str:
+    """What the operator does; `reasons` of the open records of the add-on."""
+    what = "the deletions whose entries are missing from the journal" \
+        if set(reasons) == {TARGET_BEHIND} else "these deletions"
     return (
-        f"Repeat these deletions in {module} (docs/lifecycle.md), then run "
+        f"Repeat {what} in {module} (docs/lifecycle.md), then run "
         f"'papaia-ctl erasure-journal accept-loss --module={module} --confirm'. "
         "'papaia-ctl doctor' warns until then"
     )

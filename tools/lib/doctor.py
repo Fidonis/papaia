@@ -429,6 +429,12 @@ def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def _checks_timer_state(config_dir: Path) -> str:
+    from . import checks_timer
+
+    return checks_timer.state(status.compose_project(config_dir))
+
+
 @dataclass
 class Probes:
     disk_usage: Callable[[Path], tuple[int, int]] = _disk_usage
@@ -452,6 +458,8 @@ class Probes:
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
     http_get: Callable[..., edge_guard.Answer] = edge_guard.http_get
+    # The state of the timer that runs `papaia-ctl checks run` (lib/checks_timer.py).
+    checks_timer: Callable[[Path], str] = _checks_timer_state
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -2698,6 +2706,71 @@ def check_contact_point(ctx: Context) -> CheckResult:
     return CheckResult(name, PASS, f"contact point: {contact['name']}", {"contact": contact})
 
 
+# ─── alerting ────────────────────────────────────────────────────────────
+
+# Without a check run for this long, no timer is taken to run them.
+ALERT_RUN_STALE_SECONDS = 15 * 60
+# With an active timer a run finishes well within this: it starts no check after 15 minutes
+# and systemd ends it after 30.
+ALERT_RUN_OVERDUE_SECONDS = 60 * 60
+
+
+def check_alerting(ctx: Context) -> CheckResult:
+    """Operator alerting (lib/checks.py, docs/alerting.md). Without `ALERT_MAIL_TO` nothing
+    is sent: `skip`. With it, `warn` while an address is malformed, while the mail relay
+    cannot take the mail, and while nothing runs `papaia-ctl checks run`: no active timer
+    of `checks timer enable` and no check run in the last 15 minutes (a host without
+    systemd, or papaia-manager's container, sees only the runs); otherwise `pass`."""
+    from . import checks, checks_timer
+
+    name = "alerting"
+    if not ctx.configured:
+        return _not_set_up(name)
+    root = common.parse_env_file(ctx.config_dir / ".env")
+    if not root.get(checks.ENV_MAIL_TO, "").strip():
+        return CheckResult(name, SKIP, f"no alert address ({checks.ENV_MAIL_TO} is not set)")
+    if topology.is_distributed(ctx.config_dir):
+        return CheckResult(name, SKIP, "not available in a distributed installation yet")
+    settings = checks.Settings.from_env(root)
+    issues = list(settings.problems)
+    relay = smtp.Settings.load(ctx.config_dir)
+    if not relay.profile_on or not relay.configured:
+        issues.append(
+            "alert mails go through the mail relay, which is not set up"
+            " ('papaia-ctl setup --smtp')"
+        )
+    timer = (
+        "not seen from a container" if ctx.probes.in_container()
+        else ctx.probes.checks_timer(ctx.config_dir)
+    )
+    last = checks.last_run(ctx.config_dir)
+    now = ctx.now if ctx.now.tzinfo else ctx.now.replace(tzinfo=timezone.utc)
+    recent = last is not None and (now - last).total_seconds() <= ALERT_RUN_STALE_SECONDS
+    details: dict[str, Any] = {
+        "recipients": len(settings.mail_to),
+        "timer": timer,
+        "last_run": checks.stamp(last) if last else None,
+    }
+    if timer != checks_timer.ACTIVE and not recent:
+        issues.append(
+            "no timer runs the checks and none ran in the last 15 minutes"
+            f" ('{checks.TIMER_HINT}')"
+        )
+    elif last is not None and (now - last).total_seconds() > ALERT_RUN_OVERDUE_SECONDS:
+        issues.append(
+            f"no check run has finished since {checks.stamp(last)}"
+            " (journalctl -u 'papaia-checks-*' shows why)"
+        )
+    if issues:
+        return CheckResult(name, WARN, "; ".join(issues), details)
+    return CheckResult(
+        name, PASS,
+        f"alerts go to {len(settings.mail_to)} address(es); last check run"
+        f" {details['last_run'] or 'not yet'}",
+        details,
+    )
+
+
 def check_mail_answer_file(ctx: Context) -> CheckResult:
     """The mail answer file `smtp.env` of the question round (row 9, BE-03): `warn` while
     it still exists, since it holds the mail password the relay already keeps in its own
@@ -3086,8 +3159,12 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         if not_applied:
             details["not_applied"] = sorted(not_applied)
         for module, records in sorted(not_applied.items()):
-            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
-                         f"{erasure_targetless.advice(module)}")
+            # Every case of the add-on: a journal at the target that ends too early and an
+            # own copy that is behind are two different things to repeat.
+            described = ". ".join(dict.fromkeys(
+                erasure_targetless.describe(module, record) for record in records))
+            warns.append(f"{described}. "
+                         f"{erasure_targetless.advice(module, [r['reason'] for r in records])}")
 
     epoch = None
     kept = lifecycle_on or (target.parent.is_dir()
@@ -4531,6 +4608,26 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
     env = runtime / target
+    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+        # papaia-manager runs papaia-ctl in its own container against the host's checkout:
+        # the environment there is built on the host's interpreter, which the image does
+        # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
+        problem = ctl_runtime.image_problem(str(tools))
+        built = (f"the environment ({target[:12]}) was built on an interpreter this "
+                 "container does not have")
+        if problem:
+            return CheckResult(
+                name, FAIL,
+                f"{built}, and the container's Python {sys.executable} is refused: {problem}",
+            )
+        version = ".".join(str(part) for part in sys.version_info[:3])
+        return CheckResult(
+            name, PASS,
+            f"{built}; lib.cli runs on the container's Python {version} ({sys.executable}), "
+            "kit and PyYAML import",
+            {"lock_sha256": target, "python": version, "base": sys.executable,
+             "in_container": True},
+        )
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
         problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)
@@ -4812,6 +4909,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("certs", check_certs),
     ("smtp", check_smtp),
     ("mail_answer_file", check_mail_answer_file),
+    ("alerting", check_alerting),
     ("addon_compat", check_addon_compat),
     ("addon_data", check_addon_data),
     ("container_health", check_container_health),

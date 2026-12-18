@@ -102,12 +102,68 @@ _ctl_runtime_problem() {
     return 0
 }
 
+# Whether this process runs inside a container (lib/common.py in_container): the management
+# panel runs papaia-ctl in its own, against the checkout it mounts from the host.
+_ctl_runtime_in_container() {
+    [ -e /.dockerenv ] || [ -e /run/.containerenv ]
+}
+
+# Whether the environment the link $1 names was built on an interpreter that is not here: its
+# bin/python, or a path of its papaia-ctl-base record, does not exist (the same as
+# ctl_runtime.built_elsewhere). On the host that is a broken environment; in a container it is
+# the host's, whose interpreter lives under another path than the image's.
+_ctl_runtime_built_elsewhere() {
+    local link="$1" record="$1/papaia-ctl-base" path
+    [ -d "$link" ] && [ -f "$record" ] || return 1
+    [ -x "$link/bin/python" ] || return 0
+    while IFS= read -r path || [ -n "$path" ]; do
+        case "$path" in /*) ;; *) continue ;; esac
+        [ -e "$path" ] || return 0
+    done < "$record"
+    return 1
+}
+
+# Inside a container whose checkout holds an environment of the host: run lib.cli on the
+# interpreter of the container instead (PAPAIA_PYTHON, else the first one on PATH at the
+# floor), which carries PyYAML and the kit itself. It runs only after the same checks the
+# environment passes (lib/ctl_runtime.py image_problem): the imports of REQUIRED_IMPORTS, and
+# the interpreter, its standard library and the packages it imports them from owned by root or
+# the owner of tools/ and writable by neither the group nor everyone. Nothing is built, and
+# tools/.runtime stays as the host made it.
+_ctl_runtime_use_container_python() {
+    local base problem rc=0
+    find_python || exit 2
+    if ! base="$(command -v "$PYTHON_BIN")"; then
+        error "$PYTHON_BIN is not an executable interpreter."
+        exit 2
+    fi
+    problem="$("$base" -I "$REPO_ROOT/tools/lib/ctl_runtime.py" check-image \
+        --tools="$REPO_ROOT/tools" 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 1 ] && [ -n "$problem" ]; then
+        error "The runtime environment of papaia-ctl in $REPO_ROOT/tools/.runtime was built on the host's interpreter, which is not in this container, and the interpreter of the container ($base) is refused: $problem."
+        exit 2
+    elif [ "$rc" -ne 0 ]; then
+        error "The runtime environment of papaia-ctl in $REPO_ROOT/tools/.runtime was built on the host's interpreter, which is not in this container, and the interpreter of the container ($base) does not run it (exit $rc)."
+        exit 2
+    fi
+    # shellcheck disable=SC2034  # consumed by tools/papaia-ctl and the libraries
+    PYTHON_BIN="$base"
+    if [ "${PAPAIA_CTL_DEBUG:-}" = "1" ]; then
+        printf '[debug] runtime environment built elsewhere: lib.cli runs on %s\n' "$base" >&2
+    fi
+}
+
 # Every command but setup, upgrade, rollback and (on a checkout without one) hostnames,
-# doctor and restore: use the environment, never change it.
+# doctor and restore: use the environment, never change it. In a container, an environment
+# built on the host's interpreter is not used but replaced by the container's own.
 ctl_runtime_require() {
     local problem
     problem="$(_ctl_runtime_problem "$CTL_RUNTIME_DIR/current" "$REPO_ROOT/tools")"
     if [ -n "$problem" ]; then
+        if _ctl_runtime_in_container && _ctl_runtime_built_elsewhere "$CTL_RUNTIME_DIR/current"; then
+            _ctl_runtime_use_container_python
+            return 0
+        fi
         error "The runtime environment of papaia-ctl is $problem; run 'papaia-ctl setup' to build it."
         exit 2
     fi

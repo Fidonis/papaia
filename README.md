@@ -138,6 +138,13 @@ everyone. So after `setup`,
 matter), and a second account, for example the one that approves pairings, needs only read
 access to the checkout. `doctor ctl_runtime` reports the environment.
 
+The management panel runs `papaia-ctl` in its own container against the mounted checkout,
+where the host's interpreter, on which the environment is built, does not exist. Only in that
+case (inside a container, and the environment's base interpreter is not there) `lib.cli`
+runs on the container's Python (`PAPAIA_PYTHON` or the first one on `PATH` at 3.12 or
+newer), which has to import the kit and PyYAML and pass the same ownership and write-bit
+checks as the environment. `tools/.runtime` stays as the host built it.
+
 #### macOS
 
 papAIa runs on Docker Desktop for Mac, on Apple Silicon and Intel. What differs from a
@@ -521,6 +528,9 @@ papaia-ctl backup mirror [--erasure-mirror=PATH|none] [--offsite-retention=DAYS]
 papaia-ctl halt set  [--reason=TEXT] [--config-dir=PATH]
 papaia-ctl halt clear --reason=TEXT [--config-dir=PATH]
 papaia-ctl halt status [--json] [--config-dir=PATH]
+papaia-ctl checks run [--json] [--no-mail] [--all] [--config-dir=PATH]
+papaia-ctl checks list [--json] [--config-dir=PATH]
+papaia-ctl checks timer enable|disable|status [--config-dir=PATH]
 papaia-ctl delegations lifetime [--idle-days=N] [--max-days=N] [--json] [--config-dir=PATH]
 papaia-ctl npm-provision [--config-dir=PATH]
 papaia-ctl keycloak-role-sync [--config-dir=PATH]
@@ -1783,6 +1793,25 @@ active; modules check it before each effect. Lifting it needs a reason. Setting,
 refused lift are `papaia.audit/1` rows of the host account. `backup` leaves the halt out and
 `restore` keeps it as it is. Details: [docs/halt.md](docs/halt.md).
 
+### `checks`
+
+```bash
+tools/papaia-ctl checks run   [--json] [--no-mail] [--all] [--config-dir=PATH]
+tools/papaia-ctl checks list  [--json] [--config-dir=PATH]
+sudo tools/papaia-ctl checks timer enable|disable   # status without sudo
+```
+
+Operator alerting: the checks the add-ons declare in their manifest (`checks:`) and the
+core's own (unhealthy or restarting containers, disk space against `ALERT_DISK_PERCENT`,
+certificates, a backup that ended partial or failed) run when they are due, and one digest
+mail goes through the mail relay to `ALERT_MAIL_TO` for a new problem, again after `ALERT_REPEAT_HOURS` while it persists, and
+once for its recovery; no mail while all is well. `checks timer enable` (root) writes and
+starts the systemd timer `papaia-checks-<project>` that runs `checks run` every five
+minutes; `doctor alerting` warns while `ALERT_MAIL_TO` is set and nothing runs the checks.
+`ALERT_CHECKS_DISABLED` switches single checks off. The last result of every check is in
+`$PAPAIA_CONFIG_DIR/platform/checks.json` (`papaia.checks/1`) for papaia-manager.
+Details: [docs/alerting.md](docs/alerting.md).
+
 ### `settings`
 
 ```bash
@@ -2412,6 +2441,7 @@ raw values behind its summary in `details`.
 | `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. Also: no private key in `certs/`, which services mount (`*.key` or a PEM private key block). | `warn` below 30 days, `fail` below 7 days or expired, or a private key in `certs/` |
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
+| `alerting` | Operator alerting (see [docs/alerting.md](docs/alerting.md)): `ALERT_MAIL_TO`, the mail relay and what runs `papaia-ctl checks run`. | `warn` while an address is malformed, while the mail relay is not set up, and while no timer of `checks timer enable` is active and no check ran in the last 15 minutes; `pass` otherwise; `skip` without `ALERT_MAIL_TO` and in a distributed installation |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
@@ -2426,7 +2456,7 @@ raw values behind its summary in `details`.
 | `source_protection` | Only with a SQL Server source (`mssql-mcp-rbac` add-on): the SQL Server version and the encryption in effect per database, as the server's own commissioning check reports them (`docker exec` of `selftest` in its container; it reads, it changes nothing). | `fail` for an unsupported version, weaker encryption than required, a failed login or a server container that does not run; `warn` for what the server reports as a warning (for example no TDS 8.0 on SQL Server 2019); `skip` without a SQL Server source |
 | `lifecycle` | Only while the `lifecycle` profile is on: the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md)), read with `docker exec`: the age of its last reconciliation independent of events, deactivated accounts still holding a consent, the revocation list, gap revokes and accounts it could not revoke. | `fail` when the last reconciliation is older than 2 h or none has run, a deactivated account holds a consent, the list is old, missing or does not verify, or the service does not run; `warn` for a gap revoke in the last 7 days, a parked event or an account outside the group of persons; `skip` while the profile is off or where the service runs on another node |
 | `startgate` | Only while the `lifecycle` profile is on: the core start gate from the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md#core-start-gate)): whether the edge is open, whether the state is behind the erasure journal, a failed replay, an override and accounts the replay deactivated. | `fail` while the gate is closed (checking, behind, target unreachable, replay failed) or a person of an override was locked afterwards (until `papaia-ctl startgate acknowledge`); `warn` while an override is in effect and for accounts deactivated by the replay (`credential_replay`, `role_replay`); `skip` while the profile is off or where the service runs on another node |
-| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
+| `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)), and while a journal at the target that ended before an add-on's data is not confirmed ([docs/lifecycle.md](docs/lifecycle.md#a-journal-at-the-target-that-ends-too-early)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
 | `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
@@ -2548,8 +2578,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 53 core services; with every core profile on, the core's logs therefore
-stay below 2650 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 54 core services; with every core profile on, the core's logs therefore
+stay below 2700 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.
@@ -2670,6 +2700,14 @@ per active add-on, attaching the core containers to that add-on's isolated bridg
 `docker-compose.litellm-config.override.yml`, which labels LiteLLM with a hash of its rendered
 configuration so that `start` recreates it when the configuration changes.
 
+Every generated override starts with the line `# papaia-ctl: generated override, do not edit`
+(one header for all generators; a generator's own comment may follow it). Do not edit these
+files: the next render writes them again. A file you add to `overrides/` or `overrides/addons/`
+yourself is yours and is recognised by the missing first line. Name it
+`overrides/docker-compose.<own-name>.override.yml` (core) or
+`overrides/addons/docker-compose.<add-on>-<own-name>.override.yml` (add-on), with a name of your
+own that is neither an add-on's nor the name of a generated file.
+
 **Directory layout of `$PAPAIA_CONFIG_DIR`** — it mirrors `src/`:
 
 ```
@@ -2686,7 +2724,7 @@ ${PAPAIA_CONFIG_DIR}/
 │                           #   tiles.yaml · jobs/ · audit.log
 ├── addons/<name>/.env      # per-add-on secrets
 ├── overlay/                # customer config overrides (highest merge layer)
-└── overrides/              # auto-generated Compose overrides
+└── overrides/              # Compose overrides: generated ones start with a marker line
 ```
 
 `certs/` is mounted read-only into many services of the core and of the add-ons, so it holds
@@ -3786,9 +3824,13 @@ section of every active add-on whose section names the add-on itself, and of eve
 that is on and ships one (`personal-settings.yaml` next to its `exposes.yaml`; today the
 [workplace](#workplace-work)). An inactive add-on and a profile that is off have no entry, and
 `me-web` checks every entry again against the contract. It reads the list again when it
-changes, without a restart. For an add-on served over
+changes, without a restart. For an add-on whose personal area is served over
 `https`, `personal-settings/module-ca/<module>.pem` holds the CA certificate the platform PKI
-issued its endpoint with. The copy follows every run of the platform PKI (`setup`, `start`,
+issued that service with: the `endpoint` of a declaration of contract 1, the `address` of the
+`exposes` entry of kind `me` that a declaration of contract 2 names (contract generation 26,
+`requires.addon_api: [26]`; the `endpoint` of a contract-2 declaration is not read). The
+add-on asks for the certificate of that service in its `pki:` block, and the render warns
+when it does not. The copy follows every run of the platform PKI (`setup`, `start`,
 `addon start`, `addon upgrade`, `addon rollback`, `pki renew`), so the CA of an add-on is in
 place after its first `addon start`. `me-web` reads a module's CA when it first calls the
 module; on one host these commands, `keycloak-role-sync` and `realm sync` restart a running
@@ -4033,6 +4075,14 @@ plane: `/v1` takes a static token and `/mcp` takes OIDC. Do not publish it throu
 
 The three volumes (`qdrant-storage`, `qdrant-ingest-cache`, `qdrant-ingest-state`) belong to the
 module `rag`, so `papaia-ctl backup` includes them and `restore --only=module:rag` restores them.
+
+The ingester runs as the account in `UID` and `GID` of the root `.env`, while its image presets
+1000:1000 as the owner of the folders the two volumes are mounted at. The one-shot service
+`qdrant-ingest-init` therefore hands `qdrant-ingest-cache` and `qdrant-ingest-state` to that
+account before every start of the ingester; it changes only what does not belong to it yet, so it
+writes nothing on later starts. Both services mount the two volumes with `nocopy`, so that Docker
+does not give a volume that is still empty the image's owner again. An existing installation with
+another UID works after the next `papaia-ctl start`, with no manual `chown`.
 
 ### Outbound mail
 
@@ -4764,7 +4814,7 @@ Common failure modes — OIDC redirect mismatches, cookie loops behind oauth2-pr
 └── papaia-config/             ← PAPAIA_CONFIG_DIR (generated, never committed)
     ├── deployment.yaml         # installation manifest
     ├── overlay/                # customer config overrides (highest merge layer)
-    └── overrides/              # auto-generated Compose overrides
+    └── overrides/              # Compose overrides: generated ones start with a marker line
 ```
 
 ---

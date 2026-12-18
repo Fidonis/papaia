@@ -15,6 +15,7 @@ import venv
 from pathlib import Path
 
 import pytest
+import yaml
 from install_helpers import REPO, Installation
 from test_topology import FULL, dmz_split, write_topology
 
@@ -317,7 +318,9 @@ def test_materialize_brings_the_bundle_env_files_into_the_checkout(projected: In
     assert "PAPAIA_NODE=internal" in root_env
     assert not stale.exists(), "a service that moved away leaves no .env behind"
     runtime = ctx.bundle / "overrides" / node_shell.RUNTIME_OVERRIDE
-    assert json.loads(runtime.read_text())["services"]["link-gateway"]["user"] == (
+    text = runtime.read_text()
+    assert text.startswith(common.GENERATED_MARKER + "\n")
+    assert yaml.safe_load(text)["services"]["link-gateway"]["user"] == (
         f"{os.getuid()}:{os.getgid()}"
     )
 

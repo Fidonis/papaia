@@ -214,6 +214,7 @@ def test_healthy_installation_passes_and_validates(stack):
         PASS,  # certs
         SKIP,  # smtp: the mail relay is not enabled
         SKIP,  # mail_answer_file: no question round record
+        SKIP,  # alerting: no ALERT_MAIL_TO
         PASS,  # addon_compat
         PASS,  # addon_data: the fixture add-on mounts no folder
         PASS,  # container_health
@@ -271,6 +272,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "certs",
         "smtp",
         "mail_answer_file",
+        "alerting",
         "addon_compat",
         "addon_data",
         "container_health",

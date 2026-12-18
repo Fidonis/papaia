@@ -1147,6 +1147,8 @@ _upgrade_module_stages() {
     # Actions that write through a module (after_lock): shown now that the lock is off.
     py_cli change-verify --after-finish || true
     info "Restore point taken before the upgrade: $restore_point"
+    # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
+    if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
 }
 
 # Phase 2 of a distributed installation: every node gets the target release, the

@@ -21,7 +21,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
-from lib import audit
+from lib import audit, common
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICE_DIR = REPO / "src" / "infra" / "audit"
@@ -722,7 +722,9 @@ def test_the_warning_mail_goes_through_the_relay_on_the_egress_network_only(tmp_
                      PAPAIA_OPERATIONS_MAIL="ops@example.org")
     _with_relay(config)
 
-    override = yaml.safe_load(audit.generate_siem_override(config).read_text(encoding="utf-8"))
+    written = audit.generate_siem_override(config).read_text(encoding="utf-8")
+    assert written.startswith(common.GENERATED_MARKER + "\n")
+    override = yaml.safe_load(written)
 
     service = override["services"]["papaia-audit"]
     assert service["environment"]["PAPAIA_AUDIT_MAIL_RELAY"] == "smtp-relay:587"

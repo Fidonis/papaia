@@ -472,7 +472,7 @@ def _override(subnets: dict[str, str]) -> dict:
 
 
 def _write(path: Path, document: dict) -> None:
-    common.atomic_write(path, yaml.safe_dump(document, sort_keys=False, default_flow_style=False))
+    common.atomic_write(path, common.generated_override_text(document))
 
 
 def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
