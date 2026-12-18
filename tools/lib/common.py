@@ -23,8 +23,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import yaml
-
 # Exact-key overrides for secrets whose consuming service requires a precise
 # byte length, where the generic 24-byte hex default would be wrong:
 #   - oauth2-proxy cookie secrets must be exactly 32 raw bytes (AES-256).
@@ -428,6 +426,8 @@ def with_generated_marker(text: str) -> str:
 
 def generated_override_text(document: object) -> str:
     """A generated Compose override: the marker line, then `document` as YAML."""
+    import yaml  # not at module level: `common` is also read without PyYAML
+
     return with_generated_marker(
         yaml.safe_dump(document, sort_keys=False, default_flow_style=False)
     )

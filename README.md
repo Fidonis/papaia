@@ -2696,9 +2696,10 @@ configuration so that `start` recreates it when the configuration changes.
 Every generated override starts with the line `# papaia-ctl: generated override, do not edit`
 (one header for all generators; a generator's own comment may follow it). Do not edit these
 files: the next render writes them again. A file you add to `overrides/` or `overrides/addons/`
-yourself is yours and is recognised by the missing first line; keep your own override files
-without it, as `docker-compose.<name>.override.yml` (core) or
-`docker-compose.<add-on>-<suffix>.override.yml` (add-on) with a suffix of your own.
+yourself is yours and is recognised by the missing first line. Name it
+`overrides/docker-compose.<own-name>.override.yml` (core) or
+`overrides/addons/docker-compose.<add-on>-<own-name>.override.yml` (add-on), with a name of your
+own that is neither an add-on's nor the name of a generated file.
 
 **Directory layout of `$PAPAIA_CONFIG_DIR`** — it mirrors `src/`:
 
