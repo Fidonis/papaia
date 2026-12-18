@@ -78,3 +78,34 @@ exceptions:
       one fixed shell command without any input from outside.
     expires: 2026-12-31
     approved_by: ISB, Fidonis GmbH, 2026-12-16
+  # papaia-audit for arm64 only; the entries go once Alpine serves busybox 1.37.0-r35 or later for aarch64.
+  - id: CVE-2026-124747
+    package: busybox
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      1.37.0-r35 for x86_64 only. The flaw is in the FTP resume of the wget applet. The image
+      starts Python, not wget; neither the image nor its services call wget, and the health
+      checks run fixed commands without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - id: CVE-2026-124747
+    package: busybox-binsh
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      1.37.0-r35 for x86_64 only. The flaw is in the FTP resume of the wget applet. The image
+      starts Python, not wget; neither the image nor its services call wget, and the health
+      checks run fixed commands without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - id: CVE-2026-124747
+    package: ssl_client
+    severity: HIGH
+    reason: >-
+      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
+      1.37.0-r35 for x86_64 only. The flaw is in the FTP resume of the wget applet. The image
+      starts Python, not wget; neither the image nor its services call wget, and the health
+      checks run fixed commands without any input from outside.
+    expires: 2026-12-31
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
