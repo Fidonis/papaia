@@ -3159,8 +3159,12 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         if not_applied:
             details["not_applied"] = sorted(not_applied)
         for module, records in sorted(not_applied.items()):
-            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
-                         f"{erasure_targetless.advice(module)}")
+            # Every case of the add-on: a journal at the target that ends too early and an
+            # own copy that is behind are two different things to repeat.
+            described = ". ".join(dict.fromkeys(
+                erasure_targetless.describe(module, record) for record in records))
+            warns.append(f"{described}. "
+                         f"{erasure_targetless.advice(module, [r['reason'] for r in records])}")
 
     epoch = None
     kept = lifecycle_on or (target.parent.is_dir()
@@ -4604,6 +4608,26 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
     env = runtime / target
+    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+        # papaia-manager runs papaia-ctl in its own container against the host's checkout:
+        # the environment there is built on the host's interpreter, which the image does
+        # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
+        problem = ctl_runtime.image_problem(str(tools))
+        built = (f"the environment ({target[:12]}) was built on an interpreter this "
+                 "container does not have")
+        if problem:
+            return CheckResult(
+                name, FAIL,
+                f"{built}, and the container's Python {sys.executable} is refused: {problem}",
+            )
+        version = ".".join(str(part) for part in sys.version_info[:3])
+        return CheckResult(
+            name, PASS,
+            f"{built}; lib.cli runs on the container's Python {version} ({sys.executable}), "
+            "kit and PyYAML import",
+            {"lock_sha256": target, "python": version, "base": sys.executable,
+             "in_container": True},
+        )
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
         problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)

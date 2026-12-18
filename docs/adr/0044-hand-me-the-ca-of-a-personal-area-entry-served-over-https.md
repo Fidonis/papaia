@@ -59,8 +59,10 @@ the security profile `kritis` (papaia-kit `contract/platform-services.md`).
 
 3. **No fallback.** When the entry is https but the service has no certificate of the
    platform PKI (no `pki:` declaration for it, or no `ca.crt`), the core writes no file,
-   the render warns and names the add-on and service, and Me refuses to call the module.
-   Me never falls back to the system trust store or to an unchecked connection.
+   and Me refuses to call the module. Me never falls back to the system trust store or to an
+   unchecked connection. The render warns, naming the add-on and service, when the `pki:`
+   block asks for no certificate of that service; a certificate that is only not issued yet
+   is no warning, because the first render of an add-on runs before the PKI does.
 
 4. **Removal and rotation.** The file is removed when the entry is no longer https, the
    declaration names no `kind: me` entry, or the add-on is inactive. A renewal or a CA

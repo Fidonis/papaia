@@ -1040,6 +1040,76 @@ def test_upgrade_followups_name_a_new_chat_mapper_for_later_while_the_chat_is_of
     assert "LibreChat is off: when it is switched on, add the protocol mappers chat.json" in out
 
 
+def _managed_followup_plan(added: list[str]) -> tuple[dict, dict]:
+    plan = _followup_plan()
+    plan["manifest"]["keycloak"] = {"clients_added": added, "mappers_added": {}}
+    manifest = {
+        "integration": {
+            "keycloak": {
+                "clients": ["kc/wiki.json"],
+                "client_secrets": {"kc/wiki.json": {"secret_env": "KC_WIKI_SECRET"}},
+            }
+        }
+    }
+    return plan, manifest
+
+
+def test_upgrade_followups_name_the_import_for_an_addon_off_the_node_of_keycloak(
+    tmp_path, capsys
+):
+    plan, manifest = _managed_followup_plan(["kc/wiki.json"])
+    plan["env"]["new"] = [{"key": "KC_WIKI_SECRET", "class": addon_upgrade.KEY_REPLACE_SECRET}]
+
+    cli_addon._print_upgrade_followups(
+        plan, manifest, tmp_path / ".env", clients_synced=False, elsewhere=("edge", "hub")
+    )
+
+    out = capsys.readouterr().out
+    assert "keycloak-role-sync' once Keycloak is up" not in out
+    # Created by no one here: the manual import and the secret to enter, as for any client.
+    assert "Import the Keycloak client kc/wiki.json (Keycloak Admin UI -> Clients)." in out
+    assert "it runs on node 'edge', Keycloak on node 'hub'" in out
+    assert "Set KC_WIKI_SECRET in" in out
+
+
+def test_upgrade_followups_ask_for_the_secret_of_a_new_client_imported_by_hand(
+    tmp_path, capsys
+):
+    # The key is not one the operator replaces in the plan (the upgrade generates it).
+    plan, manifest = _managed_followup_plan(["kc/wiki.json"])
+
+    cli_addon._print_upgrade_followups(
+        plan, manifest, tmp_path / ".env", clients_synced=False, elsewhere=("edge", "hub")
+    )
+
+    out = capsys.readouterr().out
+    assert f"Enter the secret of the imported client kc/wiki.json in {tmp_path / '.env'} " \
+        "as KC_WIKI_SECRET." in out
+
+
+def test_upgrade_followups_keep_the_role_sync_for_an_addon_on_the_node_of_keycloak(
+    tmp_path, capsys
+):
+    plan, manifest = _managed_followup_plan(["kc/wiki.json"])
+
+    cli_addon._print_upgrade_followups(plan, manifest, tmp_path / ".env", clients_synced=False)
+
+    out = capsys.readouterr().out
+    assert "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up" in out
+    assert "runs on node" not in out
+    assert "Import the Keycloak client" not in out
+
+
+def test_upgrade_followups_have_no_client_step_when_the_clients_were_created(tmp_path, capsys):
+    plan, manifest = _managed_followup_plan(["kc/wiki.json"])
+
+    cli_addon._print_upgrade_followups(
+        plan, manifest, tmp_path / ".env", clients_synced=True, elsewhere=("edge", "hub")
+    )
+
+    assert capsys.readouterr().out == ""
+
+
 def test_upgrade_followups_ask_for_a_new_chat_mapper_while_the_chat_is_on(tmp_path, capsys):
     cli_addon._print_upgrade_followups(
         _followup_plan(), {}, tmp_path / ".env", clients_synced=True

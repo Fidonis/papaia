@@ -18,7 +18,9 @@ from lib import common, compat, envtree, keycloak_role_sync, render_core, resolv
 
 REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
-RAG_SERVICES = {"qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika"}
+RAG_SERVICES = {
+    "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
+}
 
 # Variables docker compose takes from the root .env or the environment of the
 # process, not from the module's own .env.
@@ -56,7 +58,10 @@ def test_every_service_is_labelled_for_the_module_and_joins_papaia_net():
     for name, service in _compose()["services"].items():
         assert service["labels"]["de.fidonis.module"] == "papaia-rag", name
         assert service["labels"]["de.fidonis.role"], name
-        assert service["networks"] == ["papaia-net"], name
+        if service.get("network_mode") == "none":
+            assert name == "qdrant-ingest-init", name  # the one-shot job needs no network
+        else:
+            assert service["networks"] == ["papaia-net"], name
         assert service["profiles"] == ["rag"], name
 
 
@@ -263,3 +268,29 @@ def test_the_collection_name_keys_are_documented_and_the_derived_names_are_not()
 def test_the_profile_fragment_registered_with_render_core_exists():
     path = REPO / render_core.PROFILE_FRAGMENTS["rag"]
     assert (path / "integration/ai/librechat/librechat.yaml").is_file()
+
+
+def test_the_ingester_waits_for_the_job_that_hands_over_its_volumes():
+    # Fidonis/papaia#788: the named volumes take the owner the image presets (1000:1000),
+    # the service runs as ${UID}:${GID} of the root .env.
+    services = _compose()["services"]
+    init, ingest = services["qdrant-ingest-init"], services["qdrant-ingest"]
+    assert ingest["depends_on"]["qdrant-ingest-init"] == {
+        "condition": "service_completed_successfully"
+    }
+    assert init["image"] == ingest["image"]
+    assert init["user"] == "0:0" and init["restart"] == "no"
+    assert init["cap_drop"] == ["ALL"] and set(init["cap_add"]) == {"CHOWN", "DAC_READ_SEARCH"}
+    assert init["read_only"] is True and init["network_mode"] == "none"
+    assert "entrypoint" not in init
+    # The same two volumes, at the same paths, and no other mount.
+    named = ("qdrant-ingest-cache:", "qdrant-ingest-state:")
+    assert sorted(init["volumes"]) == sorted(v for v in ingest["volumes"] if v.startswith(named))
+    # Without nocopy Docker gives a volume that is still empty the image's owner again when
+    # a container is created for it, after the job handed it over.
+    assert len(init["volumes"]) == 2
+    assert all(v.endswith(":nocopy") for v in init["volumes"])
+    script = " ".join(init["command"])
+    for needle in ("/data/state", "/data/cache", "${UID:-1000}", "${GID:-1000}", "chown -h"):
+        assert needle in script
+    assert ingest["user"] == "${UID:-1000}:${GID:-1000}"
