@@ -90,6 +90,9 @@ papaia-ctl doctor alerting            # warnt, wenn Adresse, Relais oder Timer f
   `ALERT_CHECKS_DISABLED=paperless/inbox-age,core/certificates`; sie zeigen sich als `off`.
 - Ein Host ohne systemd ruft `papaia-ctl checks run` alle fünf Minuten aus dem eigenen
   Zeitplaner auf.
+- Vor einem Zurücksetzen auf einen Stand unter 1.15 wird der Timer mit
+  `sudo papaia-ctl checks timer disable` entfernt, weil ältere Stände `checks` nicht kennen.
+  `papaia-ctl uninstall` entfernt ihn mit Root-Rechten selbst und nennt sonst die Befehle.
 - Der Betreff nennt nur feste Wörter und die Namen der Prüfungen; was eine Prüfung ausgibt,
   steht nur im Text der Mail (gekürzt, ohne Steuerzeichen).
 - Die letzten Ergebnisse stehen in `platform/checks.json` im Konfigurationsordner. Eine
