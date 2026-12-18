@@ -14,7 +14,16 @@ from pathlib import Path
 
 import yaml
 
-from lib import common, compat, envtree, keycloak_role_sync, render_core, resolve, secrets
+from lib import (
+    common,
+    compat,
+    envtree,
+    keycloak_role_sync,
+    model_gateway,
+    render_core,
+    resolve,
+    secrets,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
@@ -143,19 +152,32 @@ def test_root_env_example_carries_the_derivable_urls_and_ports():
     assert "QDRANT_INGEST_PUBLIC_URL" not in root
 
 
-def test_alias_targets_in_the_module_are_generated_placeholders():
-    """An alias fan-out only writes into a key that exists, and the external
-    OIDC path only recognises a GENERATE_ marker as a value to replace."""
-    seed = envtree.load_seed_tree(REPO)["ai/rag"]
+def test_no_secret_of_another_service_is_copied_into_the_module():
+    """The search server and the ingester embed with module keys of their own
+    (ADR 0031 amendment 2): neither setting receives the gateway's master key."""
     targets = [
         key
         for aliases in secrets.SECRET_ALIASES.values()
         for alias_dir, key in aliases
         if alias_dir == "ai/rag"
     ]
-    assert sorted(targets) == ["QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY"]
-    for key in targets:
-        assert common.marks_generated_secret(seed[key]), key
+    assert targets == []
+
+
+def test_the_module_key_settings_are_the_ones_the_services_read():
+    services = _compose()["services"]
+    search = model_gateway.CORE_MODULES["papaia-rag-search"]
+    ingest = model_gateway.CORE_MODULES["papaia-rag-ingest"]
+    assert search[:3] == ingest[:3] == ("rag", "src/ai/rag", "ai/rag")
+    assert services["qdrant-mcp"]["environment"]["EMBEDDING_API_KEY"] == (
+        "${" + search[3] + ":-}"
+    )
+    assert search[4] == ("qdrant-mcp",)
+    # The ingester reads its key from ai/rag/.env through env_file:, under its own name.
+    assert ingest[3] == "QI_EMBEDDING_API_KEY"
+    assert ingest[3] not in services["qdrant-ingest"]["environment"]
+    assert services["qdrant-ingest"]["env_file"] == ["./.env"]
+    assert ingest[4] == ("qdrant-ingest",)
 
 
 def test_every_secret_of_the_module_is_generated_by_setup():

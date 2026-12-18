@@ -4573,6 +4573,8 @@ RAG_PROFILE = "rag"
 # The services of the profile rag that parse foreign documents. They sit on internal
 # networks only, with the ingester as their one peer (docs/rag.md).
 RAG_EXTRACTORS = ("qdrant-ingest-tika",)
+# The core modules of the profile rag that call the model gateway (lib/model_gateway.py).
+RAG_KEY_MODULES = ("papaia-rag-search", "papaia-rag-ingest")
 
 
 def _container_networks(ctx: Context, container: str) -> tuple[dict[str, bool] | None, str]:
@@ -4632,9 +4634,26 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
     return fails, warns, {"extractor_networks": seen}
 
 
+def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the search server and the ingester call the gateway with module
+    keys of their own (ADR 0031 amendment 2), never with its master key."""
+    warns: list[str] = []
+    held: list[str] = []
+    for module in RAG_KEY_MODULES:
+        if model_gateway.holds_master_key(ctx.files_dir, module):
+            setting = model_gateway.CORE_MODULES[module][3]
+            held.append(module)
+            warns.append(
+                f"{setting} in ai/rag/.env still holds the gateway's master key, so the class "
+                "guard does not judge its embeddings; 'papaia-ctl start' replaces it with the "
+                f"module key of {module}"
+            )
+    return warns, {"master_key_held_by": held}
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
-    of the host."""
+    of the host, and its servers call the gateway with keys of their own."""
     name = "rag"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4643,12 +4662,18 @@ def check_rag(ctx: Context) -> CheckResult:
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
+    key_warns, key_details = _rag_key_findings(ctx)
+    warns += key_warns
+    details.update(key_details)
     if fails:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:
         return CheckResult(name, WARN, "; ".join(warns), details)
-    return CheckResult(name, PASS, "the text extractors have no route out of the host",
-                       details)
+    return CheckResult(
+        name, PASS,
+        "the text extractors have no route out of the host; the servers hold no master key",
+        details,
+    )
 
 
 # ─── halt ────────────────────────────────────────────────────────────────

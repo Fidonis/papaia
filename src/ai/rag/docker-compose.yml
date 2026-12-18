@@ -116,7 +116,9 @@ services:
       QDRANT_JWT_SECRET:      ${QDRANT_JWT_SECRET}
       QDRANT_JWT_TTL:         ${QDRANT_MCP_QDRANT_JWT_TTL:-3600}
       EMBEDDING_API_URL:      http://litellm:4000/v1
-      EMBEDDING_API_KEY:      ${QDRANT_MCP_EMBEDDING_API_KEY}
+      # The module key papaia-ctl makes for the search server (papaia-rag-search, ADR
+      # 0031 amendment 2); empty until the gateway serves an embedding route.
+      EMBEDDING_API_KEY:      ${QDRANT_MCP_EMBEDDING_API_KEY:-}
       RBAC_ADMIN_ROLE:        qdrant-admin
       RBAC_ACL_CACHE_TTL:     ${QDRANT_MCP_RBAC_ACL_CACHE_TTL:-60}
       RBAC_SERVICE_TOKEN_TTL: ${QDRANT_MCP_RBAC_SERVICE_TOKEN_TTL:-300}

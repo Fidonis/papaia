@@ -37,3 +37,21 @@ The other services keep `papaia-net` for now:
 - **Qdrant** is reached by the edge (its dashboard), by papaia-manager, by the link gateway of a
   distributed installation and, with direct port access, through a published port; Docker
   publishes no port of a container that is on internal networks only.
+
+## Model keys
+
+The search server and the ingester embed through the model gateway with module keys of their
+own, `papaia-rag-search` and `papaia-rag-ingest` ([model-gateway.md](model-gateway.md),
+[ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)
+amendment 2). The keys hold every embedding route of the gateway, because each collection
+names its embedding model, and declare `internal` for each. The class guard therefore judges
+every embedding: a route whose class is below `internal` (a hosted route the operator set to
+`public`) refuses it with `class_exceeded` and one audit row.
+
+The pinned images send no class per request, so every request counts as `internal`, the
+default class of a collection. Once they name the class of the collection in
+`x-papaia-data-class`, the declared class rises to `professional_secret` and the gateway
+judges each request by the collection it embeds for (Fidonis/papaia#864).
+
+`papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
+in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.

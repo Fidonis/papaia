@@ -64,6 +64,28 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         "work", "src/infra/work", "infra/work", "WORK_LITELLM_API_KEY",
         ("papaia-work-bff", "work-web"),
     ),
+    # The search server and the ingester of the profile rag embed with keys of their own
+    # (Fidonis/papaia#859, ADR 0031 amendment 2); their needs follow the gateway's
+    # embedding routes (ROUTE_NEEDS), not their exposes.yaml.
+    "papaia-rag-search": (
+        "rag", "src/ai/rag", "ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY", ("qdrant-mcp",),
+    ),
+    "papaia-rag-ingest": (
+        "rag", "src/ai/rag", "ai/rag", "QI_EMBEDDING_API_KEY", ("qdrant-ingest",),
+    ),
+}
+# Core modules whose model needs follow the rendered gateway configuration: module ->
+# (the feature of the routes it needs, the class it declares for each). The RAG servers
+# embed with the model each collection names, which can be any embedding route of the
+# gateway, so their keys hold every route that serves embeddings. They declare `internal`,
+# the default class of a collection: the pinned images name no class per request, so the
+# gateway judges each of their requests at the declared class, and a declaration above the
+# default route class would refuse every embedding of a fresh installation. The class
+# rises once the images name the class of each collection in `x-papaia-data-class`
+# (Fidonis/papaia#864).
+ROUTE_NEEDS: dict[str, tuple[str, str]] = {
+    "papaia-rag-search": ("embeddings", "internal"),
+    "papaia-rag-ingest": ("embeddings", "internal"),
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
@@ -1049,14 +1071,21 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
         if outcome in ("created", "replaced", "revoked"):
             changed.append(name)
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
-    for module, (profile, directory, *_rest) in CORE_MODULES.items():
+    for module, (profile, *_rest) in CORE_MODULES.items():
         try:
+            # A value the core did not make for the module (the master key an older release
+            # gave it, a value a setup generated) is no key of the module: it leaves the
+            # `.env` before the key is made, and is never revoked in its name.
+            # Its services still hold the value until they are started again.
+            dropped = drop_foreign_key(config_dir, module) and profile in profiles
             if profile in profiles:
-                manifest = core_manifest(Path(repo_root), directory)
+                manifest = core_manifest_for(config_dir, Path(repo_root), module)
                 aliases, classes = module_aliases(manifest), module_need_classes(manifest)
             else:
                 aliases, classes = [], {}
             if not aliases and _current_key(config_dir, module) is None:
+                if dropped:
+                    changed.append(module)
                 continue
             outcome = ensure_module_key(config_dir, repo_root, module, aliases, admin,
                                         correlation=correlation, need_classes=classes)
@@ -1068,7 +1097,7 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             continue
         if outcome == "unavailable":
             raise Unavailable("LiteLLM stopped answering")
-        if outcome in ("created", "replaced", "revoked"):
+        if dropped or outcome in ("created", "replaced", "revoked"):
             changed.append(module)
     return changed, failed
 
@@ -1086,16 +1115,72 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
+def core_manifest_for(config_dir: Path, repo_root: Path, module: str) -> dict:
+    """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
+    module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
+    offers the feature, with the declared class. Without a rendered configuration such a
+    module needs nothing yet."""
+    if module not in ROUTE_NEEDS:
+        return core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    feature, declared = ROUTE_NEEDS[module]
+    path = Path(config_dir) / model_routes.LITELLM_CONFIG
+    if not path.is_file():
+        return {"exposes": []}
+    try:
+        config = model_routes.load_rendered(Path(config_dir))
+        if feature != "embeddings":
+            raise ModelGatewayError(f"{module}: no routes are listed for the feature {feature}")
+        aliases = model_routes.embedding_aliases(config)
+    except model_routes.ModelRoutesError as exc:
+        raise ModelGatewayError(str(exc)) from None
+    needs = [{"alias": alias, "features": [feature], "max_class": declared} for alias in aliases]
+    return {"exposes": [{"models": {"needs": needs}}]} if needs else {"exposes": []}
+
+
+def master_key(config_dir: Path) -> str | None:
+    """The gateway's master key from its `.env`, or None when it is not set."""
+    from . import secrets  # it imports keycloak_role_sync, which needs this module loaded
+
+    directory, name = secrets.GATEWAY_MASTER_KEY
+    value = common.parse_env_file(Path(config_dir) / directory / ".env").get(name, "").strip()
+    return None if value in _PLACEHOLDERS else value
+
+
+def holds_master_key(config_dir: Path, module: str) -> bool:
+    """Whether the key setting of a core module holds the gateway's master key."""
+    current = _current_key(config_dir, module)
+    master = master_key(config_dir)
+    return current is not None and master is not None and current == master
+
+
+def drop_foreign_key(config_dir: Path, module: str) -> bool:
+    """Take a value out of a core module's key setting that is no key the gateway made: the
+    master key, or anything that does not have the form of a virtual key (`sk-`). Returns
+    whether it was taken out."""
+    current = _current_key(config_dir, module)
+    if current is None:
+        return False
+    if current.startswith("sk-") and not holds_master_key(config_dir, module):
+        return False
+    _write_key(config_dir, module, None)
+    return True
+
+
 def active_core_modules(config_dir: Path) -> list[str]:
     """The core modules whose profile is on in the root `.env` (CORE_MODULES), sorted."""
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
     return sorted(m for m, (profile, *_rest) in CORE_MODULES.items() if profile in profiles)
 
 
-def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str, str]]:
-    """The aliases and the declared classes of a core module's model needs. Raises
-    ModelGatewayError when its exposes.yaml cannot be read or declares a malformed need."""
-    manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+def core_module_needs(repo_root: Path, module: str, config_dir: Path | None = None
+                      ) -> tuple[list[str], dict[str, str]]:
+    """The aliases and the declared classes of a core module's model needs (core_manifest_for;
+    a module of ROUTE_NEEDS needs the configuration directory). Raises ModelGatewayError
+    when its exposes.yaml cannot be read or declares a malformed need."""
+    if config_dir is None:
+        manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    else:
+        manifest = core_manifest_for(config_dir, Path(repo_root), module)
     return module_aliases(manifest), module_need_classes(manifest)
 
 
@@ -1142,7 +1227,7 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
     the declared class: a route below it refuses those requests before a tool result or a
     conversation raises them. Without such settings the declared class applies, as for an
     add-on. Raises ModelGatewayError like core_module_needs and core_request_classes."""
-    aliases, declared = core_module_needs(repo_root, module)
+    aliases, declared = core_module_needs(repo_root, module, config_dir)
     settings = core_request_classes(config_dir, module)
     if not settings:
         return aliases, declared, settings

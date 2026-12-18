@@ -109,3 +109,30 @@ def test_a_stopped_extractor_is_not_inspected(tmp_path, containers):
     result = doctor.check_rag(_ctx(config, docker))
     assert result.status == doctor.PASS
     assert docker.calls == []
+
+
+def _keys(config: Path, search: str, ingest: str) -> None:
+    from lib import common
+
+    common.write_env_file(config / "ai" / "litellm" / ".env",
+                          {"LITELLM_MASTER_KEY": "sk-synthetic-master"})
+    common.write_env_file(config / "ai" / "rag" / ".env",
+                          {"QDRANT_MCP_EMBEDDING_API_KEY": search, "QI_EMBEDDING_API_KEY": ingest})
+
+
+def test_a_server_that_still_holds_the_master_key_is_a_warning(tmp_path, containers):
+    config = _config(tmp_path)
+    _keys(config, "sk-synthetic-master", "sk-synthetic-0001")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.WARN
+    assert "QDRANT_MCP_EMBEDDING_API_KEY in ai/rag/.env still holds" in result.summary
+    assert result.details["master_key_held_by"] == ["papaia-rag-search"]
+    assert "sk-synthetic" not in json.dumps(result.details) + result.summary
+
+
+def test_module_keys_pass(tmp_path, containers):
+    config = _config(tmp_path)
+    _keys(config, "sk-synthetic-0001", "sk-synthetic-0002")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["master_key_held_by"] == []

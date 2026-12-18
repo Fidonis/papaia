@@ -85,6 +85,21 @@ with it (`depends_on.restart` in its Compose file): nginx resolves the backend o
 starts, and would answer 502 on the address of the old container. With the profile off,
 the key is revoked.
 
+The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
+`papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`
+as `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY`; `start` recreates `qdrant-mcp`
+or `qdrant-ingest` when its key changed. Their needs are not declared in a file: each
+collection names its own embedding model, so the key holds every model name of the rendered
+configuration that serves embeddings (`papaia-embed`, a LocalAI model with
+`embeddings: true`, an entry with `model_info.mode: embedding` or with
+`model_info.papaia_features` naming `embeddings`), each declared `internal` (amendment 2 of
+[ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)).
+A model added in LiteLLM's admin interface is not on the key; add it in the overlay with
+`mode: embedding` instead. Without an embedding route no key is made. Up to 1.14 both
+settings held the master key: the first `start` after the update takes it out of the `.env`,
+makes the keys and recreates both services, and `doctor rag` warns while a setting still
+holds it ([rag.md](rag.md#model-keys)).
+
 `papaia-ctl addon start <name>` makes or checks the key before the add-on starts.
 `papaia-ctl start` does the same for every active module once LiteLLM is up, and starts
 again every add-on whose key changed. A cold `start` brings the add-ons up before LiteLLM
@@ -117,11 +132,11 @@ default of a whole start). When LiteLLM does not answer, `start` ends with an er
 says so; once it is healthy, run `papaia-ctl start` again.
 
 Besides these calls the master key has a fixed list of uses: the chat (LibreChat; a key
-of its own is planned), the reranker of its web search, the embeddings of `rag` and the
-knowledge map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
+of its own is planned), the reranker of its web search, the embeddings of the knowledge
+map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
 [ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
-amendment 1, gives each with its reason, and a test fails on a new one. papaia-work calls
-with a module key of its own.
+amendments 1 and 2, give each with its reason, and a test fails on a new one. papaia-work
+and the two servers of `rag` call with module keys of their own.
 
 ## Data class of a route
 

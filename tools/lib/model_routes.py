@@ -496,6 +496,19 @@ def _entry_context(alias: str, entry: dict, info: dict, shipped: dict[str, int])
     return DEFAULT_CONTEXT
 
 
+def embedding_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration that serve embeddings, sorted: a name with
+    at least one deployment whose features name `embeddings` (`papaia-embed`, a LocalAI
+    model with `embeddings: true`, an entry with `model_info.mode: embedding` or with
+    `model_info.papaia_features` naming it). ModelRoutesError for malformed features."""
+    found: set[str] = set()
+    for entry in _entries(config):
+        name = entry["model_name"]
+        if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
+            found.add(name)
+    return sorted(found)
+
+
 def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
     """The `models` block of the platform catalog: one kit `ModelAlias` per model name of
     the rendered configuration the catalog lists (CATALOG_ALIAS_RE), sorted by name; empty

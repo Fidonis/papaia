@@ -334,3 +334,44 @@ decision with a reason, and the test shows the next one in review before it ship
   this amendment: each needs declared needs and classes like a module, and the reranker
   needs a route the class guard does not judge yet; each is a change with a proof of its
   own. Until then they are named here.
+
+## Amendment 2 (2026-12-18): module keys for the search server and the ingester of `rag`
+
+The text above and amendment 1 stand unchanged; this amendment takes two settings off the
+list of amendment 1.
+
+**Context.** Amendment 1 named `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY` of
+`ai/rag` as uses of the master key: the search server `qdrant-mcp` and the ingester
+`qdrant-ingest` had no key of their own, so the class guard judged none of their embeddings.
+Both embed with the model each collection names, so their needs are not a fixed list of
+aliases: a collection may name any embedding route of the gateway.
+
+**Decision.**
+
+- The two servers are core modules with module keys of their own, made like the key of the
+  workplace (`CORE_MODULES` in `tools/lib/model_gateway.py`): `papaia-rag-search` writes
+  `QDRANT_MCP_EMBEDDING_API_KEY`, `papaia-rag-ingest` writes `QI_EMBEDDING_API_KEY`, both in
+  `ai/rag/.env`. Each key has the route allowlist of a module key and is replaced like any
+  module key when its needs change; `start` starts the service again with the new key.
+- Their needs follow the rendered gateway configuration (`ROUTE_NEEDS`): every model name that
+  serves embeddings (`papaia-embed`, a LocalAI model with `embeddings: true`, an entry with
+  `model_info.mode: embedding` or `model_info.papaia_features` naming `embeddings`). A model
+  added in LiteLLM's admin interface is not on the key. Without such a route the key is not
+  made, and the setting stays empty.
+- Each need declares `internal`, the default class of a collection. The pinned images send no
+  `x-papaia-data-class`, so the class guard judges every request at the declared class; a
+  declaration above the default route class would refuse every embedding of a fresh
+  installation. The declaration rises to `professional_secret` together with the images that
+  name the class of each collection per request (Fidonis/papaia#864). Until then a route below
+  `internal` (a hosted route at `public`) refuses the servers' embeddings, and a collection
+  above `internal` is embedded on a route the operator raised, judged as `internal`.
+- `setup` no longer copies the master key into either setting (`secrets.SECRET_ALIASES`). A
+  value the gateway did not make for the module (the master key of an earlier release, a value
+  a setup generated) is taken out of the `.env` by the next `papaia-ctl start` before the key
+  is made, never revoked in the module's name, and the service is started again.
+- `papaia-ctl doctor rag` warns while either setting still holds the master key.
+
+**Consequences.** The master key has the uses of amendment 1 less these two settings. The
+servers' embeddings are judged and refused like those of any module (403 `class_exceeded`,
+one audit row each); the servers report the refusal of a query or a document as an embedding
+error.
