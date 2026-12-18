@@ -172,6 +172,19 @@ def _active_services(addon: dict, name: str, repo_root: Path) -> list[str]:
     return [s for s in declared if s in present]
 
 
+def _orphans(config_dir: Path, names: set[str]) -> list[Path]:
+    """The overrides written here for add-ons that are no longer in the deployment (an
+    uninstall drops the entry before the render). Only files with the marker line: an
+    operator's own file may carry the same suffix."""
+    folder = override_path(config_dir, "x").parent
+    return [
+        path
+        for path in sorted(folder.glob(f"docker-compose.*-{OVERRIDE_TAG}.override.yml"))
+        if path.name[len("docker-compose."):-len(f"-{OVERRIDE_TAG}.override.yml")] not in names
+        and common.is_generated_override(path.read_text(encoding="utf-8"))
+    ]
+
+
 def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     """Write the override of every active add-on that declares `revocations:`; remove the
     one of every other add-on, and of all while the profile `lifecycle` is off. Returns the
@@ -186,10 +199,12 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     kept: list[Path] = []
     # (file, its new text or None to remove it)
     pending: list[tuple[Path, str | None]] = []
+    names: set[str] = set()
     for addon in deployed.get("addons") or []:
         name = addon.get("name") if isinstance(addon, dict) else None
         if not isinstance(name, str) or not name or "/" in name:
             continue
+        names.add(name)
         out = override_path(config_dir, name)
         services = _active_services(addon, name, repo_root) if on else []
         text = None
@@ -200,6 +215,7 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
         current = out.read_text(encoding="utf-8") if out.is_file() else None
         if text != current:
             pending.append((out, text))
+    pending += [(out, None) for out in _orphans(config_dir, names)]
     if not pending:
         return kept
     try:

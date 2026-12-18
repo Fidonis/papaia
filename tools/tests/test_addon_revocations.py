@@ -119,6 +119,22 @@ def test_a_removed_add_on_loses_the_mount(setup):
     assert not revocations.override_path(config, "alpha").exists()
 
 
+def test_an_uninstalled_add_on_loses_the_mount_and_other_files_stay(setup):
+    config = setup["config"]
+    revocations.generate_overrides(config, setup["repo"])
+    own = revocations.override_path(config, "gamma")
+    own.write_text("services: {}\n", encoding="utf-8")
+    deployed = yaml.safe_load((config / "deployment.yaml").read_text("utf-8"))
+    del deployed["addons"][0]
+    _write(config / "deployment.yaml", deployed)
+
+    revocations.generate_overrides(config, setup["repo"])
+
+    assert not revocations.override_path(config, "alpha").exists()
+    assert own.is_file()
+    assert _rows(config)[-1]["operation"] == "revocations.override.delete"
+
+
 def test_the_render_of_the_add_on_overrides_writes_it(setup):
     gen_override.generate_addon_join_overrides(setup["config"], setup["repo"])
 
