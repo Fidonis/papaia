@@ -115,8 +115,8 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
   `$PAPAIA_CONFIG_DIR/infra/audit/clients/mcp-qdrant/`, mounted read-only at
   `/run/papaia/audit` (`AUDIT_TLS_DIR`);
 - the outbox lies on the named volume `qdrant-mcp-audit` at `/var/lib/qdrant-mcp-rbac`
-  (`AUDIT_OUTBOX_PATH`); the image runs as 999:999 and provides that folder, so the new volume
-  takes over its owner;
+  (`AUDIT_OUTBOX_PATH`); `qdrant-ingest-init` hands it to 999:999, the user of the image,
+  before the server starts, so a volume made while 0.5.3 ran is writable for 0.6.0;
 - `qdrant-mcp` joins `papaia-audit-ingest-net` to reach `papaia-audit:8443`
   (`AUDIT_INGEST_URL`), as `AUDIT_SOURCE=mcp-qdrant`.
 

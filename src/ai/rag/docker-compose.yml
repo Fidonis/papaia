@@ -150,15 +150,18 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
-      # The outbox. The image runs as 999:999 and provides the folder from 0.6.0 on, so a
-      # new named volume takes over its owner; nothing runs as the operator's account.
-      - qdrant-mcp-audit:/var/lib/qdrant-mcp-rbac
+      # The outbox, owned by 999:999 (the image's user), which qdrant-ingest-init sees to
+      # before the server starts. nocopy: Docker would otherwise give a volume that is still
+      # empty the owner of the image's folder again, root under 0.5.3.
+      - qdrant-mcp-audit:/var/lib/qdrant-mcp-rbac:nocopy
       # The client certificate of the audit source mcp-qdrant, which `start` issues: the
       # folder, not the files, because `papaia-ctl audit cert mcp-qdrant` replaces them.
       - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/mcp-qdrant:/run/papaia/audit:ro
     depends_on:
       qdrant:
         condition: service_healthy
+      qdrant-ingest-init:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD
@@ -198,10 +201,15 @@ services:
         for dir in /data/state /data/cache; do
         find "$$dir" \( ! -user ${UID:-1000} -o ! -group ${GID:-1000} \)
         -exec chown -h ${UID:-1000}:${GID:-1000} {} + || exit 1;
-        done
+        done;
+        find /data/mcp-audit \( ! -user 999 -o ! -group 999 \)
+        -exec chown -h 999:999 {} + || exit 1
     volumes:
       - qdrant-ingest-cache:/data/cache:nocopy
       - qdrant-ingest-state:/data/state:nocopy
+      # The audit outbox of qdrant-mcp, which runs as its image's 999:999 whatever the
+      # image version: a volume Docker made for root is handed over before it starts.
+      - qdrant-mcp-audit:/data/mcp-audit:nocopy
     network_mode: none
     read_only: true
     security_opt: [no-new-privileges:true]

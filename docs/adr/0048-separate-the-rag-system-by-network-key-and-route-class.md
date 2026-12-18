@@ -66,3 +66,9 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   that reads `QI_DOCLING_URL` (Fidonis/papaia#864); until then the settings are ignored.
 - The search server and the ingester still have a route out of the host; moving them onto an
   internal network needs an internal address of the issuer's signing keys in both images.
+- Known gap: an add-on may still attach Tika (`networks.attach`), which puts it on a network
+  of the add-on beside the extraction network; `doctor rag` then fails. Closing it means
+  adding Tika to `compat.NEVER_ATTACHABLE`, a change of the add-on contract that refuses
+  add-ons attaching it today. docling-serve is not attachable from the start.
+- `papaia-rag-extract-net` takes a block of the address pool only while `rag` is on, so the
+  upgrade never makes a pool too small for an installation without the profile.

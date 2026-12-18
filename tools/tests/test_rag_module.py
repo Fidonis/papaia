@@ -384,14 +384,31 @@ def test_the_ingester_waits_for_the_job_that_hands_over_its_volumes():
     assert init["cap_drop"] == ["ALL"] and set(init["cap_add"]) == {"CHOWN", "DAC_READ_SEARCH"}
     assert init["read_only"] is True and init["network_mode"] == "none"
     assert "entrypoint" not in init
-    # The same two volumes, at the same paths, and no other mount.
+    # The same two volumes, at the same paths, and the outbox of the search server.
     named = ("qdrant-ingest-cache:", "qdrant-ingest-state:")
-    assert sorted(init["volumes"]) == sorted(v for v in ingest["volumes"] if v.startswith(named))
+    assert sorted(v for v in init["volumes"] if v.startswith(named)) == sorted(
+        v for v in ingest["volumes"] if v.startswith(named)
+    )
     # Without nocopy Docker gives a volume that is still empty the image's owner again when
     # a container is created for it, after the job handed it over.
-    assert len(init["volumes"]) == 2
+    assert len(init["volumes"]) == 3
     assert all(v.endswith(":nocopy") for v in init["volumes"])
     script = " ".join(init["command"])
     for needle in ("/data/state", "/data/cache", "${UID:-1000}", "${GID:-1000}", "chown -h"):
         assert needle in script
     assert ingest["user"] == "${UID:-1000}:${GID:-1000}"
+
+
+def test_the_audit_outbox_of_the_search_server_belongs_to_its_user_before_it_starts():
+    """qdrant-mcp runs as its image's 999:999; a volume Docker made while 0.5.3 ran (no such
+    folder in that image) would be root's. The init job hands it over first."""
+    services = _compose()["services"]
+    init, search = services["qdrant-ingest-init"], services["qdrant-mcp"]
+    assert "qdrant-mcp-audit:/data/mcp-audit:nocopy" in init["volumes"]
+    assert "qdrant-mcp-audit:/var/lib/qdrant-mcp-rbac:nocopy" in search["volumes"]
+    assert search["depends_on"]["qdrant-ingest-init"] == {
+        "condition": "service_completed_successfully"
+    }
+    assert "user" not in search
+    script = " ".join(init["command"])
+    assert "/data/mcp-audit" in script and "chown -h 999:999" in script

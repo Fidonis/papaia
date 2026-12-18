@@ -3002,7 +3002,18 @@ def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str,
                     f" {pool} not checked"], details
     fails = [subnet_pool.outside_message(pool, n) for n in found["outside"]]
     fails += [subnet_pool.foreign_message(pool, n) for n in found["foreign"]]
-    return fails, [], details
+    warns: list[str] = []
+    room = subnet_pool.free_blocks(ctx.config_dir, ctx.repo_root)
+    if room is not None:
+        left, total = room
+        details["free_blocks"] = left
+        if left == 0:
+            warns.append(
+                f"{subnet_pool.POOL_KEY} {pool} has no block left of its {total}: a new add-on,"
+                " an exit or the profile rag (papaia-rag-extract-net) would make 'setup' and"
+                f" 'start' refuse; enlarge it before switching one on ({subnet_pool.POOL_DOCS})"
+            )
+    return fails, warns, details
 
 
 def check_network(ctx: Context) -> CheckResult:
