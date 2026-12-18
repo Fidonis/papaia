@@ -19,9 +19,10 @@ import urllib.request
 
 import pytest
 
-from lib import people_account, service_account_keys as sak
+from lib import people_account
 from lib import people_members as pm
 from lib import realm_sync as rs
+from lib import service_account_keys as sak
 from tests.test_people import _group, _write_groups, pp
 from tests.test_people_members import ACCOUNT, _declaring, _plan
 from tests.test_realm_sync_live import PASSWORD, URL, _admin, _client

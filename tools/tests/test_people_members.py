@@ -21,6 +21,7 @@ from lib import cli_addon, compat, doctor
 from lib import pairing_approval as pa
 from lib import people_members as pm
 from lib import realm_sync as rs
+from tests import test_chat_optin as chat
 from tests.test_people import (
     ANNA,
     BEN,
@@ -36,7 +37,6 @@ from tests.test_people import (
     _write_groups,
     pp,
 )
-from tests import test_chat_optin as chat
 from tests.test_people import signer as signer  # noqa: F401 - the shared fixture
 from tests.test_people_account import FakeRealm, _assist, _keys
 from tests.test_people_account import _pairings as _gate_pairing
