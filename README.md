@@ -1882,7 +1882,9 @@ runs. `approve` confirms a pairing; one that writes or deletes is confirmed only
 second person approves it — another host account than the one that asked for it (as root,
 the login that called `sudo`) — or, while `approvals.four_eyes` is `off`, by the person who
 asked ([ADR 0042](docs/adr/0042-let-the-requester-approve-a-write-pairing-where-four-eyes-is-off.md), [ADR 0047](docs/adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
-Otherwise the same person is refused. `revoke` removes a pairing. None
+Otherwise the same person is refused. `approve` with fewer effects than a recorded pairing
+holds narrows it without a revocation (`--effects=r` for a request of `rwdx`); more or
+other effects need `revoke` first. `revoke` removes a pairing. None
 of them takes `-y`. Each decision and each refusal is a `papaia.audit/1` row with the host
 account and the time; a decision takes effect with the next realm sync (`start` runs it).
 A confirmed pairing of Mein Bereich (`papaia-me`) or the workplace (`papaia-work`) with the

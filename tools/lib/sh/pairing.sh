@@ -64,6 +64,18 @@ cmd_pairing() {
     esac
     while [ $# -gt 0 ]; do
         case "$1" in
+            # `--client NAME` as add-on notes write it is read like `--client=NAME`.
+            --client|--audience|--effects|--roles)
+                if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                    error "$1 needs a value."; exit 2
+                fi
+                set -- "$1=$2" "${@:3}"
+                continue
+                ;;
+            # An empty value would read as "not given": approve would take every recorded effect.
+            --client=|--audience=|--effects=)
+                error "${1%=} needs a value."; exit 2
+                ;;
             --config-dir=*) config_dir="${1#*=}" ;;
             --json) json=1 ;;
             --approve-pairings=*) approved="${1#*=}" ;;

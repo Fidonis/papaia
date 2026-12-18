@@ -238,6 +238,11 @@ papaia-ctl start
   `approvals.four_eyes` an ist, sonst das anfragende Konto selbst. Andere Rollen für eine
   eingetragene Kopplung lehnt `pairing approve` ab; die Kopplung wird dann zuerst entzogen und
   neu freigegeben.
+- Weniger Wirkungen als eingetragen brauchen keinen Entzug: `pairing approve` mit einer
+  echten Teilmenge (etwa `--effects=r` für eine Anfrage über `rwdx`, wie sie die
+  Installationshinweise eines Add-ons empfehlen) verengt die Kopplung. Schreibt oder löscht
+  sie danach noch, gilt weiter das zweite Konto; eine bestätigte Kopplung bleibt bestätigt.
+  Mehr oder andere Wirkungen brauchen zuerst `pairing revoke`.
 - Ein Token trägt eine genannte Rolle nur, wenn die Person sie hat; die Kopplung fügt keine
   Rolle hinzu.
 - Nie genannt werden können `papaia-admin`, `offline_access`, `uma_authorization` und
