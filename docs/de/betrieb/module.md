@@ -581,6 +581,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
+- **Kopplung für Abläufe.** Für die nächste Stückliste vorgeschlagen: `flow-engine` ->
+  `mcp-qdrant` mit `r`, damit ein Ablauf als die delegierende Person in einer Sammlung sucht.
+  Der Suchserver begrenzt die Operationen eines Clients nicht; das `r` beschreibt, was Flow
+  nutzt, nicht, was das Token kann (Fidonis/papaia#880).
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
   `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist

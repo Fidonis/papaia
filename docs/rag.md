@@ -172,6 +172,20 @@ and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no 
 it, not even for an administrator. The pinned 0.5.3 does not offer any of these operations
 and refuses a call as unknown; they take effect with the pin of 0.7.0 (Fidonis/papaia#864).
 
+**Pairings for the next bill of materials.** The pairings come from the signed bill of
+materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
+
+| Pairing | Effects | Why |
+|---|---|---|
+| `papaia-me` -> `mcp-qdrant` | `r`, `w`, `d` (fixed, `realm_sync.PAIRING_EFFECTS`) | Mein Bereich keeps the person's own documents (Fidonis/papaia-me#100) |
+| `flow-engine` -> `mcp-qdrant` | `r` | a workflow searches a collection as the delegating person (Fidonis/papaia-flow#69) |
+
+The search server does not limit the operations of a calling client: a token for
+`mcp-qdrant` reaches every operation within the person's rights, whatever the letters of
+its pairing. The `r` of `flow-engine` therefore states what Flow uses, not what the token
+can do; Flow names the catalog entries it calls with run tokens from `azp` of the catalog
+entry, which the core does not render yet (Fidonis/papaia#880).
+
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
 The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that
 carries them, and no operation of the entry answers in the shape a widget reads (`count`, or
