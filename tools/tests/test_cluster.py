@@ -66,6 +66,8 @@ def fake_cluster(inst: Installation, monkeypatch, **per_node) -> tuple[cluster.C
     nodes = {name: FakeNode(name, log, **per_node.get(name, {})) for name in ("internal", "edge")}
     monkeypatch.setattr(executor, "for_node", lambda topo, name, **kw: nodes[name])
     monkeypatch.setattr(cluster, "push", lambda c, names: log.append(("push", list(names))))
+    # The module keys of LiteLLM have their own tests (test_model_keys_distributed.py).
+    monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: None)
     return cluster.load(inst.config, inst.repo), log
 
 

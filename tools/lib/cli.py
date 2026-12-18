@@ -4572,9 +4572,13 @@ def cmd_cluster_start(args: argparse.Namespace) -> int:
     if found is None:
         return 2
     try:
-        return cluster.start(
+        code = cluster.start(
             found, node=args.node, profiles=_csv(args.profiles) or None, addons=args.addons
         )
+        # As `model-keys-sync` on one host: the workplace's key is judged by the classes
+        # it declares, so a route below them refuses every request.
+        cli_addon.report_core_route_classes(found.config_dir, found.repo_root)
+        return code
     except (cluster.ClusterError, nodes.NodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3

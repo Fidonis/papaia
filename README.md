@@ -2855,7 +2855,9 @@ Nodes belong to a distributed installation. The controller talks to a node over 
 unprivileged user `papaia`, with a key of its own per node (in `nodes/<name>/ssh/` of the
 config directory, never copied anywhere). The node's `authorized_keys` entry allows exactly
 one command, `papaia-ctl node-shell`. That command accepts a short list of verbs (start, stop
-and inspect the node's services, install a bundle or a release, run a provisioning hook),
+and inspect the node's services, install a bundle or a release, run a provisioning hook, make
+the few key management calls of LiteLLM on its node, see
+[docs/model-gateway.md](docs/model-gateway.md)),
 refuses everything else, and writes one audit line per call to `<root>/audit.log` on the node.
 
 `node add` enrols a node in one of two ways:
