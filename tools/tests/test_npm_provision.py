@@ -4,7 +4,11 @@ import json
 
 import pytest
 
-from lib import npm_provision
+from lib import common, npm_provision, status
+from lib.status import CommandResult
+
+# conftest.py replaces the module's function for every test; the real one is read here.
+REAL_PUBLISHED_BY = npm_provision._published_by
 
 
 @pytest.mark.parametrize(
@@ -188,3 +192,174 @@ def test_a_core_host_without_a_name_is_removed_with_a_row_papaia_audit_takes(
     row = json.loads(line)
     assert row["object_ref"] == {"type": "proxy_host", "id": "host-7"}
     assert not audit_outbox.legacy_row("papaia-ctl", line)
+
+
+# ── the proxy manager belongs to this installation ──────────────────────────
+
+
+def _ps_line(name: str, project: str, service: str, ports: str) -> str:
+    return "\t".join((name, project, service, ports))
+
+
+def test_the_containers_that_publish_a_port_are_read_from_docker_ps(monkeypatch):
+    seen: list[list[str]] = []
+    output = "\n".join(
+        (
+            _ps_line("papaia-nginx-proxy-manager-1", "papaia", "nginx-proxy-manager",
+                     "0.0.0.0:80->80/tcp, 127.0.0.1:8181->81/tcp"),
+            _ps_line("other-npm-1", "other", "nginx-proxy-manager", "127.0.0.1:8181->81/tcp"),
+            _ps_line("range-1", "range", "x",
+                     "0.0.0.0:8180-8182->8180-8182/tcp, :::8180-8182->8180-8182/tcp"),
+            _ps_line("close-1", "close", "x", "127.0.0.1:18181->81/tcp"),
+            _ps_line("unpublished-1", "papaia", "keycloak", "8443/tcp"),
+            _ps_line("by-hand", "", "", "127.0.0.1:8181->81/tcp"),
+        )
+    )  # fmt: skip
+
+    def run(cmd, timeout):
+        seen.append(list(cmd))
+        return CommandResult(0, output + "\n", "")
+
+    monkeypatch.setattr(status, "run_command", run)
+
+    holders = REAL_PUBLISHED_BY("8181")
+    assert [h.name for h in holders] == [
+        "papaia-nginx-proxy-manager-1", "other-npm-1", "range-1", "by-hand",
+    ]  # fmt: skip
+    assert holders[1] == npm_provision.PortHolder("other-npm-1", "other", "nginx-proxy-manager")
+    assert seen[0][:2] == ["docker", "ps"]
+    assert REAL_PUBLISHED_BY("not-a-port") is None
+
+
+def test_a_docker_that_cannot_be_asked_leaves_the_holders_unknown(monkeypatch):
+    monkeypatch.setattr(status, "run_command", lambda cmd, timeout: CommandResult(127, "", "gone"))
+    assert REAL_PUBLISHED_BY("8181") is None
+
+
+def _holders(monkeypatch, *holders: npm_provision.PortHolder | None):
+    found = list(holders) if holders and holders[0] is not None else None
+    monkeypatch.setattr(npm_provision, "_published_by", lambda port: found)
+
+
+OWN = npm_provision.PortHolder("papaia-nginx-proxy-manager-1", "papaia", "nginx-proxy-manager")
+OTHER = npm_provision.PortHolder("itest-nginx-proxy-manager-1", "itest", "nginx-proxy-manager")
+
+
+def test_the_proxy_manager_of_this_installation_is_accepted(monkeypatch):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, OWN)
+    assert npm_provision.own_proxy_problem({}, {"NPM_API_LOCAL_PORT": "8181"}) is None
+    _holders(monkeypatch, OTHER)
+    root = {"COMPOSE_PROJECT_NAME": "itest"}
+    assert npm_provision.own_proxy_problem(root, {"NPM_API_LOCAL_PORT": "8181"}) is None
+
+
+def test_another_installations_proxy_manager_is_refused_with_its_port_and_project(monkeypatch):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, OWN)
+    problem = npm_provision.own_proxy_problem(
+        {"COMPOSE_PROJECT_NAME": "second"}, {"NPM_API_LOCAL_PORT": "8181"}
+    )
+    assert problem is not None
+    assert "8181" in problem and "project 'papaia'" in problem
+    assert "Compose project 'second'" in problem
+    assert "NPM_API_LOCAL_PORT in infra/nginx/.env" in problem
+
+
+def test_a_container_of_this_project_that_is_not_the_proxy_manager_is_refused(monkeypatch):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, npm_provision.PortHolder("papaia-other-1", "papaia", "something"))
+    assert npm_provision.own_proxy_problem({}, {"NPM_API_LOCAL_PORT": "8181"}) is not None
+
+
+def test_nothing_is_refused_when_nothing_is_known_against_the_proxy_manager(monkeypatch):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    nginx = {"NPM_API_LOCAL_PORT": "8181"}
+    _holders(monkeypatch, None)  # Docker cannot be asked
+    assert npm_provision.own_proxy_problem({}, nginx) is None
+    monkeypatch.setattr(npm_provision, "_published_by", lambda port: [])  # no container
+    assert npm_provision.own_proxy_problem({}, nginx) is None
+    # In a container the proxy manager is the service on the stack's network.
+    monkeypatch.setattr(common, "in_container", lambda: True)
+    monkeypatch.setattr(npm_provision, "_published_by", lambda port: pytest.fail("asked docker"))
+    assert npm_provision.own_proxy_problem({}, nginx) is None
+
+
+def _no_contact(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the NPM API was contacted")
+
+    for name in ("_wait_for_npm", "_get_token", "_list_proxy_hosts", "_post_proxy_host",
+                 "_put_proxy_host", "_delete_proxy_host"):  # fmt: skip
+        monkeypatch.setattr(npm_provision, name, refuse)
+
+
+@pytest.mark.parametrize(
+    "holders", [(None,), (), (OTHER,)], ids=["docker-unknown", "nobody", "other-installation"]
+)
+def test_a_start_without_the_nginx_profile_does_not_contact_another_npm(
+    monkeypatch, capsys, holders
+):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, *holders)
+    if not holders:
+        monkeypatch.setattr(npm_provision, "_published_by", lambda port: [])
+    _no_contact(monkeypatch)
+    tree = _tree("correct-password")
+    tree[""]["COMPOSE_PROJECT_NAME"] = "papaia"
+    assert npm_provision.provision_npm_hosts(tree, started={"litellm", "localai"}) is True
+    assert "the nginx profile is not part of this start" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("in_container", [False, True], ids=["host", "container"])
+def test_a_module_started_alone_still_reaches_the_own_proxy_manager(monkeypatch, in_container):
+    """`start --profiles=<module>` (the manager switching a module on) does not name nginx;
+    the module's host is provisioned on the installation's own running proxy manager."""
+    monkeypatch.setattr(common, "in_container", lambda: in_container)
+    _holders(monkeypatch, OWN)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        npm_provision, "_wait_for_npm", lambda base_url, timeout=60: asked.append(base_url)
+    )
+    monkeypatch.setattr(npm_provision, "_get_token", lambda *args: (_ for _ in ()).throw(KeyError))
+    with pytest.raises(KeyError):
+        npm_provision.provision_npm_hosts(_tree("pw"), started={"rag"})
+    assert asked, "the proxy manager was asked"
+
+
+def test_a_start_that_names_the_nginx_profile_provisions(monkeypatch):
+    asked: list[str] = []
+    monkeypatch.setattr(
+        npm_provision, "_wait_for_npm", lambda base_url, timeout=60: asked.append(base_url)
+    )
+    monkeypatch.setattr(npm_provision, "_get_token", lambda *args: (_ for _ in ()).throw(KeyError))
+    with pytest.raises(KeyError):
+        npm_provision.provision_npm_hosts(_tree("pw"), started={"nginx", "litellm"})
+    assert asked, "the proxy manager was asked"
+
+
+def test_another_installations_proxy_manager_is_not_logged_in_to(monkeypatch, capsys):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    monkeypatch.setattr(npm_provision, "_wait_for_npm", lambda base_url, timeout=60: None)
+    _holders(monkeypatch, OTHER)
+    monkeypatch.setattr(
+        npm_provision, "_get_token", lambda *args: pytest.fail("logged in to a foreign NPM")
+    )
+    tree = _tree("pw")
+    tree[""]["COMPOSE_PROJECT_NAME"] = "papaia"
+
+    assert npm_provision.provision_npm_hosts(tree) is False
+    err = capsys.readouterr().err
+    assert "8181" in err and "project 'itest'" in err and "Nothing was provisioned" in err
+
+
+def test_the_identity_provider_host_is_not_written_to_another_installations_proxy_manager(
+    monkeypatch, capsys, tmp_path
+):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, OTHER)
+    _no_contact(monkeypatch)
+    tree = _idp_tree()
+    tree[""]["PAPAIA_HOST"] = "papaia.example.org"
+    assert npm_provision.correct_idp_host(tree, tmp_path) is False
+    assert "project 'itest'" in capsys.readouterr().err

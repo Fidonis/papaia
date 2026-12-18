@@ -80,7 +80,9 @@ its name, and so is the add-on's start.
 The workplace (core profile `work`, module `papaia-work`) gets its key the same way, from the
 needs in `src/infra/work/exposes.yaml`: alias `module-papaia-work`, stored in
 `$PAPAIA_CONFIG_DIR/infra/work/.env` as `WORK_LITELLM_API_KEY`. `start` makes or checks it
-with the add-ons' keys and recreates `papaia-work-bff` when it changed; with the profile off,
+with the add-ons' keys and recreates `papaia-work-bff` when it changed. `work-web` is restarted
+with it (`depends_on.restart` in its Compose file): nginx resolves the backend once, when it
+starts, and would answer 502 on the address of the old container. With the profile off,
 the key is revoked.
 
 `papaia-ctl addon start <name>` makes or checks the key before the add-on starts.
