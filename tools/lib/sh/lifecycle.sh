@@ -1625,8 +1625,6 @@ cmd_uninstall() {
         if ! py_cli localai-native-uninstall ${native_flags[@]+"${native_flags[@]}"}; then
             warn "The native LocalAI was not removed completely (see above)."
         fi
-        # The timer of 'checks timer enable' would keep running without its configuration.
-        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
     fi
 
     # The add-ons' `down`; with --clean-up their volumes go as well.
@@ -1657,6 +1655,12 @@ cmd_uninstall() {
             info "Removing the addon networks the core was attached to..."
             _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
         fi
+    fi
+
+    # A timer of 'checks timer enable' would keep running without its configuration.
+    if compgen -G '/etc/systemd/system/papaia-checks-*.service' >/dev/null \
+        && [ -f "$CONFIG_DIR/.env" ]; then
+        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
     fi
 
     if [ -d "$CONFIG_DIR" ]; then
