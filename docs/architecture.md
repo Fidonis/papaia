@@ -1347,6 +1347,12 @@ profile the realm sync serves the core audience `papaia-people` (persons only) a
 a pairing for it from `assist-gate` (people lookup) and `papaia-studio-gateway` (group
 members for share notices) alone, effect `x`. See [people.md](people.md).
 
+A declared account whose `audiences` name `papaia-people` asks to list the persons of its
+module. The realm sync assigns it that audience only after `papaia-ctl addon members
+allow <module>`, and takes it, and only it, out of the refusal of `client_credentials` for
+the audience; without the confirmation it names the account in its notes. See
+[Module members](people.md#module-members).
+
 ### Seam 3 — LibreChat-MCP
 
 The `mcpServers` and `allowedDomains` fragment from `integration/librechat/`

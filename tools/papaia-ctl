@@ -236,6 +236,10 @@
 #                              reach a tool server outside the suite through the chat relay
 #   papaia-ctl addon chat revoke <name> [--config-dir=PATH]
 #   papaia-ctl addon chat list   [--json] [--config-dir=PATH]
+#   papaia-ctl addon members allow  <name> [--approve=ACCOUNT] [--config-dir=PATH] — let an
+#                              add-on list the persons who hold one of its roles (papaia-people)
+#   papaia-ctl addon members revoke <name> [--config-dir=PATH]
+#   papaia-ctl addon members list   [--json] [--config-dir=PATH]
 #   papaia-ctl suite verify  --bom=FILE [--signature=FILE] [--json]
 #                            [--key=FILE | --fingerprint=sha256:HEX]
 #                            [--suite=VERSION] [--scope=delivery|test]
@@ -448,7 +452,8 @@ case "$cmd" in
             uninstall) cmd_addon_uninstall "$@" ;;
             run)       cmd_addon_run "$@" ;;
             chat)      cmd_addon_chat "$@" ;;
-            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, run, chat."; exit 2 ;;
+            members)   cmd_addon_members "$@" ;;
+            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, run, chat, members."; exit 2 ;;
         esac
         ;;
     realm)

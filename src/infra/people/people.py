@@ -1,5 +1,6 @@
-"""papaia-people: the exact-match people lookup of the core (`GET /v1/people/lookup`) and
-the bounded group member lookup for Studio's share notices (`GET /v1/people/group-members`).
+"""papaia-people: the exact-match people lookup of the core (`GET /v1/people/lookup`), the
+bounded group member lookup for Studio's share notices (`GET /v1/people/group-members`) and
+the persons of one module (`GET /v1/people/module-members`).
 
 The assistant must find every person who holds an assistant role, also one who never
 opened it, without any module getting a right on the directory (sicherheit §1.4, RE-51).
@@ -44,8 +45,27 @@ without a list, under these limits:
   than 50 such members, or more than `MAX_SCANNED` accounts to look at, is `too_many`;
 - the same rate limits per person and per calling client as above.
 
+A module that keeps its own directory of persons asks
+
+    GET /v1/people/module-members
+
+and gets every account that holds one of its roles, `{"complete": true, "people":
+[{"sub", "user_name", "display_name", "mail", "active", "roles", "groups"}]}`, under these
+limits:
+
+- the token is a service token (no `sid`) for `papaia-people`, issued to an account on the
+  member list the core writes (`--members-file`): the accounts whose module the operator
+  confirmed (`papaia-ctl addon members allow`). No list, no entry: nobody;
+- no parameter; at most `MEMBERS_PER_CLIENT` requests per account and 10 minutes;
+- `roles` are the roles of the module only, `groups` the ids of the groups offered for
+  sharing that the account is in; a disabled account is listed with `active: false`;
+- the whole list in one answer, or an error and no list: more than `MAX_ACCOUNTS` accounts
+  in the realm is 503 `too_many_accounts`, accounts that appeared or disappeared while the
+  list was read is 503 `directory_changed`, any failing directory request is 502. A person
+  missing from a 200 answer holds no role of the module (or is deleted).
+
 Every request with a verified token is one `papaia.audit/1` row on stdout (operation
-`people_lookup`, effect `read`, the role or the group and the hit count, `too_many` as
+`people_lookup`, effect `read`, the role, group or module and the hit count, `too_many` as
 its code, never the search text, a name, a member list or a token). Operational messages
 go to stderr. A member list lives only in memory for the one answer.
 
@@ -92,6 +112,13 @@ AUDIENCE = "papaia-people"
 WRITER = "papaia-people"
 ROUTE = "/v1/people/lookup"
 GROUP_ROUTE = "/v1/people/group-members"
+MODULE_ROUTE = "/v1/people/module-members"
+MEMBERS_FORMAT = "papaia.people-members-allowlist/1"
+MAX_MEMBERS_FILE_BYTES = 64 << 10
+MEMBERS_PER_CLIENT = 30
+# The largest realm, and the most groups of one account, a module list is read from.
+MAX_ACCOUNTS = 5000
+MAX_ACCOUNT_GROUPS = 1000
 PAIRED_CLIENTS = frozenset({"assist-gate"})
 GROUP_CLIENTS = frozenset({"papaia-studio-gateway"})
 LOOKUP_ROLES = frozenset({"assist-member", "assist-admin"})
@@ -147,6 +174,14 @@ _KEY_SHAPED_RE = re.compile(
 
 class PeopleError(Exception):
     """A configuration or key file that cannot be used."""
+
+
+class TooManyError(Exception):
+    """More accounts or groups than a module list is read from."""
+
+
+class ChangedError(Exception):
+    """Accounts appeared or disappeared while a module list was read."""
 
 
 class DirectoryError(Exception):
@@ -448,6 +483,57 @@ class GroupList:
         below = entry[0] + "/"
         return [gid] + sorted(g for g, (path, _) in groups.items() if path.startswith(below))
 
+    def offered(self, paths: list[str]) -> list[str]:
+        """The ids of the groups offered for sharing that an account in the groups `paths`
+        belongs to: each of them, and every offered group above it."""
+        return sorted(
+            gid
+            for gid, (path, technical) in self._current().items()
+            if not technical and any(p == path or p.startswith(path + "/") for p in paths)
+        )
+
+
+class MemberClients:
+    """The service accounts that may list the persons of their module, with the roles of
+    that module: the list the core writes (lib/people_members.py). Read on every request,
+    so that a revoke holds at once; a missing or unreadable list admits nobody."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def _read(self) -> dict[str, tuple[str, frozenset[str]]]:
+        with open(self.path, "rb") as handle:
+            raw = handle.read(MAX_MEMBERS_FILE_BYTES + 1)
+        if len(raw) > MAX_MEMBERS_FILE_BYTES:
+            raise ValueError("too large")
+        doc = json.loads(raw)
+        listed = doc.get("accounts") if isinstance(doc, dict) else None
+        if not isinstance(listed, dict) or doc.get("format") != MEMBERS_FORMAT:
+            raise ValueError("not a member list")
+        accounts = {}
+        for client, entry in listed.items():
+            module = entry.get("module") if isinstance(entry, dict) else None
+            roles = entry.get("roles") if isinstance(entry, dict) else None
+            if not (isinstance(module, str) and _CLIENT_RE.fullmatch(module)):
+                raise ValueError("malformed entry")
+            if not isinstance(roles, list) or not all(
+                isinstance(r, str) and _ROLE_RE.fullmatch(r) for r in roles
+            ):
+                raise ValueError("malformed entry")
+            accounts[client] = (module, frozenset(roles))
+        return accounts
+
+    def of(self, client: str) -> tuple[str, frozenset[str]]:
+        """(module, roles) of `client`, or Refused for an account that is not listed."""
+        try:
+            entry = self._read().get(client)
+        except (OSError, ValueError) as exc:
+            _log(f"the member list cannot be read: {type(exc).__name__}")
+            raise Refused(503, "member_list_unavailable") from None
+        if entry is None:
+            raise Refused(403, "module_not_confirmed")
+        return entry
+
 
 def display_name(user: dict) -> str:
     return " ".join(
@@ -524,6 +610,65 @@ class Directory:
                 first += MEMBER_PAGE
         return sorted(found)
 
+    def _pages(self, path: str, limit: int):
+        """Every entry of a paged list, up to the first empty page; TooManyError beyond
+        `limit` entries."""
+        first = 0
+        while True:
+            page = self.api.get(
+                path, {"first": str(first), "max": str(MEMBER_PAGE), "briefRepresentation": "true"}
+            )
+            if not isinstance(page, list) or not all(isinstance(e, dict) for e in page):
+                raise DirectoryError("malformed answer")
+            if not page:
+                return
+            yield from page
+            first += MEMBER_PAGE
+            if first > limit:
+                raise TooManyError
+
+    def accounts(self) -> dict[str, dict]:
+        """Every account of the realm but the service accounts, by id."""
+        found: dict[str, dict] = {}
+        for user in self._pages("/users", MAX_ACCOUNTS):
+            uid = user.get("id")
+            if not isinstance(uid, str) or not _SUB_RE.fullmatch(uid):
+                raise DirectoryError("malformed answer")
+            if not str(user.get("username", "")).startswith("service-account-"):
+                found[uid] = user
+        return found
+
+    def group_paths(self, user_id: str) -> list[str]:
+        paths = [g.get("path") for g in self._pages(f"/users/{user_id}/groups", MAX_ACCOUNT_GROUPS)]
+        if not all(isinstance(p, str) for p in paths):
+            raise DirectoryError("malformed answer")
+        return paths
+
+    def module_members(self, roles: frozenset[str], groups: GroupList) -> list[dict]:
+        """Every person who holds one of `roles`, complete or not at all: the accounts are
+        listed again at the end, and one that appeared or disappeared meanwhile (which
+        also shifts the pages of the first listing) discards the answer."""
+        before = self.accounts()
+        people = []
+        for uid, user in before.items():
+            held = sorted(r for r in self.roles(uid) if r in roles)
+            if not held:
+                continue
+            people.append(
+                {
+                    "sub": uid,
+                    "user_name": user.get("username"),
+                    "display_name": display_name(user),
+                    "mail": user.get("email") or None,
+                    "active": user.get("enabled") is True,
+                    "roles": held,
+                    "groups": groups.offered(self.group_paths(uid)),
+                }
+            )
+        if self.accounts().keys() != before.keys():
+            raise ChangedError
+        return sorted(people, key=lambda p: p["sub"])
+
     def find(self, kind: str, q: str, role: str) -> list[dict]:
         want = q.casefold()
         hits: list[dict] = []
@@ -585,6 +730,7 @@ class Lookup:
         directory: Directory,
         *,
         groups: GroupList | None = None,
+        members: MemberClients | None = None,
         per_client: int = PER_CLIENT,
         per_person: int = PER_PERSON,
         clock=time.monotonic,
@@ -595,9 +741,11 @@ class Lookup:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError("the limits must be positive integers")
         self.verifier, self.directory, self.groups = verifier, directory, groups
+        self.members = members
         self.wall, self.out = wall, out or sys.stdout
         self._person = Window(per_person, WINDOW_SECONDS, clock)
         self._client = Window(per_client, WINDOW_SECONDS, clock)
+        self._module = Window(MEMBERS_PER_CLIENT, WINDOW_SECONDS, clock)
         self._lock = threading.Lock()
         self._out_lock = threading.Lock()
 
@@ -711,6 +859,55 @@ class Lookup:
             principal, correlation, "people.group_members", ref, "allowed", None, len(members)
         )
         return 200, {"members": members}, headers
+
+    def handle_members(
+        self, authorization: str | None, query: str, correlation: str | None
+    ) -> tuple[int, dict, dict]:
+        """(status, body, headers) of one request for the persons of a module. The list
+        is handed to the caller only; the audit row carries its length."""
+        admitted, answer = self._admit(authorization, correlation)
+        if answer:
+            return answer
+        principal, correlation = admitted
+        module, headers = None, {}
+        try:
+            if principal.person:
+                raise Refused(403, "service_token_required")
+            if self.members is None:
+                raise Refused(503, "member_list_unavailable")
+            module, roles = self.members.of(principal.azp)
+            with self._lock:
+                wait = self._module.retry_after(principal.azp)
+                if wait:
+                    headers["Retry-After"] = str(wait)
+                    raise Refused(429, "rate_limited")
+                self._module.add(principal.azp)
+            if query:
+                raise Refused(400, "invalid_query")
+            if self.groups is None:
+                raise Refused(503, "group_list_unavailable")
+            try:
+                people = self.directory.module_members(roles, self.groups)
+            except TooManyError:
+                raise Refused(503, "too_many_accounts") from None
+            except ChangedError:
+                headers["Retry-After"] = "30"
+                raise Refused(503, "directory_changed") from None
+            except (DirectoryError, OSError, ValueError) as exc:
+                _log(f"the directory did not answer: {exc}")
+                raise Refused(502, "directory_unavailable") from None
+        except Refused as exc:
+            result = "error" if exc.status >= 500 else "denied"
+            ref = {"type": "module", "id": module} if module else None
+            self._audit(
+                principal, correlation, "people.module_members", ref, result, exc.code, None
+            )
+            return exc.status, {"error": exc.code}, headers
+        ref = {"type": "module", "id": module}
+        self._audit(
+            principal, correlation, "people.module_members", ref, "allowed", None, len(people)
+        )
+        return 200, {"complete": True, "people": people}, headers
 
     def _audit(self, principal, correlation, catalog_id, ref, result, error_code, hits) -> None:
         now = self.wall()
@@ -926,8 +1123,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/healthz" and not query:
             self._send(200, {"status": "ok"})
-        elif path in (ROUTE, GROUP_ROUTE):
-            serve = self.server.lookup.handle if path == ROUTE else self.server.lookup.handle_group
+        elif path in (ROUTE, GROUP_ROUTE, MODULE_ROUTE):
+            lookup = self.server.lookup
+            serve = {
+                ROUTE: lookup.handle,
+                GROUP_ROUTE: lookup.handle_group,
+                MODULE_ROUTE: lookup.handle_members,
+            }[path]
             status, body, headers = serve(
                 self.headers.get("Authorization"),
                 query,
@@ -976,6 +1178,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--groups-file", type=Path, required=True, help="platform/groups.json (read-only)"
     )
+    run.add_argument(
+        "--members-file", type=Path, help="security/people-members/members.json (read-only)"
+    )
     health = sub.add_parser("health", help="ask the running service")
     health.add_argument("--port", type=int, default=8080)
     return parser
@@ -1001,13 +1206,14 @@ def main(argv: list[str] | None = None) -> int:
             TokenVerifier(Keys(api.jwks), issuer),
             Directory(api),
             groups=GroupList(args.groups_file),
+            members=MemberClients(args.members_file) if args.members_file else None,
             per_client=args.per_client,
         )
         server = make_server(lookup, *_listen(args.listen))
     except (PeopleError, ValueError, OSError) as exc:
         _log(f"cannot start: {exc}")
         return 2
-    _log(f"serving {ROUTE} and {GROUP_ROUTE} on {args.listen}")
+    _log(f"serving {ROUTE}, {GROUP_ROUTE} and {MODULE_ROUTE} on {args.listen}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

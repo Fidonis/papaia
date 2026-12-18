@@ -5,8 +5,10 @@ address the members of a group an app is shared with, without any module getting
 on the directory. It answers two questions, each for one caller, with the least the
 caller needs: "who is the person with exactly this name or mail address and this
 assistant role?" (the assistant's gate) and "which active members of this share group
-hold this Studio role, if they are 50 or fewer?" (Studio's gateway). It is an optional
-core service, profile `people`.
+hold this Studio role, if they are 50 or fewer?" (Studio's gateway). A module that keeps
+its own directory of persons, and whose operator confirmed that, gets a third answer:
+[the persons who hold one of its roles](#module-members). It is an optional core service,
+profile `people`.
 
 ## What it answers
 
@@ -69,6 +71,54 @@ still find the entry in "My tasks").
 Other paths answer 404, other methods 405. `GET /healthz` answers `{"status": "ok"}` for
 the container health check and reveals nothing else.
 
+## Module members
+
+A module that has to know who uses it (whom to notify, who can be a deputy, who has left)
+lists its persons here instead of holding a right on the directory.
+
+```
+GET /v1/people/module-members
+Authorization: Bearer <service token of the module's account for the audience papaia-people>
+X-Papaia-Correlation-Id: <optional, 1 to 64 of A-Z a-z 0-9 ->
+```
+
+```json
+{"complete": true, "people": [{"sub": "0b9c7b1e-…", "user_name": "anna",
+  "display_name": "Anna Albers", "mail": "anna@example.org", "active": true,
+  "roles": ["flow-member"], "groups": ["5d0f6a2b-…"]}]}
+```
+
+**The module declares it** with one service account of its own in `service_accounts[]`
+whose `audiences` name `papaia-people`, and attaches the service (`networks.attach:
+[papaia-people]`). It asks for its token with `client_credentials` and
+`scope=aud-papaia-people`.
+
+**The operator confirms it**, because the list holds names and mail addresses:
+
+```
+tools/papaia-ctl addon members allow <name>     # shows the account and what it receives
+tools/papaia-ctl addon members list
+tools/papaia-ctl addon members revoke <name>
+```
+
+`allow` takes effect with the next `papaia-ctl start`; without a terminal the account that
+was shown is named with `--approve=<account>`, and `-y` is refused. `revoke` takes the
+account off the list at once, and the next `start` removes its audience. The confirmations
+are in `$PAPAIA_CONFIG_DIR/security/people-members.yaml`, one audit row each.
+
+| Rule | Behaviour |
+|---|---|
+| Caller | A service token (no `sid`) of a confirmed account. A person token: 403 `service_token_required`. An account that is not confirmed: 403 `module_not_confirmed`, and Keycloak issues it no token for the audience. |
+| Who is listed | Every account that holds a role of the module, directly, through a group or a composite. A disabled account is listed with `active: false`. A deleted account, and one without any role of the module, is not listed. Service accounts never. |
+| Fields | `sub`, `user_name`, `display_name`, `mail` (or `null`), `active`, `roles` (the roles of this module only) and `groups` (the ids of the groups offered for sharing in `platform/groups.json`, not technical, that the account is in, directly or through a subgroup). The set is the same for every module. |
+| Complete or error | The whole list in one answer with `complete: true`, or an error and no list, so that a failure never looks like persons leaving: more than 5000 accounts in the realm (503 `too_many_accounts`), an account created or deleted while the list was read (503 `directory_changed`, `Retry-After`), a failing directory request (502), an unreadable group or member list (503). The module must treat every other answer than 200 as "unchanged". |
+| Parameters | None (400 `invalid_query`). No paging: pages read in separate requests cannot be told complete. |
+| Rate limit | 30 requests per account and 10 minutes (429 `rate_limited` with `Retry-After`). |
+| Audit | `catalog_id` `people.module_members`, `object_ref` `{type: module, id: <module>}`, `identity_kind` `service`, `detail.count`; never a name or a `sub` of a listed person. |
+
+`doctor people_members` warns while the profile `people` is off or a module waits for its
+confirmation.
+
 ## Audit
 
 Every request with a verified token writes one `papaia.audit/1` row on stdout:
@@ -94,7 +144,7 @@ While the profile `people` is active, `papaia-ctl realm sync` keeps:
 | Object | Shape |
 |---|---|
 | Service account `svc-papaia-people` | client_credentials with `private_key_jwt` (ES256) only, key pair in `$PAPAIA_CONFIG_DIR/security/service-accounts/svc-papaia-people/` (made by `render`), no sign-in flow, no token exchange, `fullScopeAllowed: false`. Its user holds `realm-management` `query-users`, `view-users` and `query-groups` and nothing else, also in its token scope: no write right, no other role, no group. A wider right is reported by `realm sync --check` and removed by `realm sync`. |
-| Audience `papaia-people` | a bearer-only client (owner `papaia`) and the exchange scope `aud-papaia-people`; persons only (no `client_credentials`, no exchange without `sid`). |
+| Audience `papaia-people` | a bearer-only client (owner `papaia`) and the exchange scope `aud-papaia-people`; persons only (no `client_credentials`, no exchange without `sid`). The one exception from the first: the confirmed accounts of [module members](#module-members), marked with the client attribute `papaia.people_members`. |
 | Pairings | only `assist-gate` → `papaia-people` (the lookup) and `papaia-studio-gateway` → `papaia-people` (the group members), each effect `x`, from `$PAPAIA_CONFIG_DIR/security/pairings.yaml` once confirmed. A pairing of any other client, or with another effect, stops the sync before any change. The service binds each client to its one route. |
 
 `query-users` alone finds nobody and cannot read role mappings, so the account needs
