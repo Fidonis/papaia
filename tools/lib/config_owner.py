@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Collection
 from pathlib import Path
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _WRITABLE = stat.S_IWGRP | stat.S_IWOTH
+_ROOT_UID = 0
 
 
 class OwnerError(Exception):
@@ -163,3 +165,47 @@ def open_file(
         os.close(fd)
         raise OwnerError(f"{label} {problem}")
     return fd
+
+
+def give_back(config_dir: Path, places: tuple[str, ...], *, keep: Collection[Path] = ()) -> None:
+    """Run as root in the configuration directory of another account: what root owns at or
+    below `places` (paths relative to it) goes to that account, so its own runs can read and
+    replace it. Only folders and regular files with one link are handed, a symbolic link is
+    never followed (not in the path to a place either), and the folders in `keep` are left
+    alone. Nothing when not run as root or when root owns the configuration directory."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    uid, gid = owner_of(os.lstat(config_dir))
+    if uid == 0:
+        return
+
+    def ours(info: os.stat_result) -> bool:
+        return info.st_uid == _ROOT_UID and (
+            stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        )
+
+    for place in places:
+        path, info = config_dir, None
+        for part in Path(place).parts:
+            path = path / part
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                info = None
+                break
+            if stat.S_ISLNK(info.st_mode):
+                info = None
+                break
+        if info is None or path in keep:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            if ours(info):
+                os.chown(path, uid, gid, follow_symlinks=False)
+            continue
+        for top, folders, files, fd in os.fwalk(path, follow_symlinks=False):
+            folders[:] = [name for name in folders if Path(top) / name not in keep]
+            for name in files:
+                if ours(os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    os.chown(name, uid, gid, dir_fd=fd, follow_symlinks=False)
+            if ours(os.fstat(fd)):
+                os.fchown(fd, uid, gid)

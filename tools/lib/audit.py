@@ -57,7 +57,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, smtp, status
+from . import common, config_owner, smtp, status
 
 SERVICE = "papaia-audit"
 PROFILE = "audit"
@@ -582,10 +582,10 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
 def _refuse_foreign_revocation(config_dir: Path, source: str, listed: bool) -> None:
     """Run as another account than root: refuse the revocation before anything changes
     when what it has to change belongs to another account, as after a `start` as root.
-    papaia-audit's `service/` folder (its key, the token keys) stays root's then, and so
-    do `clients/` and the client folder, which a module's init reads as root; neither is
-    handed to the account. Only the folders the revocation touches count: `service/` when
-    the source is listed in sources.json, `clients/` and the client folder when it exists."""
+    `clients/` and the client folder stay root's then, which a module's init reads as root;
+    they are not handed to the account (`service/` is, see give_back). Only the folders the
+    revocation touches count: `service/` when the source is listed in sources.json,
+    `clients/` and the client folder when it exists."""
     if not hasattr(os, "geteuid") or _is_root():
         return
     euid = os.geteuid()
@@ -670,7 +670,7 @@ MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow"
 ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
 # Sources on the host itself, per core profile: papaia-ctl delivers its own outbox
 # (lib/audit_delivery.py) while the audit store runs. Nothing is handed over: papaia-ctl
-# reads the folder as the account that runs it (root's, 0700, after a run as root).
+# reads the folder as the account that runs it (give_back returns it after a run as root).
 HOST_SOURCES: dict[str, tuple[str, ...]] = {PROFILE: ("papaia-ctl",)}
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
@@ -816,6 +816,14 @@ def _handed_over(folder: Path, uid: int) -> bool:
         return _uid_of(folder) == 0 and _uid_of(folder / "client.key") == uid
     except OSError:
         return False
+
+
+def give_back(config_dir: Path) -> None:
+    """Run as root: what papaia-ctl reads and writes itself below `infra/audit/` goes back
+    to the owner of the configuration directory, its own client folders included. The client
+    folders of the services stay as _hand_over left them."""
+    own = [f"infra/audit/clients/{s}" for sources in HOST_SOURCES.values() for s in sources]
+    config_owner.give_back(config_dir, ("infra/audit/pki", "infra/audit/service", *own))
 
 
 def core_compose_files(repo_root: Path) -> list[Path]:
@@ -1096,8 +1104,8 @@ def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
         if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
             warnings.append(
                 f"audit source {source}: the folder {folder} belongs to uid {os.geteuid()}, "
-                f"its services run as uid {reader} and cannot read it; run 'papaia-ctl "
-                "start' as root to hand it over"
+                f"its services run as uid {reader} and cannot read it; run 'sudo "
+                "tools/papaia-ctl pki renew' to hand it over"
             )
     return warnings
 

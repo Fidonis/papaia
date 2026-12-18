@@ -828,8 +828,8 @@ row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
 flock while a command writes). While the `audit` profile is on, `start` issues the
 certificate of `papaia-ctl` into `infra/audit/clients/papaia-ctl/` like those of the
 profiles below; nothing is handed over, papaia-ctl reads the folder as the account that
-runs it (after a run as root: root's, 0700, and a later run as another account delivers
-nothing). The delivery has the contract of the gateway's: `source_seq` order, at most 500
+runs it (a run as root gives the folder back to the owner of the configuration
+directory). The delivery has the contract of the gateway's: `source_seq` order, at most 500
 rows per request, a row leaves the outbox only once acknowledged, the file is emptied in
 place under the writer's lock, refused rows are quarantined
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)). It runs after `up` in `start`
@@ -905,9 +905,10 @@ client folder that root does not own (or that others may write to) is first take
 is itself a link stops `start` with exit 2. A usable certificate whose files are not handed
 over yet is handed over without being replaced (one row, operation
 `audit_cert.hand_over`). Run as another account, `start` leaves a folder already handed
-over (root's, its key uid 10001's) alone and, on Linux,
-warns on every start while the folder belongs to that account and the services cannot read
-it: run `start` as root (`sudo tools/papaia-ctl start`). A folder of a third account, such
+over (root's, its key uid 10001's) alone. While the folder
+belongs to that account and the services cannot read it, on Linux `start` warns and then
+stops before it starts anything ([pki.md](pki.md)): run `sudo tools/papaia-ctl pki renew`
+once, which hands the folders over as `start` as root does. A folder of a third account, such
 as the empty one Docker creates as root for a missing bind mount, stops `start` with exit 2
 and names it: remove it, or run `start` as root. Docker Desktop's file sharing on macOS does
 not enforce the owner, so there nothing is said.
