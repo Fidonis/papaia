@@ -267,6 +267,15 @@ _macos_edge_tls_steps() {
     fi
 }
 
+# Run as root, `pki renew` also hands the client folders of the audit sources to their
+# services, as `start` as root does. Before the first `start` there is no ingest CA and
+# nothing to hand over.
+_pki_hand_over_audit() {
+    [ "$(id -u)" -eq 0 ] || return 0
+    [ -f "$CONFIG_DIR/infra/audit/pki/ca.crt" ] || return 0
+    py_cli audit-source-certs
+}
+
 # papaia-ctl pki status|renew|rotate-ca|purge — the platform PKI (docs/pki.md). `start`
 # issues and renews on its own; `renew` is for a daily timer, `--force` issues every leaf
 # again; `rotate-ca` stages a new CA (made here, or one of the company PKI with
@@ -297,7 +306,8 @@ cmd_pki() {
     _require_setup_done
     case "$sub" in
         status)    py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
-        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
+        renew)     py_cli pki-issue ${flags[@]+"${flags[@]}"}; _pki_hand_over_audit
+                   _me_web_reload_module_ca ;;
         rotate-ca) py_cli pki-issue --rotate-ca ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
         purge)
             if [ "$yes" -ne 1 ]; then
@@ -335,7 +345,8 @@ cmd_certs() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     case "$sub" in
-        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"}; _me_web_reload_module_ca ;;
+        renew)  py_cli pki-issue ${flags[@]+"${flags[@]}"}; _pki_hand_over_audit
+                _me_web_reload_module_ca ;;
         status) py_cli pki-status ${flags[@]+"${flags[@]}"} ;;
         *) error "Unknown 'certs' subcommand: '${sub:-<none>}'. Valid: renew, status."; exit 2 ;;
     esac

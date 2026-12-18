@@ -479,6 +479,7 @@ cmd_start() {
     # Without --profiles, `up` below takes an exported COMPOSE_PROFILES over the env file,
     # as Compose does; the certificates follow the same profiles.
     _audit_source_certs "${profiles:-${COMPOSE_PROFILES:-}}"
+    _require_readable_service_files "${profiles:-${COMPOSE_PROFILES:-}}"
 
     # The native LocalAI of an Apple Silicon Mac (LOCALAI_RUNTIME=native): its binary and
     # start script, before `up` so a failed download is reported before the stack moves.
@@ -1354,6 +1355,14 @@ _audit_source_certs() {
     fi
 }
 
+# A service whose key belongs to another user restarts without end; only root can hand the
+# files over (lib/service_files.py). Refuse before anything starts, naming the command.
+_require_readable_service_files() {
+    local -a flags=()
+    [ -n "$1" ] && flags+=(--profiles="$1")
+    py_cli service-files-check ${flags[@]+"${flags[@]}"} || exit 2
+}
+
 # --node belongs to a distributed installation; on one host it is a mistake worth naming.
 _require_no_node() {
     if [ -n "$1" ]; then
@@ -1383,6 +1392,7 @@ _start_distributed() {
     # cluster-start below takes --profiles or the installation's `.env` and never an exported
     # COMPOSE_PROFILES (cluster.load), so the certificates follow the same two and no more.
     _audit_source_certs "$profiles"
+    _require_readable_service_files "$profiles"
     # Every pin of the tree (the nodes start their own services) and the active add-ons,
     # each add-on with its own list.
     local verified=0

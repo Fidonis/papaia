@@ -41,6 +41,7 @@ import platform
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -126,6 +127,8 @@ class Result:
     bundle_updated: list[str] = field(default_factory=list)
     ca: str | None = None
     warnings: list[str] = field(default_factory=list)
+    # Run as root: services whose existing files went to their user (nothing was issued).
+    handed_over: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> list[str]:
@@ -325,10 +328,15 @@ def addon_refusal(name: str, manifest: dict, root_env: dict) -> str | None:
     return None
 
 
-def collect(config_dir: Path, repo_root: Path) -> list[ServiceRequest]:
-    """Everything requested by the core modules that are on and by the active add-ons."""
+def collect(
+    config_dir: Path, repo_root: Path, profiles: set[str] | None = None
+) -> list[ServiceRequest]:
+    """Everything requested by the core modules that are on (or those of `profiles`) and by
+    the active add-ons."""
     root = common.parse_env_file(config_dir / ".env")
-    requests = core_requests(repo_root, common.cluster_profiles(root))
+    requests = core_requests(
+        repo_root, common.cluster_profiles(root) if profiles is None else profiles
+    )
     for entry in deployment.active_addons(deployment.load(config_dir)):
         name = str(entry.get("name") or "")
         path = deployment.resolve_addon_path(entry, repo_root)
@@ -685,9 +693,77 @@ def _stamp(request: ServiceRequest, issuer: str) -> dict:
     }
 
 
+# A service directory handed to another account: that account's, and passable (not
+# listable) for others, so the operator's next run can still read the public files in it.
+HANDED_MODE = 0o711
+_SERVICE_FILES = (
+    "ca.crt", "tls.crt", "tls.key", "client.crt", "client.key", "generation", "request.json",
+)  # fmt: skip
+ROOT_COMMAND = "sudo tools/papaia-ctl pki renew"
+
+
+def _euid() -> int | None:
+    return os.geteuid() if hasattr(os, "geteuid") else None
+
+
+def _uid_of(path: Path) -> int:
+    """The owner of `path` itself; a symbolic link is never followed."""
+    return os.lstat(path).st_uid
+
+
 def _owner(path: Path, uid: int | None) -> None:
-    if uid is not None and hasattr(os, "geteuid") and os.geteuid() == 0:
+    if uid is not None and _euid() == 0:
         os.chown(path, uid, -1)
+
+
+def _locked_out(directory: Path) -> bool:
+    """Whether `directory` is there and belongs to another account than this run, which is
+    not root: nothing can be written in it."""
+    euid = _euid()
+    if euid in (None, 0):
+        return False
+    try:
+        return _uid_of(directory) != euid
+    except FileNotFoundError:
+        return False
+
+
+def _needs_root(request: ServiceRequest, directory: Path) -> str:
+    return (
+        f"{request.label}: {directory} belongs to another account and only root can write "
+        f"there; run '{ROOT_COMMAND}' once"
+    )
+
+
+def _hand_over(directory: Path, request: ServiceRequest) -> bool:
+    """Run as root: the files of one service to its user (without `uid`: to the owner of the
+    configuration directory), whether or not this run issued them. Only regular files with
+    one name are touched and a link is never followed. True when something changed."""
+    if _euid() != 0:
+        return False
+    owner = _uid_of(directory.parents[2])  # <config>/pki/<module>/<service>
+    uid = owner if request.uid is None else request.uid
+    mode = 0o700 if uid == owner else HANDED_MODE
+    changed = False
+    for name in _SERVICE_FILES:
+        path = directory / name
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PkiError(f"{path} is not a regular file; remove it and run again")
+        if _uid_of(path) != uid:
+            os.chown(path, uid, -1, follow_symlinks=False)
+            changed = True
+    info = os.lstat(directory)
+    if _uid_of(directory) != uid:
+        os.chown(directory, uid, -1, follow_symlinks=False)
+        changed = True
+    if stat.S_IMODE(info.st_mode) != mode:
+        os.chmod(directory, mode)
+        changed = True
+    return changed
 
 
 def _issue_leaf(ca: Path, directory: Path, request: ServiceRequest, kind: str, days: int,
@@ -746,6 +822,7 @@ def _write_service(ca: Path, root: Path, request: ServiceRequest, bundle: str, i
     common.atomic_write(generation, f"{int(current) + 1 if current.isdigit() else 1}\n")
     for name in ("ca.crt", "request.json", "generation"):
         _owner(directory / name, request.uid)
+    _hand_over(directory, request)
 
 
 def issue(
@@ -846,6 +923,13 @@ def _issue(
     ca = root / "ca"
     try:
         common.ensure_dir(root)
+        if rotate_ca or import_ca is not None:
+            # A new CA goes into every service directory: one that cannot be written
+            # would be left trusting the old one only.
+            for request in requests:
+                directory = root / request.module / request.name
+                if _locked_out(directory):
+                    raise PkiError(_needs_root(request, directory))
         _ca_step(ca, now, rotate_ca, import_ca, audit, result)
         pems = _bundle_pems(ca, now)
         bundle = "".join(pem if pem.endswith("\n") else pem + "\n" for pem, _ in pems)
@@ -867,19 +951,33 @@ def _issue(
 
         for request in requests:
             directory = root / request.module / request.name
-            stamp_path = directory / "request.json"
-            stamp = (
-                json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.is_file() else None
-            )
+            locked = _locked_out(directory)
+            try:
+                stamp = _read_stamp(directory)
+            except PermissionError:
+                # Handed over with mode 0700: not even the public files can be read.
+                result.warnings.append(_needs_root(request, directory))
+                continue
             if stamp is None:
                 action = "issued"
             elif force or stamp != _stamp(request, issuer) or _leaf_due(directory, request, now):
                 action = "renewed"
             elif (directory / "ca.crt").read_text(encoding="utf-8") != bundle:
+                action = "bundle"
+            else:
+                if _hand_over(directory, request):
+                    audit.row("certificate", request.label, "handed_over", "hand_over")
+                    result.handed_over.append(request.label)
+                continue
+            if locked:
+                # Files that are all there keep serving; missing ones stop the run.
+                if _missing(directory, request):
+                    raise PkiError(_needs_root(request, directory))
+                result.warnings.append(_needs_root(request, directory))
+                continue
+            if action == "bundle":
                 _write_service(ca, root, request, bundle, issuer, certificates=False)
                 result.bundle_updated.append(request.label)
-                continue
-            else:
                 continue
             audit.before()
             _write_service(ca, root, request, bundle, issuer, certificates=True, days=days,
@@ -895,6 +993,21 @@ def _issue(
     finally:
         audit.close()
     return result
+
+
+def _read_stamp(directory: Path) -> dict | None:
+    """`request.json` of a service directory, None before its first certificate."""
+    path = directory / "request.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def _missing(directory: Path, request: ServiceRequest) -> bool:
+    """Whether a file the request needs is not there."""
+    names = ["ca.crt"]
+    for kind, wanted in (("tls", bool(request.dns)), ("client", request.client)):
+        if wanted:
+            names += [f"{kind}.crt", f"{kind}.key"]
+    return not all((directory / name).is_file() for name in names)
 
 
 def _warn_owner(request: ServiceRequest, result: Result) -> None:
@@ -918,7 +1031,11 @@ def _issued_dirs(root: Path):
         p for p in root.iterdir() if p.is_dir() and p.name not in ("ca", EDGE_DIR, EXTERNAL_DIR)
     ):
         for directory in sorted(p for p in module_dir.iterdir() if p.is_dir()):
-            if (directory / "request.json").is_file():
+            try:
+                issued = (directory / "request.json").is_file()
+            except PermissionError:
+                issued = True  # handed to a service user
+            if issued:
                 yield module_dir, directory
 
 
@@ -927,6 +1044,12 @@ def _remove_unrequested(root: Path, requests: list[ServiceRequest], audit: _Audi
     wanted = {(r.module, r.name) for r in requests}
     for module_dir, directory in list(_issued_dirs(root)):
         if (module_dir.name, directory.name) in wanted:
+            continue
+        if _locked_out(directory):
+            result.warnings.append(
+                f"{module_dir.name}/{directory.name}: no longer requested, but {directory} "
+                f"belongs to another account; run '{ROOT_COMMAND}' to remove it"
+            )
             continue
         audit.before()
         shutil.rmtree(directory)
@@ -1147,11 +1270,21 @@ def _install_external(config_dir: Path, requests: list[ServiceRequest], now: dat
             source = external / request.module / request.name
             directory = root / request.module / request.name
             stamp = _external_stamp(request, issuer, source)
-            stamp_path = directory / "request.json"
-            before = (
-                json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.is_file() else None
-            )
+            locked = _locked_out(directory)
+            try:
+                before = _read_stamp(directory)
+            except PermissionError:
+                result.warnings.append(_needs_root(request, directory))
+                continue
             if before == stamp and _read(directory / "ca.crt") == bundle:
+                if _hand_over(directory, request):
+                    audit.row("certificate", request.label, "handed_over", "hand_over")
+                    result.handed_over.append(request.label)
+                continue
+            if locked:
+                if _missing(directory, request):
+                    raise PkiError(_needs_root(request, directory))
+                result.warnings.append(_needs_root(request, directory))
                 continue
             audit.before()
             common.ensure_dir(directory)
@@ -1200,7 +1333,14 @@ def purge(config_dir: Path, *, ca: bool = False) -> list[str]:
     root, removed, audit = pki_dir(config_dir), [], _Audit(config_dir)
     with _locked(config_dir):
         try:
-            for module_dir, directory in list(_issued_dirs(root)):
+            issued = list(_issued_dirs(root))
+            foreign = [str(d) for _, d in issued if _locked_out(d)]
+            if foreign:
+                raise PkiError(
+                    f"{', '.join(foreign)} belong(s) to another account; run the purge as "
+                    "root ('sudo tools/papaia-ctl pki purge'). Nothing was deleted."
+                )
+            for module_dir, directory in issued:
                 audit.before()
                 shutil.rmtree(directory)
                 removed.append(f"{module_dir.name}/{directory.name}")
@@ -1232,6 +1372,10 @@ def _iso(value: datetime) -> str:
 def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
                      source: str = "pki") -> None:  # fmt: skip
     services = []
+    known = {
+        (s.get("module"), s.get("name")): s
+        for s in (read_inventory(root.parent) or {}).get("services", [])
+    }
     for request in sorted(requests, key=lambda r: r.label):
         directory = root / request.module / request.name
         entry: dict = {
@@ -1239,12 +1383,18 @@ def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
             "name": request.name,
             "dns": list(request.dns),
             "client": request.client,
-            "generation": int((directory / "generation").read_text(encoding="ascii")),
         }
-        for kind, key in (("tls", "server_not_after"), ("client", "client_not_after")):
-            cert = directory / f"{kind}.crt"
-            if cert.is_file():
-                entry[key] = _iso(_not_after(cert.read_text(encoding="utf-8")))
+        try:
+            entry["generation"] = int((directory / "generation").read_text(encoding="ascii"))
+            for kind, key in (("tls", "server_not_after"), ("client", "client_not_after")):
+                cert = directory / f"{kind}.crt"
+                if cert.is_file():
+                    entry[key] = _iso(_not_after(cert.read_text(encoding="utf-8")))
+        except PermissionError:
+            # A directory this account cannot read keeps the entry of the run before.
+            if (request.module, request.name) in known:
+                services.append(known[(request.module, request.name)])
+            continue
         services.append(entry)
     inventory = {
         "format": FORMAT,

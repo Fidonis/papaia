@@ -4151,6 +4151,8 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
         return 2
+    finally:
+        audit.give_back(config_dir)
     for entry in result.issued:
         if entry.reason == "wrong_owner":
             uid = audit.source_reader(config_dir, entry.source)

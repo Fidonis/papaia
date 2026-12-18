@@ -276,6 +276,19 @@ With a SQL Server source for Data, building the SQL Server driver layer is one c
 documented by the Data module; accepting the vendor's licence there is one more input
 (typically 13, at most 15).
 
+**On Linux, with an operator who is not root**, one step needs root. Some services run as a
+user of their own and read keys that only root can hand to them, so `start` stops before it
+starts anything and prints the command to run once:
+
+```bash
+sudo tools/papaia-ctl pki renew   # hands certificates and audit client folders to the services
+tools/papaia-ctl start
+```
+
+The rest of the configuration directory stays with the operator. Renewing a certificate
+that was handed over needs root too, so run the renewal of [docs/pki.md](docs/pki.md) as
+root.
+
 ### Question round
 
 On a fresh installation `setup` asks the rows of this table, at most fifteen inputs, and
