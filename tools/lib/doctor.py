@@ -4722,6 +4722,68 @@ def check_rag(ctx: Context) -> CheckResult:
     )
 
 
+def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:
+    """(encrypted, how, details) of the file system under Docker's data root, where the
+    named volumes of the profile rag lie: True on dm-crypt/LUKS or an encrypted ZFS dataset,
+    False when neither is found, None with the reason when it cannot be told."""
+    info = ctx.run(["docker", "info", "--format", "{{.DockerRootDir}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    root = (info.stdout or "").strip() if info.returncode == 0 else ""
+    if not root.startswith("/"):
+        return None, "Docker's data root could not be read", {}
+    found = ctx.run(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "--target", root],
+                    DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    fields = (found.stdout or "").split() if found.returncode == 0 else []
+    if len(fields) < 2:
+        return None, f"the file system of {root} could not be read", {"data_root": root}
+    source, fstype = fields[0].split("[", 1)[0], fields[1]
+    details = {"data_root": root, "device": source, "fstype": fstype}
+    if fstype == "zfs":
+        zfs = ctx.run(["zfs", "get", "-H", "-o", "value", "encryption", source],
+                      DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+        value = (zfs.stdout or "").strip() if zfs.returncode == 0 else ""
+        if not value:
+            return None, f"the encryption of the ZFS dataset {source} could not be read", details
+        details["zfs_encryption"] = value
+        return value not in ("off", "-"), f"ZFS dataset {source} ({value})", details
+    if not source.startswith("/dev/"):
+        return None, f"{root} lies on {source} ({fstype}), which is no block device", details
+    chain = ctx.run(["lsblk", "-n", "-s", "-o", "TYPE", source], DOCKER_PROBE_TIMEOUT_SECONDS)
+    if chain.returncode != 0:
+        return None, f"the devices below {source} could not be read", details
+    types = [line.strip() for line in (chain.stdout or "").splitlines() if line.strip()]
+    details["device_types"] = types
+    return "crypt" in types, f"{source} ({fstype})", details
+
+
+def check_rag_encryption(ctx: Context) -> CheckResult:
+    """The volumes of the profile rag (`doctor rag_encryption`, docs/rag.md): the vectors,
+    the texts in their payload and the ingester's state lie under Docker's data root, which
+    should be encrypted at rest (dm-crypt/LUKS or an encrypted ZFS dataset). A warning
+    only: papaia cannot encrypt the host's disks itself."""
+    name = "rag_encryption"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    if not sys.platform.startswith("linux"):
+        return CheckResult(name, SKIP, "checked on Linux hosts only")
+    encrypted, how, details = _data_root_encryption(ctx)
+    if encrypted is None:
+        return CheckResult(name, SKIP, f"not determined: {how}", details)
+    if not encrypted:
+        return CheckResult(
+            name, WARN,
+            f"the volumes of the rag profile lie on {how}, which is not encrypted at rest; "
+            "put Docker's data root on dm-crypt/LUKS or an encrypted ZFS dataset (docs/rag.md)",
+            details,
+        )
+    return CheckResult(name, PASS, f"the volumes of the rag profile lie on {how}, encrypted",
+                       details)
+
+
 # ─── halt ────────────────────────────────────────────────────────────────
 
 
@@ -5141,6 +5203,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("rendered_files", check_rendered_files),
     ("env_files", check_env_files),
     ("rag", check_rag),
+    ("rag_encryption", check_rag_encryption),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

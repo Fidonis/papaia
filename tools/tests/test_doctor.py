@@ -249,6 +249,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # rendered_files: nothing rendered in the fixture
         PASS,  # env_files: the fixture checkout ships no .env.example
         SKIP,  # rag: the rag profile is off
+        SKIP,  # rag_encryption: the rag profile is off
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -308,6 +309,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "rendered_files",
         "env_files",
         "rag",
+        "rag_encryption",
     )
 
 

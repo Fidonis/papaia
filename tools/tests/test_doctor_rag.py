@@ -136,3 +136,85 @@ def test_module_keys_pass(tmp_path, containers):
     result = doctor.check_rag(_ctx(config, Docker({}, {})))
     assert result.status == doctor.PASS, result.summary
     assert result.details["master_key_held_by"] == []
+
+
+# ── rag_encryption ─────────────────────────────────────────────────────────
+
+
+class Host:
+    """Answers docker info, findmnt, zfs and lsblk from a table of command prefixes."""
+
+    def __init__(self, answers: dict[tuple[str, ...], CommandResult]):
+        self.answers = answers
+
+    def __call__(self, cmd, timeout):
+        cmd = tuple(cmd)
+        for prefix, result in self.answers.items():
+            if cmd[: len(prefix)] == prefix:
+                return result
+        return CommandResult(127, "", f"unexpected {cmd}")
+
+
+def _ok(out: str) -> CommandResult:
+    return CommandResult(0, out, "")
+
+
+ROOT = ("docker", "info")
+FINDMNT = ("findmnt",)
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+
+
+def test_a_data_root_on_luks_passes(tmp_path, linux):
+    host = Host({ROOT: _ok("/var/lib/docker\n"),
+                 FINDMNT: _ok("/dev/mapper/vg-docker ext4\n"),
+                 ("lsblk",): _ok("lvm\ncrypt\npart\ndisk\n")})
+    result = doctor.check_rag_encryption(_ctx(_config(tmp_path), host))
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["device_types"] == ["lvm", "crypt", "part", "disk"]
+
+
+def test_a_plain_partition_is_a_warning(tmp_path, linux):
+    host = Host({ROOT: _ok("/var/lib/docker\n"),
+                 FINDMNT: _ok("/dev/sda2 ext4\n"),
+                 ("lsblk",): _ok("part\ndisk\n")})
+    result = doctor.check_rag_encryption(_ctx(_config(tmp_path), host))
+    assert result.status == doctor.WARN
+    assert "not encrypted at rest" in result.summary
+
+
+@pytest.mark.parametrize(("value", "status"), [("aes-256-gcm", doctor.PASS),
+                                               ("off", doctor.WARN)])
+def test_a_zfs_dataset_counts_by_its_encryption(tmp_path, linux, value, status):
+    host = Host({ROOT: _ok("/var/lib/docker\n"),
+                 FINDMNT: _ok("rpool/docker zfs\n"),
+                 ("zfs", "get"): _ok(value + "\n")})
+    assert doctor.check_rag_encryption(_ctx(_config(tmp_path), host)).status == status
+
+
+def test_a_subvolume_suffix_is_cut_from_the_device(tmp_path, linux):
+    host = Host({ROOT: _ok("/var/lib/docker\n"),
+                 FINDMNT: _ok("/dev/nvme0n1p3[/@docker] btrfs\n"),
+                 ("lsblk", "-n", "-s", "-o", "TYPE", "/dev/nvme0n1p3"): _ok("part\ndisk\n")})
+    result = doctor.check_rag_encryption(_ctx(_config(tmp_path), host))
+    assert result.status == doctor.WARN
+    assert result.details["device"] == "/dev/nvme0n1p3"
+
+
+def test_what_cannot_be_read_is_skipped_not_warned(tmp_path, linux):
+    result = doctor.check_rag_encryption(_ctx(_config(tmp_path), Host({})))
+    assert result.status == doctor.SKIP
+    assert "not determined" in result.summary
+
+
+def test_the_encryption_check_is_skipped_off_linux_and_without_the_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.sys, "platform", "darwin")
+    assert doctor.check_rag_encryption(_ctx(_config(tmp_path), Host({}))).status == doctor.SKIP
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    other = tmp_path / "other"
+    other.mkdir()
+    off = _config(other, profiles="litellm")
+    assert doctor.check_rag_encryption(_ctx(off, Host({}))).summary == "the rag profile is off"

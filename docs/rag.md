@@ -124,3 +124,14 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
 (catalog entry `qdrant.collections`). The pinned 0.5.3 ignores all of these settings and does
 not offer the operation; they take effect with the pin of 0.6.0 (Fidonis/papaia#864).
+
+## Encryption at rest
+
+The vectors in Qdrant carry the texts of the documents in their payload, and the ingester
+keeps its state and cache in named volumes. They lie under Docker's data root
+(`docker info --format '{{.DockerRootDir}}'`, usually `/var/lib/docker`). papaia does not
+encrypt the host's disks; put that folder on dm-crypt/LUKS or on an encrypted ZFS dataset.
+`papaia-ctl doctor rag_encryption` reads the device under the data root (`findmnt`, `lsblk`,
+`zfs get encryption`) and warns when it finds no encryption. It cannot see encryption below
+the operating system (a self-encrypting disk, an encrypted virtual disk of the hypervisor);
+there the warning stays and the operator records the reason.
