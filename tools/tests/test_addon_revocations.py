@@ -184,6 +184,9 @@ def test_the_gate_refuses_a_service_the_compose_file_does_not_have(tmp_path):
     {"list": {"external": True, "name": "${PAPAIA_PROJECT}-revocations"}},
     {"list": {"external": True, "name": "papaia_papaia-security-state"}},
     {"papaia-security-state": {"external": True}},
+    # The key of the core's override: merged, it becomes the volume of the list.
+    {"papaia-revocations": {}},
+    {"papaia-revocations": {"name": "own"}},
     {"list": {"driver_opts": {
         "device": "/var/lib/docker/volumes/papaia_papaia-security-state/_data"}}},
 ])
@@ -203,11 +206,28 @@ def test_a_mount_of_the_folder_of_the_core_volume_is_refused(tmp_path):
     assert _check(tmp_path, {}, compose).axis == "revocations"
 
 
+@pytest.mark.parametrize("mount", [
+    "papaia-revocations:/rw",
+    "${LIST:-papaia-revocations}:/rw",
+    {"type": "volume", "source": "papaia-revocations", "target": "/rw"},
+])
+def test_no_service_mounts_the_key_of_the_override(tmp_path, mount):
+    # Without a volume of that name in the file: the override would define it.
+    compose = {"services": {"alpha-mcp": {"image": "x"},
+                            "other": {"image": "x", "volumes": [mount]}}}
+
+    result = _check(tmp_path, {"revocations": ["alpha-mcp"]}, compose)
+
+    assert (result.status, result.axis) == (compat.STATUS_ERROR, "revocations")
+    assert "'other'" in result.reason
+
+
 def test_a_volume_of_the_add_on_with_a_similar_name_is_its_own(tmp_path):
     compose = {
         "services": {"alpha-mcp": {"image": "x", "volumes": ["revocations:/data"]}},
         "volumes": {
             "revocations": None,
+            "papaia-revocations-cache": {},
             "token-revocations": {},
             "own": {"name": "${PAPAIA_PROJECT:-papaia}-alpha-revocations"},
         },
