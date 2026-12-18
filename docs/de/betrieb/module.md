@@ -128,6 +128,10 @@ Vollmachten und Nutzungen im Verbindungsregister, und sie kann dort eine Vollmac
 Dafür erhält `me-web` ein Client-Zertifikat der Plattform-PKI, tritt dem Netz des Registers
 bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst gesetzter Wert von
 `CONNECT_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
+Mit Profil `manager` nimmt das Register ebenso `papaia-manager` als Personen-Client an; mit
+Profil `rag` zusätzlich `svc-rag-ingest=rag` als Dienst-Client und `rag` in
+`CONNECT_PERSON_TOKEN_SERVICES`, aber erst, wenn das Namensregister des Kerns
+`svc-rag-ingest` als Dienstkonto von `papaia-rag` führt (Fidonis/papaia#879; heute nicht).
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
@@ -574,6 +578,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
   ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
   nennt.
+- **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
+  die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
+  andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
+- **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
+  CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
+  `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
+  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
