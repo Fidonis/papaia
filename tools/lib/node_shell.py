@@ -75,6 +75,7 @@ IMAGE_LIMIT = 16 * 1024 * MiB
 # A compressed archive may expand; the members together may not exceed this multiple.
 EXPANSION_FACTOR = 8
 LOG_TAIL_MAX = 10000
+MODEL_REQUEST_LIMIT = 1 * MiB
 KEEP_RELEASES = 2
 
 BUNDLE_FILES = ".bundle-files"
@@ -947,6 +948,38 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
     )
 
 
+# --- model gateway ------------------------------------------------------
+
+
+def verb_model_admin(ctx: Context, args: list[str]) -> int:
+    """One key management call of LiteLLM for the controller (docs/model-gateway.md):
+    the request as JSON on stdin, `{"status": .., "body": ..}` on stdout. Only on LiteLLM's
+    node and only the calls lib/model_gateway.py allows; the master key stays in the
+    container."""
+    _no_args(args)
+    if "litellm" not in ctx.services:
+        raise Refused(f"LiteLLM does not run on node '{ctx.node}'")
+    from . import model_gateway
+
+    raw = ctx.stdin.read(MODEL_REQUEST_LIMIT + 1)
+    if len(raw) > MODEL_REQUEST_LIMIT:
+        raise Refused("request too large")
+    try:
+        request = json.loads(raw)
+        method, path, body = str(request["method"]), str(request["path"]), request["body"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused("not a management request") from None
+    try:
+        model_gateway.check_call(method, path)
+        status, payload = model_gateway.local_admin(ctx.bundle).call(method, path, body)
+    except model_gateway.Unavailable as exc:
+        raise Failed(str(exc)) from None
+    except model_gateway.ModelGatewayError as exc:
+        raise Refused(str(exc)) from None
+    print(json.dumps({"status": status, "body": json.dumps(payload)}), flush=True)
+    return 0
+
+
 # --- backup and restore -------------------------------------------------
 
 
@@ -1198,6 +1231,7 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "model-admin": verb_model_admin,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,
     "upgrade-step": verb_upgrade_step,

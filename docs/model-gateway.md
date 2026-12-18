@@ -106,9 +106,15 @@ no longer declares needs, its key is revoked.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no
-module and no add-on file ever receives it. The calls need LiteLLM on the host where
-`papaia-ctl` runs; in a distributed installation with LiteLLM on another node, `start`
-reports that the keys could not be checked.
+module and no add-on file ever receives it.
+
+In a distributed installation with LiteLLM on another node than the controller, the
+controller makes the same calls through that node's shell (the verb `model-admin`, the
+request on stdin, the same list of calls checked on both sides) and writes the keys into
+its own `.env` files. `start` does this after the services are up; a module whose key
+changed gets its node's new bundle and is started again (an add-on with `--addons`, the
+default of a whole start). When LiteLLM does not answer, `start` ends with an error that
+says so; once it is healthy, run `papaia-ctl start` again.
 
 Besides these calls the master key has a fixed list of uses: the chat (LibreChat; a key
 of its own is planned), the reranker of its web search, the embeddings of `rag` and the

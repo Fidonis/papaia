@@ -17,7 +17,9 @@ Modules reach models through LiteLLM alone and name aliases, never a model or a 
   the kit scale) as `metadata.papaia_need_classes`, which the gateway compares with the
   class of the route (lib/model_routes.py, ADR 0031). The key goes into the add-on's
   `.env` as `PAPAIA_MODEL_KEY`; the master key stays inside the LiteLLM container, where
-  the management calls run (`docker exec`). Before a key is revoked or replaced,
+  the management calls run (`docker exec`; on the controller of a distributed
+  installation with LiteLLM on another node through that node's shell, `model-admin`).
+  Before a key is revoked or replaced,
   `key_revoke` with the key id (the SHA-256 LiteLLM stores, never the key) goes into the
   erasure journal `model-gateway`,
   so a restored database cannot bring the key back unnoticed. A revocation LiteLLM
@@ -482,6 +484,30 @@ def _run(argv: list[str], stdin: str | None, timeout: int) -> subprocess.Complet
         raise Unavailable(f"docker did not answer: {exc}") from None
 
 
+def check_call(method: str, path: str) -> None:
+    """Refuses everything but the calls of `_ADMIN_PATHS`."""
+    if not any(method == m and (path == p or (p.endswith("?") and path.startswith(p)))
+               for m, p in _ADMIN_PATHS):
+        raise ModelGatewayError(f"{method} {path} is not a key management call")
+
+
+def _answer(stdout: str | None) -> tuple[int, object] | None:
+    """(HTTP status, payload) from the last line of `_ADMIN_SCRIPT` or of the node verb
+    `model-admin`; None when it is no answer of LiteLLM."""
+    lines = (stdout or "").strip().splitlines()
+    try:
+        doc = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or not doc.get("status"):
+        return None
+    try:
+        payload = json.loads(doc.get("body") or "null")
+    except ValueError:
+        payload = None
+    return int(doc["status"]), payload
+
+
 class Admin:
     """LiteLLM's management API, called inside its container."""
 
@@ -490,29 +516,77 @@ class Admin:
         self.runner = runner
 
     def call(self, method: str, path: str, body: object = None) -> tuple[int, object]:
-        if not any(method == m and (path == p or (p.endswith("?") and path.startswith(p)))
-                   for m, p in _ADMIN_PATHS):
-            raise ModelGatewayError(f"{method} {path} is not a key management call")
+        check_call(method, path)
         request = json.dumps({"method": method, "path": path, "body": body})
         argv = ["docker", "exec", "-i", self.container, "python", "-I", "-c", _ADMIN_SCRIPT]
         result = self.runner(argv, request, EXEC_TIMEOUT_SECONDS)
-        lines = (result.stdout or "").strip().splitlines()
-        try:
-            doc = json.loads(lines[-1]) if result.returncode == 0 and lines else None
-        except ValueError:
-            doc = None
-        if not isinstance(doc, dict) or not doc.get("status"):
+        answer = _answer(result.stdout) if result.returncode == 0 else None
+        if answer is None:
             raise Unavailable("LiteLLM did not answer")
+        return answer
+
+
+class NodeAdmin:
+    """LiteLLM's management API on the node it runs on, called through that node's shell
+    (`model-admin`): the request travels on stdin, never in a command line that a log
+    records."""
+
+    def __init__(self, node_executor) -> None:
+        self.executor = node_executor
+
+    def call(self, method: str, path: str, body: object = None) -> tuple[int, object]:
+        from . import executor
+
+        check_call(method, path)
+        node = self.executor.node.name
+        request = json.dumps({"method": method, "path": path, "body": body}).encode()
         try:
-            payload = json.loads(doc.get("body") or "null")
-        except ValueError:
-            payload = None
-        return int(doc["status"]), payload
+            result = self.executor.run(
+                ["model-admin"], stdin=request, capture=True,
+                timeout=EXEC_TIMEOUT_SECONDS + DOCKER_TIMEOUT_SECONDS,
+            )
+        except executor.ExecutorError as exc:
+            raise Unavailable(str(exc)) from None
+        answer = _answer(result.stdout) if result.ok else None
+        if answer is None:
+            said = result.stderr.strip().splitlines()
+            raise Unavailable(
+                f"LiteLLM on node '{node}' did not answer: "
+                + (said[-1] if said else f"exit {result.returncode}")
+            )
+        return answer
 
 
-def connect(config_dir: Path, *, runner: Runner | None = None) -> Admin:
-    """The management connection of this installation's running LiteLLM. Raises
-    Unavailable when it does not run on this host."""
+def _remote_node(config_dir: Path):
+    """The executor of LiteLLM's node when that is not this controller; None otherwise."""
+    from . import executor, topology
+
+    if not topology.is_distributed(config_dir):
+        return None
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError as exc:
+        raise Unavailable(f"the topology cannot be read: {exc}") from None
+    name = topo.node_of(SERVICE)
+    if name == topo.controller:
+        return None
+    return executor.for_node(
+        topo, name, config_dir=config_dir, repo_root=Path(__file__).resolve().parents[2]
+    )
+
+
+def connect(config_dir: Path, *, runner: Runner | None = None) -> Admin | NodeAdmin:
+    """The management connection of this installation's running LiteLLM, on this host or,
+    from the controller of a distributed installation, on its node. Raises Unavailable
+    when it does not run on this host."""
+    node_executor = _remote_node(Path(config_dir))
+    if node_executor is not None:
+        return NodeAdmin(node_executor)
+    return local_admin(config_dir, runner=runner)
+
+
+def local_admin(config_dir: Path, *, runner: Runner | None = None) -> Admin:
+    """The management connection to the LiteLLM container of this host."""
     runner = runner or _run
     env = common.parse_env_file(Path(config_dir) / ".env")
     project = env.get("COMPOSE_PROJECT_NAME") or "papaia"

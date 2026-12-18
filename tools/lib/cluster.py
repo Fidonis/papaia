@@ -186,6 +186,78 @@ def addons_by_node(cluster: Cluster) -> dict[str, list[str]]:
     return found
 
 
+MODEL_KEYS_TIMEOUT_SECONDS = 120
+
+
+def _model_keys(cluster: Cluster, names: list[str], *, addons: bool) -> str | None:
+    """After `compose-up`, as `model-keys-sync` on one host (docs/model-gateway.md): every
+    module with model needs holds its own LiteLLM key. LiteLLM may run on any node, the
+    keys go into the controller's `.env` files, and a module whose key changed gets its
+    node's new bundle and is started again. Returns what is left to do, or None."""
+    from . import model_gateway
+
+    if "litellm" not in cluster.active:
+        return None
+    owner = cluster.topology.node_of("litellm")
+    if owner not in names and cluster.topology.controller not in names:
+        return None
+    try:
+        admin = model_gateway.connect(cluster.config_dir)
+        model_gateway.wait_ready(admin, timeout=MODEL_KEYS_TIMEOUT_SECONDS)
+        changed, failed = model_gateway.sync(
+            cluster.config_dir, cluster.repo_root, admin,
+            correlation=model_gateway.new_correlation(),
+        )
+    except model_gateway.ModelGatewayError as exc:
+        return (
+            f"the module keys of LiteLLM on node '{owner}' could not be checked: {exc}. The"
+            " workplace and add-ons without their key cannot use a model. Once LiteLLM is"
+            " healthy, run 'papaia-ctl start' again."
+        )
+    problems = [f"the model key of '{name}' could not be checked (see above)" for name in failed]
+    if changed:
+        problems += _restart_for_new_keys(cluster, names, changed, addons=addons)
+    return "; ".join(problems) if problems else None
+
+
+def _restart_for_new_keys(
+    cluster: Cluster, names: list[str], changed: list[str], *, addons: bool
+) -> list[str]:
+    """The nodes of the modules in `changed` get new bundles and start them again."""
+    from . import model_gateway
+
+    by_node = addons_by_node(cluster)
+    restart: dict[str, list[str]] = {}
+    problems: list[str] = []
+    for module in changed:
+        if module in model_gateway.CORE_MODULES:
+            service = topology.service_of_profile(model_gateway.CORE_MODULES[module][0])
+            node, target = cluster.topology.node_of(service), service
+        else:
+            node = next((n for n, found in by_node.items() if module in found), None)
+            target = f"addon:{module}"
+        if node is None or node not in names or (target.startswith("addon:") and not addons):
+            problems.append(
+                f"'{module}' has a new model key and was not started again; run"
+                " 'papaia-ctl start --addons'"
+            )
+            continue
+        restart.setdefault(node, []).append(target)
+    if not restart:
+        return problems
+    topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+    push(cluster, list(restart))
+    for node, targets in restart.items():
+        core = [t for t in targets if not t.startswith("addon:")]
+        for command in ([core] if core else []) + [[t] for t in targets if t.startswith("addon:")]:
+            _say(f"node {node}: new model key, starting {', '.join(command)} again")
+            if _run(cluster, node, ["compose-up", *command]) != 0:
+                problems.append(
+                    f"{', '.join(command)} on node '{node}' still runs with the old model key"
+                )
+    return problems
+
+
 def start(
     cluster: Cluster,
     *,
@@ -234,6 +306,7 @@ def start(
         code = _run(cluster, name, ["compose-up", *services])
         if code != 0:
             return _stopped("start", name, services, code)
+    keys_left = _model_keys(cluster, names, addons=addons)
     # In a container (papaia-manager and its runners) a hook on the controller reaches the
     # stack over its network; on the host this does nothing.
     root = envtree.load_config_dir_tree(cluster.config_dir, cluster.repo_root).get("", {})
@@ -265,11 +338,13 @@ def start(
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
+    if keys_left:
+        print(f"ERROR: start did not complete: {keys_left}", file=sys.stderr, flush=True)
     if failed_addons:
         print(f"ERROR: start did not complete: add-on(s) not started: {' '.join(failed_addons)}."
               " The core and the other add-ons run; fix the cause above, then run"
               " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
-    return 3 if failed or failed_addons else 0
+    return 3 if failed or failed_addons or keys_left else 0
 
 
 def stop(
