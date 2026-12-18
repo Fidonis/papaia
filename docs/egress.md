@@ -115,6 +115,17 @@ and overrides). As with the other add-on networks, `papaia-ctl start` starts the
 when given `--addons` and skips an override whose network is missing. In a distributed
 installation the attachment is picked up by the next `papaia-ctl start` of the controller.
 
+`addon upgrade` and `addon rollback` do the same for the version the add-on runs afterwards,
+once its containers are recreated and before the core services, proxy hosts and realm are
+connected: `papaia-egress` joins the egress network of a version that declares `egress`, and
+leaves the one it was on when the version has none (the render removes the attachment, and the
+proxy is recreated without it). This happens only on a single host, with the core and
+`papaia-egress` running, and for an add-on that was recreated; with `--no-restart`, for an
+add-on that does not run, with the core down or in a distributed installation nothing of the core
+is touched, and the next `papaia-ctl start` sets it. A step that fails warns and names
+`papaia-ctl start`; the upgrade or rollback stays completed. After a rollback the network the
+newer version created stays until it is removed by hand (`docker network rm`).
+
 ## Protected hosts (operators)
 
 `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` is created empty on the first render. Each
