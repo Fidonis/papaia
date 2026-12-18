@@ -405,7 +405,11 @@ actions:                           # optional (addon_api 4): maintenance actions
                                    # Older cores ignore it.
 
 install_notes:                     # optional: further numbered steps in the checklist,
-                                   # a list or a single string; display only
+                                   # a list or a single string; display only. `addon
+                                   # upgrade` lists, among the steps still to do by hand,
+                                   # the notes the new version adds (the same text is the
+                                   # same note), and the dry run names them in its
+                                   # plan (`manifest.install_notes_added`).
   - "Set MW_SERVER in the add-on .env when the wiki is not on the default URL."
 
 knowledge:                         # optional (addon_api 6): the knowledge sources

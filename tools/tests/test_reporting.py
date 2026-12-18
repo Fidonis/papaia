@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lib import envtree, reporting, secrets
+import pytest
+
+from lib import addons, envtree, reporting, secrets
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 
@@ -106,6 +108,33 @@ def test_keycloak_checklist_indents_a_multi_line_install_note(tmp_path, capsys):
     assert "1. Set these in the add-on .env:\n   MW_SERVER\n   MW_SITENAME\n" in (
         capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (["A.", "B."], ["A.", "B."]),
+        ("A.", ["A."]),
+        (["A.  \n", "", "   ", None, 7], ["A.", "7"]),
+        ({"step": "A."}, []),
+        (None, []),
+        (3, []),
+    ],
+)
+def test_install_notes_are_the_steps_of_a_list_or_one_string(value, expected):
+    assert addons.install_notes({"install_notes": value}) == expected
+
+
+def test_install_notes_of_a_manifest_without_the_key_are_none():
+    assert addons.install_notes({}) == []
+
+
+def test_keycloak_checklist_leaves_out_an_empty_install_note(tmp_path, capsys):
+    manifest = {"install_notes": ["Set MW_SERVER.", " ", "Allow the callback."]}
+    reporting.print_keycloak_checklist("wiki", manifest, tmp_path, tmp_path)
+    out = capsys.readouterr().out
+    assert "1. Set MW_SERVER." in out and "2. Allow the callback." in out
+    assert "3." not in out
 
 
 def test_keycloak_checklist_silent_when_nothing_to_do(tmp_path, capsys):

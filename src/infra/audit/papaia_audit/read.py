@@ -142,22 +142,30 @@ _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 APPROVALS_FORMAT = "papaia.audit-approvals/1"
 
 
+def file_stamp(stat: Any) -> tuple[int, int, int, int, int]:
+    """What tells that a setting file changed since it was read: the file (device and
+    inode), its size and its modification and change times. A file that replaces the old
+    one (written next to it and renamed into place, as papaia-ctl does) is another file,
+    so it is read again even when its size and the tick of the file system's clock are the
+    same; a change time covers a rewrite in place."""
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
 class ApprovalsFile:
     """approvals.json, the four-eyes setting papaia-ctl writes (ADR 0047), re-read whenever
-    its modification time or size changes. True (a second person) unless the file says
-    `off`: a missing or malformed file keeps the four-eyes rule."""
+    its stamp (`file_stamp`) changes. True (a second person) unless the file says `off`: a
+    missing or malformed file keeps the four-eyes rule."""
 
     def __init__(self, path: Path, log: Callable[[str], None] = lambda _: None) -> None:
         self.path, self._log = path, log
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int, int] | None = None
         self._on = True
         self._lock = threading.Lock()
 
     def __call__(self) -> bool:
         with self._lock:
             try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
+                stamp = file_stamp(self.path.stat())
                 if stamp != self._stamp:
                     data = json.loads(self.path.read_text(encoding="utf-8"))
                     if (

@@ -293,6 +293,42 @@ def test_the_manifest_delta_covers_what_a_reviewer_has_to_know():
     assert delta["keycloak"]["mappers_added"] == {"lc": ["m2.json"], "other": ["m3.json"]}
 
 
+def test_the_plan_names_the_install_notes_a_version_adds():
+    old = {"install_notes": ["Set MW_SERVER.", "Allow the callback."]}
+    new = {"install_notes": ["Allow the callback.", "Open port 8443.", "Set MW_SERVER.\n"]}
+
+    delta = _plan_of(_candidate(old, new))["manifest"]
+
+    # By text: a note that was there is no news, whatever its place, and a note that goes
+    # is not named.
+    assert delta["install_notes_added"] == ["Open port 8443."]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "added"),
+    [
+        ({}, {}, []),
+        ({}, {"install_notes": "Set MW_SERVER."}, ["Set MW_SERVER."]),
+        ({"install_notes": ["A."]}, {"install_notes": ["A."]}, []),
+        ({"install_notes": ["A."]}, {}, []),
+        ({"install_notes": "A."}, {"install_notes": ["A.", "B."]}, ["B."]),
+    ],
+)
+def test_the_install_notes_of_a_plan_follow_the_two_manifests(old, new, added):
+    assert _plan_of(_candidate(old, new))["manifest"]["install_notes_added"] == added
+
+
+def test_the_review_lists_the_new_install_notes_and_stays_silent_without_any():
+    quiet = addon_upgrade.format_plan(_plan_of(_candidate({}, {})))
+    assert "install notes" not in quiet
+
+    plan = _plan_of(_candidate({}, {"install_notes": ["Set MW_SERVER:\nin the add-on .env"]}))
+    text = addon_upgrade.format_plan(plan)
+
+    assert "New install notes of this version (1):" in text
+    assert "  - Set MW_SERVER:\n    in the add-on .env" in text
+
+
 @pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
@@ -1066,6 +1102,48 @@ def test_upgrade_followups_ask_for_a_new_chat_mapper_while_the_chat_is_on(tmp_pa
     out = capsys.readouterr().out
     assert "Add the protocol mappers chat.json to the client 'librechat'." in out
     assert "LibreChat is off" not in out
+
+
+def test_upgrade_followups_list_the_install_notes_the_new_version_adds(tmp_path, capsys):
+    plan = _followup_plan()
+    plan["manifest"]["keycloak"]["mappers_added"] = {}
+    plan["manifest"]["install_notes_added"] = ["Open port 8443.", "Set these:\nMW_SERVER\nMW_SITE"]
+
+    cli_addon._print_upgrade_followups(plan, {}, tmp_path / ".env", clients_synced=True)
+
+    out = capsys.readouterr().out
+    assert "Still to do by hand for this version:" in out
+    assert "  - Open port 8443.\n" in out
+    assert "  - Set these:\n    MW_SERVER\n    MW_SITE\n" in out
+
+
+def test_upgrade_followups_have_no_note_step_when_a_version_adds_none(tmp_path, capsys):
+    plan = _followup_plan()
+    plan["manifest"]["keycloak"]["mappers_added"] = {}
+
+    cli_addon._print_upgrade_followups(plan, {}, tmp_path / ".env", clients_synced=True)
+
+    assert capsys.readouterr().out == ""
+
+
+def test_an_upgrade_that_adds_an_install_note_prints_it_after_the_switch(world, capsys):
+    manifest_path = world["v2"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["install_notes"] = ["Set PAPERLESS_URL in the add-on .env."]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    capsys.readouterr()
+
+    assert _plan(world["config"], world["repo"], world["v2"], json=True) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert list(Draft202012Validator(UPGRADE_SCHEMA).iter_errors(plan)) == []
+    assert plan["manifest"]["install_notes_added"] == ["Set PAPERLESS_URL in the add-on .env."]
+
+    assert _apply(
+        world["config"], world["repo"], world["v2"], answers_file=str(world["answers"])
+    ) == 0
+    out = capsys.readouterr().out
+    assert "  - Set PAPERLESS_URL in the add-on .env." in out
+    assert out.index("Still to do by hand") < out.index("Addon upgraded: paperless")
 
 
 # ── the image check and the outcome of an upgrade ────────────────────────────

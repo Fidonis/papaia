@@ -19,11 +19,18 @@ fix); the gate decides from it (docs/compatibility.md, "Image scan rule"):
 An entry for an own image carries `id`, `package`, `severity` (HIGH), `reason`,
 `expires` (YYYY-MM-DD, at most 90 days ahead) and `approved_by` (the security
 officer's countersignature); a CRITICAL finding with a fix of an own image is never
-excepted. An entry for a third-party image additionally names `image`
+excepted. An entry for any other image additionally names `image`
 (`repository@sha256:<digest>`, a digest the checkout pins) and `added`; it may name
-HIGH or CRITICAL and ends at most 14 days after `added`. An entry whose
-countersignature is still pending waives nothing. Unknown fields, duplicates and
-invalid values are refused, and a report that is not of the scanned digest is refused.
+HIGH or CRITICAL and ends at most 14 days after `added`. An image published under
+`ghcr.io/fidonis/` that the core does not build (a module image) is gated like an own
+image, except that its entries are scoped to the digest and never name CRITICAL. An
+entry whose countersignature is still pending waives nothing. Unknown fields,
+duplicates and invalid values are refused, and a report that is not of the scanned
+digest is refused.
+
+The images the compose files pin but the core does not build (image-scan.yml) go
+through `pinned`: a module image under `ghcr.io/fidonis/` fails like an own image, a
+third-party image is only counted. `summary` writes one table over all reports.
 """
 
 from __future__ import annotations
@@ -54,6 +61,10 @@ GATED = ("CRITICAL", "HIGH")
 MAX_DAYS = 90
 THIRD_PARTY_MAX_DAYS = 14
 NO_FIX_NAME = "no-fix.txt"
+# Images the project publishes: a pin under this prefix that compat/own-images.yaml does not
+# list is built in another repository and gated here (.github/workflows/image-scan.yml).
+PUBLISHED_PREFIX = "ghcr.io/fidonis/"
+SOURCE_LABEL = "org.opencontainers.image.source"
 MAX_ENTRIES = 500
 MAX_EXCEPTIONS_BYTES = 256 * 1024
 MAX_REPORT_BYTES = 64 * 1024 * 1024
@@ -67,6 +78,8 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _ID_RE = re.compile(r"\A(?:CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\Z")
 _PACKAGE_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9+._:/@-]{0,213}\Z")
 _DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
+_SOURCE_RE = re.compile(
+    r"\Ahttps://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99})\Z")
 
 
 class ScanError(ValueError):
@@ -194,6 +207,25 @@ def is_own(artifact: str, own_names: tuple[str, ...] | list[str]) -> bool:
     return any(name == own or name.endswith("/" + own) for own in own_names)
 
 
+def is_published(artifact: str) -> bool:
+    """True when the artifact is published by the project (under ghcr.io/fidonis/)."""
+    try:
+        ref = images.parse_ref(artifact)
+    except images.ImageError:
+        return False
+    return f"{ref.registry}/{ref.repository}".startswith(PUBLISHED_PREFIX)
+
+
+def source_repository(label: object) -> str:
+    """`owner/name` of the GitHub repository an image's source label names; empty when the
+    label is missing or is no GitHub repository address (the label is the image author's)."""
+    if not isinstance(label, str):
+        return ""
+    text = label.strip().removesuffix("/").removesuffix(".git")
+    match = _SOURCE_RE.match(text)
+    return match.group(1) if match else ""
+
+
 def _common(entry: dict, where: str) -> tuple[str, str]:
     if not isinstance(entry["id"], str) or not _ID_RE.match(entry["id"]):
         raise ScanError(f"{where}: id must be a CVE or GHSA id")
@@ -247,6 +279,10 @@ def _third_party_entry(entry: dict, where: str, today: date, pinned: frozenset[s
                         "the entry")
     if entry["severity"] not in GATED:
         raise ScanError(f"{where}: severity must be HIGH or CRITICAL")
+    if entry["severity"] == "CRITICAL" and is_published(image):
+        raise ScanError(f"{where}: severity must be HIGH; a critical finding with a fix of an "
+                        f"image published under {PUBLISHED_PREFIX} is never excepted, rebuild "
+                        "it and pin the new digest")
     added = _date(entry["added"], where, "added")
     if added > today:
         raise ScanError(f"{where}: added {added} is in the future")
@@ -337,6 +373,17 @@ def only_no_fix(accepted: list[Accepted], used: set, no_fix_hits: set) -> list[s
             if item.key in no_fix_hits and item.key not in used]
 
 
+def scoped(accepted: list[Accepted], artifact: str, own: bool) -> list[Accepted]:
+    """The entries that concern the report of one image: the entries without an image of an
+    own image, the entries for its digest of any other. An expired entry, or one that covers
+    only findings without a fix, then fails the image it belongs to and not every other job
+    that reads the file; `check` still reads the whole file."""
+    if own:
+        return [item for item in accepted if not item.image]
+    key = _artifact_key(artifact)
+    return [item for item in accepted if key is not None and item.image == key]
+
+
 # ── report and gate ──────────────────────────────────────────────────────────
 
 
@@ -351,8 +398,33 @@ def _str(value: object, where: str, key: str, required: bool = True,
     return value
 
 
+@dataclass(frozen=True)
+class Report:
+    """What the gate reads of a Trivy JSON report."""
+
+    artifact: str
+    findings: list[Finding]
+    # `owner/name` of the repository the image's source label names; empty when the image
+    # carries no such label or it is no GitHub address.
+    source: str = ""
+
+
+def _label(doc: dict, name: str) -> object:
+    node: object = doc
+    for key in ("Metadata", "ImageConfig", "config", "Labels"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node.get(name) if isinstance(node, dict) else None
+
+
 def read_report(path: Path) -> tuple[str, list[Finding]]:
     """(artifact, findings) of a Trivy JSON report (schema version 2)."""
+    report = load_report(path)
+    return report.artifact, report.findings
+
+
+def load_report(path: Path) -> Report:
+    """The artifact, the findings and the source repository of a Trivy JSON report
+    (schema version 2)."""
     try:
         doc = json.loads(_read(path, MAX_REPORT_BYTES, "scan report"))
     except ValueError as exc:
@@ -390,13 +462,14 @@ def read_report(path: Path) -> tuple[str, list[Finding]]:
                 fixed=_str(vuln.get("FixedVersion"), at, "FixedVersion", required=False,
                            limit=1000),
             ))
-    return artifact, findings
+    return Report(artifact, findings, source_repository(_label(doc, SOURCE_LABEL)))
 
 
 def evaluate(artifact: str, findings: list[Finding], accepted: list[Accepted], today: date,
              own: bool) -> Verdict:
     """Decide over the findings of one report of `artifact` (an own image or not)."""
     target_key = "" if own else _artifact_key(artifact)
+    published = not own and is_published(artifact)
     applicable = [item for item in accepted
                   if item.expires >= today and target_key is not None
                   and item.image == target_key]
@@ -425,6 +498,9 @@ def evaluate(artifact: str, findings: list[Finding], accepted: list[Accepted], t
         elif own and finding.severity == "CRITICAL":
             verdict.problems.append(f"{label}; a critical finding with a fix always fails: "
                                     "rebuild on a fixed base or update the package")
+        elif published and finding.severity == "CRITICAL":
+            verdict.problems.append(f"{label}; a critical finding with a fix always fails: "
+                                    "rebuild the image in its repository and pin the new digest")
         elif own:
             verdict.problems.append(f"{label}; no unexpired entry in {EXCEPTIONS_PATH}: "
                                     "take the fix into the image")
@@ -443,10 +519,12 @@ def failing(findings: list[Finding], accepted: list[Accepted], today: date,
 def gate(findings: list[Finding], accepted: list[Accepted], today: date,
          artifact: str = "", own: bool = True) -> list[str]:
     """The problems of one report: every failing finding, every entry that covers only
-    findings without a fix, then every expired entry."""
+    findings without a fix, then every expired entry, of the entries that concern this
+    report (`scoped`)."""
     verdict = evaluate(artifact, findings, accepted, today, own)
-    return (verdict.problems + only_no_fix(accepted, verdict.used, verdict.no_fix_hits)
-            + expired(accepted, today))
+    entries = scoped(accepted, artifact, own)
+    return (verdict.problems + only_no_fix(entries, verdict.used, verdict.no_fix_hits)
+            + expired(entries, today))
 
 
 # ── report: no-fix list and step summary ─────────────────────────────────────
@@ -484,6 +562,111 @@ def _write(path: Path, text: str, mode: str) -> None:
 
 def _lines(lines: list[str]) -> str:
     return "".join(line + "\n" for line in lines)
+
+
+# ── pinned images the core does not build (image-scan.yml) ───────────────────
+
+
+@dataclass(frozen=True)
+class ImageRow:
+    """The decision over the report of one pinned image."""
+
+    image: str
+    gated: bool
+    source: str  # repository of a gated image, from its source label; may be empty
+    critical: int  # CRITICAL findings with a fix
+    high: int  # HIGH findings with a fix
+    excepted: int
+    no_fix: int  # CRITICAL and HIGH findings without a fix
+    problems: tuple[str, ...]
+
+    @property
+    def result(self) -> str:
+        if not self.gated:
+            return "report only"
+        return "fails" if self.problems else "passes"
+
+
+def review(report: Report, accepted: list[Accepted], today: date,
+           own_names: tuple[str, ...] = ()) -> ImageRow:
+    """Decide over the report of a pinned image. An image the project publishes (an own
+    image, or one under ghcr.io/fidonis/) is gated by the rule of the own images; any other
+    image is only counted: its fixed version is a new upstream tag, not a rebuild."""
+    own = is_own(report.artifact, own_names)
+    gated = own or is_published(report.artifact)
+    critical = sum(1 for f in report.findings if f.fixed and f.severity == "CRITICAL")
+    high = sum(1 for f in report.findings if f.fixed and f.severity == "HIGH")
+    if not gated:
+        no_fix = sum(1 for f in report.findings if not f.fixed and f.severity in GATED)
+        return ImageRow(report.artifact, False, "", critical, high, 0, no_fix, ())
+    verdict = evaluate(report.artifact, report.findings, accepted, today, own)
+    entries = scoped(accepted, report.artifact, own)
+    problems = (verdict.problems + only_no_fix(entries, verdict.used, verdict.no_fix_hits)
+                + expired(entries, today))
+    return ImageRow(report.artifact, True, report.source, critical, high, verdict.excepted,
+                    len(verdict.no_fix), tuple(problems))
+
+
+def _md(text: str) -> str:
+    """Text for a table cell or a code span of a step summary."""
+    return re.sub(r"[|`\r\n]", "'", text)
+
+
+PINNED_HEAD = (
+    "### Image scan of the pinned images\n\n"
+    "An image published under `ghcr.io/fidonis/` fails on a CRITICAL or HIGH finding with a "
+    "fix that no entry of `security/exceptions.yaml` covers; any other image is reported "
+    "only. The counts are findings with a fix; `without fix` counts the CRITICAL and HIGH "
+    "findings that no package version fixes yet.\n\n"
+    "| image | scope | repository | CRITICAL with fix | HIGH with fix | excepted "
+    "| without fix | result |\n"
+    "|---|---|---|---:|---:|---:|---:|---|\n"
+)
+
+
+def pinned_summary(rows: list[ImageRow], missing: list[str]) -> str:
+    """One table over the reports of the pinned images, the failing images first, and the
+    images and repositories to rebuild when one fails."""
+    lines = []
+    ordered = sorted(rows, key=lambda row: (not row.problems, not row.gated, row.image))
+    for row in ordered:
+        if row.gated:
+            repository = _md(row.source) if row.source else "no source label"
+            cells = (_md(row.image), "project", repository, row.critical, row.high,
+                     row.excepted, row.no_fix, row.result)
+        else:
+            cells = (_md(row.image), "third party", "-", row.critical, row.high, "-",
+                     row.no_fix, row.result)
+        lines.append("| " + " | ".join(str(cell) for cell in cells) + " |\n")
+    for image in sorted(missing):
+        scope = "project" if is_published(image) else "third party"
+        lines.append(f"| {_md(image)} | {scope} | - | - | - | - | - | no report |\n")
+    text = PINNED_HEAD + "".join(lines)
+    failing = [row for row in ordered if row.problems]
+    if failing:
+        text += ("\nFailing images. Rebuild each in the repository named, take the fix into "
+                 "it and pin the new digest in the compose files below `src/`:\n\n")
+        for row in failing:
+            where = (f"repository `{_md(row.source)}`" if row.source
+                     else "repository unknown, the image carries no source label")
+            text += f"- `{_md(row.image)}`: {where}; {len(row.problems)} problem(s)\n"
+    if missing:
+        text += ("\nNo report: the scan of these images did not finish, see the log of "
+                 "its job.\n")
+    return text + "\n"
+
+
+def read_images(path: Path) -> list[str]:
+    """The images a run was to scan: a JSON list of {"image": ...} objects."""
+    try:
+        doc = json.loads(_read(path, MAX_EXCEPTIONS_BYTES, "image list"))
+    except ValueError as exc:
+        raise ScanError(f"image list {path}: not JSON") from exc
+    if not isinstance(doc, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("image"), str)
+            for item in doc):
+        raise ScanError(f"image list {path}: expected a list of objects with an image")
+    return [_str(item["image"], f"image list {path}", "image", limit=512) for item in doc]
 
 
 # ── scan ─────────────────────────────────────────────────────────────────────
@@ -557,19 +740,27 @@ def main(argv: list[str] | None = None) -> int:
     actions = {
         "check": "validate the exception file; expired entries fail",
         "gate": "run the gate over one Trivy JSON report",
+        "pinned": "decide over the report of a pinned image the core does not build: "
+                  "an image under ghcr.io/fidonis/ is gated, any other is only counted",
+        "summary": "write one table over the reports of the pinned images",
         "scan": "scan every platform of every built digest",
     }
     parsers = {name: sub.add_parser(name, help=text) for name, text in actions.items()}
     for p in parsers.values():
         p.add_argument("--exceptions", default=None, help=f"default: {EXCEPTIONS_PATH}")
-    parsers["gate"].add_argument("--report", required=True)
-    parsers["gate"].add_argument("--artifact", required=True, help="the scanned reference")
+    for name in ("gate", "pinned"):
+        parsers[name].add_argument("--report", required=True)
+        parsers[name].add_argument("--artifact", required=True, help="the scanned reference")
     parsers["gate"].add_argument("--platform", default="-", help="platform of the report")
     parsers["gate"].add_argument("--no-fix", default=None,
                                  help=f"write the findings without a fix here ({NO_FIX_NAME})")
-    for name in ("gate", "scan"):
+    for name in ("gate", "scan", "summary"):
         parsers[name].add_argument("--summary", default=None,
                                    help="append the counts (e.g. $GITHUB_STEP_SUMMARY)")
+    parsers["summary"].add_argument("--reports", required=True, help="folder of the JSON reports")
+    parsers["summary"].add_argument("--images", default=None,
+                                    help="JSON list of the images to scan; names one without "
+                                         "a report")
     parsers["scan"].add_argument("--builds", required=True, help="builds file of the build")
     parsers["scan"].add_argument("--out", required=True, help="folder for reports and SBOMs")
     parsers["scan"].add_argument("--cache", default=None, help="Trivy cache folder")
@@ -592,9 +783,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ScanError(f"report {args.report} is of {artifact}, not of {args.artifact}")
             own = is_own(artifact, own_names)
             verdict = evaluate(artifact, findings, accepted, today, own)
+            entries = scoped(accepted, artifact, own)
             problems = (verdict.problems
-                        + only_no_fix(accepted, verdict.used, verdict.no_fix_hits)
-                        + expired(accepted, today))
+                        + only_no_fix(entries, verdict.used, verdict.no_fix_hits)
+                        + expired(entries, today))
             lines = [no_fix_line(artifact, args.platform, f) for f in verdict.no_fix]
             for line in lines:
                 print(f"NO FIX: {line}")
@@ -605,6 +797,36 @@ def main(argv: list[str] | None = None) -> int:
                        SUMMARY_HEAD + summary_row(artifact, args.platform, verdict) + "\n", "a")
             summary = (f"{artifact}: {len(findings)} finding(s), {len(lines)} without a fix "
                        "(listed), none failing.")
+        elif args.action == "pinned":
+            report = load_report(Path(args.report))
+            if report.artifact != args.artifact:
+                raise ScanError(f"report {args.report} is of {report.artifact}, not of "
+                                f"{args.artifact}")
+            row = review(report, accepted, today, own_names)
+            scope = "gated" if row.gated else "third-party image, report only"
+            print(f"{row.image}: {row.critical} CRITICAL and {row.high} HIGH finding(s) with "
+                  f"a fix, {row.excepted} excepted, {row.no_fix} without a fix ({scope})")
+            problems = list(row.problems)
+            if problems:
+                where = (f"the repository {row.source}" if row.source
+                         else "its repository (the image carries no source label)")
+                problems.append(f"rebuild {row.image} in {where} and pin the new digest")
+            summary = f"{row.image}: none failing."
+        elif args.action == "summary":
+            rows = [review(load_report(path), accepted, today, own_names)
+                    for path in sorted(Path(args.reports).glob("*.json"))]
+            seen = {row.image for row in rows}
+            expected = read_images(Path(args.images)) if args.images else []
+            missing = [image for image in expected if image not in seen]
+            if not rows and not missing:
+                raise ScanError(f"no report in {args.reports}")
+            text = pinned_summary(rows, missing)
+            if args.summary:
+                _write(Path(args.summary), text, "a")
+            else:
+                print(text, end="")
+            problems = []
+            summary = f"{len(rows)} report(s), {len(missing)} image(s) without one."
         else:
             out = Path(args.out)
             cache = Path(args.cache) if args.cache else out / ".trivy-cache"
