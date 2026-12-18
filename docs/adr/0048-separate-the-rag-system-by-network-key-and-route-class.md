@@ -64,6 +64,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
 9. **Internal signing keys.** Both servers get the internal address of the identity
    provider's signing keys (`OIDC_JWKS_URL` of the root `.env`), cleared for an external
    provider. The issuer is still checked against the public URL.
+10. **Mein Bereich as a client of the personal collection.** The pair `papaia-me` ->
+    `mcp-qdrant` holds exactly the effects r, w and d (`realm_sync.PAIRING_EFFECTS`): the
+    search server does not limit the operations of a client, so a narrower pairing would
+    grant the same token and only skip the second person a write pairing needs. The pairing
+    comes from the bill of materials of the release that pins 0.7.0.
 
 ## Consequences
 

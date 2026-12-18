@@ -165,7 +165,9 @@ of 0.5.x and `set_collection_class` of 0.6.0, it declares those of qdrant-mcp-rb
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
 
-The personal operations take no collection name: the server derives the collection
+Mein Bereich calls the personal operations with the person's token exchanged for
+`mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
+and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
 it, not even for an administrator. The pinned 0.5.3 does not offer any of these operations
 and refuses a call as unknown; they take effect with the pin of 0.7.0 (Fidonis/papaia#864).

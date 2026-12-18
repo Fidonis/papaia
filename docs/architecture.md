@@ -975,6 +975,14 @@ wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
 `CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
 (`tools/lib/me_connect.py`).
 
+Mein Bereich keeps a person's own documents in the search server (profiles `me` and `rag`,
+qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): the pairing `papaia-me` -> `mcp-qdrant` holds
+exactly the effects `r` (list, search and export the person's documents), `w` (add one) and
+`d` (delete one), fixed in `realm_sync.PAIRING_EFFECTS` like the registry's pair, because the
+search server does not limit the operations of a client either. It writes, so it waits for a
+second host account while `approvals.four_eyes` is on, and it takes effect once a bill of
+materials ships it. Me reaches `qdrant-mcp` on `papaia-net`.
+
 The ingester of the profile `rag` reads the source credentials it owns at the registry as
 the service account `svc-rag-ingest` (Fidonis/papaia#879, papaia-connect#27). The same
 override adds `papaia-manager` to `CONNECT_PERSON_CLIENTS` while the profile `manager` is on,

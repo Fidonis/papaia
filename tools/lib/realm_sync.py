@@ -132,6 +132,8 @@ What it manages:
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, a write pairing like any other (`PAIRING_EFFECTS`, lib/me_connect.py).
+  `papaia-me` -> `mcp-qdrant` (the person's own documents in the search server) holds
+  exactly r, w and d the same way.
 - the `azp` allow-list of the knowledge map (profile `knowledge-map`,
   lib/knowledge_map_access.py), `$PAPAIA_CONFIG_DIR/security/knowledge-map/
   azp-allowlist.json`: the chat client `librechat` while its profile is on and the clients
@@ -379,7 +381,16 @@ AUDIENCE_LIMITS = {
 # The pair holds exactly these effects: the registry does not limit the operations of a
 # person client, so the exchanged token is the same whatever the letters say, and a pairing
 # that ends mandates is a write pairing (approved as approvals.four_eyes says).
-PAIRING_EFFECTS = {("papaia-me", "papaia-connect"): ("r", "d")}
+#
+# Mein Bereich keeps a person's own documents in the search server's personal collection
+# (qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): it lists, searches and exports them (r),
+# adds one (w) and deletes one (d). The server does not limit the operations of a client
+# either, so the pair holds exactly r, w and d, a write pairing that a second person
+# approves while approvals.four_eyes is on. It takes effect once a bill of materials ships it.
+PAIRING_EFFECTS = {
+    ("papaia-me", "papaia-connect"): ("r", "d"),
+    ("papaia-me", "mcp-qdrant"): ("r", "w", "d"),
+}
 # Audiences the realm sync pairs itself (lib/audit_report_account.py for the manager,
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
 # asked for and confirmed by `platform`.
