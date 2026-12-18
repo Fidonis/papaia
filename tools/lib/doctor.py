@@ -479,8 +479,14 @@ class Context:
         run: Runner,
         probes: Probes,
         now: datetime,
+        files_dir: Path | None = None,
     ):
+        # `config_dir` says what runs on this host. `files_dir` holds the installation's
+        # files. They differ on the controller of a distributed installation only: its view
+        # is its node's bundle, while `render` and `start` write to the configuration
+        # directory, which the controller's services mount.
         self.config_dir = config_dir
+        self.files_dir = files_dir or config_dir
         self.repo_root = repo_root
         self.run = run
         self.probes = probes
@@ -551,6 +557,20 @@ class Context:
     @property
     def active_profiles(self) -> set[str]:
         return status.active_profiles(self.config_dir)
+
+    @property
+    def installation_profiles(self) -> set[str]:
+        """The profiles switched on in the installation, on whichever node they run."""
+        return common.cluster_profiles(common.parse_env_file(self.config_dir / ".env"))
+
+    def elsewhere(self, profile: str) -> bool:
+        """Whether `profile` is on, but its services run on another node."""
+        return profile in self.installation_profiles and profile not in self.active_profiles
+
+    def not_here(self, profile: str) -> bool:
+        """Whether this host has neither the services of `profile` nor their files: a node
+        other than the controller, for a profile that runs elsewhere."""
+        return self.files_dir == self.config_dir and self.elsewhere(profile)
 
     def status_report(self) -> status.StatusReport:
         if self._status is None:
@@ -1890,8 +1910,8 @@ def check_certs(ctx: Context) -> CheckResult:
     them."""
     result = _check_certificates(ctx)
     exposed = [
-        path.relative_to(ctx.config_dir).as_posix()
-        for path in local_ca.keys_in_certs(ctx.config_dir)
+        path.relative_to(ctx.files_dir).as_posix()
+        for path in local_ca.keys_in_certs(ctx.files_dir)
     ]
     if not exposed:
         return result
@@ -1907,13 +1927,13 @@ def check_certs(ctx: Context) -> CheckResult:
 
 def _check_certificates(ctx: Context) -> CheckResult:
     name = "certs"
-    files = _certificate_files(ctx.config_dir)
+    files = _certificate_files(ctx.files_dir)
     if not files:
         return CheckResult(name, SKIP, "no certificates found in the configuration directory")
 
     items: list[dict[str, Any]] = []
     for path in files:
-        label = path.relative_to(ctx.config_dir).as_posix()
+        label = path.relative_to(ctx.files_dir).as_posix()
         try:
             not_after = ctx.probes.cert_enddate(path, ctx.run)
         except CertReadError as exc:
@@ -1922,7 +1942,7 @@ def _check_certificates(ctx: Context) -> CheckResult:
         days = (not_after - ctx.now).days
         # The platform PKI renews its leaves with 30 days left and stages a new CA a year
         # ahead, so it warns later for a leaf and earlier for a CA (docs/pki.md).
-        warn = pki.warn_days(ctx.config_dir, path) or CERT_WARN_DAYS
+        warn = pki.warn_days(ctx.files_dir, path) or CERT_WARN_DAYS
         if days < CERT_FAIL_DAYS:
             verdict = FAIL
         elif days < warn:
@@ -1983,7 +2003,9 @@ def check_smtp(ctx: Context) -> CheckResult:
     name = "smtp"
     if not ctx.configured:
         return _not_set_up(name)
-    relay = smtp.Settings.load(ctx.config_dir)
+    if ctx.elsewhere(smtp.PROFILE):
+        return CheckResult(name, SKIP, "the mail relay runs on another node")
+    relay = smtp.Settings.load(ctx.files_dir)
     if not relay.profile_on:
         return CheckResult(name, SKIP, "not configured (the smtp profile is off)")
     details: dict[str, Any] = {
@@ -2016,7 +2038,7 @@ def check_smtp(ctx: Context) -> CheckResult:
             relay.port or smtp.DEFAULT_PORTS[relay.security],
             relay.security,
             relay.user,
-            smtp.read_password(ctx.config_dir),
+            smtp.read_password(ctx.files_dir),
             True,
         )
         details["upstream"] = {
@@ -2619,7 +2641,7 @@ def check_siem(ctx: Context) -> CheckResult:
         warnings.append(f"the hourly chain verification {when} ('papaia-ctl audit verify' "
                         "checks every chain now)")
     if ctx.env.get(OPERATIONS_MAIL_KEY, "").strip() and not smtp.Settings.load(
-        ctx.config_dir
+        ctx.files_dir
     ).active:
         warnings.append(f"{OPERATIONS_MAIL_KEY} is set, but the mail relay is not active "
                         "(profile smtp with a mail server): no warning mail can be sent")
@@ -2650,7 +2672,7 @@ def check_approvals(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        profile = catalog.profile_name(common.parse_env_file(ctx.config_dir / ".env"))
+        profile = catalog.profile_name(common.parse_env_file(ctx.files_dir / ".env"))
     except catalog.CatalogError as exc:
         return CheckResult(
             name, FAIL,
@@ -2658,7 +2680,7 @@ def check_approvals(ctx: Context) -> CheckResult:
             {"security_profile": None},
         )
     try:
-        stored = catalog.stored_four_eyes(ctx.config_dir)
+        stored = catalog.stored_four_eyes(ctx.files_dir)
     except catalog.CatalogError as exc:
         return CheckResult(name, FAIL, f"{exc} (papaia-ctl settings set approvals.four_eyes)",
                            {"security_profile": profile})
@@ -2686,7 +2708,7 @@ def check_contact_point(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        contact = catalog.current_branding(ctx.config_dir).get("contact")
+        contact = catalog.current_branding(ctx.files_dir).get("contact")
     except catalog.CatalogError as exc:
         return CheckResult(name, FAIL, str(exc))
     if not contact:
@@ -2696,7 +2718,7 @@ def check_contact_point(ctx: Context) -> CheckResult:
             "('papaia-ctl settings set contact.name <name>', then contact.mail or contact.phone)",
             {"contact": None},
         )
-    if contact.get("name") == setup_answers.derived_contact(ctx.config_dir):
+    if contact.get("name") == setup_answers.derived_contact(ctx.files_dir):
         return CheckResult(
             name, WARN,
             f"the contact point is still the one setup derived ({contact['name']}); set the "
@@ -2726,14 +2748,14 @@ def check_alerting(ctx: Context) -> CheckResult:
     name = "alerting"
     if not ctx.configured:
         return _not_set_up(name)
-    root = common.parse_env_file(ctx.config_dir / ".env")
+    root = common.parse_env_file(ctx.files_dir / ".env")
     if not root.get(checks.ENV_MAIL_TO, "").strip():
         return CheckResult(name, SKIP, f"no alert address ({checks.ENV_MAIL_TO} is not set)")
-    if topology.is_distributed(ctx.config_dir):
+    if topology.is_distributed(ctx.files_dir):
         return CheckResult(name, SKIP, "not available in a distributed installation yet")
     settings = checks.Settings.from_env(root)
     issues = list(settings.problems)
-    relay = smtp.Settings.load(ctx.config_dir)
+    relay = smtp.Settings.load(ctx.files_dir)
     if not relay.profile_on or not relay.configured:
         issues.append(
             "alert mails go through the mail relay, which is not set up"
@@ -2741,9 +2763,9 @@ def check_alerting(ctx: Context) -> CheckResult:
         )
     timer = (
         "not seen from a container" if ctx.probes.in_container()
-        else ctx.probes.checks_timer(ctx.config_dir)
+        else ctx.probes.checks_timer(ctx.files_dir)
     )
-    last = checks.last_run(ctx.config_dir)
+    last = checks.last_run(ctx.files_dir)
     now = ctx.now if ctx.now.tzinfo else ctx.now.replace(tzinfo=timezone.utc)
     recent = last is not None and (now - last).total_seconds() <= ALERT_RUN_STALE_SECONDS
     details: dict[str, Any] = {
@@ -2782,7 +2804,7 @@ def check_mail_answer_file(ctx: Context) -> CheckResult:
         return CheckResult(name, SKIP, "only checked on the host (a container does not see "
                                        "the host's files)")
     try:
-        path = setup_answers.recorded_mail_file(ctx.config_dir)
+        path = setup_answers.recorded_mail_file(ctx.files_dir)
     except setup_answers.AnswerError as exc:
         return CheckResult(name, WARN, f"the record of the question round cannot be read: {exc}")
     if path is None:
@@ -3118,18 +3140,18 @@ def check_state_epoch(ctx: Context) -> CheckResult:
     name = "state_epoch"
     if not ctx.configured:
         return _not_set_up(name)
-    backup_dir = common.parse_env_file(ctx.config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    backup_dir = common.parse_env_file(ctx.files_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
     if not backup_dir or common.is_placeholder(backup_dir):
         return CheckResult(name, SKIP, "no backup target set (PAPAIA_BACKUP_DIR)")
     target = Path(backup_dir) / erasure_mirror.JOURNAL_FOLDER
-    lifecycle_on = LIFECYCLE_PROFILE in ctx.active_profiles
+    lifecycle_on = LIFECYCLE_PROFILE in ctx.installation_profiles
     fails: list[str] = []
     warns: list[str] = []
     details: dict[str, Any] = {}
     sentence = f"{STATE_EPOCH_BEHIND_MESSAGE} (Handbuch §S-10)"
 
     try:
-        pending = module_actions.load(ctx.config_dir)
+        pending = module_actions.load(ctx.files_dir)
     except module_actions.ModuleActionError:
         fails.append(f"the add-ons' pending restore steps cannot be read. {sentence}")
     else:
@@ -3140,19 +3162,19 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         behind = []
         for module in due:
             try:
-                if erasure_targetless.find_target(ctx.config_dir, module) == \
+                if erasure_targetless.find_target(ctx.files_dir, module) == \
                         erasure_targetless.KEPT:
                     behind.append(module)
                 else:
                     fails.append(f"{module}: its deletions since the last restore are not applied "
                                  f"again yet. Run 'papaia-ctl addon start {module}'")
             except erasure_targetless.TargetRefused as exc:
-                fails.append(erasure_targetless.refusal(ctx.config_dir, module, exc))
+                fails.append(erasure_targetless.refusal(ctx.files_dir, module, exc))
         if behind:
             fails.append(f"{', '.join(behind)}: erasure journal not applied yet. {sentence}")
 
     try:
-        not_applied = erasure_targetless.load(ctx.config_dir)
+        not_applied = erasure_targetless.load(ctx.files_dir)
     except ValueError as exc:
         warns.append(str(exc))
     else:
@@ -3168,7 +3190,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
 
     epoch = None
     kept = lifecycle_on or (target.parent.is_dir()
-                            and erasure_targetless.ever_kept(ctx.config_dir))
+                            and erasure_targetless.ever_kept(ctx.files_dir))
     try:
         epoch = read_epoch(target) if kept else None
     except JournalUnavailableError:
@@ -3196,7 +3218,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                               "target (see doctor startgate)")
 
     try:
-        settings = erasure_mirror.load_settings(ctx.config_dir)
+        settings = erasure_mirror.load_settings(ctx.files_dir)
     except erasure_mirror.MirrorError as exc:
         fails.append(str(exc))
     else:
@@ -3207,7 +3229,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
             warns.append(f"the erasure journal mirror {settings.mirror} is not reachable")
 
     if epoch is not None:
-        confirmed = erasure_mirror.confirmed_generation(ctx.config_dir)
+        confirmed = erasure_mirror.confirmed_generation(ctx.files_dir)
         details.update({"generation": epoch.generation, "confirmed": confirmed})
         if epoch.generation > (confirmed or 0):
             warns.append(
@@ -3218,7 +3240,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
     # The last `person verify-erasures`, which restore, rollback and recover-snapshot run.
     from . import erasure_verify
 
-    verified = erasure_verify.doctor_line(ctx.config_dir)
+    verified = erasure_verify.doctor_line(ctx.files_dir)
     passed = ""
     if verified is not None:
         level, text = verified
@@ -3246,12 +3268,12 @@ def check_identity(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        fed = federation.load(ctx.config_dir)
+        fed = federation.load(ctx.files_dir)
     except federation.FederationError as exc:
         return CheckResult(name, FAIL, f"the federation is not usable: {exc}")
     if fed is None:
         return CheckResult(name, SKIP, "no federation (no security/idp.yaml)")
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
+    if LIFECYCLE_PROFILE not in ctx.installation_profiles:
         return CheckResult(
             name, FAIL,
             "federation without the lifecycle profile: no status sync, locks in the company "
@@ -3312,9 +3334,9 @@ def check_rollback_window(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     now = ctx.now.timestamp()
     try:
-        hours = rollback_key.window_hours(ctx.config_dir)
-        state = upgrade_stages.load_state(ctx.config_dir)
-        keys = rollback_key.classify(ctx.config_dir, state, hours, now)
+        hours = rollback_key.window_hours(ctx.files_dir)
+        state = upgrade_stages.load_state(ctx.files_dir)
+        keys = rollback_key.classify(ctx.files_dir, state, hours, now)
     except (rollback_key.RollbackKeyError, upgrade_stages.StageError, OSError) as exc:
         return CheckResult(name, FAIL, str(exc))
     details: dict[str, Any] = {
@@ -3332,13 +3354,13 @@ def check_rollback_window(ctx: Context) -> CheckResult:
     problems: list[str] = []
     warnings: list[str] = []
     passes: list[str] = []
-    folder = rollback_key.key_dir(ctx.config_dir)
+    folder = rollback_key.key_dir(ctx.files_dir)
     try:
         if os.lstat(folder).st_mode & 0o077:
             problems.append(f"{folder} is open to others than its owner (0700 expected)")
     except OSError as exc:
         problems.append(f"{folder} cannot be read ({exc.strerror})")
-    for entry in rollback_key.list_keys(ctx.config_dir):
+    for entry in rollback_key.list_keys(ctx.files_dir):
         if entry.mode & 0o077:
             problems.append(f"{entry.path.name} is readable by others than its owner")
     for key in keys:
@@ -3398,12 +3420,16 @@ class _ModuleScan:
     # origin -> (status, text, why) of a core entry whose container is not on the network
     # the probe runs on: Docker's health of the container stands in for the probe.
     off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    # origins of modules that run on another node of a distributed installation
+    remote: set[str] = field(default_factory=set)
     # https origins verified against the CA of their module's own as well
     own_ca: set[str] = field(default_factory=set)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
     """(status, text) when a running *origin* has no probe answer, else None."""
+    if origin in scan.remote:
+        return SKIP, f"{origin}: not probed, its module runs on another node"
     if origin in scan.off_network:
         return scan.off_network[origin][:2]
     if origin in scan.refused:
@@ -3419,7 +3445,7 @@ def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str,
 
 def _provider_network(ctx: Context, provider: str, addons: dict[str, module_health.Addon]):
     if provider.startswith(module_health.CORE_PROVIDER_PREFIX):
-        return module_health.core_network(ctx.config_dir)
+        return module_health.core_network(ctx.files_dir)
     addon = addons.get(provider)
     return addon.network if addon is not None else None
 
@@ -3494,8 +3520,13 @@ def _module_scan(ctx: Context) -> _ModuleScan:
     """Raises module_health.ModuleHealthError for a catalog that cannot be used."""
     if ctx._modules is not None:
         return ctx._modules
-    entries = module_health.load_entries(ctx.config_dir)
-    addons = {a.name: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
+    entries = module_health.load_entries(ctx.files_dir)
+    addons = {a.name: a for a in module_health.active_addons(ctx.files_dir, ctx.repo_root)}
+    remote_addons: set[str] = set()
+    if ctx.files_dir != ctx.config_dir:  # the controller's view names the add-ons it runs
+        placed = deployment.active_addons(deployment.load(ctx.config_dir) or {})
+        remote_addons = set(addons) - {str(entry.get("name")) for entry in placed}
+        addons = {n: a for n, a in addons.items() if n not in remote_addons}
     scan = _ModuleScan(entries, addons, {}, {}, {}, {})
     # (network, CA of the module's own or None) -> origins: a module's own CA counts for the
     # addresses of this module only, so they share no probe container with another module.
@@ -3505,24 +3536,29 @@ def _module_scan(ctx: Context) -> _ModuleScan:
         scan.networks[entry.provider] = network
         if entry.state != catalog.RUNNING or entry.origin is None:
             continue
+        core = entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+        profile = entry.provider.removeprefix(module_health.CORE_PROVIDER_PREFIX)
+        if ctx.elsewhere(profile) if core else entry.provider in remote_addons:
+            scan.remote.add(entry.origin)
+            continue
         refused = module_health.outside_the_stack(entry.origin)
         if refused is not None:
             scan.refused[entry.origin] = refused
             continue
         if network is None:
             continue
-        if entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX):
+        if core:
             off = _off_the_probe_network(ctx, entry.origin, network)
             if off is not None:
                 scan.off_network[entry.origin] = off
                 continue
-        untrusted = module_health.without_trust(ctx.config_dir, entry.origin)
+        untrusted = module_health.without_trust(ctx.files_dir, entry.origin)
         if untrusted is not None:
             scan.refused[entry.origin] = untrusted
             continue
         own_ca = None
         if entry.origin.startswith("https://") and entry.provider in addons:
-            own_ca = me_area.module_ca(ctx.config_dir, entry.provider)
+            own_ca = me_area.module_ca(ctx.files_dir, entry.provider)
             if own_ca is not None:
                 scan.own_ca.add(entry.origin)
         origins = batches.setdefault((network, own_ca), [])
@@ -3534,7 +3570,7 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             try:
                 argv = module_health.probe_argv(
                     ctx.repo_root, network, batch,
-                    module_health.trust_bundle(ctx.config_dir), own_ca,
+                    module_health.trust_bundle(ctx.files_dir), own_ca,
                 )
             except module_health.ModuleHealthError as exc:
                 scan.failures[network] = (WARN, f"cannot probe from network {network}: {exc}")
@@ -3786,11 +3822,13 @@ def check_egress(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        declared = egress.declarations(ctx.config_dir, ctx.repo_root)
+        declared = egress.declarations(ctx.files_dir, ctx.repo_root)
     except egress.EgressError as exc:
         return CheckResult(name, FAIL, f"an egress declaration is not usable: {exc}")
     names = [d["name"] for d in declared]
     details: dict[str, Any] = {"declared": names}
+    if ctx.elsewhere(egress.PROFILE):
+        return CheckResult(name, SKIP, f"{egress.SERVICE} runs on another node", details)
     if egress.PROFILE not in ctx.active_profiles:
         if names:
             return CheckResult(
@@ -3809,7 +3847,7 @@ def check_egress(ctx: Context) -> CheckResult:
             name, FAIL, f"{egress.SERVICE} is {found[1] or 'not created'}: nothing leaves the "
             "stack", details,
         )
-    path = ctx.config_dir / egress.CONFIG_FILE
+    path = ctx.files_dir / egress.CONFIG_FILE
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(config, dict) or config.get("format") != egress.CONFIG_FORMAT:
@@ -3830,7 +3868,7 @@ def check_egress(ctx: Context) -> CheckResult:
         f"{n} has no source in {egress.CONFIG_FILE}" for n in names if n not in present
     ] + [
         f"{n} has no attachment override" for n in names
-        if not egress.override_path(ctx.config_dir, n).is_file()
+        if not egress.override_path(ctx.files_dir, n).is_file()
     ]
     if problems:
         return CheckResult(
@@ -3859,11 +3897,11 @@ def _platform_cookies(
 ) -> tuple[list[str], list[str]]:
     """(cookies whose Domain covers an app host, hosts that could not be read)."""
     tree = {**ctx.tree, "": root}
-    found = edge_guard.platform_urls(tree, ctx.config_dir, ctx.repo_root)
+    found = edge_guard.platform_urls(tree, ctx.files_dir, ctx.repo_root)
     # The edge's own certificates come from the edge CA where the installation has one.
-    ca_file = edge_pki.trust_bundle_path(ctx.config_dir)
+    ca_file = edge_pki.trust_bundle_path(ctx.files_dir)
     if not ca_file.is_file():
-        ca_file = ctx.config_dir / "certs" / "local-ca.crt"
+        ca_file = ctx.files_dir / "certs" / "local-ca.crt"
 
     def read(start: str) -> tuple[list[str], str | None]:
         return edge_guard.read_cookies(
@@ -3958,15 +3996,15 @@ def check_edge_app_origin(ctx: Context) -> CheckResult:
         elif found[0] is None or found[1] != "running":
             unchecked.append(f"the write refusal: {EDGE_SERVICE} is {found[1] or 'not created'}")
         else:
-            missing = edge_guard.guard_in_place(ctx.config_dir, bases)
+            missing = edge_guard.guard_in_place(ctx.files_dir, bases)
             if missing:
                 problems.append(
                     "the proxy does not refuse writes from the app hosts ("
                     + "; ".join(missing)
                     + "); run 'papaia-ctl npm-provision'"
                 )
-            details["refused_writes"] = edge_guard.refusals(ctx.config_dir)
-            untimed = edge_guard.lines_without_time(ctx.config_dir)
+            details["refused_writes"] = edge_guard.refusals(ctx.files_dir)
+            untimed = edge_guard.lines_without_time(ctx.files_dir)
             if untimed:
                 unchecked.append(
                     f"{untimed} audit line(s) of the edge without a UTC time; remove the TZ"
@@ -4216,7 +4254,7 @@ def check_person_export(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        found = person_request.archives(ctx.config_dir)
+        found = person_request.archives(ctx.files_dir)
     except (person_request.RequestError, OSError) as exc:
         return CheckResult(name, FAIL, str(exc))
     if not found:
@@ -4422,7 +4460,9 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
 def check_model_gateway_content(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_content")
-    return check_model_gateway_content_file(ctx.config_dir)
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult("model_gateway_content", SKIP, "the model gateway runs on another node")
+    return check_model_gateway_content_file(ctx.files_dir)
 
 
 def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> CheckResult:
@@ -4522,7 +4562,9 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_classes")
-    return check_model_gateway_classes_file(ctx.config_dir, ctx.repo_root)
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult("model_gateway_classes", SKIP, "the model gateway runs on another node")
+    return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 
 # ─── halt ────────────────────────────────────────────────────────────────
@@ -4535,7 +4577,7 @@ def check_halt(ctx: Context) -> CheckResult:
     name = "halt"
     if not ctx.configured:
         return _not_set_up(name)
-    path = halt.state_path(ctx.config_dir)
+    path = halt.state_path(ctx.files_dir)
     if not path.parent.is_dir():
         return CheckResult(name, SKIP, "no halt folder yet ('papaia-ctl start' creates it)")
     state = halt.read(path)
@@ -4571,7 +4613,7 @@ def check_audit_outbox(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        problems, details = audit_outbox.findings(ctx.config_dir)
+        problems, details = audit_outbox.findings(ctx.files_dir)
     except audit_outbox.OutboxError as exc:
         return CheckResult(name, WARN, str(exc))
     if not details:
@@ -4662,8 +4704,8 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        entries = change_manifest.installed_entries(ctx.config_dir, ctx.repo_root)
-        open_keys = change_manifest.open_actions(ctx.config_dir)
+        entries = change_manifest.installed_entries(ctx.files_dir, ctx.repo_root)
+        open_keys = change_manifest.open_actions(ctx.files_dir)
     except change_manifest.ManifestError as exc:
         return CheckResult(name, FAIL, str(exc))
     if not entries and not open_keys:
@@ -4676,15 +4718,15 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
             "then run 'papaia-ctl upgrade --verify-changes'",
             {"open": open_keys},
         )
-    ctx_installed = change_manifest.installation_context(ctx.config_dir)
+    ctx_installed = change_manifest.installation_context(ctx.files_dir)
     versions = {change_manifest.CORE: change_manifest.installed_core_version(
-        ctx.config_dir, ctx.repo_root)}
+        ctx.files_dir, ctx.repo_root)}
     gaps: list[change_manifest.Entry] = []
     for component in sorted({e.component for e in entries.values()}):
         if component not in versions:
             try:
                 versions[component], _ = change_manifest.registered_addon(
-                    ctx.config_dir, ctx.repo_root, component)
+                    ctx.files_dir, ctx.repo_root, component)
             except change_manifest.ManifestError:
                 continue
         own = [e for e in entries.values() if e.component == component]
@@ -4721,12 +4763,12 @@ def check_rendered_files(ctx: Context) -> CheckResult:
     if os.name == "nt":
         return CheckResult(name, SKIP, "file modes are not checked on Windows")
     if not any(
-        (ctx.config_dir / rel).exists() or (ctx.config_dir / rel).is_symlink()
+        (ctx.files_dir / rel).exists() or (ctx.files_dir / rel).is_symlink()
         for rel in render_core.CONTAINER_READ_PATHS
     ):
         return CheckResult(name, SKIP, "nothing rendered yet ('papaia-ctl start' renders)")
     try:
-        found = render_core.unreadable_paths(ctx.config_dir)
+        found = render_core.unreadable_paths(ctx.files_dir)
     except OSError as exc:
         return CheckResult(name, FAIL, f"the rendered files cannot be checked: {exc}")
     if not found:
@@ -4848,7 +4890,7 @@ def check_realm(ctx: Context) -> CheckResult:
     )
     if not healthy:
         return CheckResult(name, SKIP, "Keycloak is not healthy (see container_health)")
-    code, output = ctx.probes.realm_check(ctx.config_dir, ctx.repo_root)
+    code, output = ctx.probes.realm_check(ctx.files_dir, ctx.repo_root)
     deviations = [line.strip() for line in output.splitlines()
                   if line.strip().startswith("fail: ")]
     details: dict[str, Any] = {
@@ -4886,7 +4928,7 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     from . import paperless_gate_users
 
     level, message, details = paperless_gate_users.health(
-        ctx.config_dir, ctx.repo_root, ctx.tree.get("", {})
+        ctx.files_dir, ctx.repo_root, ctx.tree.get("", {})
     )
     status_of = {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}
     return CheckResult(name, status_of[level], message, details)
@@ -5029,6 +5071,7 @@ def run_checks(
     run: Runner | None = None,
     probes: Probes | None = None,
     now: datetime | None = None,
+    files_dir: Path | None = None,
 ) -> DoctorReport:
     skipped = set(parse_skip(skip))
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -5038,6 +5081,7 @@ def run_checks(
         run=run or status.run_command,
         probes=probes or Probes(),
         now=moment,
+        files_dir=files_dir,
     )
     results: list[CheckResult] = []
     for name, check in CHECKS:

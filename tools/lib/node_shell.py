@@ -412,7 +412,11 @@ def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP)
+    # The controller's services read the configuration directory, not its node's bundle.
+    report = doctor.run_checks(
+        ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP,
+        files_dir=None if ctx.remote else ctx.config_dir,
+    )
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(

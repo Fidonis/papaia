@@ -2529,7 +2529,11 @@ environment), the ports of add-ons, and certificates that were uploaded to Nginx
 Manager instead of requested through it.
 
 In a distributed installation the checks above describe the controller's own node, and three
-checks are added (on one host they never appear):
+checks are added (on one host they never appear). The controller reads the files where
+`render`, `start` and `npm-provision` write them: in its configuration directory, not in its
+node's bundle under `nodes/`. A check of a service that runs on another node is `skip` there
+(the mail relay, the probe of a module of another node), and the node that runs it checks it;
+a node skips what it does not run:
 
 | Check | Verifies | Result |
 |---|---|---|

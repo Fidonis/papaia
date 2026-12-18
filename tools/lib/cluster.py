@@ -761,8 +761,8 @@ def check_links(
 def run_doctor(
     cluster: Cluster, *, skip: list[str] | None = None, now: datetime | None = None
 ) -> doctor.DoctorReport:
-    """The controller's own node checked as on one host, plus `nodes`, `links` and
-    `file_modes`."""
+    """The controller's own node checked as on one host (its bundle says what runs here,
+    the configuration directory holds the files), plus `nodes`, `links` and `file_modes`."""
     skipped = set(doctor.parse_skip(skip))
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     controller = cluster.topology.controller
@@ -771,6 +771,7 @@ def run_doctor(
         cluster.repo_root,
         skip=[s for s in skipped if s in doctor.CHECK_NAMES],
         now=moment,
+        files_dir=cluster.config_dir,
     )
     answers: dict[str, dict | None] = {}
     reasons: dict[str, str] = {}
