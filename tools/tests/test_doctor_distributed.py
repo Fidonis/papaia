@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from install_helpers import Installation, run_cli
@@ -20,8 +21,11 @@ from lib import (
     doctor,
     edge_guard,
     egress,
+    keycloak_role_sync,
     module_health,
     node_shell,
+    paperless_gate_users,
+    realm_sync,
     status,
     topology,
 )
@@ -215,3 +219,40 @@ def test_one_host_is_checked_as_before(tmp_path, fake_host):
 
     assert rows["model_gateway_content"].status == PASS
     assert not any("another node" in row.summary for row in rows.values())
+
+
+def test_the_gate_list_is_read_from_the_installation(tmp_path, monkeypatch, fake_host):
+    """`realm sync` writes the list of the Paperless gate on the controller, not into the
+    bundle of the controller's node."""
+    inst = _installation(tmp_path, dmz_split())
+    seen: list[Path] = []
+
+    def health(config_dir, repo_root, root):
+        seen.append(config_dir)
+        return "skip", "no active add-on", {}
+
+    monkeypatch.setattr(paperless_gate_users, "health", health)
+    _controller_report(inst, monkeypatch)
+    assert seen == [inst.config]
+
+
+def test_the_realm_is_compared_with_the_installation(tmp_path):
+    """The bundle knows the add-ons of one node, the realm those of the installation."""
+    seen: list[Path] = []
+    keycloak = SimpleNamespace(service="keycloak", health=status.Health.HEALTHY)
+    ctx = SimpleNamespace(
+        configured=True,
+        config_dir=tmp_path / "bundle",
+        files_dir=tmp_path / "config",
+        repo_root=tmp_path,
+        tree={"": {}, keycloak_role_sync._KEYCLOAK_NODE: {realm_sync.SYNC_SECRET_KEY: "s3cret"}},
+        probes=SimpleNamespace(
+            in_container=lambda: False,
+            realm_check=lambda config_dir, repo_root: seen.append(config_dir) or (0, ""),
+        ),
+        status_report=lambda: SimpleNamespace(
+            modules=[SimpleNamespace(kind="core", containers=[keycloak])]
+        ),
+    )
+    assert doctor.check_realm(ctx).status == PASS
+    assert seen == [tmp_path / "config"]

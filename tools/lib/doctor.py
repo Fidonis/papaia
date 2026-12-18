@@ -4890,7 +4890,7 @@ def check_realm(ctx: Context) -> CheckResult:
     )
     if not healthy:
         return CheckResult(name, SKIP, "Keycloak is not healthy (see container_health)")
-    code, output = ctx.probes.realm_check(ctx.config_dir, ctx.repo_root)
+    code, output = ctx.probes.realm_check(ctx.files_dir, ctx.repo_root)
     deviations = [line.strip() for line in output.splitlines()
                   if line.strip().startswith("fail: ")]
     details: dict[str, Any] = {
@@ -4928,7 +4928,7 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     from . import paperless_gate_users
 
     level, message, details = paperless_gate_users.health(
-        ctx.config_dir, ctx.repo_root, ctx.tree.get("", {})
+        ctx.files_dir, ctx.repo_root, ctx.tree.get("", {})
     )
     status_of = {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}
     return CheckResult(name, status_of[level], message, details)
