@@ -461,6 +461,10 @@ MAX_ACCOUNT_ROLES = 20
 # refusal of client_credentials for the audience.
 MEMBERS_AUDIENCE = "papaia-people"
 MEMBERS_ATTRIBUTE = "papaia.people_members"
+# `module_members.fields` of the add-on's manifest: what such a list carries per person in
+# addition to `sub`, `active` and `roles`, which every list carries.
+MEMBERS_KEY = "module_members"
+MEMBER_FIELDS = ("user_name", "display_name", "mail", "groups")
 # Days between key rotations the core asks for; `service-account list` marks an account
 # whose key is older as due.
 ROTATION_DAYS = 90
@@ -1004,6 +1008,8 @@ class Module:
     client_addresses: object = None
     host_keys: frozenset[str] = frozenset()
     hosts: dict[str, str] = field(default_factory=dict)
+    # `module_members:` of the manifest as declared (None: not declared).
+    module_members: object = None
 
 
 def load_modules(
@@ -1083,6 +1089,7 @@ def load_modules(
                 client_addresses=manifest.get(ca.KEY),
                 host_keys=ca.host_keys_of(manifest),
                 hosts=hosts,
+                module_members=manifest.get(MEMBERS_KEY),
             )
         )
     return modules + core_profile_modules(config_dir, repo_root)
@@ -1299,6 +1306,27 @@ class Account:
     roles: tuple[str, ...]
     audiences: tuple[str, ...]
     effects: tuple[str, ...]
+    # With the audience papaia-people: the declared `module_members.fields`.
+    person_fields: tuple[str, ...] = ()
+
+
+def _person_fields(declared: object, label: str) -> tuple[str, ...]:
+    """The fields `module_members:` declares, in the order of MEMBER_FIELDS; none without
+    the key."""
+    if declared is None:
+        return ()
+    fields = declared.get("fields") if isinstance(declared, dict) else None
+    if (
+        not isinstance(fields, list)
+        or set(declared) != {"fields"}
+        or not all(isinstance(f, str) and f in MEMBER_FIELDS for f in fields)
+        or len(set(fields)) != len(fields)
+    ):
+        raise RealmSyncError(
+            f"{label}: module_members must be a mapping with `fields`, distinct values out of "
+            f"{', '.join(MEMBER_FIELDS)}"
+        )
+    return tuple(f for f in MEMBER_FIELDS if f in fields)
 
 
 def _names_list(value: object, limit: int, label: str) -> list:
@@ -1399,6 +1427,8 @@ def _parse_accounts(
                 tuple(roles),
                 tuple(audiences),
                 tuple(effects),
+                _person_fields(module.module_members, label)
+                if MEMBERS_AUDIENCE in audiences else (),
             )
         )
     return parsed
@@ -1719,7 +1749,7 @@ def build_plan(
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
     chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
-    members_confirmed: frozenset[tuple[str, str]] = frozenset(),
+    members_confirmed: dict[tuple[str, str], frozenset[str]] | None = None,
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
@@ -1935,7 +1965,7 @@ def build_plan(
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
-    members: dict[str, str] = {}
+    members: dict[str, Account] = {}
     for account in accounts:
         if account.id in clients:
             raise RealmSyncError(f"service account {account.id} is declared twice")
@@ -1947,8 +1977,9 @@ def build_plan(
                     "its scope is assigned once it is"
                 )
             elif audience == MEMBERS_AUDIENCE:
-                if (account.module, account.id) in members_confirmed:
-                    members[account.id] = account.module
+                granted = (members_confirmed or {}).get((account.module, account.id))
+                if granted is not None and granted.issuperset(account.person_fields):
+                    members[account.id] = account
                     active.append(audience)
                     exchange_scopes[exchange_scope(audience)] = audience
                 else:
@@ -2034,8 +2065,12 @@ def build_plan(
         never_audiences=never,
         legacy_accounts=legacy,
         people_members={
-            account: {"module": module, "roles": sorted(own_roles.get(module, set()))}
-            for account, module in members.items()
+            name: {
+                "module": a.module,
+                "roles": sorted(own_roles.get(a.module, set())),
+                "fields": list(a.person_fields),
+            }
+            for name, a in members.items()
         },
         person_scope=any(PERSON_SCOPE in s.default_scopes for s in clients.values()),
         template_scopes=template_scopes,

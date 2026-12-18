@@ -79,7 +79,8 @@
 #      into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`
 #      (ADR 0043)
 #   28  a service account in `exposes[].service_accounts[]` may name the audience
-#      `papaia-people`: after `papaia-ctl addon members allow` it lists the persons who hold a
-#      role of its add-on (docs/people.md)
+#      `papaia-people`, and `module_members.fields` the fields of a person it needs: after
+#      `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on
+#      (docs/people.md)
 current=28
 min=1

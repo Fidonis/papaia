@@ -50,8 +50,8 @@ A module that keeps its own directory of persons asks
     GET /v1/people/module-members
 
 and gets every account that holds one of its roles, `{"complete": true, "people":
-[{"sub", "user_name", "display_name", "mail", "active", "roles", "groups"}]}`, under these
-limits:
+[{"sub", "active", "roles", ...}]}` with those of `user_name`, `display_name`, `mail` and
+`groups` its module declares, under these limits:
 
 - the token is a service token (no `sid`) for `papaia-people`, issued to an account on the
   member list the core writes (`--members-file`): the accounts whose module the operator
@@ -116,6 +116,9 @@ MODULE_ROUTE = "/v1/people/module-members"
 MEMBERS_FORMAT = "papaia.people-members-allowlist/1"
 MAX_MEMBERS_FILE_BYTES = 64 << 10
 MEMBERS_PER_CLIENT = 30
+# What a module list may carry in addition to `sub`, `active` and `roles`; the member list
+# names the ones of each account.
+MEMBER_FIELDS = frozenset({"user_name", "display_name", "mail", "groups"})
 # The largest realm, and the most groups of one account, a module list is read from.
 MAX_ACCOUNTS = 5000
 MAX_ACCOUNT_GROUPS = 1000
@@ -495,13 +498,13 @@ class GroupList:
 
 class MemberClients:
     """The service accounts that may list the persons of their module, with the roles of
-    that module: the list the core writes (lib/people_members.py). Read on every request,
+    that module and the fields they receive: the list the core writes (lib/people_members.py). Read on every request,
     so that a revoke holds at once; a missing or unreadable list admits nobody."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def _read(self) -> dict[str, tuple[str, frozenset[str]]]:
+    def _read(self) -> dict[str, tuple[str, frozenset[str], frozenset[str]]]:
         with open(self.path, "rb") as handle:
             raw = handle.read(MAX_MEMBERS_FILE_BYTES + 1)
         if len(raw) > MAX_MEMBERS_FILE_BYTES:
@@ -514,17 +517,23 @@ class MemberClients:
         for client, entry in listed.items():
             module = entry.get("module") if isinstance(entry, dict) else None
             roles = entry.get("roles") if isinstance(entry, dict) else None
+            fields = entry.get("fields") if isinstance(entry, dict) else None
             if not (isinstance(module, str) and _CLIENT_RE.fullmatch(module)):
                 raise ValueError("malformed entry")
             if not isinstance(roles, list) or not all(
                 isinstance(r, str) and _ROLE_RE.fullmatch(r) for r in roles
             ):
                 raise ValueError("malformed entry")
-            accounts[client] = (module, frozenset(roles))
+            if not isinstance(fields, list) or not all(
+                isinstance(f, str) and f in MEMBER_FIELDS for f in fields
+            ):
+                raise ValueError("malformed entry")
+            accounts[client] = (module, frozenset(roles), frozenset(fields))
         return accounts
 
-    def of(self, client: str) -> tuple[str, frozenset[str]]:
-        """(module, roles) of `client`, or Refused for an account that is not listed."""
+    def of(self, client: str) -> tuple[str, frozenset[str], frozenset[str]]:
+        """(module, roles, fields) of `client`, or Refused for an account that is not
+        listed."""
         try:
             entry = self._read().get(client)
         except (OSError, ValueError) as exc:
@@ -644,7 +653,9 @@ class Directory:
             raise DirectoryError("malformed answer")
         return paths
 
-    def module_members(self, roles: frozenset[str], groups: GroupList) -> list[dict]:
+    def module_members(
+        self, roles: frozenset[str], fields: frozenset[str], groups: GroupList | None
+    ) -> list[dict]:
         """Every person who holds one of `roles`, complete or not at all: the accounts are
         listed again at the end, and one that appeared or disappeared meanwhile (which
         also shifts the pages of the first listing) discards the answer."""
@@ -654,17 +665,16 @@ class Directory:
             held = sorted(r for r in self.roles(uid) if r in roles)
             if not held:
                 continue
-            people.append(
-                {
-                    "sub": uid,
-                    "user_name": user.get("username"),
-                    "display_name": display_name(user),
-                    "mail": user.get("email") or None,
-                    "active": user.get("enabled") is True,
-                    "roles": held,
-                    "groups": groups.offered(self.group_paths(uid)),
-                }
-            )
+            person = {"sub": uid, "active": user.get("enabled") is True, "roles": held}
+            if "user_name" in fields:
+                person["user_name"] = user.get("username")
+            if "display_name" in fields:
+                person["display_name"] = display_name(user)
+            if "mail" in fields:
+                person["mail"] = user.get("email") or None
+            if "groups" in fields:
+                person["groups"] = groups.offered(self.group_paths(uid))
+            people.append(person)
         if self.accounts().keys() != before.keys():
             raise ChangedError
         return sorted(people, key=lambda p: p["sub"])
@@ -875,7 +885,7 @@ class Lookup:
                 raise Refused(403, "service_token_required")
             if self.members is None:
                 raise Refused(503, "member_list_unavailable")
-            module, roles = self.members.of(principal.azp)
+            module, roles, fields = self.members.of(principal.azp)
             with self._lock:
                 wait = self._module.retry_after(principal.azp)
                 if wait:
@@ -884,10 +894,10 @@ class Lookup:
                 self._module.add(principal.azp)
             if query:
                 raise Refused(400, "invalid_query")
-            if self.groups is None:
+            if "groups" in fields and self.groups is None:
                 raise Refused(503, "group_list_unavailable")
             try:
-                people = self.directory.module_members(roles, self.groups)
+                people = self.directory.module_members(roles, fields, self.groups)
             except TooManyError:
                 raise Refused(503, "too_many_accounts") from None
             except ChangedError:

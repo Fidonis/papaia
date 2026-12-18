@@ -1,16 +1,19 @@
 """Which module may list its persons at papaia-people (Fidonis/papaia#792).
 
 A module declares the need with a service account of its own whose `audiences` name
-`papaia-people` (profile `people`, docs/people.md). The list gives it names and mail
-addresses, so the account reaches it only after the operator confirmed the module with
+`papaia-people` (profile `people`, docs/people.md), and the fields it needs of a person
+with `module_members.fields`. The list is about persons, so the account reaches it only
+after the operator confirmed the module and those fields with
 `papaia-ctl addon members allow <name>`.
 
 This module is the only writer of two files below `$PAPAIA_CONFIG_DIR/security/`:
 
-- `people-members.yaml`, the confirmations (module and account). The realm sync assigns a
-  declared account its scope `aud-papaia-people` only while its confirmation is there.
+- `people-members.yaml`, the confirmations (module, account and fields). The realm sync
+  assigns a declared account its scope `aud-papaia-people` only while a confirmation covers
+  every field it declares.
 - `people-members/members.json`, what papaia-people reads: per account the realm sync
-  serves, its module and the roles of that module. An account that is not in it is refused.
+  serves, its module, the roles of that module and the fields. An account that is not in it
+  is refused.
   `revoke` takes the account out at once; `allow` takes effect with the next realm sync.
 
 Every decision is one `papaia.audit/1` row, event `exchange_right_changed`.
@@ -41,7 +44,7 @@ LIST_DIR = "security/people-members"
 LIST_FILE = "members.json"
 PROFILE = "people"
 MAX_ENTRIES = 100
-_KEYS = ("module", "account", "confirmed_by")
+_NAMES = ("module", "account", "confirmed_by")
 
 
 class MembersError(Exception):
@@ -53,6 +56,7 @@ class Confirmation:
     module: str
     account: str
     confirmed_by: str
+    fields: tuple[str, ...] = ()
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -68,11 +72,16 @@ def _parse(doc: object) -> list[Confirmation]:
         raise MembersError(f"{FILE}: modules must be a list of at most {MAX_ENTRIES}")
     found: list[Confirmation] = []
     for row in rows:
-        if not isinstance(row, dict) or set(row) != set(_KEYS) or not all(
-            isinstance(row[k], str) and 0 < len(row[k]) <= 128 for k in _KEYS
+        if (
+            not isinstance(row, dict)
+            or set(row) != {*_NAMES, "fields"}
+            or not all(isinstance(row[k], str) and 0 < len(row[k]) <= 128 for k in _NAMES)
+            or not isinstance(row["fields"], list)
+            or not all(isinstance(f, str) and f in rs.MEMBER_FIELDS for f in row["fields"])
         ):
-            raise MembersError(f"{FILE}: an entry has module, account and confirmed_by")
-        found.append(Confirmation(**row))
+            raise MembersError(f"{FILE}: an entry has module, account, fields and confirmed_by")
+        found.append(Confirmation(row["module"], row["account"], row["confirmed_by"],
+                                  tuple(row["fields"])))
     return found
 
 
@@ -115,19 +124,26 @@ def load(config_dir: Path) -> list[Confirmation]:
         raise MembersError(str(exc)) from None
 
 
-def confirmed(config_dir: Path) -> frozenset[tuple[str, str]]:
-    """(module, account) of every confirmation, for the realm sync. RealmSyncError for a
+def confirmed(config_dir: Path) -> dict[tuple[str, str], frozenset[str]]:
+    """(module, account) -> the confirmed fields, for the realm sync. RealmSyncError for a
     file that is refused, before anything is changed."""
     try:
-        return frozenset((c.module, c.account) for c in load(config_dir))
+        return {(c.module, c.account): frozenset(c.fields) for c in load(config_dir)}
     except MembersError as exc:
         raise rs.RealmSyncError(str(exc)) from None
+
+
+def covers(granted: dict[tuple[str, str], frozenset[str]], account: rs.Account) -> bool:
+    """Whether a confirmation covers `account` with every field it declares."""
+    fields = granted.get((account.module, account.id))
+    return fields is not None and fields.issuperset(account.person_fields)
 
 
 def _store(config_dir: Path, entries: list[Confirmation], place: pa._Place) -> None:
     """Replace the file atomically, 0600 and owned like pairings.yaml."""
     doc = {"format": FORMAT, "modules": [
-        {"module": c.module, "account": c.account, "confirmed_by": c.confirmed_by}
+        {"module": c.module, "account": c.account, "fields": list(c.fields),
+         "confirmed_by": c.confirmed_by}
         for c in sorted(entries, key=lambda c: (c.module, c.account))
     ]}
     _parse(doc)
@@ -273,11 +289,13 @@ def allow(config_dir: Path, repo_root: Path, name: str, *, person: str, approve:
     pa._named(person)
     with pa._locked(config_dir) as place:
         entries = _load(config_dir, place)
-        if any((c.module, c.account) == (name, account.id) for c in entries):
+        wanted = (name, account.id, account.person_fields)
+        if any((c.module, c.account, c.fields) == wanted for c in entries):
             return False
         entries = [c for c in entries if c.module != name]
         with pa._audit(config_dir, person, place) as audit:
-            _store(config_dir, [*entries, Confirmation(name, account.id, person)], place)
+            entry = Confirmation(name, account.id, person, account.person_fields)
+            _store(config_dir, [*entries, entry], place)
             audit.write(_change(f"{name}/{account.id}", "confirmed", "members_allow"),
                         "allowed", host=True)
     return True
@@ -319,14 +337,16 @@ def listing(config_dir: Path, repo_root: Path) -> list[dict]:
     for module in sorted(wanted):
         for account in wanted[module]:
             entry = entries.pop((module, account.id), None)
+            covered = entry is not None and set(entry.fields) >= set(account.person_fields)
             rows.append({
                 "module": module, "account": account.id,
-                "state": "confirmed" if entry else "waiting",
-                "confirmed_by": entry.confirmed_by if entry else None,
+                "fields": list(account.person_fields),
+                "state": "confirmed" if covered else "waiting",
+                "confirmed_by": entry.confirmed_by if covered else None,
             })
     rows += [
-        {"module": c.module, "account": c.account, "state": "not declared",
-         "confirmed_by": c.confirmed_by}
+        {"module": c.module, "account": c.account, "fields": list(c.fields),
+         "state": "not declared", "confirmed_by": c.confirmed_by}
         for _, c in sorted(entries.items())
     ]
     return rows
@@ -335,6 +355,10 @@ def listing(config_dir: Path, repo_root: Path) -> list[dict]:
 # ─────────────────────────────────────────────────────────────────────────
 # commands
 # ─────────────────────────────────────────────────────────────────────────
+
+_FIELD_NAMES = {"user_name": "user name", "display_name": "display name",
+                "mail": "mail address",
+                "groups": "the groups offered for sharing (platform/groups.json)"}
 
 _ERRORS = (MembersError, pa.PairingError, rs.RealmSyncError, OSError)
 
@@ -351,9 +375,10 @@ def cmd_show(args: argparse.Namespace) -> int:
     purpose = account.purpose.get("en") or account.purpose.get("de") or ""
     print(f"add-on:    {args.name}")
     print(f"account:   {account.id} ({purpose})")
-    print("receives:  every person of the realm who holds a role of this add-on: sub, user")
-    print("           name, display name, mail address, active or disabled, those roles,")
-    print("           and the groups offered for sharing (platform/groups.json)")
+    print("receives:  of every person of the realm who holds a role of this add-on:")
+    for field in ["sub", "active or disabled", "those roles",
+                  *(_FIELD_NAMES[f] for f in account.person_fields)]:
+        print(f"           - {field}")
     return 0
 
 

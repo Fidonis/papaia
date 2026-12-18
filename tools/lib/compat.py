@@ -158,8 +158,9 @@ ADDON_API_GENERATIONS: dict[int, str] = {
     ),
     28: (
         "a service account in `exposes[].service_accounts[]` may name the audience"
-        " `papaia-people`: after `papaia-ctl addon members allow` it lists the persons who hold"
-        " a role of its add-on (docs/people.md)"
+        " `papaia-people`, and `module_members.fields` the fields of a person it needs: after"
+        " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
+        " (docs/people.md)"
     ),
 }
 
@@ -210,6 +211,7 @@ GENERATION_FEATURES: dict[str, int] = {
     "revocations": 27,
     # A core below 28 refuses the whole realm sync over an account with this audience.
     "exposes.service_accounts.audiences.papaia-people": 28,
+    "module_members": 28,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -853,6 +855,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     used: list[tuple[str, int]] = []
     for key in (
         "exposes", "personal_settings", "pki", "volumes", "events", "checks", "revocations",
+        "module_members",
     ):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))

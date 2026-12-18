@@ -93,7 +93,8 @@ class Realm(FakeUsers):
 
 def _member_list(path: Path, accounts: dict | None = None) -> None:
     if accounts is None:
-        accounts = {ACCOUNT: {"module": "flow", "roles": ["flow-admin", "flow-member"]}}
+        accounts = {ACCOUNT: {"module": "flow", "roles": ["flow-admin", "flow-member"],
+                              "fields": list(rs.MEMBER_FIELDS)}}
     path.write_text(json.dumps(pm.document(accounts)), encoding="utf-8")
 
 
@@ -145,6 +146,17 @@ def test_the_list_holds_every_account_with_a_role_of_the_module_and_nothing_else
     assert "Anna" not in stack.out.getvalue() and "example.test" not in stack.out.getvalue()
 
 
+def test_a_person_carries_no_field_the_module_did_not_declare(stack):
+    _member_list(stack.members, {ACCOUNT: {"module": "flow", "roles": ["flow-member"],
+                                           "fields": ["mail"]}})
+    status, body, _ = _ask(stack)
+
+    assert status == 200
+    assert {frozenset(p) for p in body["people"]} == {frozenset({"sub", "active", "roles",
+                                                                 "mail"})}
+    assert not [path for path, _ in stack.realm.calls if path.endswith("/groups")]
+
+
 def test_an_account_deleted_during_the_scan_is_an_error(stack):
     users = stack.realm.users
     real = stack.realm.get
@@ -186,7 +198,9 @@ def test_a_token_for_another_audience_is_refused(stack):
 
 
 @pytest.mark.parametrize("content", [None, "no json", '{"format": "other", "accounts": {}}',
-                                     '{"format": "papaia.people-members-allowlist/1"}'])
+                                     '{"format": "papaia.people-members-allowlist/1"}',
+                                     '{"format": "papaia.people-members-allowlist/1", '
+                                     '"accounts": {"a": {"module": "flow", "roles": []}}}'])
 def test_without_a_readable_member_list_nobody_is_answered(stack, content):
     if content is None:
         stack.members.unlink()
@@ -259,19 +273,25 @@ def test_an_account_is_rate_limited(stack):
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _declaring(*audiences: str) -> rs.Module:
-    return _flow(service_accounts=[{
+def _declaring(*audiences: str, fields: tuple[str, ...] | None = rs.MEMBER_FIELDS) -> rs.Module:
+    module = _flow(service_accounts=[{
         "id": ACCOUNT, "purpose": {"en": "Notifications"}, "owner_sub": "anna",
         "deputy_sub": "dora", "audiences": list(audiences or ("papaia-people",)),
         "effects": ["read"], "credential": "private_key_jwt",
     }])
+    module.module_members = None if fields is None else {"fields": list(fields)}
+    return module
+
+
+def _granted(*fields: str) -> dict:
+    return {("papaia-flow", ACCOUNT): frozenset(fields or rs.MEMBER_FIELDS)}
 
 
 def _plan(module: rs.Module, *, confirmed: bool, profile: bool = True) -> rs.Plan:
     return rs.build_plan(
         REGISTER, [module], [],
         core_audiences=frozenset({"papaia-people"}) if profile else frozenset(),
-        members_confirmed=frozenset({("papaia-flow", ACCOUNT)}) if confirmed else frozenset(),
+        members_confirmed=_granted() if confirmed else {},
     )
 
 
@@ -295,7 +315,7 @@ def test_the_refusal_of_client_credentials_stays_beside_a_paired_gateway(confirm
     plan = rs.build_plan(
         REGISTER, [_declaring(), _assist()], _gate_pairing(("assist-gate", "papaia-people", ["x"])),
         core_audiences=frozenset({"papaia-people"}),
-        members_confirmed=frozenset({("papaia-flow", ACCOUNT)}) if confirmed else frozenset(),
+        members_confirmed=_granted() if confirmed else {},
     )
     assert [c["condition"] for c in plan.policies[CC_POLICY]["conditions"]] == conditions
     assert plan.clients["assist-gate"].record == {}
@@ -322,9 +342,37 @@ def test_a_confirmed_account_gets_the_scope_and_alone_the_exception():
 def test_a_confirmation_of_another_account_or_module_counts_for_nothing():
     plan = rs.build_plan(
         REGISTER, [_declaring()], [], core_audiences=frozenset({"papaia-people"}),
-        members_confirmed=frozenset({("papaia-flow", "svc-flow-events"), ("other", ACCOUNT)}),
+        members_confirmed={("papaia-flow", "svc-flow-events"): frozenset(rs.MEMBER_FIELDS),
+                           ("other", ACCOUNT): frozenset(rs.MEMBER_FIELDS)},
     )
     assert plan.people_members == {} and plan.clients[ACCOUNT].optional_scopes == set()
+
+
+@pytest.mark.parametrize("declared, confirmed, served", [
+    (("mail",), ("mail",), ["mail"]),
+    (("mail",), ("mail", "groups"), ["mail"]),
+    (None, ("mail",), []),
+    (("mail", "groups"), ("mail",), None),  # a field the operator never saw: waits
+])
+def test_the_list_carries_the_declared_fields_only_once_confirmed(declared, confirmed, served):
+    plan = rs.build_plan(
+        REGISTER, [_declaring(fields=declared)], [],
+        core_audiences=frozenset({"papaia-people"}), members_confirmed=_granted(*confirmed),
+    )
+    entry = plan.people_members.get(ACCOUNT)
+    assert (entry and entry["fields"]) == served
+    assert bool(plan.clients[ACCOUNT].optional_scopes) == (served is not None)
+
+
+@pytest.mark.parametrize("declared", [
+    ["mail"], {"fields": "mail"}, {"fields": ["mail", "mail"]}, {"fields": ["phone"]},
+    {"fields": [], "account": ACCOUNT}, {},
+])
+def test_a_malformed_field_declaration_stops_the_sync(declared):
+    module = _declaring()
+    module.module_members = declared
+    with pytest.raises(rs.RealmSyncError, match="module_members"):
+        _plan(module, confirmed=True)
 
 
 def test_without_the_profile_nothing_is_assigned_or_listed():
@@ -383,7 +431,7 @@ def test_allow_names_the_shown_account_and_revoke_takes_it_out_at_once(config):
     assert not pm.allow(config, REPO, "papaia-flow", person="host:anna", approve=ACCOUNT)
     path = config / "security" / pm.FILE
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert pm.confirmed(config) == {("papaia-flow", ACCOUNT)}
+    assert pm.confirmed(config) == _granted()
     assert [r["state"] for r in pm.listing(config, REPO)] == ["confirmed"]
 
     pm.render(config, {"people"})
@@ -394,12 +442,40 @@ def test_allow_names_the_shown_account_and_revoke_takes_it_out_at_once(config):
     assert pm.sync_allowlist(_plan(_declaring(), confirmed=True), config, apply=False) == []
 
     pm.revoke(config, "papaia-flow", person="host:anna")
-    assert _list(config)["accounts"] == {} and pm.confirmed(config) == frozenset()
+    assert _list(config)["accounts"] == {} and pm.confirmed(config) == {}
     assert [r["state"] for r in pm.listing(config, REPO)] == ["waiting"]
     events = [r for r in _audit_rows(config) if r.get("event") == pa.EVENT]
     assert len(events) >= 2
     with pytest.raises(pm.MembersError, match="not confirmed"):
         pm.revoke(config, "papaia-flow", person="host:anna")
+
+
+@posix
+def test_a_field_added_later_needs_a_new_confirmation(config, monkeypatch):
+    def declare(*fields):
+        monkeypatch.setattr(rs, "load_modules", lambda *a, **k: [
+            _named(_declaring(fields=fields), "papaia-flow")])
+
+    declare("mail")
+    assert pm.allow(config, REPO, "papaia-flow", person="host:anna", approve=ACCOUNT)
+    assert pm.confirmed(config) == _granted("mail")
+
+    declare("mail", "groups")
+    assert [r["state"] for r in pm.listing(config, REPO)] == ["waiting"]
+    assert pm.allow(config, REPO, "papaia-flow", person="host:anna", approve=ACCOUNT)
+    assert pm.confirmed(config) == _granted("mail", "groups")
+    assert [r["state"] for r in pm.listing(config, REPO)] == ["confirmed"]
+
+
+@posix
+def test_the_operator_is_shown_what_the_module_receives(config, monkeypatch, capsys):
+    monkeypatch.setattr(rs, "load_modules", lambda *a, **k: [
+        _named(_declaring(fields=("mail",)), "papaia-flow")])
+    args = argparse.Namespace(config_dir=str(config), repo_root=str(REPO), name="papaia-flow",
+                              account_only=False)
+    assert pm.cmd_show(args) == 0
+    shown = capsys.readouterr().out
+    assert "mail address" in shown and "display name" not in shown
 
 
 @posix
@@ -432,7 +508,7 @@ def test_addon_uninstall_removes_the_confirmation(tmp_path):
     path = inst.config / "security" / pm.FILE
     path.parent.mkdir(mode=0o700, exist_ok=True)
     path.write_text(f"format: {pm.FORMAT}\nmodules:\n- {{module: probe, account: {ACCOUNT}, "
-                    "confirmed_by: 'host:anna'}\n", encoding="utf-8")
+                    "fields: [], confirmed_by: 'host:anna'}\n", encoding="utf-8")
     path.chmod(0o600)
     args = argparse.Namespace(config_dir=str(inst.config), repo_root=str(inst.repo),
                               name="probe", purge_data=False, force=False)

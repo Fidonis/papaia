@@ -170,10 +170,11 @@ _SURFACE_CHANGED = (
 # `me`) reaches Mein Bereich in `module-ca/`, as for the `endpoint` of contract 1. An older
 # core writes none, so an add-on that serves a contract-2 area over https declares
 # addon_api 26 and an older core refuses it at the gate.
-# Gen 28 (additive, no manifest key): a declared service account may name the audience
-# `papaia-people` and, once the operator confirmed it, lists the persons of its module
-# (lib/people_members.py). A core below 28 refuses the realm sync over such an account, so the
-# add-on declares addon_api 28 and the gate refuses it there (GENERATION_FEATURES).
+# Gen 28 (additive): a declared service account may name the audience `papaia-people` and,
+# once the operator confirmed it, lists the persons of its module (lib/people_members.py),
+# with the fields `module_members.fields` declares. A core below 28 refuses the realm sync over
+# such an account, so the add-on declares addon_api 28 and the gate refuses it there
+# (GENERATION_FEATURES).
 ADDON_API_WINDOW = (1, 28)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
@@ -284,8 +285,9 @@ ADDON_API_GENERATIONS = {
     ),
     28: (
         "a service account in `exposes[].service_accounts[]` may name the audience"
-        " `papaia-people`: after `papaia-ctl addon members allow` it lists the persons who hold"
-        " a role of its add-on (docs/people.md)"
+        " `papaia-people`, and `module_members.fields` the fields of a person it needs: after"
+        " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
+        " (docs/people.md)"
     ),
 }
 
@@ -312,6 +314,7 @@ GENERATION_FEATURES = {
     "checks": 25,
     "revocations": 27,
     "exposes.service_accounts.audiences.papaia-people": 28,
+    "module_members": 28,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -479,6 +482,8 @@ MANIFEST_KEYS = [
     "events",
     # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
     "revocations",
+    # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
+    "module_members",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env

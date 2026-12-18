@@ -83,17 +83,26 @@ X-Papaia-Correlation-Id: <optional, 1 to 64 of A-Z a-z 0-9 ->
 ```
 
 ```json
-{"complete": true, "people": [{"sub": "0b9c7b1e-…", "user_name": "anna",
-  "display_name": "Anna Albers", "mail": "anna@example.org", "active": true,
-  "roles": ["flow-member"], "groups": ["5d0f6a2b-…"]}]}
+{"complete": true, "people": [{"sub": "0b9c7b1e-…", "active": true, "roles": ["flow-member"],
+  "user_name": "anna", "display_name": "Anna Albers", "mail": "anna@example.org",
+  "groups": ["5d0f6a2b-…"]}]}
 ```
 
 **The module declares it** with one service account of its own in `service_accounts[]`
-whose `audiences` name `papaia-people`, and attaches the service (`networks.attach:
-[papaia-people]`). It asks for its token with `client_credentials` and
-`scope=aud-papaia-people`, and lists `requires.addon_api: [28]`.
+whose `audiences` name `papaia-people`, names the fields it needs of a person, and attaches
+the service (`networks.attach: [papaia-people]`). It asks for its token with
+`client_credentials` and `scope=aud-papaia-people`, and lists `requires.addon_api: [28]`.
 
-**The operator confirms it**, because the list holds names and mail addresses:
+```yaml
+# papaia-app.yaml
+module_members:
+  fields: [user_name, display_name, mail, groups]   # only those the module needs
+```
+
+Every list carries `sub`, `active` and `roles`; without `module_members` it carries nothing
+else.
+
+**The operator confirms it** and the fields, because the list is about persons:
 
 ```
 tools/papaia-ctl addon members allow <name>     # shows the account and what it receives
@@ -101,7 +110,8 @@ tools/papaia-ctl addon members list
 tools/papaia-ctl addon members revoke <name>
 ```
 
-`allow` takes effect with the next `papaia-ctl start`; without a terminal the account that
+A version of the module that declares a further field waits for a new `allow`; until then it
+gets no list. `allow` takes effect with the next `papaia-ctl start`; without a terminal the account that
 was shown is named with `--approve=<account>`, and `-y` is refused. `revoke` takes the
 account off the list at once, and the next `start` removes its audience. The confirmations
 are in `$PAPAIA_CONFIG_DIR/security/people-members.yaml`, one audit row each.
@@ -112,7 +122,7 @@ same name.
 |---|---|
 | Caller | A service token (no `sid`) of a confirmed account. A person token: 403 `service_token_required`. An account that is not confirmed: 403 `module_not_confirmed`, and Keycloak issues it no token for the audience. |
 | Who is listed | Every account that holds a role of the module, directly, through a group or a composite. A disabled account is listed with `active: false`. A deleted account, and one without any role of the module, is not listed. Service accounts never. |
-| Fields | `sub`, `user_name`, `display_name`, `mail` (or `null`), `active`, `roles` (the roles of this module only) and `groups` (the ids of the groups offered for sharing in `platform/groups.json`, not technical, that the account is in, directly or through a subgroup). The set is the same for every module. |
+| Fields | Always `sub`, `active` and `roles` (the roles of this module only). Declared: `user_name`, `display_name`, `mail` (or `null`) and `groups` (the ids of the groups offered for sharing in `platform/groups.json`, not technical, that the account is in, directly or through a subgroup). A field that is not declared is not in the answer. |
 | Complete or error | The whole list in one answer with `complete: true`, or an error and no list, so that a failure never looks like persons leaving: more than 5000 accounts in the realm (503 `too_many_accounts`), an account created or deleted while the list was read (503 `directory_changed`, `Retry-After`), a failing directory request (502), an unreadable group or member list (503). The module must treat every other answer than 200 as "unchanged". |
 | Parameters | None (400 `invalid_query`). No paging: pages read in separate requests cannot be told complete. |
 | Rate limit | 30 requests per account and 10 minutes (429 `rate_limited` with `Retry-After`). |

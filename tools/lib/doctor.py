@@ -4269,7 +4269,7 @@ def check_people_members(ctx: Context) -> CheckResult:
         )
     waiting = sorted(
         module for module, accounts in declared.items()
-        if any((module, account.id) not in confirmed for account in accounts)
+        if not all(people_members.covers(confirmed, account) for account in accounts)
     )
     if waiting:
         return CheckResult(
