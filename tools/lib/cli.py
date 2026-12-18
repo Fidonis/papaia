@@ -2656,6 +2656,24 @@ def cmd_breakglass(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_breakglass_step(args: argparse.Namespace) -> int:
+    """The step of `breakglass create|rotate|status` that runs in the one-shot container
+    (lib/breakglass.py `_run_in_container`). The password of `create` and `rotate` is read
+    from standard input, one line; a terminal on standard input is refused."""
+    config_dir = Path(args.config_dir)
+    password = None
+    if args.action != "status":
+        if sys.stdin is None or sys.stdin.isatty():
+            print("Refused: the password is read from a pipe, not a terminal", file=sys.stderr)
+            return 2
+        password = sys.stdin.readline().strip()
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return breakglass.run_step(
+        args.action, tree, config_dir, address=args.address,
+        correlation=args.correlation_id, password=password,
+    )
+
+
 def cmd_keycloak_console(args: argparse.Namespace) -> int:
     from . import idp_console
 
@@ -5187,6 +5205,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_breakglass.add_argument("--address", default=None)
     p_breakglass.add_argument("--test-password-file", default=None)
     p_breakglass.set_defaults(func=cmd_breakglass)
+
+    # What the one-shot container runs for `breakglass` (lib/keycloak_admin_path.py).
+    p_breakglass_step = sub.add_parser("breakglass-step")
+    p_breakglass_step.add_argument(
+        "--action", choices=("create", "rotate", "status"), required=True
+    )
+    p_breakglass_step.add_argument("--address", default=None)
+    p_breakglass_step.add_argument("--correlation-id", default=None)
+    p_breakglass_step.set_defaults(func=cmd_breakglass_step)
 
     p_kc_console = sub.add_parser("keycloak-console")
     p_kc_console.add_argument("--action", choices=("open", "close", "status"), required=True)
