@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import urllib.error
 from pathlib import Path
 
@@ -1049,6 +1050,9 @@ def native_install(papaia_repo, config_dir, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(localai_native, "host_supported", lambda: (True, ""))
     monkeypatch.setattr(localai_native, "launchd_host", lambda: (True, ""))
     monkeypatch.setattr(localai_native, "_open", FakeOpener())
+    # The port of the fixture installation is free unless a test says otherwise; no test
+    # binds a real port of the machine it runs on.
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: True)
     argv = ["--repo-root", str(papaia_repo), "--config-dir", str(config_dir)]
     from lib import cli
 
@@ -1122,6 +1126,211 @@ def test_start_command_skips_a_container_or_an_unsupported_host(
     assert _cli(argv, "localai-native-start") == 0
     assert "not started: papaia-ctl runs inside a container" in capsys.readouterr().err
     assert fake.calls == []
+
+
+class FakeHost:
+    """launchd plus `lsof`: the commands `localai-native-start` runs before and while it
+    loads the job. `listening` is the output of lsof -Fpc for the port."""
+
+    def __init__(self, launchctl: FakeLaunchctl, listening: str = ""):
+        self.launchctl = launchctl
+        self.listening = listening
+        self.lsof_calls: list[list[str]] = []
+
+    def __call__(self, cmd, timeout):
+        if list(cmd)[0] == "lsof":
+            self.lsof_calls.append(list(cmd))
+            return CommandResult(0 if self.listening else 1, self.listening, "")
+        return self.launchctl(cmd, timeout)
+
+
+def test_start_command_stops_at_a_port_another_process_holds(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, home = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    host = FakeHost(FakeLaunchctl(), "p4242\ncpython3\n")
+    monkeypatch.setattr(status, "run_command", host)
+    monkeypatch.setattr(
+        localai_native, "wait_ready", lambda url, timeout: pytest.fail("waited for readiness")
+    )
+
+    assert _cli(argv, "localai-native-start") == 1
+    err = capsys.readouterr().err
+    assert "port 8080 on 127.0.0.1" in err and "already in use by python3 (pid 4242)" in err
+    assert "not loaded" in err
+    assert host.lsof_calls == [["lsof", "-nP", "-iTCP:8080", "-sTCP:LISTEN", "-Fpc"]]
+    # The job was neither enabled nor loaded: nothing but a `print` reached launchctl.
+    assert host.launchctl.verbs() == []
+    assert not localai_native.plist_path(LABEL).exists()
+
+
+def test_start_command_names_the_port_when_lsof_cannot_name_the_process(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, _ = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    host = FakeHost(FakeLaunchctl())
+    monkeypatch.setattr(status, "run_command", host)
+
+    assert _cli(argv, "localai-native-start") == 1
+    err = capsys.readouterr().err
+    assert "port 8080 on 127.0.0.1" in err and "already in use." in err
+    assert host.launchctl.verbs() == []
+
+
+def test_start_command_stops_at_a_foreign_listener_while_the_job_crashes(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, _ = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    # Loaded, but not running: the crash loop of a job whose port is taken.
+    host = FakeHost(FakeLaunchctl(loaded=True, running=False), "p4242\ncnginx\n")
+    monkeypatch.setattr(status, "run_command", host)
+
+    assert _cli(argv, "localai-native-start") == 1
+    assert "already in use by nginx (pid 4242)" in capsys.readouterr().err
+    assert host.launchctl.verbs() == []
+
+
+def test_start_command_leaves_the_port_to_the_running_job_of_this_installation(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, _ = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    # The fixture's running job has pid 70027: the listener is this installation's LocalAI.
+    host = FakeHost(FakeLaunchctl(loaded=True), "p70027\ncGo-local-ai\n")
+    monkeypatch.setattr(status, "run_command", host)
+    monkeypatch.setattr(localai_native, "wait_ready", lambda url, timeout: True)
+
+    assert _cli(argv, "localai-native-start") == 0
+    assert "through launchd" in capsys.readouterr().out
+
+
+def test_start_command_does_not_block_a_running_job_when_lsof_is_blind(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, _ = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    monkeypatch.setattr(status, "run_command", FakeHost(FakeLaunchctl(loaded=True)))
+    monkeypatch.setattr(localai_native, "wait_ready", lambda url, timeout: True)
+
+    assert _cli(argv, "localai-native-start") == 0
+    assert "through launchd" in capsys.readouterr().out
+
+
+def test_start_command_blocks_a_running_job_when_another_process_holds_the_port(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, _ = native_install
+    monkeypatch.setattr(localai_native, "port_free", lambda listen_port: False)
+    host = FakeHost(FakeLaunchctl(loaded=True), "p4242\ncpython3\n")
+    monkeypatch.setattr(status, "run_command", host)
+
+    assert _cli(argv, "localai-native-start") == 1
+    assert "pid 4242" in capsys.readouterr().err
+    assert host.launchctl.verbs() == []
+
+
+def test_a_readiness_timeout_quotes_the_last_lines_of_the_log(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, home = native_install
+    monkeypatch.setattr(status, "run_command", FakeHost(FakeLaunchctl()))
+    monkeypatch.setattr(localai_native, "probe", lambda url, opener=None: False)
+    (home / "backends").mkdir(exist_ok=True)
+    (home / "backends" / "llama-cpp").mkdir()
+    log = home / "logs" / "localai.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"line {i}" for i in range(20)]
+    lines[-1] = "listen tcp 127.0.0.1:8080: bind: address already in use"
+    log.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
+
+    assert _cli(argv, "localai-native-start", "--wait=0") == 0
+    err = capsys.readouterr().err
+    assert "does not answer" in err
+    assert "bind: address already in use" in err
+    assert "line 15" in err and "line 14" not in err, "the last five lines, no more"
+    assert "downloads the Metal backend" not in err
+    assert "launchctl print gui/" in err
+
+
+def test_a_readiness_timeout_names_the_backend_download_only_before_it_happened(
+    native_install, monkeypatch, capsys
+):
+    from lib import status
+
+    argv, home = native_install
+    monkeypatch.setattr(status, "run_command", FakeHost(FakeLaunchctl()))
+    monkeypatch.setattr(localai_native, "probe", lambda url, opener=None: False)
+    for backend in (home / "backends").glob("*"):
+        shutil.rmtree(backend)
+
+    assert _cli(argv, "localai-native-start", "--wait=0") == 0
+    err = capsys.readouterr().err
+    assert "is empty or missing" in err
+    assert "first start downloads the Metal backend" in err
+
+
+def test_the_listeners_are_read_from_lsof():
+    seen: list[list[str]] = []
+
+    def run(cmd, timeout):
+        seen.append(list(cmd))
+        return CommandResult(0, "p123\ncpython3.12\np456\ncnginx\n", "")
+
+    found = localai_native.listeners("8080", run=run)
+    assert found == [
+        localai_native.Listener(123, "python3.12"),
+        localai_native.Listener(456, "nginx"),
+    ]
+    assert seen == [["lsof", "-nP", "-iTCP:8080", "-sTCP:LISTEN", "-Fpc"]]
+    assert localai_native.listeners("not-a-port", run=run) == []
+    assert localai_native.listeners("8080", run=lambda c, t: CommandResult(127, "", "gone")) == []
+
+
+def test_a_free_port_is_no_conflict():
+    ran: list[object] = []
+    assert localai_native.port_conflict(
+        {"LOCALAI_EXT_PORT": "8200"}, free=lambda p: True, run=lambda c, t: ran.append(c)
+    ) is None
+    assert ran == [], "lsof is not asked while the bind works"
+
+
+def test_the_default_port_is_named_when_none_is_set():
+    message = localai_native.port_conflict(
+        {}, free=lambda p: False, run=lambda c, t: CommandResult(1)
+    )
+    assert message is not None and "port 8080 on 127.0.0.1" in message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows lets a second socket take a port")
+def test_a_port_with_a_listener_is_not_free_and_a_closed_one_is():
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        number = str(holder.getsockname()[1])
+        assert not localai_native.port_free(number)
+    assert localai_native.port_free(number), "a port the listener gave up is free again"
+    assert localai_native.port_free("not-a-port")
+    # bind() raises OverflowError, not OSError, outside 0-65535; left to LocalAI.
+    assert localai_native.port_free("70000")
 
 
 def test_stop_command_unloads_the_job(native_install, monkeypatch, capsys):

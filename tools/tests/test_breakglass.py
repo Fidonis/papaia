@@ -23,6 +23,7 @@ import pytest
 from test_lifecycle import PERSON, _ms, _rows, lc, stack  # noqa: F401  (fixture)
 
 from lib import breakglass as bg
+from lib import keycloak_admin_path
 from lib import lifecycle_account as la
 from lib import realm_sync as rs
 from lib import service_account_keys as sak
@@ -441,6 +442,8 @@ class Ctl:
             return self.tty
 
         monkeypatch.setattr(service_accounts, "_connection", connection)
+        # Keycloak is reached here, as in a container or with a published port.
+        monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: False)
         monkeypatch.setattr(kcs, "_wait_for_keycloak", wait)
         monkeypatch.setattr(rs, "MasterAdmin", master)
         monkeypatch.setattr(bg, "open_tty", terminal)
@@ -892,3 +895,268 @@ def test_the_documents_describe_the_option_next_to_the_test_trust_anchor():
     assert readme.index("`--test-trust-anchor=FILE`: release candidates") < readme.index(
         "`--test-password-file=FILE`: the emergency account in a test"
     )
+
+
+# ── Keycloak without a host port: the one-shot container ────────────────────
+
+
+class OneShot:
+    """`breakglass.main` on a host where Keycloak publishes no port: the command goes to the
+    one-shot container (`keycloak_admin_path.run_output`), which the double answers with the
+    status `code` and the output it is given. `calls` holds what the container was asked."""
+
+    def __init__(self, monkeypatch, config: Path, tty, *, code=0, out="", err="") -> None:
+        self.config, self.tty = config, tty
+        self.code, self.out, self.err = code, out, err
+        self.calls: list[tuple[list[str], str | None]] = []
+        self.events: list[str] = []
+
+        def run_output(root, config_dir, repo_root, command, *, runner=None, stdin=None):
+            self.events.append("container")
+            self.calls.append((list(command), stdin))
+            return self.code, self.out, self.err
+
+        def terminal():
+            self.events.append("tty")
+            if self.tty is None:
+                raise bg.BreakglassError(bg.NO_TERMINAL)
+            return self.tty
+
+        monkeypatch.setattr(keycloak_admin_path, "needs_oneshot", lambda root: True)
+        monkeypatch.setattr(keycloak_admin_path, "run_output", run_output)
+        monkeypatch.setattr(bg, "open_tty", terminal)
+        from lib import service_accounts
+
+        monkeypatch.setattr(
+            service_accounts, "_connection",
+            lambda tree, config_dir: pytest.fail("Keycloak was reached from the host"),
+        )
+
+    def run(self, action, repo, *, test_file=None, address="betrieb@example.test") -> int:
+        return bg.main(
+            action, {}, self.config, address=address if action == "create" else None,
+            test_password_file=None if test_file is None else str(test_file), repo_root=repo,
+        )
+
+
+class _Tty(io.StringIO):
+    def close(self) -> None:  # the command closes it; the test still reads it
+        pass
+
+
+def _one_shot(monkeypatch, config, tty="tty", **kwargs) -> OneShot:
+    return OneShot(monkeypatch, config, _Tty() if tty == "tty" else tty, **kwargs)
+
+
+def test_status_runs_in_the_one_shot_container_and_needs_no_terminal(
+    monkeypatch, config, tmp_path, capsys
+):
+    one = _one_shot(monkeypatch, config, tty=None, out='{"present": false}\n')
+    assert one.run("status", _repo(tmp_path)) == 0
+    assert one.calls == [(["breakglass-step", "--action", "status"], None)]
+    assert one.events == ["container"], "no terminal was asked for"
+    assert '"present": false' in capsys.readouterr().out
+
+
+def test_the_password_goes_to_the_container_on_standard_input_and_to_the_terminal_after_it(
+    monkeypatch, config, tmp_path, capsys
+):
+    one = _one_shot(monkeypatch, config, out="Done. 'papaia-ctl breakglass status' shows it.\n")
+    assert one.run("create", _repo(tmp_path)) == 0
+
+    ((command, stdin),) = one.calls
+    assert command == [
+        "breakglass-step", "--action", "create", "--address", "betrieb@example.test"
+    ]
+    password = stdin.strip()
+    assert len(password) == 32 and password.isalnum() and stdin.endswith("\n")
+    assert password not in " ".join(command), "not in the command line"
+    # The terminal shows it once, after the container, and nothing else does.
+    assert one.tty.getvalue().count(password) == 1
+    assert one.events == ["tty", "container"]
+    captured = capsys.readouterr()
+    assert password not in captured.out + captured.err
+    assert "Done." in captured.out and "one-shot container" in captured.out
+
+
+def test_rotate_hands_a_new_password_over_the_same_way(monkeypatch, config, tmp_path, capsys):
+    one = _one_shot(monkeypatch, config)
+    assert one.run("rotate", _repo(tmp_path)) == 0
+    ((command, stdin),) = one.calls
+    assert command == ["breakglass-step", "--action", "rotate"]
+    assert one.tty.getvalue().count(stdin.strip()) == 1
+    assert "rotated" in one.tty.getvalue()
+
+
+@pytest.mark.parametrize("code, expected", [(1, 1), (2, 2), (3, 1), (125, 1)])
+def test_a_failed_container_shows_no_password(
+    monkeypatch, config, tmp_path, capsys, code, expected
+):
+    one = _one_shot(monkeypatch, config, code=code, err="Refused: no\n")
+    assert one.run("create", _repo(tmp_path)) == expected
+    ((_, stdin),) = one.calls
+    assert one.tty.getvalue() == "", "a password Keycloak does not hold is not shown"
+    captured = capsys.readouterr()
+    assert stdin.strip() not in captured.out + captured.err
+    assert "Refused: no" in captured.err
+
+
+def test_a_password_that_is_in_force_is_shown_although_a_later_step_failed(
+    monkeypatch, config, tmp_path, capsys
+):
+    err = "Refused: the new password is set, but x; run 'rotate' again\n"
+    one = _one_shot(monkeypatch, config, code=bg.PASSWORD_SET_EXIT, err=err)
+    assert one.run("rotate", _repo(tmp_path)) == 2
+    ((_, stdin),) = one.calls
+    assert one.tty.getvalue().count(stdin.strip()) == 1
+    assert "run 'rotate' again" in capsys.readouterr().err
+
+
+def test_without_a_terminal_the_container_is_not_started(monkeypatch, config, tmp_path, capsys):
+    one = _one_shot(monkeypatch, config, tty=None)
+    assert one.run("create", _repo(tmp_path)) == 2
+    assert one.calls == [], "nothing was started"
+    assert "no terminal" in capsys.readouterr().err
+
+
+def test_the_test_password_file_gets_the_password_the_container_was_given(
+    monkeypatch, config, tmp_path, target
+):
+    one = _one_shot(monkeypatch, config, tty=None)
+    assert one.run("create", _repo(tmp_path), test_file=target) == 0
+    ((_, stdin),) = one.calls
+    assert target.read_text(encoding="ascii") == stdin
+    assert _mode(target) == 0o600
+
+
+def test_a_failed_container_removes_the_test_password_file_again(
+    monkeypatch, config, tmp_path, target
+):
+    one = _one_shot(monkeypatch, config, tty=None, code=1)
+    assert one.run("create", _repo(tmp_path), test_file=target) == 1
+    assert not target.exists()
+
+
+def test_the_step_sets_the_password_it_was_given_and_shows_nothing(
+    monkeypatch, realm, config, keys, records, capsys
+):
+    from lib import keycloak_role_sync as kcs
+    from lib import service_accounts
+
+    monkeypatch.setattr(
+        service_accounts, "_connection", lambda tree, config_dir: ("https://k.test", None, "x", {})
+    )
+    monkeypatch.setattr(kcs, "_wait_for_keycloak", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rs, "MasterAdmin", lambda *a: type("M", (), {"call": realm.call})())
+    password = "Ab3" * 10 + "Zz"
+
+    assert bg.run_step("create", {}, config, address="betrieb@example.test",
+                       password=password) == 0  # fmt: skip
+    assert realm.passwords[GLASS] == password
+    assert bg.recorded_ids(records) == frozenset({GLASS})
+    captured = capsys.readouterr()
+    assert password not in captured.out + captured.err
+
+    other = "Cd4" * 10 + "Yy"
+    assert bg.run_step("rotate", {}, config, password=other) == 0
+    assert realm.passwords[GLASS] == other
+    assert other not in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("password", [None, "", "short", "x" * 33, "a" * 31 + "!", "a b" * 11])
+def test_the_step_refuses_a_password_that_is_not_one_the_command_makes(
+    monkeypatch, realm, config, capsys, password
+):
+    from lib import service_accounts
+
+    monkeypatch.setattr(
+        service_accounts, "_connection", lambda *a: pytest.fail("Keycloak was reached")
+    )
+    assert bg.run_step("create", {}, config, address="betrieb@example.test",
+                       password=password) == 2  # fmt: skip
+    assert "standard input" in capsys.readouterr().err
+
+
+def test_the_step_ends_with_its_own_status_when_the_password_is_in_force_but_the_record_fails(
+    monkeypatch, realm, config, keys, records, capsys
+):
+    from lib import keycloak_role_sync as kcs
+    from lib import service_accounts
+
+    monkeypatch.setattr(
+        service_accounts, "_connection", lambda tree, config_dir: ("https://k.test", None, "x", {})
+    )
+    monkeypatch.setattr(kcs, "_wait_for_keycloak", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rs, "MasterAdmin", lambda *a: type("M", (), {"call": realm.call})())
+    password = "Ef5" * 10 + "Xx"
+    assert bg.run_step("create", {}, config, address="betrieb@example.test",
+                       password=password) == 0  # fmt: skip
+
+    def refuse(*args, **kwargs):
+        raise bg.BreakglassError("the record of the emergency account cannot be written: x")
+
+    monkeypatch.setattr(bg, "_store", refuse)
+    again = "Gh6" * 10 + "Ww"
+    assert bg.run_step("rotate", {}, config, password=again) == bg.PASSWORD_SET_EXIT
+    assert realm.passwords[GLASS] == again
+    assert "run 'rotate' again" in capsys.readouterr().err
+
+
+def test_the_step_reads_its_password_from_a_pipe_only(monkeypatch, config, tmp_path, capsys):
+    import argparse
+
+    from lib import cli
+
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        bg, "run_step", lambda action, tree, config_dir, **kwargs: seen.append(kwargs) or 0
+    )
+    args = argparse.Namespace(
+        config_dir=str(config), repo_root=str(tmp_path), action="rotate", address=None,
+        correlation_id=None,
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Ij7" * 10 + "Vv\n"))
+    assert cli.cmd_breakglass_step(args) == 0
+    assert seen[0]["password"] == "Ij7" * 10 + "Vv"
+
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", Terminal("typed\n"))
+    assert cli.cmd_breakglass_step(args) == 2
+    assert "not a terminal" in capsys.readouterr().err
+    assert len(seen) == 1
+
+
+CHECKOUT = Path(__file__).resolve().parents[2]
+
+
+def test_the_container_reads_standard_input_only_when_it_is_asked_to(tmp_path):
+    root = {"COMPOSE_PROJECT_NAME": "papaia"}
+    command = ["breakglass-step", "--action", "rotate"]
+    plain = keycloak_admin_path.oneshot_argv(root, tmp_path, CHECKOUT, command)
+    piped = keycloak_admin_path.oneshot_argv(root, tmp_path, CHECKOUT, command, stdin=True)
+    assert "--interactive" not in plain
+    assert "--interactive" in piped and piped[:4] == ["docker", "run", "--rm", "--interactive"]
+    assert [a for a in piped if a != "--interactive"] == plain
+
+
+def test_run_output_hands_the_value_to_the_container_on_standard_input_only(tmp_path):
+    calls: list[tuple[list[str], dict]] = []
+
+    def runner(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return type("Done", (), {"returncode": 0, "stdout": "o", "stderr": ""})()
+
+    root = {"COMPOSE_PROJECT_NAME": "papaia"}
+    command = ["breakglass-step", "--action", "rotate"]
+    result = keycloak_admin_path.run_output(
+        root, tmp_path, CHECKOUT, command, runner=runner, stdin="secret-value\n"
+    )
+    assert result == (0, "o", "")
+    (argv, kwargs), = calls
+    assert kwargs["input"] == "secret-value\n" and "--interactive" in argv
+    assert "secret-value" not in " ".join(argv)
+    keycloak_admin_path.run_output(root, tmp_path, CHECKOUT, command, runner=runner)
+    assert "input" not in calls[1][1] and "--interactive" not in calls[1][0]
