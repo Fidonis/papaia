@@ -172,7 +172,8 @@ def test_start_is_refused_until_the_certificates_are_handed_over(
 
     def handed(path):
         info = real(path)
-        uid = 999 if "studio-db" in str(path) else 10001
+        # Each key as its service's user owns it, whoever runs the tests.
+        uid = {"studio-db": 999, "papaia-lifecycle": 1000}.get(Path(path).parent.name, 10001)
         return os.stat_result((*info[:4], uid, *info[5:10]))
 
     monkeypatch.setattr(service_files, "_stat", handed)
