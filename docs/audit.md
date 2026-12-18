@@ -823,6 +823,13 @@ and the gateway logs the reason code (`papaia_audit_delivery: failed …`), neve
 row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)).
 
+`mcp-qdrant` is the audience of the RAG search server. While the core profile `rag` is on,
+the core serves it itself (`src/ai/rag/exposes.yaml`), no add-on owns it, and `start`
+issues its certificate into `infra/audit/clients/mcp-qdrant/` for `qdrant-mcp` (user 999).
+From qdrant-mcp-rbac 0.6.0 on the server writes its rows into a SQLite outbox on the volume
+`qdrant-mcp-audit` and delivers them on `papaia-audit-ingest-net`; the pinned 0.5.3 writes
+none ([rag.md](rag.md#audit-rows-of-the-search-server)).
+
 `papaia-ctl` itself is the source `papaia-ctl`: its commands write their rows into
 `$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl` (counter `papaia-ctl.seq`, under an
 flock while a command writes). While the `audit` profile is on, `start` issues the

@@ -103,3 +103,24 @@ which fetch pages from outside. A conversation can use them and the search serve
 While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
 Keep the web search in an installation whose collections are `public`, or set the header to
 `public` while it runs.
+
+## Audit rows of the search server
+
+From qdrant-mcp-rbac 0.6.0 on the search server writes one `papaia.audit/1` row per access
+decision (reads it refuses, changes of grants and of the data class of a collection) as the
+audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it already:
+
+- `start` issues the client certificate of `mcp-qdrant` into
+  `$PAPAIA_CONFIG_DIR/infra/audit/clients/mcp-qdrant/`, mounted read-only at
+  `/run/papaia/audit` (`AUDIT_TLS_DIR`);
+- the outbox lies on the named volume `qdrant-mcp-audit` at `/var/lib/qdrant-mcp-rbac`
+  (`AUDIT_OUTBOX_PATH`); the image runs as 999:999 and provides that folder, so the new volume
+  takes over its owner;
+- `qdrant-mcp` joins `papaia-audit-ingest-net` to reach `papaia-audit:8443`
+  (`AUDIT_INGEST_URL`), as `AUDIT_SOURCE=mcp-qdrant`.
+
+The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
+professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
+`set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
+(catalog entry `qdrant.collections`). The pinned 0.5.3 ignores all of these settings and does
+not offer the operation; they take effect with the pin of 0.6.0 (Fidonis/papaia#864).

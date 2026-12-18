@@ -265,6 +265,27 @@ exposes:
         data_class_max: internal
         rights_check: server
         role_hint: "Collection administrators only"
+      # From qdrant-mcp-rbac 0.6.0 on; the pinned 0.5.3 does not offer it yet.
+      - name: set_collection_class
+        version: 1
+        title: {de: "Datenklasse festlegen", en: "Set data class"}
+        via: tools
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, data_class]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            data_class:
+              enum: [public, internal, partner_contact, personal, employee, confidential,
+                     special, professional_secret]
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: collection, id_field: collection}
+        rights_check: server
+        role_hint: "Collection administrators only"
       - name: describe_access
         version: 1
         title: {de: "Eigene Rechte anzeigen", en: "Describe own access"}

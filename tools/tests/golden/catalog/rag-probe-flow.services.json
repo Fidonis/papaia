@@ -853,6 +853,54 @@
           "role_hint": "Collection administrators only"
         },
         {
+          "name": "set_collection_class",
+          "version": 1,
+          "title": {
+            "de": "Datenklasse festlegen",
+            "en": "Set data class"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "data_class"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "data_class": {
+                "enum": [
+                  "public",
+                  "internal",
+                  "partner_contact",
+                  "personal",
+                  "employee",
+                  "confidential",
+                  "special",
+                  "professional_secret"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "resource": {
+            "type": "collection",
+            "id_field": "collection"
+          },
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
           "name": "describe_access",
           "version": 1,
           "title": {
@@ -941,7 +989,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:b4114c1738fa58b012a5e32c13113a664c0e8041e86523d2112753d2c9556181"
+      "content_hash": "sha256:f5e1c1cdee41516871c26a2e0f28a96fafedb59fd22134fe25a18e6441a275ec"
     }
   ],
   "models": [],

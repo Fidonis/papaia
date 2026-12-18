@@ -68,7 +68,7 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
 # only peer; the services the chat, the manager and the edge reach stay on papaia-net.
 NETWORKS = {
     "qdrant": ["papaia-net"],
-    "qdrant-mcp": ["papaia-net"],
+    "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net"],
     "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-rag-extract-net"],
 }
