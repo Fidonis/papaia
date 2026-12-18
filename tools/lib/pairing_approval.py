@@ -575,6 +575,7 @@ def approve(
         detail = None
         if counts:
             # Only the effects shrink: who asked and who confirmed stays as recorded.
+            _named(person)
             updated, operation, outcome = existing, "approve", "confirmed"
         elif alone and rs._PAIRING_PERSON_RE.match(person) and existing.requested_by in (
             None,

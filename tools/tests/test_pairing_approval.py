@@ -995,6 +995,15 @@ def test_a_pairing_confirmed_by_two_persons_stays_confirmed_when_narrowed(tmp_pa
     assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", "host:bert")
 
 
+def test_an_unknown_acting_person_narrows_no_confirmed_pairing(tmp_path):
+    config = _requested(tmp_path, four_eyes="off")
+    before = rs.pairings_path(config).read_bytes()
+
+    with pytest.raises(pa.PairingError):
+        pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", ["r"], person="nobody")
+    assert rs.pairings_path(config).read_bytes() == before
+
+
 @pytest.mark.parametrize("effects", [["r", "w", "d", "x"], ["r", "x"]])
 def test_more_or_other_effects_than_confirmed_need_a_revocation(tmp_path, effects):
     config = _requested(tmp_path, {**WORK_PAPERLESS, "effects": ["r", "w"]}, four_eyes="off")
