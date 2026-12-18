@@ -91,6 +91,11 @@ A value out of range is named by `checks run` and `doctor alerting`, and the def
   result, and where the mails go.
 - `papaia-ctl checks timer enable|disable|status`: the systemd timer above.
 
+Run `sudo papaia-ctl checks timer disable` before a rollback to a release below 1.15, which
+has no `checks` command. `papaia-ctl uninstall` removes the timer when it runs as root and
+names the commands that remove it otherwise. `doctor alerting` also warns when no run has
+finished for an hour although the timer is active.
+
 ## Declaring checks in an add-on
 
 An add-on declares checks in `papaia-app.yaml` under `checks` (a core of `addon_api` 25 or
@@ -109,7 +114,8 @@ checks:
 - `command` is a list of arguments, run with `docker exec` in the running container of the
   service; there is no shell. A check exits 0 when all is well; otherwise it prints a short
   reason without personal data (it goes into a mail) and exits non-zero. A check that does
-  not answer within `timeout` fails with that.
+  not answer within `timeout` fails with that. Docker does not end the process inside the
+  container then, so a check that can hang bounds its own run time.
 - `every` takes minutes, hours or days, not a cron expression as in the first proposal of
   the feature: one timer of the host runs the checks, and an interval is all it needs to
   decide what is due. A `schedule:` field is refused with a message that names `every:`.
@@ -143,7 +149,7 @@ last result of every check. The addresses are not in it.
 | Field | Meaning |
 | --- | --- |
 | `format` | `papaia.checks/1`; a reader refuses another value |
-| `generated_at` | End of the run, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
+| `generated_at` | Start of the run, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `checks[].addon` | The add-on's name, `core` for the core's checks |
 | `checks[].id` | The check's id |
 | `checks[].status` | `ok`, `fail`, `warn`, `skip` (its service does not run), `off` (`ALERT_CHECKS_DISABLED`) or `pending` (not run yet) |

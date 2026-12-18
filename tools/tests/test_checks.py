@@ -348,6 +348,7 @@ def test_the_mail_goes_to_the_sendmail_of_the_running_relay(config):
         "--", "ops@example.org", "it@example.org",
     ], 60, b"mail")]
     assert "label=com.docker.compose.project=papaia-itest" in docker.calls[0]
+    assert "label=com.docker.compose.oneoff=False" in docker.calls[0]
 
 
 def test_a_relay_that_refuses_or_does_not_run_is_named(config):
@@ -796,6 +797,63 @@ def test_a_timer_that_cannot_be_written_ends_with_its_reason(config, monkeypatch
     monkeypatch.setattr(checks_timer, "enable", refuse)
     assert checks.main(config, config.parent, "timer-enable") == 1
     assert "ERROR: 'checks timer enable' writes system units" in capsys.readouterr().err
+
+
+def test_a_check_that_crashes_is_a_problem_and_the_others_run(tmp_path, config, relay):
+    _addon(tmp_path, config, "paperless", PAPERLESS_CHECKS)
+    docker, mailbox = Docker(), Mailbox()
+
+    def broken(cmd, timeout=None):
+        if "mail_failures" in cmd:
+            raise RuntimeError("boom")
+        return docker(cmd, timeout)
+
+    checks.run(config, config.parent, runner=broken, sender=mailbox, now=T0, host="host-1")
+    state = _state(config)
+    assert state["paperless/mail-fetch-failures"]["status"] == checks.FAIL
+    assert "RuntimeError" in state["paperless/mail-fetch-failures"]["reason"]
+    assert state["paperless/inbox-age"]["status"] == checks.OK
+    assert len(mailbox.sent) == 1
+
+
+def test_a_sent_mail_is_not_sent_again_when_its_audit_row_fails(
+    tmp_path, config, relay, monkeypatch, capsys
+):
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(images, "append_audit", full)
+    _addon(tmp_path, config, "paperless", PAPERLESS_CHECKS[:1])
+    docker, mailbox = Docker(), Mailbox()
+    docker.results["python3"] = CommandResult(1, "broken")
+    _run(config, docker, mailbox)
+    _run(config, docker, mailbox, now=T0 + timedelta(hours=1))
+    assert len(mailbox.sent) == 1
+    assert "audit row could not be written" in capsys.readouterr().err
+
+
+def test_uninstall_removes_the_timer_of_its_configuration_only(tmp_path):
+    units, mine, other = tmp_path / "units", Path("/srv/config"), Path("/srv/other")
+    units.mkdir()
+    systemd = Systemd(units)
+    assert checks_timer.leftover(mine, "papaia", systemd.host) is None
+    checks_timer.enable(Path("/srv/papaia"), mine, "papaia", systemd.host)
+    assert checks_timer.leftover(other, "papaia", systemd.host) is None
+    plain = checks_timer.Host(unit_dir=units, run=systemd, is_root=lambda: False,
+                              has_systemd=lambda: True)
+    assert "sudo systemctl disable --now papaia-checks-papaia.timer" in (
+        checks_timer.leftover(mine, "papaia", plain) or ""
+    )
+    assert "removed" in (checks_timer.leftover(mine, "papaia", systemd.host) or "")
+    assert list(units.iterdir()) == []
+
+
+def test_doctor_warns_when_an_active_timer_finishes_no_run(tmp_path, config, relay):
+    _run(config, Docker(), Mailbox())
+    assert _doctor(config, now=T0 + timedelta(minutes=30)).status == doctor.PASS
+    result = _doctor(config, now=T0 + timedelta(hours=2))
+    assert result.status == doctor.WARN
+    assert "journalctl" in result.summary
 
 
 # ── doctor ────────────────────────────────────────────────────────────────────

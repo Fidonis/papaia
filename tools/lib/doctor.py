@@ -2710,6 +2710,9 @@ def check_contact_point(ctx: Context) -> CheckResult:
 
 # Without a check run for this long, no timer is taken to run them.
 ALERT_RUN_STALE_SECONDS = 15 * 60
+# With an active timer a run finishes well within this: it starts no check after 15 minutes
+# and systemd ends it after 30.
+ALERT_RUN_OVERDUE_SECONDS = 60 * 60
 
 
 def check_alerting(ctx: Context) -> CheckResult:
@@ -2752,6 +2755,11 @@ def check_alerting(ctx: Context) -> CheckResult:
         issues.append(
             "no timer runs the checks and none ran in the last 15 minutes"
             f" ('{checks.TIMER_HINT}')"
+        )
+    elif last is not None and (now - last).total_seconds() > ALERT_RUN_OVERDUE_SECONDS:
+        issues.append(
+            f"no check run has finished since {checks.stamp(last)}"
+            " (journalctl -u 'papaia-checks-*' shows why)"
         )
     if issues:
         return CheckResult(name, WARN, "; ".join(issues), details)

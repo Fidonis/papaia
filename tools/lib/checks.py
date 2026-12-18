@@ -404,6 +404,8 @@ def _container(run: Runner, project: str, service: str) -> str | None:
             "docker", "ps", "-q",
             "--filter", f"label=com.docker.compose.project={project}",
             "--filter", f"label=com.docker.compose.service={service}",
+            # Not a one-off container of `compose run`: the check belongs to the service.
+            "--filter", "label=com.docker.compose.oneoff=False",
             "--filter", "status=running",
         ],
         status.DOCKER_TIMEOUT_SECONDS,
@@ -650,7 +652,12 @@ def _deliver(
     reason = (sender or through_relay)(config_dir, relay.from_address, settings.mail_to,
                                        message)
     if reason is None:
-        _audit(config_dir, len(settings.mail_to), len(failing), len(recovered))
+        try:
+            _audit(config_dir, len(settings.mail_to), len(failing), len(recovered))
+        except OSError as exc:
+            # The mail is out: losing the run's state would send it again every time.
+            print(f"WARNING: the alert mail was sent, but its audit row could not be written:"
+                  f" {exc}", file=sys.stderr)
     return reason
 
 
@@ -710,11 +717,15 @@ def run(
                 else {**base, "status": PENDING, "reason": "", "last_run": None}
             )
             continue
-        if item.doctor:
-            result, reason = _run_core_check(item, config_dir, repo_root, probe, moment,
-                                             settings)
-        else:
-            result, reason = _run_addon_check(item, probe, execute)
+        try:
+            if item.doctor:
+                result, reason = _run_core_check(item, config_dir, repo_root, probe, moment,
+                                                 settings)
+            else:
+                result, reason = _run_addon_check(item, probe, execute)
+        except Exception as exc:  # noqa: BLE001 - one broken check must not silence the rest
+            result = FAIL if check.severity == "high" else WARN
+            reason = reason_of(f"the check could not run: {type(exc).__name__}: {exc}")
         entry: dict[str, Any] = {**base, "status": result, "reason": reason,
                                  "last_run": now_stamp}
         was_problem = before is not None and before.get("status") in PROBLEMS
@@ -727,6 +738,8 @@ def run(
             entry.update(status=before["status"], reason=before.get("reason", ""),
                          skipped=reason, since=before.get("since"),
                          last_alert=before.get("last_alert"))
+        elif result == SKIP and before is not None and before.get("recovered"):
+            entry["recovered"] = True  # still owed
         elif result == OK and before and (
             (was_problem and before.get("last_alert")) or before.get("recovered")
         ):
@@ -893,6 +906,14 @@ def main(
             print(format_listing(doc, Settings.load(config_dir).mail_to))
         return 0
     project = status.compose_project(config_dir)
+    if action == "uninstall":
+        try:
+            message = checks_timer.leftover(config_dir, project)
+        except checks_timer.TimerError as exc:
+            message = f"WARNING: {exc}"
+        if message:
+            print(message)
+        return 0
     if action == "timer-status":
         found = checks_timer.state(project)
         seen = last_run(config_dir)

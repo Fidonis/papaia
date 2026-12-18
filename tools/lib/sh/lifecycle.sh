@@ -1625,6 +1625,8 @@ cmd_uninstall() {
         if ! py_cli localai-native-uninstall ${native_flags[@]+"${native_flags[@]}"}; then
             warn "The native LocalAI was not removed completely (see above)."
         fi
+        # The timer of 'checks timer enable' would keep running without its configuration.
+        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
     fi
 
     # The add-ons' `down`; with --clean-up their volumes go as well.

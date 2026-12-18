@@ -5174,7 +5174,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_checks.add_argument(
         "--action",
         required=True,
-        choices=("run", "list", "timer-enable", "timer-disable", "timer-status", "offer"),
+        choices=(
+            "run", "list", "timer-enable", "timer-disable", "timer-status", "offer", "uninstall",
+        ),
     )
     p_checks.add_argument("--json", action="store_true")
     p_checks.add_argument("--no-mail", action="store_true")

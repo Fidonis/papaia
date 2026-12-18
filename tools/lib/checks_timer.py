@@ -159,6 +159,31 @@ def enable(repo_root: Path, config_dir: Path, project: str, host: Host | None = 
     return f"{name}.timer"
 
 
+def leftover(config_dir: Path, project: str, host: Host | None = None) -> str | None:
+    """For `uninstall`, before the configuration goes: the timer of this configuration is
+    removed when run as root, else the commands that remove it are named. None when there
+    is no timer of this configuration."""
+    host = host or Host()
+    name = unit_name(project)
+    service = host.unit_dir / f"{name}.service"
+    timer = host.unit_dir / f"{name}.timer"
+    try:
+        text = service.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if f"--config-dir={config_dir}\n" not in text:
+        return None
+    if host.has_systemd() and host.is_root():
+        disable(project, host)
+        return "The check timer is stopped and removed."
+    return (
+        f"WARNING: the check timer {name}.timer stays installed; remove it with:\n"
+        f"  sudo systemctl disable --now {name}.timer\n"
+        f"  sudo rm {timer} {service}\n"
+        "  sudo systemctl daemon-reload"
+    )
+
+
 def disable(project: str, host: Host | None = None) -> bool:
     """Stop the timer and remove both units. False when there was none."""
     host = host or Host()
