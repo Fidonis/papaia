@@ -165,7 +165,12 @@ _SURFACE_CHANGED = (
 # one host timer and mails the operator through the internal relay; lib/checks.py,
 # docs/alerting.md. A core below 25 would install the add-on and never run its checks, so
 # the gate refuses the key there (GENERATION_FEATURES).
-ADDON_API_WINDOW = (1, 25)
+# Gen 26 (additive, no manifest key): the CA of the service behind the personal area of a
+# `personal_settings` declaration of contract 2 (the `address` of its `exposes` entry of kind
+# `me`) reaches Mein Bereich in `module-ca/`, as for the `endpoint` of contract 1. An older
+# core writes none, so an add-on that serves a contract-2 area over https declares
+# addon_api 26 and an older core refuses it at the gate.
+ADDON_API_WINDOW = (1, 26)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -260,6 +265,12 @@ ADDON_API_GENERATIONS = {
         "`checks:` (docs/alerting.md): an add-on declares health checks, each a command run"
         " in the running container of one of its services; the core runs them on an interval"
         " and mails the operator when one fails"
+        ),
+    26: (
+        "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
+        " service a `personal_settings` declaration of contract 2 names through its"
+        " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
+        " the `endpoint` of contract 1; ADR 0044)"
     ),
 }
 
