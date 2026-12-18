@@ -1592,6 +1592,19 @@ def _print_upgrade_followups(
             hint = (hints.get(item["key"]) or {}).get("hint")
             suffix = f" ({hint})." if hint else "."
             steps.append(f"Set {item['key']} in {bundle_env_path}{suffix}")
+    if by_hand:
+        # An imported client has its own secret, whatever class its key has in the plan
+        # (a generated value is not the one the client holds).
+        listed = {
+            item["key"] for item in plan["env"]["new"]
+            if item["class"] == addon_upgrade.KEY_REPLACE_SECRET
+        }
+        for entry in entries:
+            if entry["path"] in keycloak["clients_added"] and entry["secret_env"] not in listed:
+                steps.append(
+                    f"Enter the secret of the imported client {entry['path']} in "
+                    f"{bundle_env_path} as {entry['secret_env']}."
+                )
     # A note the new version adds (`install_notes`): what `addon install` would have listed
     # for it. A plan of an earlier shape has none.
     for note in plan["manifest"].get("install_notes_added") or []:

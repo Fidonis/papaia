@@ -413,6 +413,11 @@ def print_keycloak_checklist(
         for k, v in bundle_vals.items()
         if v.startswith("REPLACE_WITH_") and k not in managed_keys
     ]
+    # A client that is imported by hand: its secret is entered whatever the .env holds now,
+    # also a value generated for it, which the imported client does not have.
+    replace_keys += [
+        k for k in dict.fromkeys(c["secret_env"] for c in by_hand) if k not in replace_keys
+    ]
 
     # Written by hand in the manifest: a single step as a plain string is a list of one,
     # not one step per character.

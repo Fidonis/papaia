@@ -83,6 +83,22 @@ def test_the_managed_client_of_an_addon_on_another_node_is_a_manual_import(tmp_p
     assert "REPLACE_WITH" not in out
 
 
+def test_the_secret_to_enter_is_listed_also_when_the_env_holds_a_generated_one(
+    tmp_path, capsys
+):
+    addon_path, config_dir, manifest = _wiki(tmp_path, node="edge")
+    bundle_env = config_dir / "addons" / "wiki" / ".env"
+    bundle_env.write_text("KC_WIKI_SECRET=0123456789abcdef\n", encoding="utf-8")
+
+    reporting.print_keycloak_checklist("wiki", manifest, addon_path, config_dir)
+
+    out = capsys.readouterr().out
+    secrets = out.split("After importing, enter the client secrets in:")[1]
+    assert "KC_WIKI_SECRET" in secrets
+    assert "the secret of the client you imported" in secrets
+    assert "0123456789abcdef" not in out
+
+
 def test_an_addon_on_another_node_without_a_managed_client_has_the_checklist_it_had(
     tmp_path, capsys
 ):

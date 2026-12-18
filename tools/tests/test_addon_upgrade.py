@@ -1072,6 +1072,21 @@ def test_upgrade_followups_name_the_import_for_an_addon_off_the_node_of_keycloak
     assert "Set KC_WIKI_SECRET in" in out
 
 
+def test_upgrade_followups_ask_for_the_secret_of_a_new_client_imported_by_hand(
+    tmp_path, capsys
+):
+    # The key is not one the operator replaces in the plan (the upgrade generates it).
+    plan, manifest = _managed_followup_plan(["kc/wiki.json"])
+
+    cli_addon._print_upgrade_followups(
+        plan, manifest, tmp_path / ".env", clients_synced=False, elsewhere=("edge", "hub")
+    )
+
+    out = capsys.readouterr().out
+    assert f"Enter the secret of the imported client kc/wiki.json in {tmp_path / '.env'} " \
+        "as KC_WIKI_SECRET." in out
+
+
 def test_upgrade_followups_keep_the_role_sync_for_an_addon_on_the_node_of_keycloak(
     tmp_path, capsys
 ):
