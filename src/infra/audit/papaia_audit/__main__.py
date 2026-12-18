@@ -133,19 +133,18 @@ class PgStore:
 
 
 class Sources:
-    """sources.json, re-read whenever its modification time or size changes."""
+    """sources.json, re-read whenever its stamp (`read.file_stamp`) changes."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int, int] | None = None
         self._by_fingerprint: dict[str, str] = {}
         self._lock = threading.Lock()
 
     def source_of(self, certificate: bytes) -> str | None:
         with self._lock:
             try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
+                stamp = read.file_stamp(self.path.stat())
                 if stamp != self._stamp:
                     data = json.loads(self.path.read_text(encoding="utf-8"))
                     self._by_fingerprint = core.parse_sources(data)
@@ -159,20 +158,19 @@ class Sources:
 
 
 class TokenKeysFile:
-    """token-keys.json, re-read whenever its modification time or size changes; None while
+    """token-keys.json, re-read whenever its stamp (`read.file_stamp`) changes; None while
     it is missing or malformed, and then no token is accepted."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int, int] | None = None
         self._keys: read.TokenKeys | None = None
         self._lock = threading.Lock()
 
     def __call__(self) -> read.TokenKeys | None:
         with self._lock:
             try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
+                stamp = read.file_stamp(self.path.stat())
                 if stamp != self._stamp:
                     data = json.loads(self.path.read_text(encoding="utf-8"))
                     self._keys, self._stamp = read.TokenKeys.parse(data), stamp
