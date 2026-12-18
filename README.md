@@ -1077,7 +1077,8 @@ change of state (begin, each stage, a blocked module, finish, lock released) wri
 **Continuing a failed core stage.** When stage 2 fails after the checkout moved (a
 migration, the render or the start), the failure report names `papaia-ctl upgrade --resume`.
 It runs stage 2 again from the target's checkout: the migrations the ledger records are
-skipped, the configuration is applied again and the stack starts, then the module stages and
+skipped (with migrations still pending, the stack is stopped first, in case it was started
+since), the configuration is applied again and the stack starts, then the module stages and
 the finish stage follow, which end the write lock. `papaia-ctl upgrade --version=X.Y.Z`
 (the same target) does the same when the target's configuration is stamped already and
 the command would otherwise report "Already at X.Y.Z". `--resume` takes `--identity=FILE`

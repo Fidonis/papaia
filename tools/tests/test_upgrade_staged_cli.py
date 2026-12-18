@@ -626,6 +626,20 @@ def test_resume_skips_the_migrations_a_failed_core_stage_already_ran(clone: dict
     assert "No migrations to run" in resumed.stdout
 
 
+def test_resume_stops_the_stack_before_it_runs_a_pending_migration(clone: dict):
+    """The stack may have been started since the migration failed."""
+    _run(clone, "--version=1.10.0", "-y", "--insecure-images",
+         f"--identity={clone['identity']}")
+    clone["log"].write_text("")
+    resumed = _run(clone, "--resume", "-y", "--insecure-images")
+    out = resumed.stdout + resumed.stderr
+    assert resumed.returncode == 3, out
+    calls = _calls(clone)
+    assert calls and calls[0].startswith("stop lock=on"), calls
+    assert not any(c.startswith(("setup", "start", "backup")) for c in calls)
+    assert "1.10.0__forced-failure" in out
+
+
 def test_a_retry_of_the_same_target_continues_a_run_the_setup_pass_stamped(clone: dict):
     _run(clone, "--version=1.9.0", "-y", "--insecure-images",
          f"--identity={clone['identity']}", env={"START_RC": "3"})

@@ -936,6 +936,13 @@ _upgrade_continue_core() {
     local from="$1" target="$2" restore_point="$3" force="$4" distributed="$5"
     local insecure_images="$6" selection="$7"
     info "The core stage of the upgrade to $target did not complete; running it again."
+    # Migrations run with the stack stopped (tools/migrations/README.md), and a start since
+    # the failure may have brought it up again. With none pending the stack is left running.
+    local pending
+    pending="$(py_cli upgrade-plan --from="$from" --to="$target" | tr -d '\r')" || pending="MIGRATION"
+    if [[ "$pending" == *MIGRATION* ]]; then
+        cmd_stop --clean-up --addons --config-dir="$CONFIG_DIR"
+    fi
     _upgrade_apply "$from" "$target" "$restore_point" "$force" "$distributed" \
         "$insecure_images" "$selection" "$(date +%s)"
 }
