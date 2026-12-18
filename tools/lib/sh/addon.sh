@@ -577,6 +577,40 @@ _egress_attach() {
     fi
 }
 
+# After `addon upgrade` or `addon rollback` recreated the add-on from another version, its
+# egress follows the version it runs now, as `addon start` sets it up: papaia-egress joins
+# the egress network of a version that declares one (the step of _egress_attach), and leaves
+# the network of a version that does not, which the render removed the attachment for. Only
+# with the core on one host and papaia-egress running: with the core down, in a distributed
+# installation, or for an add-on that was not recreated (--no-restart, not running) nothing
+# of the core is touched, and the next `papaia-ctl start` does it. A failure is reported, not
+# fatal, and names `papaia-ctl start`.
+# $1 = addon name, $2 = 1 when the attachment override existed before the switch
+_egress_follow() {
+    local addon_name="$1" had="${2:-0}"
+    local attachment="$CONFIG_DIR/overrides/docker-compose.$addon_name.egress.override.yml"
+    [ -f "$attachment" ] || [ "$had" -eq 1 ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _core_overrides quiet
+    if [ -z "$(docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
+            --env-file "$REPO_ROOT/src/.env" ps --status running --quiet papaia-egress \
+            2>/dev/null)" ]; then
+        return 0
+    fi
+    if [ -f "$attachment" ]; then
+        _egress_attach "$addon_name"
+        return 0
+    fi
+    info "Taking papaia-egress off the egress network of $addon_name"
+    if ! docker compose -f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"} \
+            --env-file "$REPO_ROOT/src/.env" up -d --no-deps papaia-egress; then
+        warn "papaia-egress did not leave the egress network of $addon_name. Run"
+        warn "'papaia-ctl start' to retry."
+    fi
+}
+
 # After `addon start`, `addon remove` and `addon uninstall`, the Docker gate of the
 # manager learns the changed list of compose projects (the override the render just
 # wrote or removed, docs/docker-gate.md): a running gate is recreated with every usable
@@ -1226,6 +1260,10 @@ cmd_addon_upgrade() {
 
     local -a apply_extra=(--answers-file="$answers_out")
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
+    # The apply step renders the egress attachment of the new version; whether the version
+    # before had one is read first (see _egress_follow).
+    local egress_had=0
+    [ -f "$CONFIG_DIR/overrides/docker-compose.$addon_name.egress.override.yml" ] && egress_had=1
     py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} \
         ${correlated[@]+"${correlated[@]}"} ${apply_extra[@]+"${apply_extra[@]}"}
 
@@ -1252,9 +1290,10 @@ cmd_addon_upgrade() {
     fi
     py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=completed ||
         warn "The outcome of the upgrade could not be written to the audit journal."
-    # The clients, roles, scopes, key files and networks the new version declares. An
-    # add-on that does not run gets them at its `addon start`.
+    # The egress network, the clients, roles, scopes, key files and networks the new version
+    # declares. An add-on that does not run gets them at its `addon start`.
     if [ "$was_running" -eq 1 ]; then
+        _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
     if [ -n "$ADDON_RESTORE_POINT" ]; then
@@ -1414,6 +1453,10 @@ cmd_addon_rollback() {
         was_running=1
     fi
 
+    # The apply step renders the egress attachment of the old version; whether the version
+    # before had one is read first (see _egress_follow).
+    local egress_had=0
+    [ -f "$CONFIG_DIR/overrides/docker-compose.$addon_name.egress.override.yml" ] && egress_had=1
     py_cli addon-rollback-apply ${target[@]+"${target[@]}"}
 
     if [ "$restore_data" -eq 1 ]; then
@@ -1426,12 +1469,14 @@ cmd_addon_rollback() {
         # shellcheck disable=SC2034  # read by cmd_restore (backup.sh)
         RESTORE_TRIGGER="rollback"
         cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     elif [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-rollback "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the old version."
             exit 3
         fi
+        _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
     _me_web_reload_module_ca

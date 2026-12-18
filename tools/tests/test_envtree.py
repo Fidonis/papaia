@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import types
 from pathlib import Path
 
@@ -597,3 +598,42 @@ def test_sync_env_command_reports_what_it_added(repo_root, config_dir, capsys):
 
     assert cli.cmd_sync_env(args) == 0
     assert capsys.readouterr().out == ""
+
+
+def _setup_in_a_workspace(repo_root, config_dir, tmp_path, *flags):
+    from lib import cli
+
+    checkout = tmp_path / "workspace" / "papaia"
+    if not checkout.exists():
+        shutil.copytree(repo_root, checkout)
+    return cli.main(
+        ["--repo-root", str(checkout), "--config-dir", str(config_dir), "setup",
+         "--app-host=https://papaia.example.com", *flags]
+    )
+
+
+@pytest.mark.parametrize("target", ["/mnt/nas/papaia", "/srv/papaia/backup"])
+def test_a_later_setup_keeps_the_backup_target_of_the_first(
+    repo_root, config_dir, tmp_path, target
+):
+    # Fidonis/papaia#787: the path the template ships is a choice like any other once a
+    # setup has written the root .env, and the default below the workspace is for a first
+    # setup only.
+    assert _setup_in_a_workspace(repo_root, config_dir, tmp_path, f"--backup-dir={target}") == 0
+    assert common.parse_env_file(config_dir / ".env")["PAPAIA_BACKUP_DIR"] == target
+    assert _setup_in_a_workspace(repo_root, config_dir, tmp_path, "--enable-rag=true") == 0
+    assert common.parse_env_file(config_dir / ".env")["PAPAIA_BACKUP_DIR"] == target
+
+
+def test_a_later_setup_names_a_new_backup_target_when_asked(repo_root, config_dir, tmp_path):
+    assert _setup_in_a_workspace(repo_root, config_dir, tmp_path, "--backup-dir=/mnt/a") == 0
+    assert _setup_in_a_workspace(repo_root, config_dir, tmp_path, "--backup-dir=/mnt/b") == 0
+    assert common.parse_env_file(config_dir / ".env")["PAPAIA_BACKUP_DIR"] == "/mnt/b"
+
+
+def test_a_first_setup_derives_the_backup_target_below_the_workspace(
+    repo_root, config_dir, tmp_path
+):
+    assert _setup_in_a_workspace(repo_root, config_dir, tmp_path) == 0
+    expected = str(tmp_path / "workspace" / "backup")
+    assert common.parse_env_file(config_dir / ".env")["PAPAIA_BACKUP_DIR"] == expected

@@ -608,7 +608,11 @@ cmd_start() {
     # command ends non-zero with the cause and the retry command instead of the success
     # line. The proxy hosts of npm-provision grant nothing; a failure there stays a warning.
     local -a failed_steps=()
-    if ! py_cli npm-provision; then
+    local -a npm_flags=()
+    # A partial start that does not name nginx touches the proxy only when this
+    # installation's own proxy manager runs.
+    [ -n "$profiles" ] && npm_flags+=(--profiles="$profiles")
+    if ! py_cli npm-provision ${npm_flags[@]+"${npm_flags[@]}"}; then
         warn "NPM proxy-host provisioning failed. Once the stack is healthy, run 'papaia-ctl npm-provision' to retry."
     fi
 
