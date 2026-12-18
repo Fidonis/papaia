@@ -294,11 +294,37 @@ def _no_contact(monkeypatch):
         monkeypatch.setattr(npm_provision, name, refuse)
 
 
-def test_a_start_without_the_nginx_profile_does_not_contact_npm(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "holders", [(None,), (), (OTHER,)], ids=["docker-unknown", "nobody", "other-installation"]
+)
+def test_a_start_without_the_nginx_profile_does_not_contact_another_npm(
+    monkeypatch, capsys, holders
+):
+    monkeypatch.setattr(common, "in_container", lambda: False)
+    _holders(monkeypatch, *holders)
+    if not holders:
+        monkeypatch.setattr(npm_provision, "_published_by", lambda port: [])
     _no_contact(monkeypatch)
     tree = _tree("correct-password")
+    tree[""]["COMPOSE_PROJECT_NAME"] = "papaia"
     assert npm_provision.provision_npm_hosts(tree, started={"litellm", "localai"}) is True
     assert "the nginx profile is not part of this start" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("in_container", [False, True], ids=["host", "container"])
+def test_a_module_started_alone_still_reaches_the_own_proxy_manager(monkeypatch, in_container):
+    """`start --profiles=<module>` (the manager switching a module on) does not name nginx;
+    the module's host is provisioned on the installation's own running proxy manager."""
+    monkeypatch.setattr(common, "in_container", lambda: in_container)
+    _holders(monkeypatch, OWN)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        npm_provision, "_wait_for_npm", lambda base_url, timeout=60: asked.append(base_url)
+    )
+    monkeypatch.setattr(npm_provision, "_get_token", lambda *args: (_ for _ in ()).throw(KeyError))
+    with pytest.raises(KeyError):
+        npm_provision.provision_npm_hosts(_tree("pw"), started={"rag"})
+    assert asked, "the proxy manager was asked"
 
 
 def test_a_start_that_names_the_nginx_profile_provisions(monkeypatch):

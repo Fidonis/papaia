@@ -730,6 +730,24 @@ def _published_by(port: str) -> list[PortHolder] | None:
     return found
 
 
+def _project(root: dict[str, str]) -> str:
+    return root.get("COMPOSE_PROJECT_NAME", "").strip() or status.DEFAULT_PROJECT
+
+
+def _is_own(holder: PortHolder, project: str) -> bool:
+    return holder.project == project and holder.service == NPM_SERVICE
+
+
+def own_proxy_runs(root: dict[str, str], nginx: dict[str, str]) -> bool:
+    """Whether this installation's own proxy manager is known to run: on the host, its
+    container publishes `NPM_API_LOCAL_PORT`. Inside a container (papaia-manager) the
+    proxy manager is the service on the stack's own network and is taken as running."""
+    if common.in_container():
+        return True
+    holders = _published_by(nginx.get("NPM_API_LOCAL_PORT", "8181")) or []
+    return any(_is_own(h, _project(root)) for h in holders)
+
+
 def own_proxy_problem(root: dict[str, str], nginx: dict[str, str]) -> str | None:
     """Why the proxy manager that answers on `NPM_API_LOCAL_PORT` is not this installation's,
     or None.
@@ -747,8 +765,8 @@ def own_proxy_problem(root: dict[str, str], nginx: dict[str, str]) -> str | None
     holders = _published_by(port)
     if not holders:
         return None
-    project = root.get("COMPOSE_PROJECT_NAME", "").strip() or status.DEFAULT_PROJECT
-    if any(h.project == project and h.service == NPM_SERVICE for h in holders):
+    project = _project(root)
+    if any(_is_own(h, project) for h in holders):
         return None
     elsewhere = "; ".join(h.describe() for h in holders)
     return (
@@ -1081,8 +1099,10 @@ def provision_npm_hosts(
     """Create NPM proxy hosts for all active services, skipping existing ones.
 
     No-op when REVERSE_PROXY_PROVIDER is not 'internal_nginx', or when `started` (the
-    profiles of a partial `start`) does not name `nginx`. Stops with False when the proxy
-    manager on `NPM_API_LOCAL_PORT` is another installation's (`own_proxy_problem`).
+    profiles of a partial `start`) does not name `nginx` and this installation's own proxy
+    manager is not known to run (`own_proxy_runs`): switching a module on starts its
+    profile alone and still needs its host. Stops with False when the proxy manager on
+    `NPM_API_LOCAL_PORT` is another installation's (`own_proxy_problem`).
     Idempotent: already-existing domain names are silently skipped.
     With `config_dir`, also puts the header strip into the proxy's `server_proxy.conf`
     and creates or corrects the Paperless route (lib/paperless_gate.py); with
@@ -1094,9 +1114,15 @@ def provision_npm_hosts(
     root = tree.get("", {})
     if root.get("REVERSE_PROXY_PROVIDER") != "internal_nginx":
         return True
-    if started is not None and "nginx" not in started:
+    if (
+        started is not None
+        and "nginx" not in started
+        and not own_proxy_runs(root, tree.get(_NGINX_NODE, {}))
+    ):
         print(
-            "NPM provisioning skipped: the nginx profile is not part of this start.", flush=True
+            "NPM provisioning skipped: the nginx profile is not part of this start and this"
+            " installation's proxy manager is not running.",
+            flush=True,
         )
         return True
 

@@ -3012,9 +3012,10 @@ already holds 80/443 — set other values in `.env` and put the port into the pu
 `INGRESS_HOST_IP` binds the edge alone to another address; leave it empty on a single host.
 The Nginx Proxy Manager API stays on `127.0.0.1` (`NPM_API_LOCAL_PORT`) for `papaia-ctl`.
 The port defaults to 8181 for every installation; give a second installation on the same host
-a port of its own in `infra/nginx/.env`. `start` provisions the proxy hosts only when the start
-includes the `nginx` profile, and the provisioning stops before it logs in when the container
-that publishes the port belongs to another Compose project.
+a port of its own in `infra/nginx/.env`. A start with `--profiles` that does not name `nginx`
+provisions the proxy hosts only while this installation's own proxy manager runs, and the
+provisioning stops before it logs in when the container that publishes the port belongs to
+another Compose project.
 
 Keycloak, LibreChat, LiteLLM, LocalAI, oauth2-proxy, papaia-manager, Qdrant and the NPM admin
 UI publish no port of their own: browsers reach them by host name through the edge (below),
