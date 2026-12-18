@@ -89,6 +89,21 @@ TTL_DAYS = 7
 # requires. The declaration file is `<path>/knowledge.yaml`.
 MODULE_KNOWLEDGE: dict[str, str] = {"rag": "src/ai/rag"}
 
+# One entry `rag.<collection>` per collection of the profile rag (Fidonis/papaia#870): the
+# collections are those the ingest catalog names, which papaia-manager writes (the ingester's
+# catalog folder, its earlier place as fallback). Grants and data class of a collection live
+# in Qdrant (`_rbac_acl`, `_collection_meta`), which the render does not read; an entry is
+# therefore visible to the collection administrators only (RAG_ADMIN_ROLE, the search
+# server's RBAC_ADMIN_ROLE) until the operator names its roles in overrides.yaml.
+RAG_PROFILE = "rag"
+RAG_CATALOGS = ("ai/rag/catalog/jobs.yaml", "ai/rag/jobs.yaml")
+RAG_ADMIN_ROLE = "qdrant-admin"
+RAG_PREFIX = "rag."
+RAG_CATCH_ALL = "rag.qdrant"
+RAG_SERVER = "Qdrant"
+RAG_KEY_TOOLS = ("search_collection_by_text",)
+MAX_RAG_COLLECTIONS = 200
+
 _VALID_ON_DENIED = ("hidden", "acknowledge")
 
 # ---- governance vocabulary (ADR 0016) ----
@@ -526,6 +541,17 @@ def collect_sources(
             )
         _add(data.get("sources") or [], "operator")
 
+    if RAG_PROFILE in active_profiles:
+        collections, collection_warnings = rag_collection_sources(config_dir)
+        rejection_warnings.extend(collection_warnings)
+        taken = [c for c in collections if c["id"] in entries]
+        for entry in taken:
+            rejection_warnings.append(
+                f"knowledge map: {entry['id']} is declared already "
+                f"({origins[entry['id']]}); the entry of the collection is left out"
+            )
+        _add([c for c in collections if c["id"] not in entries], f"module:{RAG_PROFILE}")
+
     inventory_warnings = _add_inventory(config_dir, repo_root, entries)
 
     override_warnings: list[str] = list(inventory_warnings)
@@ -590,6 +616,100 @@ def collect_sources(
 
     _inherit_inventory_roles(entries, overridden_fields)
     return entries, rejection_warnings + override_warnings + _collision_warnings(entries)
+
+
+def _rag_jobs(config_dir: Path) -> tuple[list[dict], dict, str | None]:
+    """The jobs and defaults of the ingest catalog, and a warning when it cannot be read.
+    No catalog is no warning: a fresh installation has no jobs yet."""
+    for rel in RAG_CATALOGS:
+        path = config_dir / rel
+        if not path.is_file():
+            continue
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            return [], {}, f"knowledge map: {rel} cannot be read ({exc.__class__.__name__})"
+        if not isinstance(doc, dict):
+            return [], {}, f"knowledge map: {rel} is not a mapping"
+        jobs = doc.get("jobs") if isinstance(doc.get("jobs"), list) else []
+        defaults = doc.get("defaults") if isinstance(doc.get("defaults"), dict) else {}
+        return [job for job in jobs if isinstance(job, dict)], defaults, None
+    return [], {}, None
+
+
+def _rag_schedule(job: dict, defaults: dict) -> str | None:
+    """`cron <expr>` or `every <interval>` of an enabled job, None for a manual one."""
+    if job.get("enabled", True) is False:
+        return None
+    base = defaults.get("schedule") if isinstance(defaults.get("schedule"), dict) else {}
+    own = job.get("schedule") if isinstance(job.get("schedule"), dict) else {}
+    merged = {**base, **own}
+    for key in ("cron", "every"):
+        value = merged.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"{key} {value.strip()}"
+    return None
+
+
+def rag_collection_sources(config_dir: Path) -> tuple[list[dict], list[str]]:
+    """One knowledge source `rag.<collection>` per collection the ingest catalog names, with
+    the collection on its access path and the freshness of the jobs that fill it. A
+    collection whose id would collide with another (the same slug, or the catch-all
+    `rag.qdrant`) is left out with a warning."""
+    jobs, defaults, problem = _rag_jobs(Path(config_dir))
+    warnings = [problem] if problem else []
+    by_collection: dict[str, list[tuple[str, str | None]]] = {}
+    for job in jobs:
+        target = job.get("target")
+        name = target.get("collection") if isinstance(target, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name) > 255:
+            continue
+        by_collection.setdefault(name, []).append(
+            (str(job.get("id", "?")), _rag_schedule(job, defaults))
+        )
+    if len(by_collection) > MAX_RAG_COLLECTIONS:
+        warnings.append(
+            f"knowledge map: the ingest catalog names {len(by_collection)} collections; "
+            f"only the first {MAX_RAG_COLLECTIONS} by name get an entry"
+        )
+    sources: list[dict] = []
+    seen: dict[str, str] = {}
+    for name in sorted(by_collection)[:MAX_RAG_COLLECTIONS]:
+        source_id = RAG_PREFIX + _slug(name)
+        if source_id == RAG_CATCH_ALL or source_id in seen:
+            other = seen.get(source_id, "the vector search as a whole")
+            warnings.append(
+                f"knowledge map: the collection {name!r} would be {source_id}, like "
+                f"{other}; it gets no entry of its own"
+            )
+            continue
+        seen[source_id] = repr(name)
+        schedules = [f"{job} ({when})" for job, when in by_collection[name] if when]
+        freshness = "as of the last ingest run" + (
+            f"; refreshed by {', '.join(schedules)}" if schedules
+            else "; no job refreshes it on a schedule"
+        )
+        sources.append({
+            "id": source_id,
+            "system": f"Document collection {name}",
+            "coverage": (
+                f"The documents ingested into the vector collection {name!r}. Good for "
+                "questions answered by these documents; the search returns only what the "
+                "asking person may read."
+            ),
+            "access": [{
+                "via": "rag",
+                "target": RAG_SERVER,
+                "collection": name,
+                "key_tools": list(RAG_KEY_TOOLS),
+                "best_for": f"semantic search in the collection {name}",
+                "freshness": freshness,
+            }],
+            # Grants are kept in Qdrant; overrides.yaml opens the entry for more roles.
+            "required_roles": [RAG_ADMIN_ROLE],
+            "governance_proposal": {"classification": "internal", "personal_data": "unknown"},
+        })
+    return sources, warnings
 
 
 def _is_inventoried(entry: dict) -> bool:

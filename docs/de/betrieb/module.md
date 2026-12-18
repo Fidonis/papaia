@@ -569,6 +569,11 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der Betreiber hebt sie im
   Overlay (`model_info.papaia_max_class: personal`), nur wenn das Modell in der Installation
   bleibt.
+- **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
+  der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
+  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
+  ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
+  nennt.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
