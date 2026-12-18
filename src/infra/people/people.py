@@ -498,8 +498,9 @@ class GroupList:
 
 class MemberClients:
     """The service accounts that may list the persons of their module, with the roles of
-    that module and the fields they receive: the list the core writes (lib/people_members.py). Read on every request,
-    so that a revoke holds at once; a missing or unreadable list admits nobody."""
+    that module and the fields they receive: the list the core writes
+    (lib/people_members.py). Read on every request, so that a revoke holds at once; a
+    missing or unreadable list admits nobody."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
