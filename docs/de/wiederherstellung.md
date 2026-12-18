@@ -104,6 +104,13 @@ höchstens 60 Minuten.
   eingeschaltet ist: `lifecycle` in `COMPOSE_PROFILES` eintragen, dann `papaia-ctl start` und
   `papaia-ctl addon start <name>`. Wer sich auf das Zurückspielen verlassen will, schaltet das Profil vorher ein.
   Einzelheiten: [docs/lifecycle.md](../lifecycle.md#restore-without-the-lifecycle-profile).
+- **Endet das Löschjournal am Ziel zu früh, startet das Add-on mit Warnung.** Meldet das Modul,
+  dass sein Journal am Sicherungsziel vor dem Stand seiner Daten endet, fehlen darin Einträge:
+  Was sie gelöscht haben, kann wieder da sein. `papaia-ctl` warnt, und `papaia-ctl doctor
+  state_epoch` meldet `warn`, bis die fehlenden Löschungen wiederholt und mit
+  `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` bestätigt sind. Fehlt
+  zugleich eine Journaldatei, bestätigt ein Lauf zuerst diesen Verlust und nennt den zweiten
+  Fall; er wird mit einem weiteren Lauf bestätigt.
 - **Jedes Modul schreibt nur sein eigenes Löschjournal.** Ein Modul sieht am Sicherungsziel
   nur seine eigene Datei `erasure-journal/<modul>.jsonl`; `epoch`, die Journale des Kerns und
   die anderer Module erreicht es nicht. So kann kein Modul Einträge eines anderen entfernen
@@ -292,7 +299,7 @@ aus). Einspielen geschieht nur über `restore`, `rollback` und `recover-snapshot
 | Ergebnis | Bedeutung | Was tun |
 |---|---|---|
 | `fail` | Ein Add-on hat sein Löschjournal noch nicht eingespielt, die Startsperre ist im Rückstand oder ihr Nachspielen scheiterte, oder `epoch` am Ziel ist beschädigt. Satz: „Datenstand älter als das Löschjournal (z. B. nach Rückspielen einer VM-Sicherung). Ausführen: papaia-ctl recover-snapshot“. | `papaia-ctl recover-snapshot`; bei beschädigtem `epoch` das Sicherungsziel prüfen. Hält die letzte Löschprüfung die Startsperre: erneut löschen und `papaia-ctl person verify-erasures`, oder `--ack --reason=<Text>`. |
-| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen, oder ein Add-on startete ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`; Löschungen wiederholen und mit `accept-loss` bestätigen (siehe oben). |
+| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen, oder ein Add-on startete ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen, oder sein Löschjournal am Ziel endete vor dem Stand seiner Daten. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`; Löschungen wiederholen und mit `accept-loss` bestätigen (siehe oben). |
 | `pass` | Kein Add-on und kein Kerndienst steht hinter dem Löschjournal. | – |
 
 ## Kopien außer Haus

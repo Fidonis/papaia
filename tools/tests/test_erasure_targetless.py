@@ -22,6 +22,7 @@ from lib import (
     module_actions,
     realm_sync,
     render_core,
+    status,
 )
 from lib.erasure_targetless import TargetRefused
 from tests.test_recover_snapshot_cli import _start
@@ -274,7 +275,9 @@ def test_accept_loss_confirms_it_with_an_audit_row(host, capsys):
 
 
 def _doctor(host: dict) -> doctor.CheckResult:
-    ctx = doctor.Context(host["config"], host["tmp"], run=lambda *a, **k: None,
+    # No container runs: with the profile on, the check asks Docker.
+    ctx = doctor.Context(host["config"], host["tmp"],
+                         run=lambda *a, **k: status.CommandResult(0, ""),
                          probes=doctor.Probes(), now=datetime.now(timezone.utc))
     return doctor.check_state_epoch(ctx)
 
@@ -646,6 +649,54 @@ def test_doctor_and_accept_loss_keep_the_two_cases_of_one_add_on_apart(tmp_path,
     out = capsys.readouterr()
     assert "deletions may not be applied" in out.out and "nothing was changed" in out.err
     assert _accept(host, "--confirm") == 0
-    assert _doctor(host).status == doctor.SKIP
+    after = _doctor(host)
+    assert after.status == doctor.PASS, after.summary  # the profile is on: the journal is read
+    assert "may not be applied" not in after.summary
     assert erasure_targetless.load(stack["config"]) == {}
     assert any("accept_loss" in json.dumps(r) for r in _audit(stack["config"]))
+
+
+def test_a_lost_journal_and_an_incomplete_replay_are_confirmed_one_after_the_other(
+    tmp_path, capsys, monkeypatch
+):
+    stack = _at_the_target(tmp_path, behind=True)
+    _backup(tmp_path, stack)
+    done, _calls = _restore(tmp_path, stack)
+    assert done.returncode == 0, done.stderr
+    host = {"config": stack["config"], "tmp": stack["repo"]}
+    # Later the journal itself is gone while the epoch at the target still counts entries.
+    folder = stack["target"] / "erasure-journal"
+    (folder / "flow.jsonl").unlink()
+    (folder / "epoch").write_text(json.dumps(
+        {"format": "papaia.erasure-epoch/1", "generation": 2, "seq": {"flow": 2}}) + "\n", "utf-8")
+    monkeypatch.setattr(cli, "_running_containers", lambda *a, **k: [])
+    capsys.readouterr()
+
+    assert _accept(host, "--confirm") == 0
+
+    out = capsys.readouterr().out
+    assert "2 erasure entries of 'flow' are lost" in out
+    assert "Another case is open for 'flow' and is confirmed on its own" in out
+    assert "deletions may not be applied" in out
+    assert "This did not confirm the other case of 'flow'" in out
+    assert [r["reason"] for r in erasure_targetless.load(stack["config"])["flow"]] \
+        == ["target_behind"]
+
+    assert _accept(host, "--confirm") == 0
+
+    assert "doctor no longer warns about these deletions" in capsys.readouterr().out
+    assert erasure_targetless.load(stack["config"]) == {}
+
+
+def test_doctor_names_every_case_of_an_add_on(host):
+    (host["config"] / "deployment.yaml").write_text("addons: []\n", "utf-8")
+    _remember(host["config"])
+    erasure_targetless.remember(
+        host["config"], "flow", reason=erasure_targetless.TARGET_BEHIND,
+        restore_point="2030-02-02T00:00:00Z", trigger="restore", correlation_id=CID)
+
+    summary = _doctor(host).summary
+
+    assert "may be back, because" in summary
+    assert "the erasure journal at the backup target ends before" in summary
+    assert "Repeat these deletions in flow" in summary

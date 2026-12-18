@@ -3086,7 +3086,11 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         if not_applied:
             details["not_applied"] = sorted(not_applied)
         for module, records in sorted(not_applied.items()):
-            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
+            # Every case of the add-on: a journal at the target that ends too early and an
+            # own copy that is behind are two different things to repeat.
+            described = ". ".join(dict.fromkeys(
+                erasure_targetless.describe(module, record) for record in records))
+            warns.append(f"{described}. "
                          f"{erasure_targetless.advice(module, [r['reason'] for r in records])}")
 
     epoch = None

@@ -336,7 +336,7 @@ def describe(module: str, record: dict) -> str:
 def advice(module: str, reasons: Iterable[str] = ()) -> str:
     """What the operator does; `reasons` of the open records of the add-on."""
     what = "the deletions whose entries are missing from the journal" \
-        if TARGET_BEHIND in set(reasons) else "these deletions"
+        if set(reasons) == {TARGET_BEHIND} else "these deletions"
     return (
         f"Repeat {what} in {module} (docs/lifecycle.md), then run "
         f"'papaia-ctl erasure-journal accept-loss --module={module} --confirm'. "
