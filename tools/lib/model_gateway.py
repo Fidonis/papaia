@@ -54,10 +54,13 @@ KEY_VAR = "PAPAIA_MODEL_KEY"
 # Core profiles whose module calls models with a key of its own, like an add-on
 # (Fidonis/papaia#443): module -> (profile, directory of its exposes.yaml with the model
 # needs, node of its .env, the variable its service reads the key from, the services
-# that read it and are started again when it changes).
+# that are started again when it changes: the ones that read it, and the ones that reach
+# them by name and would keep the address of the container that is gone: work-web, whose
+# nginx resolves papaia-work-bff once, Fidonis/papaia#786).
 CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
     "papaia-work": (
-        "work", "src/infra/work", "infra/work", "WORK_LITELLM_API_KEY", ("papaia-work-bff",)
+        "work", "src/infra/work", "infra/work", "WORK_LITELLM_API_KEY",
+        ("papaia-work-bff", "work-web"),
     ),
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
@@ -1075,5 +1078,5 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
 
 
 def core_services(module: str) -> tuple[str, ...]:
-    """The core services that read the key of a core module (CORE_MODULES)."""
+    """The core services started again when the key of a core module changes (CORE_MODULES)."""
     return CORE_MODULES[module][4] if module in CORE_MODULES else ()

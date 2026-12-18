@@ -211,11 +211,11 @@ def _flags(args: str) -> tuple[dict[str, str], list[str]]:
 
 
 def dockerfile_problems(repo_root: Path, image: OwnImage) -> list[str]:
-    """Why the Dockerfile of `image` breaks the rules of an own image: every base and
-    every `COPY --from` image pinned by tag and digest; no FROM flag but
-    `--platform=$BUILDPLATFORM`; no ADD; COPY only from the
-    declared inputs; the license label; the notice files under
-    /usr/share/licenses/<image>/; the last USER numeric and not root."""
+    """Why the Dockerfile of `image` breaks the rules of an own image: every base (but
+    `scratch`, which is no image) and every `COPY --from` image pinned by tag and digest;
+    no FROM flag but `--platform=$BUILDPLATFORM`; no ADD; COPY only from the declared
+    inputs; the license label; the notice files under /usr/share/licenses/<image>/; the
+    last USER numeric and not root."""
     where = image.dockerfile
     text = (Path(repo_root) / image.dockerfile).read_text(encoding="utf-8")
     problems: list[str] = []
@@ -234,7 +234,8 @@ def dockerfile_problems(repo_root: Path, image: OwnImage) -> list[str]:
                     problems.append(f"{where}: FROM --{flag}={value}: only "
                                     "--platform=$BUILDPLATFORM is used")
             base = words[0] if words else ""
-            if images.pin_problem(base) is not None:
+            # `scratch` is no image: it names an empty file system, so it has no digest.
+            if base != "scratch" and images.pin_problem(base) is not None:
                 problems.append(f"{where}: FROM {base}: {images.pin_problem(base)}")
             if len(words) == 3 and words[1].upper() == "AS":
                 stages.add(words[2].lower())

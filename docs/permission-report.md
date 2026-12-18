@@ -92,6 +92,30 @@ papaia-ctl breakglass rotate
 
 The account is local and works while an upstream identity provider is stopped.
 
+**Where Keycloak publishes no host port** (the usual installation: the bundled Keycloak
+behind the edge), `create`, `rotate` and `status` reach Keycloak the way `realm sync` and
+`service-account rotate` do: the Keycloak step runs in a one-shot container on the stack
+network, from this checkout, with the image papaia-manager runs papaia-ctl in (see
+[`keycloak_admin_path`](../tools/lib/keycloak_admin_path.py); with direct port access the
+command uses the published port as before). The container has no terminal, so the password
+never passes through one:
+
+- papaia-ctl generates the password on the host. `create` and `rotate` first open the
+  terminal (`/dev/tty`), or the password file of the test path, and refuse before anything
+  is started when there is none.
+- The password goes to the container on its standard input only: not in the command line,
+  the environment or `docker inspect`. The container does not print it and its output
+  carries no password.
+- The host shows the password on its terminal after the container ended, and only when
+  Keycloak holds it. A step that failed shows no password. If the new password is in force
+  but a later step failed (the record of the account or the id file for papaia-lifecycle),
+  the command ends with status 2 and shows the password all the same, since nobody else
+  knows it; `rotate` again records the rotation.
+- The audit rows `breakglass_change` are written by the container into the same journal as
+  without it, without the password. `status` needs no terminal and prints the same JSON.
+- With `--test-password-file` the host writes the file before the container is started and
+  removes it again unless Keycloak holds the password, exactly as above.
+
 **Test installations of a release candidate.** An unattended end-to-end test of a release
 candidate has no terminal. On a pre-release core (`VERSION` with a pre-release part, for
 example `1.12.0-rc.1`) `create` and `rotate` therefore take `--test-password-file=FILE`,

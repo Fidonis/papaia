@@ -12,13 +12,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
-from lib import images, own_images
+from lib import image_scan, images, own_images
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "images.yml"
@@ -191,6 +192,147 @@ def test_the_compose_image_scan_leaves_only_the_own_images_to_this_workflow():
 
     assert "compat/own-images.yaml" in text and 'grep -vF "${own}"' in text
     assert "grep -v '^ghcr\\.io/fidonis/'" not in text
+
+
+# ── image-scan.yml: the images the core pins but does not build ──────────────
+
+SCAN_WORKFLOW = REPO / ".github" / "workflows" / "image-scan.yml"
+
+
+def _image_scan() -> dict:
+    return yaml.safe_load(SCAN_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _scan_job_steps(job: str) -> dict[str, dict]:
+    return {step.get("name", step.get("uses", "")): step
+            for step in _image_scan()["jobs"][job]["steps"]}
+
+
+def test_the_image_scan_pins_every_action_keeps_no_credentials_and_reads_no_expression():
+    doc = _image_scan()
+
+    assert doc["permissions"] == {"contents": "read"}
+    for name, job in doc["jobs"].items():
+        assert "permissions" not in job, name
+        for step in job["steps"]:
+            if "uses" in step:
+                assert SHA_PIN.match(step["uses"]), step["uses"]
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
+            # Values reach a script through env, never through an expression in its text.
+            assert "${{" not in step.get("run", ""), (name, step.get("name"))
+
+
+def test_the_scan_has_a_job_per_image_of_the_list_and_fails_none_early():
+    job = _image_scan()["jobs"]["scan"]
+
+    assert job["needs"] == "list-images"
+    assert job["strategy"]["fail-fast"] is False
+    include = "${{ fromJson(needs.list-images.outputs.images) }}"
+    assert job["strategy"]["matrix"] == {"include": include}
+    assert "matrix.scope" in job["name"] and "matrix.image" in job["name"]
+
+
+def test_the_image_scan_runs_when_the_exceptions_or_the_scanner_change():
+    text = SCAN_WORKFLOW.read_text(encoding="utf-8")
+
+    assert 'paths: ["src/**"' in text
+    for path in ("security/exceptions.yaml", "tools/lib/image_scan.py"):
+        assert path in text.split("schedule:")[0]
+
+
+def _pcre_grep() -> bool:
+    grep = shutil.which("grep")
+    return bool(grep) and subprocess.run(
+        [grep, "-oP", r"\Ka"], input="a", text=True, capture_output=True,
+        check=False).returncode == 0
+
+
+@pytest.mark.skipif(not (shutil.which("jq") and shutil.which("bash") and _pcre_grep()),
+                    reason="the list step needs bash, jq and grep -P")
+def test_the_list_splits_the_pins_by_the_published_prefix_and_covers_a_new_one(
+        tmp_path: Path):
+    """Runs the step of the workflow in the checkout: every pin under ghcr.io/fidonis/ that
+    is no own image is a project image, so a new pin is gated without a change to the
+    workflow; every other pin, and no own image, is a third-party image."""
+    step = _scan_job_steps("list-images")["Read the pinned images from the compose files"]
+    output = tmp_path / "output"
+    output.write_text("", encoding="utf-8")
+
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=REPO, check=True, capture_output=True,
+                   env={**os.environ, "GITHUB_OUTPUT": str(output)})
+
+    listed = json.loads(output.read_text(encoding="utf-8").removeprefix("images="))
+    assert {entry["scope"] for entry in listed} == {"project", "third-party"}
+    own = [f"{image.name}:" for image in own_images.load(REPO)]
+    assert not [e for e in listed if any(e["image"].startswith(name) for name in own)]
+    for entry in listed:
+        expected = "project" if image_scan.is_published(entry["image"]) else "third-party"
+        assert entry["scope"] == expected, entry["image"]
+    pins = {match for path in (REPO / "src").rglob("docker-compose*.yml")
+            for match in re.findall(r"^\s*image:\s*(\S+)", path.read_text(encoding="utf-8"), re.M)}
+    published = {pin for pin in pins
+                 if pin.startswith(image_scan.PUBLISHED_PREFIX)
+                 and not any(pin.startswith(name) for name in own)}
+    assert published and {e["image"] for e in listed if e["scope"] == "project"} == published
+    assert any(e["image"].startswith("ghcr.io/fidonis/papaia-me:") for e in listed)
+
+
+def test_the_scan_decides_after_the_report_is_kept():
+    steps = list(_scan_job_steps("scan").values())
+    names = [step.get("name", step.get("uses", "")) for step in steps]
+
+    decide = next(step for step in steps if "lib.image_scan pinned" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(steps)
+                  if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert names.index(decide["name"]) > upload, "a failing image keeps its report"
+    assert names[-1] == decide["name"]
+    assert decide["working-directory"] == "tools"
+    assert decide["env"] == {"IMAGE": "${{ matrix.image }}",
+                             "REPORT": "${{ steps.report.outputs.name }}"}
+    assert '--artifact "${IMAGE}"' in decide["run"] and "--report" in decide["run"]
+    # The report is the full one: nothing is filtered before the decision.
+    runs = "\n".join(step.get("run", "") for step in steps)
+    assert "--ignore-unfixed" not in runs
+
+
+def test_the_self_test_runs_once_and_expects_fail_pass_pass():
+    job = _image_scan()["jobs"]["self-test"]
+    run = next(step["run"] for step in job["steps"] if "run" in step)
+
+    assert "strategy" not in job and "needs" not in job
+    assert "tests/fixtures/trivy/seeded-critical.json" in run
+    assert "tests/fixtures/trivy/seeded-no-fix.json" in run
+    assert "ghcr.io/fidonis/" in run and "docker.io/library/" in run
+    assert run.count('-ne 1') == 1 and run.count('-ne 0') == 2
+    assert "CVE-2099-0001" in run and "CVE-2099-0002" in run
+
+
+def test_the_summary_runs_after_a_failed_scan_and_writes_one_table():
+    job = _image_scan()["jobs"]["summary"]
+    steps = {step.get("name", step.get("uses", "")): step for step in job["steps"]}
+
+    assert job["needs"] == ["list-images", "scan"]
+    assert "!cancelled()" in job["if"]
+    download = next(step for step in job["steps"]
+                    if step.get("uses", "").startswith("actions/download-artifact@"))
+    assert download["with"] == {"pattern": "trivy-*", "path": "reports", "merge-multiple": True}
+    run = steps["Write the table of every image"]["run"]
+    assert "lib.image_scan summary" in run and '--summary "${GITHUB_STEP_SUMMARY}"' in run
+    assert "--images" in run
+
+
+def test_the_docs_say_that_the_image_scan_gates_the_project_images():
+    rule = (REPO / "docs" / "compatibility.md").read_text(encoding="utf-8")
+    rule = rule[rule.index("### Image scan rule"):]
+    contributing = (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    german = (REPO / "docs" / "de" / "betrieb" / "lizenz-und-bezug.md").read_text(
+        encoding="utf-8")
+
+    assert "report-only and not a gate" not in rule
+    for text in (rule, contributing):
+        assert "image-scan.yml" in text and "ghcr.io/fidonis/" in text
+    assert "ghcr.io/fidonis/" in german and "schlägt die Prüfung" in german
 
 
 # ── verify: the built digests are the pinned ones ────────────────────────────

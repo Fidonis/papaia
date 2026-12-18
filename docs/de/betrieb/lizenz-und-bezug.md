@@ -206,7 +206,11 @@ gemeldet.
   Standardzweigs und prüft ihn erneut gegen die aktuellen Schwachstellendatenbanken
   (`.github/workflows/images.yml`). Die Fremd-Images, die der Kern unverändert bezieht, und die
   Images der Module, die der Kern pinnt (etwa Mein Bereich), werden wöchentlich und bei jeder
-  Änderung unter `src/` geprüft (`.github/workflows/image-scan.yml`).
+  Änderung unter `src/` geprüft (`.github/workflows/image-scan.yml`). Bei einem Modul-Image, das
+  Fidonis selbst veröffentlicht (`ghcr.io/fidonis/`), schlägt die Prüfung bei einem kritischen oder
+  hohen Befund mit verfügbarer Korrektur fehl, nach derselben Regel wie bei den eigenen Images; die
+  Korrektur ist ein neuer Build des Images und ein neuer Pin. Bei einem Fremd-Image wird nur
+  berichtet: Die Zusammenfassung des Laufs nennt je Image die Zahl der Befunde mit Korrektur.
 - **Meldeweg.** Schwachstellen bitte nie als öffentliches Issue melden, sondern über
   <https://github.com/Fidonis/papaia/security/advisories/new> oder an `security@fidonis.de`. Die
   Eingangsbestätigung folgt innerhalb von 3 Arbeitstagen ([Sicherheitsrichtlinie](../../../SECURITY.md)).
