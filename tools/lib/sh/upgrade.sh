@@ -1043,7 +1043,7 @@ _upgrade_apply() {
     elif [ "$start_rc" -ne 0 ]; then
         error "The stack did not come up on $target."
         _upgrade_failed "$from" "$target" "$restore_point" "$previous_tag" \
-            "the upgrade itself is complete — only the start failed, so 'papaia-ctl start --addons' may be all that is missing" \
+            "every migration ran and the configuration is applied — only the start failed" \
             "stage=start"
     fi
 
@@ -1176,7 +1176,7 @@ _upgrade_apply_distributed() {
         py_cli cluster-lock --clear
         UPGRADE_IN_PROGRESS=0
         _upgrade_failed "$from" "$target" "$restore_point" "$previous_tag" \
-            "the upgrade itself is complete — only the start failed, so 'papaia-ctl start --addons' may be all that is missing" \
+            "every migration ran and the configuration is applied — only the start failed" \
             "stage=start"
     fi
     py_cli cluster-lock --clear
