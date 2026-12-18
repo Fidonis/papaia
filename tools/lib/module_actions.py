@@ -383,6 +383,13 @@ def done(config_dir: Path, name: str, action: str, exit_code: int,
         settled, loss = verdict.error is None, verdict.loss
         error = verdict.error or (None if ok else "erasure_replay_omitted")
         detail.update({"target": erasure_targetless.NONE, "not_applied": loss})
+    elif ok and action == "erasure-replay" and replayed is not None \
+            and replayed.get("journal_behind") is True:
+        # The journal at the target was read and ends before the module's data: the module
+        # applied what it has, but entries are missing, so deletions may not be applied.
+        # The add-on starts; the case is kept until the operator confirms it.
+        loss = erasure_targetless.TARGET_BEHIND
+        detail.update({"target": erasure_targetless.KEPT, "not_applied": loss})
     images.append_audit(config_dir, _row(
         doc["trigger"], "module_action_run",
         "delete" if action == "erasure-replay" else "write",

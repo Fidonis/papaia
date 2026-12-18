@@ -367,6 +367,20 @@ With the profile on, none of this is needed: switch it on before you rely on res
 `recover-snapshot` needs the journal at the target; where there never was one it changes
 nothing and ends with exit code 3.
 
+### A journal at the target that ends too early
+
+With the profile on, the module applies its journal at the target. Its row `erasure_replayed`
+may say `detail.journal_behind: true`: the journal ends before the state of the module's data,
+so entries are missing from it and what they deleted may be back. The add-on still starts.
+`papaia-ctl` warns, keeps the case in `state/erasure-not-applied.json`, and `doctor
+state_epoch` repeats the warning until it is confirmed with `papaia-ctl erasure-journal
+accept-loss --module=<name> --confirm`. The row `module_action_run` then has `detail.target:
+"kept"` and `detail.not_applied: "target_behind"`. Repeat the deletions whose entries are
+missing before confirming.
+
+`accept-loss` confirms one kind of case per run. A journal file that is gone is confirmed
+first; the incomplete replay is named there and confirmed by running the command again.
+
 ### The journals of the core
 
 The writer also accepts the core sources `core-chat` (`erase`, `erase_subject`) and
