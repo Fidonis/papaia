@@ -33,6 +33,7 @@ from . import (
     me_connect,
     module_tls,
     paperless_gate,
+    revocations,
     sql_uplink,
     subnet_pool,
 )
@@ -635,6 +636,13 @@ def generate_addon_join_overrides(
     try:
         erasure_journal.generate_overrides(config_dir, repo_root)
     except erasure_journal.ErasureJournalError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+    # The signed revocation list for the services that declare `revocations:` (ADR 0043).
+    try:
+        revocations.generate_overrides(config_dir, repo_root)
+    except revocations.RevocationsError as exc:
         from .render_core import RenderError  # render_core does not import this module
 
         raise RenderError(str(exc)) from None

@@ -170,7 +170,7 @@ _SURFACE_CHANGED = (
 # `me`) reaches Mein Bereich in `module-ca/`, as for the `endpoint` of contract 1. An older
 # core writes none, so an add-on that serves a contract-2 area over https declares
 # addon_api 26 and an older core refuses it at the gate.
-ADDON_API_WINDOW = (1, 26)
+ADDON_API_WINDOW = (1, 27)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -272,6 +272,12 @@ ADDON_API_GENERATIONS = {
         " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
         " the `endpoint` of contract 1; ADR 0044)"
     ),
+    27: (
+        "`revocations:`: an add-on names the services that run the kit's check chain; while"
+        " the profile `lifecycle` is on the core mounts the signed revocation list read-only"
+        " into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`"
+        " (ADR 0043)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -295,6 +301,7 @@ GENERATION_FEATURES = {
     "networks.join_addons.optional": 22,
     "events": 23,
     "checks": 25,
+    "revocations": 27,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -460,6 +467,8 @@ MANIFEST_KEYS = [
     "networks.join_addons[].optional",
     # Since addon_api 23: event deliveries between add-ons (lib/events.py).
     "events",
+    # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
+    "revocations",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -568,4 +577,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 31, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 32, _SURFACE_CHANGED

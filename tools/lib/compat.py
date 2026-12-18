@@ -42,7 +42,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, exposes, semver
+from . import client_addresses, exposes, revocations, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -150,6 +150,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
         " the `endpoint` of contract 1; ADR 0044)"
     ),
+    27: (
+        "`revocations:`: an add-on names the services that run the kit's check chain; while"
+        " the profile `lifecycle` is on the core mounts the signed revocation list read-only"
+        " into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`"
+        " (ADR 0043)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -194,6 +200,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 25 would install the add-on and never run its checks, so a failing
     # service would stay silent.
     "checks": 25,
+    # A core below 27 would install the add-on and mount no revocation list, so a
+    # deactivated person would keep access until the token expires.
+    "revocations": 27,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -204,6 +213,7 @@ EXPOSES_AXIS = "exposes"
 KNOWLEDGE_AXIS = "knowledge"
 EVENTS_AXIS = "events"
 CHECKS_AXIS = "checks"
+REVOCATIONS_AXIS = revocations.MANIFEST_KEY
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
 
 MODE_ENFORCE = "enforce"
@@ -823,7 +833,9 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     `integration.nginx`; the other keys are only detected here, their schema
     is checked where they are rendered."""
     used: list[tuple[str, int]] = []
-    for key in ("exposes", "personal_settings", "pki", "volumes", "events", "checks"):
+    for key in (
+        "exposes", "personal_settings", "pki", "volumes", "events", "checks", "revocations",
+    ):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
     networks = manifest.get("networks")
@@ -1052,6 +1064,28 @@ def evaluate_addon(
                 " only (each module gets its own journal file); write refused: "
                 + "; ".join(mounts),
             )
+
+    # The revocation list (ADR 0043): a declaration that does not parse or names a service
+    # the compose file does not have is malformed, and only the core mounts the volumes of
+    # the list, so not even --force lets a compose file in that does.
+    try:
+        revocations.declared_services(manifest)
+        if addon_path is not None:
+            unknown = revocations.unknown_services(manifest, addon_path)
+            if unknown:
+                raise revocations.RevocationsError(
+                    f"{revocations.MANIFEST_KEY}: the add-on's compose file has no service "
+                    + ", ".join(f"'{service}'" for service in unknown)
+                )
+            own = revocations.compose_problems(addon_path)
+            if own:
+                raise revocations.RevocationsError(
+                    "the volumes of the revocation list are mounted by the core only"
+                    f" (declare the service under {revocations.MANIFEST_KEY}:): "
+                    + "; ".join(own)
+                )
+    except revocations.RevocationsError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
 
     warnings: list[str] = []
     if isolated and addon_path is None:

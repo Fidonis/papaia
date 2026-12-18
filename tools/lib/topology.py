@@ -1330,6 +1330,14 @@ def placement_problem(
     several proxies, the proxy on the add-on's node is the one it attaches to."""
     if node not in topo.nodes:
         return f"unknown node '{node}'"
+    # The revocation list is a volume on the node of papaia-lifecycle (ADR 0043).
+    lists = "lifecycle"
+    if (manifest.get("revocations") is not None and lists in active
+            and node not in topo.nodes_of(lists)):
+        return (
+            f"not placeable on '{node}': it declares revocations:, and the revocation list"
+            f" is a volume on the node of papaia-lifecycle ({', '.join(topo.nodes_of(lists))})"
+        )
     elsewhere = [
         f"{service} ({', '.join(topo.nodes_of(service))})"
         for service in attached_services(repo_root, manifest)
