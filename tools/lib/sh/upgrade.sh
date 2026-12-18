@@ -451,7 +451,7 @@ cmd_upgrade() {
             [ "$insecure_images" -eq 1 ] && again+=(--insecure-images)
             [ "$assume_yes" -eq 1 ] && again+=(-y)
             info "The upgrade to $current is unfinished: its core stage did not complete. Continuing it."
-            cmd_upgrade "${again[@]}"
+            cmd_upgrade ${again[@]+"${again[@]}"}
             return $?
         fi
         success "Already at $current — no newer release available."
