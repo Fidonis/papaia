@@ -521,6 +521,9 @@ papaia-ctl backup mirror [--erasure-mirror=PATH|none] [--offsite-retention=DAYS]
 papaia-ctl halt set  [--reason=TEXT] [--config-dir=PATH]
 papaia-ctl halt clear --reason=TEXT [--config-dir=PATH]
 papaia-ctl halt status [--json] [--config-dir=PATH]
+papaia-ctl checks run [--json] [--no-mail] [--all] [--config-dir=PATH]
+papaia-ctl checks list [--json] [--config-dir=PATH]
+papaia-ctl checks timer enable|disable|status [--config-dir=PATH]
 papaia-ctl delegations lifetime [--idle-days=N] [--max-days=N] [--json] [--config-dir=PATH]
 papaia-ctl npm-provision [--config-dir=PATH]
 papaia-ctl keycloak-role-sync [--config-dir=PATH]
@@ -1783,6 +1786,25 @@ active; modules check it before each effect. Lifting it needs a reason. Setting,
 refused lift are `papaia.audit/1` rows of the host account. `backup` leaves the halt out and
 `restore` keeps it as it is. Details: [docs/halt.md](docs/halt.md).
 
+### `checks`
+
+```bash
+tools/papaia-ctl checks run   [--json] [--no-mail] [--all] [--config-dir=PATH]
+tools/papaia-ctl checks list  [--json] [--config-dir=PATH]
+sudo tools/papaia-ctl checks timer enable|disable   # status without sudo
+```
+
+Operator alerting: the checks the add-ons declare in their manifest (`checks:`) and the
+core's own (unhealthy or restarting containers, disk space against `ALERT_DISK_PERCENT`,
+certificates, a backup that ended partial or failed) run when they are due, and one digest
+mail goes through the mail relay to `ALERT_MAIL_TO` for a new problem, again after `ALERT_REPEAT_HOURS` while it persists, and
+once for its recovery; no mail while all is well. `checks timer enable` (root) writes and
+starts the systemd timer `papaia-checks-<project>` that runs `checks run` every five
+minutes; `doctor alerting` warns while `ALERT_MAIL_TO` is set and nothing runs the checks.
+`ALERT_CHECKS_DISABLED` switches single checks off. The last result of every check is in
+`$PAPAIA_CONFIG_DIR/platform/checks.json` (`papaia.checks/1`) for papaia-manager.
+Details: [docs/alerting.md](docs/alerting.md).
+
 ### `settings`
 
 ```bash
@@ -2412,6 +2434,7 @@ raw values behind its summary in `details`.
 | `certs` | Days until expiry of `certs/*.crt` and of the Let's Encrypt certificates under `infra/nginx/nginx-letsencrypt/live/`. Needs `openssl`. Also: no private key in `certs/`, which services mount (`*.key` or a PEM private key block). | `warn` below 30 days, `fail` below 7 days or expired, or a private key in `certs/` |
 | `smtp` | Only while the `smtp` profile is on: the [mail relay](#outbound-mail) container runs, the mail server behind it answers (greeting, EHLO, STARTTLS or TLS and the login; no mail is sent), and how many messages wait in the relay's queue. Reports `not configured` while the profile is off. | `fail` for a mail server that does not answer (notices and warning mails stop); `warn` for a stopped relay or a non-empty queue; inside a container the mail server is not contacted (see below) |
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
+| `alerting` | Operator alerting (see [docs/alerting.md](docs/alerting.md)): `ALERT_MAIL_TO`, the mail relay and what runs `papaia-ctl checks run`. | `warn` while an address is malformed, while the mail relay is not set up, and while no timer of `checks timer enable` is active and no check ran in the last 15 minutes; `pass` otherwise; `skip` without `ALERT_MAIL_TO` and in a distributed installation |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |

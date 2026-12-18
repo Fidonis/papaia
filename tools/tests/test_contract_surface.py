@@ -159,7 +159,13 @@ _SURFACE_CHANGED = (
 # for every `mcp-*` audience of the register. The realm sync of an older core stops at a
 # role its register does not name, so an add-on that declares one of them declares
 # addon_api 24 and an older core refuses it at the gate.
-ADDON_API_WINDOW = (1, 24)
+#
+# Gen 25 (additive): `checks:` -- an add-on declares health checks, each a command run in the
+# running container of one of its services on an interval (5m to 7d); the core runs them from
+# one host timer and mails the operator through the internal relay; lib/checks.py,
+# docs/alerting.md. A core below 25 would install the add-on and never run its checks, so
+# the gate refuses the key there (GENERATION_FEATURES).
+ADDON_API_WINDOW = (1, 25)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -250,6 +256,11 @@ ADDON_API_GENERATIONS = {
         " can check the module role of an exchanged token; every `mcp-*` audience of the"
         " register is an audit source"
     ),
+    25: (
+        "`checks:` (docs/alerting.md): an add-on declares health checks, each a command run"
+        " in the running container of one of its services; the core runs them on an interval"
+        " and mails the operator when one fails"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -272,6 +283,7 @@ GENERATION_FEATURES = {
     "actions.on_uninstall": 19,
     "networks.join_addons.optional": 22,
     "events": 23,
+    "checks": 25,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
