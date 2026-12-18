@@ -1671,6 +1671,12 @@ cmd_uninstall() {
         fi
     fi
 
+    # A timer of 'checks timer enable' would keep running without its configuration.
+    if compgen -G '/etc/systemd/system/papaia-checks-*.service' >/dev/null \
+        && [ -f "$CONFIG_DIR/.env" ]; then
+        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
+    fi
+
     if [ -d "$CONFIG_DIR" ]; then
         info "Deleting $CONFIG_DIR..."
         if ! _remove_config_dir "$CONFIG_DIR"; then

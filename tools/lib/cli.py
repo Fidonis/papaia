@@ -2627,6 +2627,21 @@ def cmd_halt(args: argparse.Namespace) -> int:
     return halt.main(Path(args.config_dir), args.action, args.reason, as_json=args.json)
 
 
+def cmd_checks(args: argparse.Namespace) -> int:
+    """Operator alerting (lib/checks.py): run the checks that are due, list them, or keep
+    the timer of the host that runs them."""
+    from . import checks
+
+    return checks.main(
+        Path(args.config_dir),
+        Path(args.repo_root),
+        args.action,
+        as_json=args.json,
+        mail=not args.no_mail,
+        every_check=args.all,
+    )
+
+
 def cmd_delegation_lifetime(args: argparse.Namespace) -> int:
     """The delegation lifetime of the installation (lib/delegation_lifetime.py): shown
     without values, set with them. Reads the root .env and the settings file only, so it
@@ -5242,6 +5257,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_halt.add_argument("--reason", default=None)
     p_halt.add_argument("--json", action="store_true")
     p_halt.set_defaults(func=cmd_halt)
+
+    p_checks = sub.add_parser("checks")
+    p_checks.add_argument(
+        "--action",
+        required=True,
+        choices=(
+            "run", "list", "timer-enable", "timer-disable", "timer-status", "offer", "uninstall",
+        ),
+    )
+    p_checks.add_argument("--json", action="store_true")
+    p_checks.add_argument("--no-mail", action="store_true")
+    p_checks.add_argument("--all", action="store_true")
+    p_checks.set_defaults(func=cmd_checks)
 
     p_lifetime = sub.add_parser("delegation-lifetime")
     p_lifetime.add_argument("--idle-days", default=None)
