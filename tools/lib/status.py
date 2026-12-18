@@ -682,9 +682,13 @@ def inactive_running(
 
 
 def addon_inventory(addon_path: Path, fallback_module: str) -> list[ExpectedService]:
-    """Every service of one add-on's Compose file (`addon.sh` reads the same).
+    """Every service of one add-on's Compose file that `addon start` brings up.
 
-    Add-on fragments carry no `profiles`: an active add-on is expected in full.
+    An active add-on is expected in full, less the services that declare
+    `profiles`: `addon.sh` unsets `COMPOSE_PROFILES` before `up`, so such a
+    service never runs permanently. It is a one-shot one that `addon run`,
+    `person` and `restore` start with `docker compose run --rm` (`actions:` in
+    `papaia-app.yaml`); expecting it would report a healthy add-on as missing.
     `de.fidonis.module` is not part of the add-on contract, hence the fallback
     to the add-on's own name; without it such an add-on would land in `other`.
     """
@@ -692,6 +696,7 @@ def addon_inventory(addon_path: Path, fallback_module: str) -> list[ExpectedServ
     return [
         _expected(service, body, fallback_module=fallback_module, active=None)
         for service, body in _services(document).items()
+        if not _profiles_of(body)
     ]
 
 

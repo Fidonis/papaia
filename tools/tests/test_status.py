@@ -369,6 +369,26 @@ def test_addon_without_a_module_label_is_named_after_the_addon(stack):
     assert "other" not in by_name(report)
 
 
+def test_a_profiled_addon_service_is_not_expected(stack):
+    """`addon start` unsets COMPOSE_PROFILES, so a profiled add-on service is a
+    one-shot one (`addon run`, `person`, `restore` start it with `run --rm`) and
+    its absence must not read as a missing container."""
+    compose = stack["addon"] / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  paperless:\n    image: x\n"
+        "  paperless-db:\n    image: x\n"
+        "  paperless-bridge-actions:\n    image: x\n    profiles: [actions]\n"
+        "  paperless-bridge-lifecycle:\n    image: x\n    profiles: [actions]\n",
+        encoding="utf-8",
+    )
+    report = collect(stack, FakeDocker(healthy_core() + healthy_addon()), include_addons=True)
+
+    assert report.aggregate_addons is Health.HEALTHY
+    assert len(report.addons[0].containers) == 2
+    assert "not deployed" not in status.format_table(report)
+
+
 def test_profiles_filter_narrows_core_modules_and_groups(stack):
     report = collect(stack, FakeDocker(healthy_core()), profiles=["keycloak"])
 
