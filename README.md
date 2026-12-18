@@ -2165,13 +2165,16 @@ The steps, in this order:
    A completed upgrade ends with `"outcome": "completed"`. All rows of one run share a correlation
    id.
 9. **Connect.** When the containers were recreated, the running core learns what the new version
-   declares, as after `addon start`: on a single host the core services it attaches are recreated
-   on its networks, `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm
+   declares, as after `addon start`: on a single host `papaia-egress` follows the add-on's egress
+   (it joins the egress network of a version that declares one under `egress`, and leaves the
+   network of a version that does not; see [The single exit](docs/egress.md)), the core services
+   the version attaches are recreated on its networks, `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm
    sync gives the realm its clients, roles, `aud-*` scopes and exchange policies and registers the
    public keys it declares under `client_keys`. A step that fails is a warning that names the
-   command that completes it; the upgrade stays completed. With `--no-restart`, or when the add-on
-   did not run, its next `addon start` does this; with the core down, or in a distributed
-   installation, the next `papaia-ctl start`.
+   command that completes it (`papaia-ctl start` for the egress step); the upgrade stays completed.
+   With `--no-restart`, or when the add-on did not run, nothing of the core is touched and its next
+   `addon start` does this; with the core down, or in a distributed installation, the next
+   `papaia-ctl start`. `addon rollback` runs the same step for the version it goes back to.
 
 Without `-y` an upgrade asks for confirmation on a terminal and refuses to run without one. A
 Keycloak client or secret the new version brings is listed at the end as a manual step, as after
