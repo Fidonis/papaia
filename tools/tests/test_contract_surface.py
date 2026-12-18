@@ -381,6 +381,9 @@ ATTACHABLE_SERVICES = {
     "qdrant-ingest": ["rag"],
     "qdrant-ingest-init": ["rag"],
     "qdrant-ingest-tika": ["rag"],
+    # The optional layout extractor (profile rag-docling); no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). Additive.
+    "qdrant-ingest-docling": ["rag-docling"],
     "qdrant-mcp": ["rag"],
     "searxng": ["librechat-websearch"],
     "smtp-relay": ["smtp"],

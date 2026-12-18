@@ -10,6 +10,8 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The switch of the layout extractor of the RAG system, same lifetime.
+SETUP_RAG_DOCLING_ARGS=()
 # The Mein Bereich switch of the setup run in progress, same lifetime.
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
@@ -94,6 +96,7 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
     SETUP_LIBRECHAT_ARGS=()
@@ -175,6 +178,8 @@ cmd_setup() {
             --manager-host=*) manager_host="${1#*=}" ;;
             --rag) rag="true" ;;
             --no-rag) rag="false" ;;
+            --rag-docling) SETUP_RAG_DOCLING_ARGS=(--enable-rag-docling=true) ;;
+            --no-rag-docling) SETUP_RAG_DOCLING_ARGS=(--enable-rag-docling=false) ;;
             --qdrant-host=*) qdrant_host="${1#*=}" ;;
             --voice) voice="true" ;;
             --no-voice) voice="false" ;;
@@ -1543,6 +1548,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_RAG_DOCLING_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_RAG_DOCLING_ARGS[@]+"${SETUP_RAG_DOCLING_ARGS[@]}"})
     fi
     if [ "${#SETUP_ME_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_ME_ARGS[@]+"${SETUP_ME_ARGS[@]}"})

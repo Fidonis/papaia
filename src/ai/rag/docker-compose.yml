@@ -329,6 +329,51 @@ services:
       de.fidonis.role:   text-extractor
     profiles: [rag]
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  #  LAYOUT EXTRACTOR — docling-serve (optional, profile rag-docling)
+  #
+  #  Reads layout, tables and reading order of PDFs and office files and returns
+  #  Markdown; the ingester chunks it itself. Like Tika it reads foreign documents,
+  #  so it sits on the internal extraction network alone, publishes no port, drops
+  #  every capability and runs with a read-only root file system; its scratch space
+  #  and /tmp are in memory. Callbacks, remote services and external plugins are
+  #  off, so it opens no connection of its own. No API key: the ingester is its only
+  #  peer. qdrant-ingest uses it from the release that reads QI_DOCLING_URL on
+  #  (Fidonis/papaia#864); the pinned 1.1.3 ignores the setting and never calls it.
+  # ═══════════════════════════════════════════════════════════════════════════
+  qdrant-ingest-docling:
+    logging: *papaia-logging
+    image: quay.io/docling-project/docling-serve-cpu:v1.40.0@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6
+    restart: unless-stopped
+    environment:
+      DOCLING_SERVE_ENABLE_UI:              "false"
+      DOCLING_SERVE_ENABLE_CALLBACKS:       "false"
+      DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+      DOCLING_SERVE_ALLOW_EXTERNAL_PLUGINS: "false"
+      DOCLING_SERVE_SINGLE_USE_RESULTS:     "true"
+      DOCLING_SERVE_RESULT_REMOVAL_DELAY:   "30"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT:   "900"
+      # 100 MiB and 1000 pages per document.
+      DOCLING_SERVE_MAX_FILE_SIZE:          "104857600"
+      DOCLING_SERVE_MAX_NUM_PAGES:          "1000"
+      DOCLING_SERVE_ENG_LOC_NUM_WORKERS:    "1"
+      DOCLING_SERVE_SCRATCH_PATH:           /scratch
+      UVICORN_WORKERS:                      "1"
+    read_only: true
+    tmpfs:
+      - /scratch:size=2g
+      - /tmp:size=2g
+    mem_limit: 6g
+    pids_limit: 512
+    networks:
+      - papaia-rag-extract-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-rag
+      de.fidonis.role:   text-extractor
+    profiles: [rag-docling]
+
 networks:
   # The ingester and its text extractors; no route out (internal).
   papaia-rag-extract-net:

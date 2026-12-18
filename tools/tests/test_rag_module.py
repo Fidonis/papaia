@@ -12,11 +12,13 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 from lib import (
     common,
     compat,
+    doctor,
     envtree,
     keycloak_role_sync,
     model_gateway,
@@ -29,7 +31,10 @@ REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
 RAG_SERVICES = {
     "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
+    "qdrant-ingest-docling",
 }
+# The optional layout extractor runs with its own profile beside rag.
+OWN_PROFILE = {"qdrant-ingest-docling": ["rag-docling"]}
 
 # Variables docker compose takes from the root .env or the environment of the
 # process, not from the module's own .env.
@@ -60,7 +65,7 @@ def _documented_keys(example: Path) -> set[str]:
 def test_the_root_compose_includes_the_module_under_the_rag_profile():
     services = compat.resolve_core_services(REPO)
     assert {name for name in services if name in RAG_SERVICES} == RAG_SERVICES
-    assert all(services[name] == ["rag"] for name in RAG_SERVICES)
+    assert all(services[name] == OWN_PROFILE.get(name, ["rag"]) for name in RAG_SERVICES)
 
 
 # The networks of each service (Fidonis/papaia#861): the text extractors parse foreign
@@ -71,6 +76,7 @@ NETWORKS = {
     "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net"],
     "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-rag-extract-net"],
+    "qdrant-ingest-docling": ["papaia-rag-extract-net"],
 }
 
 
@@ -82,7 +88,7 @@ def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
             assert name == "qdrant-ingest-init", name  # the one-shot job needs no network
         else:
             assert service["networks"] == NETWORKS[name], name
-        assert service["profiles"] == ["rag"], name
+        assert service["profiles"] == OWN_PROFILE.get(name, ["rag"]), name
 
 
 def test_the_extraction_network_is_internal_and_holds_only_the_ingester_and_extractors():
@@ -94,10 +100,57 @@ def test_the_extraction_network_is_internal_and_holds_only_the_ingester_and_extr
         name for name, service in compose["services"].items()
         if "papaia-rag-extract-net" in (service.get("networks") or [])
     }
-    assert members == {"qdrant-ingest", "qdrant-ingest-tika"}
-    tika = compose["services"]["qdrant-ingest-tika"]
-    assert tika["cap_drop"] == ["ALL"]
-    assert tika["security_opt"] == ["no-new-privileges:true"]
+    assert members == {"qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-docling"}
+    for name in members - {"qdrant-ingest"}:
+        extractor = compose["services"][name]
+        assert extractor["cap_drop"] == ["ALL"], name
+        assert extractor["security_opt"] == ["no-new-privileges:true"], name
+        assert set(doctor.RAG_EXTRACTORS) == members - {"qdrant-ingest"}
+
+
+def test_docling_opens_no_connection_of_its_own_and_writes_only_to_memory():
+    docling = _compose()["services"]["qdrant-ingest-docling"]
+    env = docling["environment"]
+    for setting in ("DOCLING_SERVE_ENABLE_CALLBACKS", "DOCLING_SERVE_ENABLE_REMOTE_SERVICES",
+                    "DOCLING_SERVE_ALLOW_EXTERNAL_PLUGINS", "DOCLING_SERVE_ENABLE_UI"):
+        assert env[setting] == "false", setting
+    assert env["DOCLING_SERVE_SINGLE_USE_RESULTS"] == "true"
+    assert env["DOCLING_SERVE_SCRATCH_PATH"] == "/scratch"
+    assert env["UVICORN_WORKERS"] == env["DOCLING_SERVE_ENG_LOC_NUM_WORKERS"] == "1"
+    assert docling["read_only"] is True
+    assert {entry.split(":", 1)[0] for entry in docling["tmpfs"]} == {"/scratch", "/tmp"}
+    assert "ports" not in docling and "volumes" not in docling
+    assert "qdrant-ingest-docling" in compat.NEVER_ATTACHABLE
+
+
+def _setup_tree(profiles: str) -> dict:
+    return {"": {"COMPOSE_PROFILES": profiles}, "ai/rag": {}}
+
+
+def test_setup_switches_docling_on_with_the_address_of_the_ingester(tmp_path):
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=True)
+    tree = resolve.resolve_rag_docling(_setup_tree("litellm,rag"), args)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm,rag,rag-docling"
+    assert tree["ai/rag"]["QI_DOCLING_URL"] == "http://qdrant-ingest-docling:5001"
+
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=False)
+    tree = resolve.resolve_rag_docling(tree, args)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm,rag"
+    assert "QI_DOCLING_URL" not in tree["ai/rag"]
+
+
+def test_docling_needs_rag_and_goes_with_it(tmp_path):
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=True)
+    with pytest.raises(resolve.SetupError, match="--rag"):
+        resolve.resolve_rag_docling(_setup_tree("litellm"), args)
+    sticky = resolve.SetupArgs(config_dir=tmp_path)
+    tree = _setup_tree("litellm,rag-docling")
+    tree["ai/rag"]["QI_DOCLING_URL"] = "http://qdrant-ingest-docling:5001"
+    tree = resolve.resolve_rag_docling(tree, sticky)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm"
+    assert "QI_DOCLING_URL" not in tree["ai/rag"]
+    kept = resolve.resolve_rag_docling(_setup_tree("rag,rag-docling"), sticky)
+    assert kept[""]["COMPOSE_PROFILES"] == "rag,rag-docling"
 
 
 def test_every_interpolated_variable_is_documented():

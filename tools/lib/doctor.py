@@ -4574,7 +4574,7 @@ def check_model_gateway_classes(ctx: Context) -> CheckResult:
 RAG_PROFILE = "rag"
 # The services of the profile rag that parse foreign documents. They sit on internal
 # networks only, with the ingester as their one peer (docs/rag.md).
-RAG_EXTRACTORS = ("qdrant-ingest-tika",)
+RAG_EXTRACTORS = ("qdrant-ingest-tika", "qdrant-ingest-docling")
 # The core modules of the profile rag that call the model gateway (lib/model_gateway.py).
 RAG_KEY_MODULES = ("papaia-rag-search", "papaia-rag-ingest")
 

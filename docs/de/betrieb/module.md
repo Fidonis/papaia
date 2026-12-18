@@ -540,3 +540,34 @@ ersetzt deshalb jeden Modulschlüssel einmal.
 
 Eine geänderte Klasse (oder Konfiguration) gilt am laufenden Gateway erst nach dessen
 Neustart, zum Beispiel mit `docker compose restart litellm` im Projekt der Installation.
+
+## RAG-System: Netze, Schlüssel und Datenklassen
+
+Das Profil `rag` trennt seine Dienste so (Einzelheiten in [docs/rag.md](../../rag.md),
+Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)):
+
+- **Textextraktion ohne Weg nach außen.** Tika und, mit `setup --rag-docling`, docling-serve
+  liegen allein mit dem Ingester im internen Netz `papaia-rag-extract-net`. Sie erreichen
+  keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag` meldet einen
+  Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
+- **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
+  Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
+  Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert
+  in `ai/rag/.env` und startet beide Dienste neu; `doctor rag` warnt, solange noch der
+  Hauptschlüssel eingetragen ist.
+- **Routenklasse des Chats.** Der Chat gibt dem Suchserver im Kopf `X-Papaia-Route-Class` die
+  niedrigste Klasse aller Modellrouten mit. Eine gehostete Route mit `public` senkt die Klasse
+  für den ganzen Chat: Er findet dann nur noch Sammlungen der Klasse `public`. Der Betreiber
+  kann den Kopf im Overlay `overlay/ai/librechat/librechat.yaml` setzen; liegt der Wert über
+  der berechneten Klasse, warnen Render und `doctor rag`, denn dann lesen alle Modelle des
+  Chats Sammlungen bis zu dieser Klasse.
+- **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
+  einer Routenklasse über `public`, warnt `doctor rag`.
+- **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
+  Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
+  dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.
+
+Die Datenklasse je Sammlung, die Audit-Zeilen des Suchservers (Quelle `mcp-qdrant`) und
+docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten
+(Fidonis/papaia#864). Bis dahin ignorieren die eingesetzten Versionen die Einstellungen;
+`--rag-docling` bleibt bis dahin besser aus.

@@ -16,6 +16,7 @@ that reads it.
 | `qdrant-mcp` | `papaia-net` | yes, for the signing keys of the public issuer |
 | `qdrant-ingest` | `papaia-net`, `papaia-rag-extract-net` | yes, for the issuer and its remote sources |
 | `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
+| `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 `papaia-rag-extract-net` is an internal network (`internal: true`): Docker gives it no route out
 of the host. The text extractors read foreign documents, so they share it with the ingester
@@ -135,3 +136,24 @@ encrypt the host's disks; put that folder on dm-crypt/LUKS or on an encrypted ZF
 `zfs get encryption`) and warns when it finds no encryption. It cannot see encryption below
 the operating system (a self-encrypting disk, an encrypted virtual disk of the hypervisor);
 there the warning stays and the operator records the reason.
+
+## Layout extraction with docling
+
+`papaia-ctl setup --rag-docling` switches the profile `rag-docling` on (it needs `rag`;
+`--no-rag-docling` or `--no-rag` switches it off). It runs docling-serve 1.40.0 (CPU image)
+as `qdrant-ingest-docling` beside Tika: it reads the layout, tables and reading order of PDFs
+and office files and returns Markdown, which the ingester chunks itself. `setup` writes
+`QI_DOCLING_URL=http://qdrant-ingest-docling:5001` into `ai/rag/.env`, and a job selects it
+with `extraction.engine: docling`.
+
+It is set up like the other extractors: only on `papaia-rag-extract-net`, no published port,
+every capability dropped, `no-new-privileges`, a read-only root file system with its scratch
+space and `/tmp` in memory (2 GB each), at most 6 GB of memory and one worker. Callbacks,
+remote services, external plugins and the web interface are off, results are deleted after
+they were fetched once (30 s later at the latest), and one document may take 900 s, 100 MiB
+and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
+fails when it runs on a network that is not internal.
+
+**Not used yet.** The pinned ingester 1.1.3 does not read `QI_DOCLING_URL` and never calls
+docling-serve; the profile costs memory and nothing else until the release that does is
+pinned (Fidonis/papaia#864). Leave it off until then.
