@@ -71,8 +71,8 @@ docker() {
             local wanted="${4#label=com.docker.compose.project=}"
             awk -F'\\t' -v p="$wanted" '$2 == p { print $2 "\\t" $1 }' "@STATE@/networks.tsv"
             ;;
-        "ps --filter")
-            local net="${3#network=}"
+        "ps -a")
+            local net="${4#network=}"
             awk -F'\\t' -v n="$net" '$3 == n { print $1 "\\t" $2 }' "@STATE@/members.tsv"
             ;;
         "network disconnect")

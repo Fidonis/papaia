@@ -1681,9 +1681,11 @@ _addon_release_networks() {
         # The listing is filtered by the label already; checking it again keeps a network of
         # another project out even if the filter was not applied.
         [ "$owner" = "$project" ] && [ -n "$net" ] || continue
-        if ! members="$(docker ps --filter "network=$net" \
+        # Stopped containers too: Docker removes a network under them, and they would then
+        # fail to start with "network not found".
+        if ! members="$(docker ps -a --filter "network=$net" \
                 --format "{{.Names}}"$'\t'"{{.Label \"com.docker.compose.project\"}}")"; then
-            kept+=("$net (its containers could not be listed: docker ps --filter network=$net)")
+            kept+=("$net (its containers could not be listed: docker ps -a --filter network=$net)")
             continue
         fi
         users=""
