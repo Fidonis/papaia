@@ -980,9 +980,21 @@ cmd_restore() {
             fi
         fi
         # Written or failed on the way: either way the database is no longer the one the
-        # start gate compared with.
+        # start gate compared with. Recorded before the first byte, so a run cut off from
+        # here on leaves the plan behind: until it is narrowed, the whole journal is due.
         case "${kinds[$i]}:${targets[$i]}" in
-            volume:*_keycloak-postgresql) keycloak_restored=1 ;;
+            volume:*_keycloak-postgresql)
+                if [ -f "$snapshot/${archives[$i]}" ]; then
+                    if ! py_cli startgate-rewind --mark --backup-dir="$backup_dir" \
+                            --restore-point="$restore_id" > /dev/null; then
+                        warn "  skipped ${targets[$i]}: could not record that the start gate has to be set back"
+                        _restore_step artifact "${targets[$i]}" failed
+                        failed=$((failed + 1))
+                        continue
+                    fi
+                    keycloak_restored=1
+                fi
+                ;;
         esac
         if ! _restore_artifact "$snapshot" "${kinds[$i]}" "${archives[$i]}" \
                 "${targets[$i]}" "${owners[$i]}"; then
@@ -1021,16 +1033,6 @@ cmd_restore() {
             exit 3
         fi
         post_restore="pending"
-        # Recorded before anything can stop this run: until the plan below narrows it, the
-        # whole journal is due.
-        if [ "$keycloak_restored" -eq 1 ] && ! py_cli startgate-rewind --mark \
-                --backup-dir="$backup_dir" --restore-point="$restore_id" > /dev/null; then
-            _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
-                "post_restore=pending startgate=failed"
-            error "Could not record that the start gate has to be set back; the stack was not"
-            error "started again. Fix the reason above, then run the restore again."
-            exit 3
-        fi
         # The target may be an older copy (one kept outside the house): what only the
         # mirror holds goes to it first, so every module applies the union (RE-86).
         if ! _erasure_mirror_union "$backup_dir" 1; then

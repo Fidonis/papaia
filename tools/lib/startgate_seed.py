@@ -87,6 +87,11 @@ class SeedError(Exception):
     """The gate's state cannot be prepared; it replays the whole journal."""
 
 
+class StateUnreadable(SeedError):
+    """The gate's own state does not read. The service reads it the same way and keeps the
+    edge closed; after any other failure it would open on the state as it is."""
+
+
 @dataclass
 class Seed:
     archive: bytes
@@ -355,8 +360,14 @@ def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) ->
     try:
         doc = lifecycle._check_gate_state(lifecycle._strict_json(state))
     except (lifecycle.LifecycleError, ValueError, RecursionError) as exc:
-        raise SeedError(f"the state of the start gate cannot be read: {exc}") from None
+        raise StateUnreadable(f"the state of the start gate cannot be read: {exc}") from None
     source = lifecycle.IDENTITY_SOURCE
+    try:
+        for entry in plan["entries"]:
+            lifecycle._check_entry(entry, source)
+    except (ValueError, TypeError):
+        # A damaged plan is never no plan: from the beginning, the journal holds the entries.
+        plan = _plan(plan["restore_point"], 0, [])
     applied = dict(doc["applied"])
     applied[source] = min(applied.get(source, 0), plan["seq"])
     for name in lifecycle.CORE_SOURCES[1:]:

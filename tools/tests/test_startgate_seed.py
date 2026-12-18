@@ -494,6 +494,63 @@ def test_a_damaged_plan_goes_back_to_the_beginning(tmp_path):
     assert (plan["seq"], plan["entries"]) == (0, [])
 
 
+def test_a_restore_cut_off_after_keycloaks_database_leaves_the_plan(tmp_path, installation):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    stub = host._start_stub(tmp_path, installation)
+    # The run ends right after the database is written, as with an interrupt or a lost session.
+    stub += (
+        'eval "_written_$(declare -f _restore_artifact)"\n'
+        '_restore_artifact() { _written__restore_artifact "$@";'
+        ' case "$4" in *_keycloak-postgresql) exit 9 ;; esac; }\n'
+        "_restore_teardown() { :; }\n"
+    )
+    done, _calls = harness._run(
+        tmp_path, installation,
+        stub + f'cmd_restore -y --backup-dir="{installation["target"]}" '
+        f'--identity="{installation["key"]}"',
+    )
+    assert done.returncode == 9, done.stderr + done.stdout
+    assert _state(installation)["applied"]["identity"] == 2
+    assert startgate_seed.read_plan(installation["config"])["seq"] == 0
+
+    again, _calls = harness._run(tmp_path, installation, "_startgate_rewind_pending 0")
+    assert again.returncode == 0, again.stderr + again.stdout
+    assert _state(installation)["applied"]["identity"] == 0
+    assert not _marker(installation).exists()
+
+
+@pytest.mark.parametrize("state_reads", [True, False])
+def test_a_plan_not_applied_starts_the_service_only_over_a_state_it_cannot_read(
+        tmp_path, installation, state_reads):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    own = _own_state(installation)
+    (tmp_path / "in-use.tsv").write_text(f"{VOLUME}\tlifecycle-1\n", encoding="utf-8")
+    startgate_seed.write_plan(installation["config"], startgate_seed._plan("point", 0, []))
+    if state_reads:
+        with open(installation["config"] / ".env", "a", encoding="utf-8") as env:
+            env.write("UID=nobody\n")
+    else:
+        (own / lc.GATE_STATE_FILE).write_bytes(b"{")
+
+    done, calls = harness._run(tmp_path, installation, "_startgate_rewind_pending 0")
+    # A state that reads says "applied": the service must not open on it.
+    assert done.returncode == (1 if state_reads else 0), done.stderr + done.stdout
+    assert ("docker start lifecycle-1" in calls) is not state_reads
+    assert _marker(installation).is_file()
+
+
+def test_a_plan_with_a_damaged_entry_goes_back_to_the_beginning(tmp_path):
+    state = lc._new_gate_state()
+    state.update(generation=4, applied={"identity": 2}, status="open")
+    (tmp_path / ".env").write_text("UID=1000\nGID=1000\n", encoding="utf-8")
+    rewind = startgate_seed.apply_rewind(
+        tmp_path, host.REPO, startgate_seed._plan("point", 2, [{"id": "x"}]), lc.canonical(state))
+    assert (rewind.seq, rewind.due) == (0, 0)
+
+
 def test_after_a_plain_restore_the_gate_deletes_again_and_only_then_opens(stack, tmp_path):
     keycloak, config = _history(stack, tmp_path)
     stack.journal.record("account_delete", object_ref="account", sub=PERSON,

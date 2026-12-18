@@ -3618,7 +3618,8 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
     that to what the restore point does not hold, neither prints anything else than `VOLUME`
     with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
     With --state and --output the archive for the volume and `DONE`, the entries due and the
-    last one that stays applied; exit 4 with the reason when the state cannot be read."""
+    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
+    the plan could not be applied to a state that reads."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -3652,9 +3653,12 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
             config_dir, repo_root, plan, Path(args.state).read_bytes())
         startgate_seed.write(rewind, Path(args.output))
         startgate_seed.record_rewind(config_dir, plan, rewind, module_actions.env_correlation())
-    except startgate_seed.SeedError as exc:
+    except startgate_seed.StateUnreadable as exc:
         print(f"WARNING: {exc}", file=sys.stderr)
         return 4
+    except startgate_seed.SeedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
     print(f"DONE\t{rewind.due}\t{rewind.seq}")
