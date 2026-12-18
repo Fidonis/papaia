@@ -284,9 +284,8 @@ def test_the_ingester_waits_for_the_job_that_hands_over_its_volumes():
     assert init["read_only"] is True and init["network_mode"] == "none"
     assert "entrypoint" not in init
     # The same two volumes, at the same paths, and no other mount.
-    assert sorted(init["volumes"]) == sorted(
-        v for v in ingest["volumes"] if v.startswith(("qdrant-ingest-cache:", "qdrant-ingest-state:"))
-    )
+    named = ("qdrant-ingest-cache:", "qdrant-ingest-state:")
+    assert sorted(init["volumes"]) == sorted(v for v in ingest["volumes"] if v.startswith(named))
     # Without nocopy Docker gives a volume that is still empty the image's owner again when
     # a container is created for it, after the job handed it over.
     assert len(init["volumes"]) == 2
