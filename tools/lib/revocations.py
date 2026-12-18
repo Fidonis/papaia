@@ -96,11 +96,16 @@ def _core_volume(name: str) -> bool:
 def compose_problems(addon_path: Path) -> list[str]:
     """Volumes of the add-on's compose file that are one of the core's volumes of the list:
     an external volume or one with a `name` of its own, a bind of its `device`, or a mount
-    of its folder on the host."""
+    of its folder on the host. The key `VOLUME` is the core's too, as a volume or as the
+    source of a mount: the override defines it in the add-on's project, so every other
+    mount of that key would reach the list, read-write."""
     document = _compose(addon_path)
     problems: list[str] = []
     volumes = document.get("volumes")
     for key, body in (volumes.items() if isinstance(volumes, dict) else ()):
+        if key == VOLUME:
+            problems.append(f"volume '{key}' is the key of the core's own mount")
+            continue
         body = body if isinstance(body, dict) else {}
         options = body.get("driver_opts")
         device = options.get("device") if isinstance(options, dict) else None
@@ -118,9 +123,13 @@ def compose_problems(addon_path: Path) -> list[str]:
         mounts = body.get("volumes") if isinstance(body, dict) else None
         for mount in mounts if isinstance(mounts, list) else ():
             source = mount.get("source") if isinstance(mount, dict) else mount
-            # A host path into the folder of one of the two volumes.
+            if isinstance(source, str):
+                source = _DEFAULT_REF_RE.sub(lambda match: match.group(1) or "", source)
             host = source.split(":")[0] if isinstance(source, str) else ""
-            if host.startswith("/") and (CORE_VOLUME in host or "-revocations/_data" in host):
+            if host == VOLUME:
+                problems.append(f"service '{service}' mounts {source}")
+            # A host path into the folder of one of the two volumes.
+            elif host.startswith("/") and (CORE_VOLUME in host or "-revocations/_data" in host):
                 problems.append(f"service '{service}' mounts {source}")
     return problems
 
