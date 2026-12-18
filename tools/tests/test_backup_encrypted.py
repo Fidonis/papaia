@@ -345,6 +345,17 @@ def test_labelled_key_volumes_stay_out_as_well(tmp_path: Path):
     assert "papaia_papaia-lifecycle-key" not in sources
 
 
+def test_the_copy_of_the_revocation_list_never_enters_a_backup(tmp_path: Path):
+    """Its name carries no project prefix; the compose label would bring it in."""
+    addon = _flow_addon(tmp_path, "name: flow\n")
+    config_dir = _config(tmp_path, addons=[{"name": "flow", "path": str(addon), "active": True}])
+    existing = [("papaia", "papaia-revocations"), ("papaia", "papaia_keycloak-postgresql")]
+    plan = backup.build_plan(config_dir, _core(tmp_path), tmp_path / "b", existing=existing)
+    sources = [a.source for a in plan.artifacts]
+    assert "papaia_keycloak-postgresql" in sources
+    assert "papaia-revocations" not in sources
+
+
 def test_a_manifest_excludes_a_volume_with_a_reason(tmp_path: Path):
     addon = _flow_addon(
         tmp_path,

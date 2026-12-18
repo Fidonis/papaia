@@ -10,7 +10,8 @@
 # What it does: when an account of the papaia realm is deactivated or deleted, it
 # ends the person's sessions, removes every consent (offline sessions, delegations)
 # and puts the person on the signed revocation list, which modules read from the
-# volume papaia-security-state. The list is issued again every 15 s. At start and
+# volume papaia-security-state. The same list goes into the volume papaia-revocations,
+# which the core mounts into add-on services that declare `revocations:`. The list is issued again every 15 s. At start and
 # every hour it also reconciles without events (missed or expired events, directories
 # behind Keycloak) and after a longer outage ends every delegation (gap revoke). Every
 # deactivation, deletion, removed role or group, ended session and reset credential
@@ -52,7 +53,7 @@ services:
   # below runs as written.
   papaia-lifecycle-init:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:30f5897ebf8b4ffea7612b4a1714c2a82dadbc0815f6cb275afd1fce72b2512b
+    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:a5723e97592cb61cfa7955acb281f5f30d90202947b65c63b175d050d7bf2c8f
     restart: "no"
     user: "0:0"
     # The mode is set only while root still owns a folder (a fresh volume): after the
@@ -62,11 +63,13 @@ services:
       - sh
       - -c
       - >-
-        for spec in /var/lib/papaia-lifecycle:0700 /var/lib/papaia-security-state:0755; do
+        for spec in /var/lib/papaia-lifecycle:0700 /var/lib/papaia-security-state:0755
+        /var/lib/papaia-revocations:0755; do
         dir=$${spec%:*}; mode=$${spec#*:};
         if [ "$$(stat -c %u "$$dir")" = 0 ]; then chmod "$$mode" "$$dir" || exit 1; fi;
         done &&
         chown ${UID:-1000}:${GID:-1000} /var/lib/papaia-lifecycle /var/lib/papaia-security-state
+        /var/lib/papaia-revocations
     volumes:
       - type: volume
         source: papaia-lifecycle-key
@@ -74,6 +77,9 @@ services:
       - type: volume
         source: papaia-security-state
         target: /var/lib/papaia-security-state
+      - type: volume
+        source: papaia-revocations
+        target: /var/lib/papaia-revocations
     network_mode: none
     read_only: true
     security_opt: [no-new-privileges:true]
@@ -89,7 +95,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base, which brings the openssl
     # command line (Ed25519, ES256). Built, signed and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:30f5897ebf8b4ffea7612b4a1714c2a82dadbc0815f6cb275afd1fce72b2512b
+    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:a5723e97592cb61cfa7955acb281f5f30d90202947b65c63b175d050d7bf2c8f
     restart: unless-stopped
     depends_on:
       papaia-lifecycle-init:
@@ -104,6 +110,7 @@ services:
       - --account-dir=/run/papaia-lifecycle/account
       - --key-dir=/var/lib/papaia-lifecycle
       - --state-dir=/var/lib/papaia-security-state
+      - --addon-dir=/var/lib/papaia-revocations
       - --journal-dir=/var/lib/papaia-backup/erasure-journal
       - --journal-local-dir=/var/lib/papaia-lifecycle/erasure-journal
       - --erasure-key=/run/papaia-lifecycle/erasure-hmac
@@ -158,6 +165,9 @@ services:
       - type: volume
         source: papaia-security-state
         target: /var/lib/papaia-security-state
+      - type: volume
+        source: papaia-revocations
+        target: /var/lib/papaia-revocations
     # openssl reads messages and signatures from files.
     tmpfs:
       - /tmp:size=1m,mode=1777
@@ -195,7 +205,7 @@ services:
   # the maintenance page; the proxy's own administration host stays open.
   papaia-startgate-check:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:30f5897ebf8b4ffea7612b4a1714c2a82dadbc0815f6cb275afd1fce72b2512b
+    image: ghcr.io/fidonis/papaia-lifecycle:1.14.0@sha256:a5723e97592cb61cfa7955acb281f5f30d90202947b65c63b175d050d7bf2c8f
     restart: unless-stopped
     command:
       - python3
@@ -244,3 +254,7 @@ volumes:
   papaia-lifecycle-key:
   # The revocation list for the modules, which mount it read-only.
   papaia-security-state:
+  # The revocation list alone, for add-on servers (lib/revocations.py). A fixed name, so
+  # that the compose project of an add-on can mount it.
+  papaia-revocations:
+    name: ${PAPAIA_PROJECT:-papaia}-revocations

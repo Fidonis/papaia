@@ -113,11 +113,13 @@ def test_the_service_is_hardened_and_pinned():
 INIT_COMMAND = [
     "sh",
     "-c",
-    'for spec in /var/lib/papaia-lifecycle:0700 /var/lib/papaia-security-state:0755; do '
+    'for spec in /var/lib/papaia-lifecycle:0700 /var/lib/papaia-security-state:0755 '
+    '/var/lib/papaia-revocations:0755; do '
     'dir=$${spec%:*}; mode=$${spec#*:}; '
     'if [ "$$(stat -c %u "$$dir")" = 0 ]; then chmod "$$mode" "$$dir" || exit 1; fi; '
     'done && '
-    'chown ${UID:-1000}:${GID:-1000} /var/lib/papaia-lifecycle /var/lib/papaia-security-state',
+    'chown ${UID:-1000}:${GID:-1000} /var/lib/papaia-lifecycle /var/lib/papaia-security-state '
+    '/var/lib/papaia-revocations',
 ]
 
 
@@ -205,6 +207,7 @@ def test_init_completes_again_on_volumes_it_already_handed_over(tmp_path):
             "%u %a",
             "/var/lib/papaia-lifecycle",
             "/var/lib/papaia-security-state",
+            "/var/lib/papaia-revocations",
         ],
         "volumes": copy.deepcopy(init["volumes"]),
         "network_mode": "none",
@@ -218,7 +221,9 @@ def test_init_completes_again_on_volumes_it_already_handed_over(tmp_path):
     }
     path = tmp_path / "docker-compose.yml"
     path.write_text(yaml.safe_dump(project), encoding="utf-8")
-    env = dict(os.environ, UID="1000", GID="1000")
+    # The project name also names the volume of the add-ons: never the one of an
+    # installation on this host.
+    env = dict(os.environ, UID="1000", GID="1000", PAPAIA_PROJECT=name)
     base = ["docker", "compose", "-p", name, "-f", str(path)]
     try:
         for attempt in (1, 2, 3):
@@ -239,7 +244,9 @@ def test_init_completes_again_on_volumes_it_already_handed_over(tmp_path):
                 timeout=60,
                 check=False,
             ).stdout.split()
-            assert logs[-4:] == ["1000", "700", "1000", "755"], f"run {attempt}: {logs}"
+            assert logs[-6:] == ["1000", "700", "1000", "755", "1000", "755"], (
+                f"run {attempt}: {logs}"
+            )
     finally:
         subprocess.run([*base, "down", "-v"], env=env, capture_output=True, timeout=120)
         subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=120)
@@ -247,10 +254,15 @@ def test_init_completes_again_on_volumes_it_already_handed_over(tmp_path):
 
 def test_the_volumes_are_the_signing_key_and_the_security_state():
     doc = _compose()
-    assert set(doc["volumes"]) == {"papaia-lifecycle-key", "papaia-security-state"}
+    volumes = {"papaia-lifecycle-key", "papaia-security-state", "papaia-revocations"}
+    assert set(doc["volumes"]) == volumes
+    # A fixed name: the compose project of an add-on mounts the volume by it (ADR 0043).
+    assert doc["volumes"]["papaia-revocations"] == {
+        "name": "${PAPAIA_PROJECT:-papaia}-revocations"
+    }
     mounts = doc["services"]["papaia-lifecycle"]["volumes"]
     named = {m["source"]: m for m in mounts if m["type"] == "volume"}
-    assert set(named) == {"papaia-lifecycle-key", "papaia-security-state"}
+    assert set(named) == volumes
     binds = {m["target"]: m for m in mounts if m["type"] == "bind"}
     # The journal at the backup target is the only bind the service writes.
     assert all(m["read_only"] for t, m in binds.items() if t != JOURNAL_TARGET)
@@ -1560,6 +1572,26 @@ def test_the_list_files_are_readable_by_modules_and_the_key_is_not(stack):
     key = stack.key_dir / lc.KEY_FILE
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert not any(p.name == lc.KEY_FILE for p in stack.state_dir.iterdir())
+
+
+def test_the_volume_of_the_add_ons_gets_the_same_three_files_and_nothing_else(stack, tmp_path):
+    addons = tmp_path / "addons"
+    addons.mkdir()
+    stack.service.publisher.addon_dir = addons
+
+    stack.service.start()
+
+    names = {lc.LIST_FILE, lc.SIG_FILE, lc.PUB_FILE}
+    assert {p.name for p in addons.iterdir()} == names
+    for name in names:
+        assert (addons / name).read_bytes() == (stack.state_dir / name).read_bytes()
+        assert stat.S_IMODE((addons / name).stat().st_mode) == 0o644
+
+
+def test_the_service_is_started_with_the_folder_of_the_add_ons():
+    command = _compose()["services"]["papaia-lifecycle"]["command"]
+    args = lc._parser().parse_args(command[3:])
+    assert args.addon_dir == Path("/var/lib/papaia-revocations")
 
 
 def test_the_list_is_reissued_every_15_seconds_with_a_new_seq(stack):

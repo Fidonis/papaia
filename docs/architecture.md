@@ -277,6 +277,11 @@ client_addresses:                  # optional (addon_api 18): sign-in addresses 
     web_origin: true               # optional (default false): the host as web origin
                                    # (docs/client-addresses.md, ADR 0028)
 
+revocations: [<service>]           # optional (addon_api 27): services that run the kit's
+                                   # check chain; while the profile lifecycle is on the
+                                   # core mounts the signed revocation list read-only
+                                   # into them (docs/lifecycle.md)
+
 events:                            # optional (addon_api 23): event deliveries between
   send:                            # add-ons (docs/events.md). Provider side:
     - entry: paperless.documents   # an own exposes entry that declares events
@@ -535,7 +540,8 @@ realm sync of an older core stops at a role its register does not name. Generati
 (`checks`) is described in [`alerting.md`](alerting.md). Generation 26 adds no
 manifest key: an add-on whose `personal_settings` declaration is of contract 2 and whose
 `exposes` entry of kind `me` has an https address lists `requires.addon_api: [26]`, because an
-older core hands Mein Bereich no CA for it.
+older core hands Mein Bereich no CA for it. Generation 27 (`revocations`) is described in
+[`lifecycle.md`](lifecycle.md), "The revocation list".
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -565,6 +571,7 @@ older core hands Mein Bereich no CA for it.
 | 24 | Module roles of the papaia-kit 0.4.0 register: an add-on may declare `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in `exposes[].roles`, and the realm sync creates them; the tool server client `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same register; every exchange scope carries the flat `roles` claim, so a tool server can check the module role of an exchanged token; every `mcp-*` audience of the register is an audit source | — |
 | 25 | `checks:` ([`alerting.md`](alerting.md)): an add-on declares health checks, each a command run in the running container of one of its services; the core runs them on an interval and mails the operator when one fails | 0007 (addendum) |
 | 26 | Personal area of kind `me` over https: the core hands Mein Bereich the CA of the service a `personal_settings` declaration of contract 2 names through its `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for the `endpoint` of contract 1) | 0044 |
+| 27 | `revocations:`: the services of an add-on that run the kit's check chain; while the profile `lifecycle` is on the core mounts the signed revocation list read-only into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR` | 0043 |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

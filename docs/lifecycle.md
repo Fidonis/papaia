@@ -578,7 +578,9 @@ line). An administrator who enables it again is not overruled.
 
 ## The revocation list
 
-Written to the volume `papaia-security-state`, which modules mount read-only:
+Written to the volume `papaia-security-state`, which the core services mount read-only,
+and a second time to the volume `<project>-revocations` (`papaia-revocations` in the
+compose file) for the servers of add-ons (below). Both hold the same three files:
 
 | File | Content |
 |---|---|
@@ -606,6 +608,32 @@ docker compose exec papaia-lifecycle python3 -I /opt/papaia-lifecycle/lifecycle.
 value; the running service publishes it within a second and writes the audit rows
 (`lifecycle.global_since`, `lifecycle.revocation_list`) to its own log. The command waits
 up to 20 s for the published list and says when it has not appeared yet.
+
+### Servers of add-ons
+
+An add-on names the services of its compose file that run the check chain of papaia-kit
+(`requires.addon_api: [27]`):
+
+```yaml
+revocations: [paperless-mcp]       # 1 to 8 services
+```
+
+While the profile `lifecycle` is on and the add-on is active, the core renders
+`overrides/addons/docker-compose.<add-on>-revocations.override.yml`: it mounts the volume
+`<project>-revocations` read-only at `/var/lib/papaia-security-state` into these services
+and sets `PAPAIA_REVOCATIONS_DIR` to that path. `addon start` includes the file; without
+the profile or after the add-on was removed the next render takes it away. Each write and
+each removal is one audit row (`revocations.override.write` / `.delete`).
+
+The mount alone checks nothing: the server has to read the list from that folder, verify
+the signature and refuse listed tokens, and it must treat an empty folder (the lifecycle
+service has not published yet) like a missing list.
+
+Only the core mounts the two volumes. An add-on whose compose file mounts one itself, or
+names a service under `revocations:` that the file does not have, is refused, also with
+`--force`. The volume holds no key, and backups leave it out. An add-on that declares
+`revocations:` can only be placed on the node of `papaia-lifecycle`: a volume does not
+reach another node.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
 `papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
