@@ -541,7 +541,10 @@ realm sync of an older core stops at a role its register does not name. Generati
 manifest key: an add-on whose `personal_settings` declaration is of contract 2 and whose
 `exposes` entry of kind `me` has an https address lists `requires.addon_api: [26]`, because an
 older core hands Mein Bereich no CA for it. Generation 27 (`revocations`) is described in
-[`lifecycle.md`](lifecycle.md), "The revocation list".
+[`lifecycle.md`](lifecycle.md), "The revocation list". Generation 28 adds no manifest key:
+an add-on whose service account names the audience `papaia-people` lists
+`requires.addon_api: [28]`, because the realm sync of an older core refuses such an account
+([`people.md`](people.md#module-members)).
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -572,6 +575,7 @@ older core hands Mein Bereich no CA for it. Generation 27 (`revocations`) is des
 | 25 | `checks:` ([`alerting.md`](alerting.md)): an add-on declares health checks, each a command run in the running container of one of its services; the core runs them on an interval and mails the operator when one fails | 0007 (addendum) |
 | 26 | Personal area of kind `me` over https: the core hands Mein Bereich the CA of the service a `personal_settings` declaration of contract 2 names through its `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for the `endpoint` of contract 1) | 0044 |
 | 27 | `revocations:`: the services of an add-on that run the kit's check chain; while the profile `lifecycle` is on the core mounts the signed revocation list read-only into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR` | 0043 |
+| 28 | A service account in `exposes[].service_accounts[]` may name the audience `papaia-people`: after `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on ([`people.md`](people.md#module-members)) | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

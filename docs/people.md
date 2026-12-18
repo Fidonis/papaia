@@ -91,7 +91,7 @@ X-Papaia-Correlation-Id: <optional, 1 to 64 of A-Z a-z 0-9 ->
 **The module declares it** with one service account of its own in `service_accounts[]`
 whose `audiences` name `papaia-people`, and attaches the service (`networks.attach:
 [papaia-people]`). It asks for its token with `client_credentials` and
-`scope=aud-papaia-people`.
+`scope=aud-papaia-people`, and lists `requires.addon_api: [28]`.
 
 **The operator confirms it**, because the list holds names and mail addresses:
 
@@ -105,6 +105,8 @@ tools/papaia-ctl addon members revoke <name>
 was shown is named with `--approve=<account>`, and `-y` is refused. `revoke` takes the
 account off the list at once, and the next `start` removes its audience. The confirmations
 are in `$PAPAIA_CONFIG_DIR/security/people-members.yaml`, one audit row each.
+`addon uninstall` removes the confirmation, so it never applies to another add-on of the
+same name.
 
 | Rule | Behaviour |
 |---|---|
@@ -115,6 +117,9 @@ are in `$PAPAIA_CONFIG_DIR/security/people-members.yaml`, one audit row each.
 | Parameters | None (400 `invalid_query`). No paging: pages read in separate requests cannot be told complete. |
 | Rate limit | 30 requests per account and 10 minutes (429 `rate_limited` with `Retry-After`). |
 | Audit | `catalog_id` `people.module_members`, `object_ref` `{type: module, id: <module>}`, `identity_kind` `service`, `detail.count`; never a name or a `sub` of a listed person. |
+
+In a distributed installation whose Keycloak runs on another node than the controller, the
+confirmations do not reach the realm sync there, and the route refuses every request.
 
 `doctor people_members` warns while the profile `people` is off or a module waits for its
 confirmation.

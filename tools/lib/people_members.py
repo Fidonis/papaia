@@ -295,6 +295,22 @@ def revoke(config_dir: Path, name: str, *, person: str) -> None:
             _drop_from_list(config_dir, name, audit)
 
 
+def forget(config_dir: Path, module: str) -> bool:
+    """Remove the confirmation of an add-on that is being uninstalled, so it never applies
+    to another add-on of that name later; its account leaves the list at once. False, and
+    nothing written, when there is none."""
+    if all(c.module != module for c in load(config_dir)):
+        return False
+    with pa._locked(config_dir) as place:
+        entries = _load(config_dir, place)
+        with pa._audit(config_dir, None, place) as audit:
+            _store(config_dir, [c for c in entries if c.module != module], place)
+            audit.write(_change(module, "revoked at uninstall", "members_revoke"),
+                        "allowed", host=True)
+            _drop_from_list(config_dir, module, audit)
+    return True
+
+
 def listing(config_dir: Path, repo_root: Path) -> list[dict]:
     """One row per module that declares the need or is confirmed."""
     wanted = declared(config_dir, repo_root)

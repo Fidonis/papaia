@@ -78,5 +78,8 @@
 #      the profile `lifecycle` is on the core mounts the signed revocation list read-only
 #      into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`
 #      (ADR 0043)
-current=27
+#   28  a service account in `exposes[].service_accounts[]` may name the audience
+#      `papaia-people`: after `papaia-ctl addon members allow` it lists the persons who hold a
+#      role of its add-on (docs/people.md)
+current=28
 min=1

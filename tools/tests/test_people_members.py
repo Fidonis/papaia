@@ -5,6 +5,7 @@ declared account before and after it."""
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import doctor
+from lib import cli_addon, compat, doctor
 from lib import pairing_approval as pa
 from lib import people_members as pm
 from lib import realm_sync as rs
@@ -35,6 +36,7 @@ from tests.test_people import (
     _write_groups,
     pp,
 )
+from tests import test_chat_optin as chat
 from tests.test_people import signer as signer  # noqa: F401 - the shared fixture
 from tests.test_people_account import FakeRealm, _assist, _keys
 from tests.test_people_account import _pairings as _gate_pairing
@@ -398,6 +400,46 @@ def test_allow_names_the_shown_account_and_revoke_takes_it_out_at_once(config):
     assert len(events) >= 2
     with pytest.raises(pm.MembersError, match="not confirmed"):
         pm.revoke(config, "papaia-flow", person="host:anna")
+
+
+@posix
+def test_an_uninstall_forgets_the_confirmation(config):
+    assert not pm.forget(config, "papaia-flow")
+    assert not (config / "security").exists()
+
+    pm.allow(config, REPO, "papaia-flow", person="host:anna", approve=ACCOUNT)
+    pm.sync_allowlist(_plan(_declaring(), confirmed=True), config, apply=True)
+    assert not pm.forget(config, "another")
+
+    assert pm.forget(config, "papaia-flow")
+    assert pm.load(config) == [] and _list(config)["accounts"] == {}
+
+
+def test_an_older_target_core_names_the_generation_the_audience_needs():
+    account = {"id": ACCOUNT, "audiences": ["papaia-people"]}
+    manifest = {"exposes": [{"audience": "papaia-flow", "service_accounts": [account]}]}
+    assert ("a service account with the audience papaia-people", 28) in (
+        compat.manifest_generation_features(manifest)
+    )
+    account["audiences"] = ["mcp-flow"]
+    assert [g for _, g in compat.manifest_generation_features(manifest)] == [7]
+
+
+@posix
+def test_addon_uninstall_removes_the_confirmation(tmp_path):
+    inst = chat._installation(tmp_path)
+    chat._install(inst, chat._probe(tmp_path, writes=False))
+    path = inst.config / "security" / pm.FILE
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(f"format: {pm.FORMAT}\nmodules:\n- {{module: probe, account: {ACCOUNT}, "
+                    "confirmed_by: 'host:anna'}\n", encoding="utf-8")
+    path.chmod(0o600)
+    args = argparse.Namespace(config_dir=str(inst.config), repo_root=str(inst.repo),
+                              name="probe", purge_data=False, force=False)
+
+    assert cli_addon.cmd_addon_uninstall(args) == 0
+
+    assert pm.load(inst.config) == []
 
 
 @posix
