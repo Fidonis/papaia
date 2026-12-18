@@ -136,7 +136,7 @@ def test_an_add_on_that_does_not_come_up_leaves_the_core_starting(tmp_path):
     result = _start(tmp_path, ADDONS="papaia-data papaia-studio papaia-flow",
                     FAIL_UP="papaia-studio")  # fmt: skip
 
-    assert result.returncode == 3
+    assert result.returncode == 4
     calls = result.stdout.splitlines()
     # The add-on after the failed one and the core still start, and so do the steps after up.
     assert "compose-up papaia-flow" in calls
@@ -146,6 +146,8 @@ def test_an_add_on_that_does_not_come_up_leaves_the_core_starting(tmp_path):
     assert "Add-on papaia-studio did not start; the core starts without it." in result.stderr
     assert "Add-on(s) not started: papaia-studio." in result.stderr
     assert "papaia-ctl addon start <name>" in result.stderr
+    assert "start ended without the add-on(s) above: the core runs." in result.stderr
+    assert "start did not complete" not in result.stderr
 
 
 @needs_bash
@@ -153,7 +155,7 @@ def test_an_add_on_that_cannot_be_prepared_is_left_out(tmp_path):
     result = _start(tmp_path, ADDONS="papaia-data papaia-studio papaia-flow",
                     FAIL_PREPARE="papaia-data", FAIL_UP="papaia-flow")  # fmt: skip
 
-    assert result.returncode == 3
+    assert result.returncode == 4
     calls = result.stdout.splitlines()
     assert "compose-up papaia-data" not in calls  # never brought up half-prepared
     assert "compose-up papaia-studio" in calls and "docker-up" in calls
@@ -211,7 +213,7 @@ def test_an_add_on_that_did_not_start_leaves_its_network_join_out_of_the_core(tm
     result = _start(tmp_path, ADDONS="papaia-data papaia-flow", ADDON_NETS="papaia-flow-net",
                     FAIL_UP="papaia-flow")  # fmt: skip
 
-    assert result.returncode == 3
+    assert result.returncode == 4
     files = _core_up_files(result)
     assert override.as_posix() not in files
     assert (tmp_path / "overrides" / "docker-compose.ssl-cert.override.yml").as_posix() in files
@@ -224,7 +226,7 @@ def test_an_add_on_that_could_not_be_prepared_leaves_its_network_join_out(tmp_pa
     result = _start(tmp_path, ADDONS="papaia-flow", ADDON_NETS="papaia-flow-net",
                     FAIL_PREPARE="papaia-flow")  # fmt: skip
 
-    assert result.returncode == 3
+    assert result.returncode == 4
     assert override.as_posix() not in _core_up_files(result)
 
 
