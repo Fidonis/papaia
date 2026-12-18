@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,6 +75,23 @@ def test_a_run_as_root_hands_over_what_exists_although_nothing_is_due(install, m
         assert owners.owners[path] == 10001, path
     assert _generation(install, GATEWAY) == before
     assert test_pki._issue(install).handed_over == [], "a second run has nothing to do"
+
+
+def test_a_linked_service_directory_is_never_followed(install, monkeypatch, tmp_path):
+    test_pki._issue(install)
+    gateway = _directory(install, GATEWAY)
+    outside = tmp_path / "outside"
+    gateway.rename(outside)
+    gateway.symlink_to(outside, target_is_directory=True)
+    mode = stat.S_IMODE(outside.stat().st_mode)
+    owners = _Owners(monkeypatch)
+    monkeypatch.setattr(pki, "_euid", lambda: 0)
+
+    with pytest.raises(pki.PkiError, match="symbolic link"):
+        test_pki._issue(install)
+
+    assert stat.S_IMODE(outside.stat().st_mode) == mode
+    assert not [p for p in owners.owners if outside in (p, *p.parents) or gateway in p.parents]
 
 
 def test_the_operators_next_run_reads_a_handed_over_directory(install, monkeypatch):
@@ -158,6 +176,26 @@ def test_start_is_refused_until_the_certificates_are_handed_over(
 
     monkeypatch.setattr(service_files, "_stat", handed)
     assert _unreadable(install) == []
+
+
+def test_services_of_another_node_are_not_asked_for_here(install, monkeypatch):
+    """The placement unit `me` is not the name of its service `me-web`."""
+    topo = SimpleNamespace(
+        controller="a", node_of=lambda unit: "b" if unit in ("lifecycle", "me") else "a"
+    )
+    monkeypatch.setattr(service_files.topology, "is_distributed", lambda config: True)
+    monkeypatch.setattr(service_files.topology, "load_config", lambda config: topo)
+    monkeypatch.setattr(service_files.topology, "addon_node", lambda topo, entry: "b")
+    monkeypatch.setattr(
+        service_files.topology,
+        "compose_services",
+        lambda repo: [SimpleNamespace(name="papaia-lifecycle", profiles=("lifecycle",))],
+    )
+
+    labels, away = service_files._elsewhere(install["config"], install["repo"])
+
+    assert {"core/papaia-lifecycle", GATEWAY} <= labels
+    assert away == {"me"}
 
 
 def test_start_is_refused_for_an_audit_client_folder(install, linux_operator):

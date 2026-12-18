@@ -582,10 +582,10 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
 def _refuse_foreign_revocation(config_dir: Path, source: str, listed: bool) -> None:
     """Run as another account than root: refuse the revocation before anything changes
     when what it has to change belongs to another account, as after a `start` as root.
-    papaia-audit's `service/` folder (its key, the token keys) stays root's then, and so
-    do `clients/` and the client folder, which a module's init reads as root; neither is
-    handed to the account. Only the folders the revocation touches count: `service/` when
-    the source is listed in sources.json, `clients/` and the client folder when it exists."""
+    `clients/` and the client folder stay root's then, which a module's init reads as root;
+    they are not handed to the account (`service/` is, see give_back). Only the folders the
+    revocation touches count: `service/` when the source is listed in sources.json,
+    `clients/` and the client folder when it exists."""
     if not hasattr(os, "geteuid") or _is_root():
         return
     euid = os.geteuid()

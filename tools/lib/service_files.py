@@ -13,7 +13,7 @@ import platform
 import stat
 from pathlib import Path
 
-from . import audit, common, envtree, pki, topology
+from . import audit, common, deployment, envtree, pki, topology
 
 
 def _euid() -> int | None:
@@ -42,17 +42,30 @@ def _owner_is_ignored() -> bool:
     return "microsoft" not in platform.release().lower() and envtree._is_docker_desktop()
 
 
-def _elsewhere(config_dir: Path, repo_root: Path) -> set[str]:
-    """The `module/service` labels and audit sources whose services run on another node than
-    this one: their files here are not read by them."""
+def _elsewhere(config_dir: Path, repo_root: Path) -> tuple[set[str], set[str]]:
+    """The `module/service` labels and the core profiles whose services run on another node
+    than the controller: their files here are not read by them. A node is chosen per
+    placement unit of the topology, which a certificate request and a profile belong to."""
     if not topology.is_distributed(config_dir):
-        return set()
+        return set(), set()
     topo = topology.load_config(config_dir)
-    return {
-        request.label
-        for request in pki.collect(config_dir, repo_root)
-        if request.module == "core" and topo.node_of(request.name) != topo.controller
+
+    def away(profile: str) -> bool:
+        return topo.node_of(topology.service_of_profile(profile) or profile) != topo.controller
+
+    services = {s.name: s.profiles for s in topology.compose_services(repo_root)}
+    addons = {
+        str(e.get("name") or ""): e
+        for e in deployment.active_addons(deployment.load(config_dir))
     }
+    labels = set()
+    for request in pki.collect(config_dir, repo_root):
+        if request.module in addons:
+            if topology.addon_node(topo, addons[request.module]) != topo.controller:
+                labels.add(request.label)
+        elif any(away(p) for p in services.get(request.name, ())):
+            labels.add(request.label)
+    return labels, {profile for profile in audit.PROFILE_SOURCES if away(profile)}
 
 
 def unreadable(
@@ -68,7 +81,7 @@ def unreadable(
         env = common.parse_env_file(config_dir / ".env")
         profiles = sorted(common.cluster_profiles(env))
     found: list[str] = []
-    elsewhere = _elsewhere(config_dir, repo_root)
+    elsewhere, away = _elsewhere(config_dir, repo_root)
     for request in pki.collect(config_dir, repo_root, set(profiles)):
         uid = request.uid
         if uid is None or uid in (0, euid) or request.label in elsewhere:
@@ -82,7 +95,7 @@ def unreadable(
         if any(_cannot_read(key, uid) for key in keys):
             found.append(f"certificate {request.label} (service uid {uid}): {directory}")
     for profile, sources in audit.PROFILE_SOURCES.items():
-        if profile not in profiles:
+        if profile not in profiles or profile in away:
             continue
         for source in sources:
             uid = audit.source_reader(config_dir, source)

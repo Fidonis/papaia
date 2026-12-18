@@ -750,7 +750,7 @@ def test_not_as_root_on_linux_the_step_warns_that_the_services_cannot_read_it(
     assert len(result.warnings) == 1
     warning = result.warnings[0]
     assert "papaia-me" in warning and f"uid {me}" in warning and "uid 10001" in warning
-    assert "as root" in warning
+    assert "sudo tools/papaia-ctl pki renew" in warning
     # It stays true on the next start, so the next start says it again.
     again = _run(config, ["me"])
     assert again.issued == [] and again.warnings == result.warnings

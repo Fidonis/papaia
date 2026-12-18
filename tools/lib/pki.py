@@ -741,6 +741,12 @@ def _hand_over(directory: Path, request: ServiceRequest) -> bool:
     one name are touched and a link is never followed. True when something changed."""
     if _euid() != 0:
         return False
+    for folder in (directory.parent, directory):
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            raise PkiError(
+                f"{folder} is not a folder (a symbolic link is never followed); "
+                "remove it and run again"
+            )
     owner = _uid_of(directory.parents[2])  # <config>/pki/<module>/<service>
     uid = owner if request.uid is None else request.uid
     mode = 0o700 if uid == owner else HANDED_MODE
