@@ -975,6 +975,16 @@ wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
 `CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
 (`tools/lib/me_connect.py`).
 
+The ingester of the profile `rag` reads the source credentials it owns at the registry as
+the service account `svc-rag-ingest` (Fidonis/papaia#879, papaia-connect#27). The same
+override adds `papaia-manager` to `CONNECT_PERSON_CLIENTS` while the profile `manager` is on,
+for the administrators who manage the accounts a service owns, and adds `svc-rag-ingest=rag`
+to `CONNECT_SERVICE_CLIENTS` and `rag` to `CONNECT_PERSON_TOKEN_SERVICES` once the core's
+naming register lists `svc-rag-ingest` as a service account of `papaia-rag`; the registry
+refuses to start with a service client the register does not list. Still missing: the
+register entry (papaia-kit), the realm client with its credentials, a client certificate of
+the ingester, and the pairing `papaia-manager` -> `papaia-connect` in the bill of materials.
+
 The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
 `papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
 with `papaia-audit`, set by the realm sync (`me_area.platform_pairings`; the manager's client
