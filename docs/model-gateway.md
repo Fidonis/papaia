@@ -320,6 +320,9 @@ Behaviour of the pinned LiteLLM (`1.114.0`), checked with the image and covered 
   `audit_unavailable` without writing its row. The Compose file therefore sets
   `user: "0:0"` for the gateway, and `tools/tests/test_model_gateway_docker.py` and
   `test_model_gateway_audit_docker.py` run the service with that setting.
+- From 1.114 on the spend of ordinary requests is queued in the memory of the process
+  unless `general_settings.use_spend_logs_ledger` is `true`. The stack sets it, so every
+  request is recorded on the ledger in the gateway's database, as up to 1.113.
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
 request within its declared class, never raise it above). Requests of the chat with the
