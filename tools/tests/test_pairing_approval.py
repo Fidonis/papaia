@@ -426,7 +426,7 @@ def test_a_waiting_pairing_without_a_requester_counts_the_first_approver_as_requ
 @pytest.mark.parametrize(
     ("client", "audience", "effects", "message"),
     [
-        ("flow-engine", "mcp-paperless", ["r"], "effects"),
+        ("flow-engine", "mcp-paperless", ["r", "x"], "effects"),
         ("flow-engine", "mcp-qdrant", None, "--effects"),
         ("flow", "mcp-paperless", ["r"], "no token exchange"),
         ("flow-engine", "mcp-paperless", ["r", "q"], "effects"),
@@ -618,6 +618,24 @@ def test_install_with_the_approval_answer_then_approval_by_the_same_person_is_re
     assert _cli(root, config, "pairing-approve", "--client=flow-engine",
                 "--audience=mcp-paperless") == 0
     assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+
+
+def test_the_read_only_command_of_an_add_on_works_on_a_waiting_request(
+    tmp_path, keypair, capsys, monkeypatch  # noqa: F811
+):
+    root = _checkout(tmp_path, keypair, [WORK_PAPERLESS])
+    config = _config(tmp_path)
+    digest = _listing(root, config, capsys)["digest"]
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:anna")
+    assert _cli(root, config, "pairing-confirm", f"--approve-pairings={digest}") == 0
+    capsys.readouterr()
+
+    assert _cli(root, config, "pairing-approve", "--client=papaia-work",
+                "--audience=mcp-paperless", "--effects=r") == 0
+
+    assert "confirmed: papaia-work -> mcp-paperless" in capsys.readouterr().out
+    assert _cli(root, config, "pairing-list") == 0
+    assert "[confirmed with r]" in capsys.readouterr().out
 
 
 def test_list_and_confirm_name_a_pair_recorded_with_other_effects(
@@ -858,6 +876,126 @@ def test_a_self_approval_waits_again_once_four_eyes_is_switched_on(tmp_path):
                         person="host:bert")
     assert second == "confirmed"
     assert _assigned(config)["flow-engine"] == {"aud-mcp-paperless"}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# fewer effects than recorded need no revocation
+# ─────────────────────────────────────────────────────────────────────────
+
+
+# The bill of materials asks for more than the add-on recommends.
+WORK_PAPERLESS = {"client": "papaia-work", "audience": "mcp-paperless",
+                  "effects": ["r", "w", "d", "x"]}
+
+
+def _requested(tmp_path: Path, entry: dict = WORK_PAPERLESS, four_eyes: str = "on") -> Path:
+    config = _config(tmp_path)
+    _four_eyes(config, four_eyes)
+    entries = pa.bom_pairings(_bom_with([entry]), REGISTER)
+    pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries),
+                            person="host:anna")
+    return config
+
+
+def _only(config: Path) -> rs.Pairing:
+    (pairing,) = rs.load_pairings(rs.pairings_path(config), REGISTER)
+    return pairing
+
+
+@pytest.mark.parametrize("four_eyes", ["on", "off"])
+def test_a_request_is_approved_for_reading_only_without_a_revocation(tmp_path, four_eyes):
+    # With four eyes off the list has confirmed the pairing already.
+    config = _requested(tmp_path, four_eyes=four_eyes)
+    assert _only(config).confirmed is (four_eyes == "off")
+
+    outcome = pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", ["r"],
+                         person="host:anna")
+
+    assert outcome == "confirmed"
+    pairing = _only(config)
+    assert (pairing.effects, pairing.confirmed, pairing.writes) == (("r",), True, False)
+    row = _rows(config)[-1]
+    assert (row["operation"], row["result"], row["sub"], row["detail"]) == (
+        "pairing.approve", "allowed", "host:anna", None
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+
+
+def test_a_second_person_approves_part_of_a_requested_write(tmp_path):
+    config = _requested(tmp_path)
+
+    outcome = pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", ["w", "r"],
+                         person="host:bert")
+
+    assert outcome == "confirmed"
+    pairing = _only(config)
+    assert (pairing.effects, pairing.confirmed) == (("r", "w"), True)
+    assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", "host:bert")
+
+
+@pytest.mark.parametrize("before", ["waiting", "self_approved"])
+def test_the_requester_narrowing_a_write_files_it_again_for_a_second_person(tmp_path, before):
+    config = _requested(tmp_path, four_eyes="off" if before == "self_approved" else "on")
+    _four_eyes(config, "on")
+
+    outcome = pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", ["r", "w"],
+                         person="host:anna")
+
+    assert outcome == "waiting"
+    pairing = _only(config)
+    assert (pairing.effects, pairing.confirmed) == (("r", "w"), False)
+    assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", None)
+    assert _rows(config)[-1]["operation"] == "pairing.request"
+    assert pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", None,
+                      person="host:bert") == "confirmed"
+    assert _only(config).effects == ("r", "w")
+
+
+def test_a_pairing_confirmed_by_two_persons_stays_confirmed_when_narrowed(tmp_path):
+    config = _requested(tmp_path)
+    pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", None, person="host:bert")
+
+    outcome = pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", ["r", "w"],
+                         person="host:anna")
+
+    assert outcome == "confirmed"
+    pairing = _only(config)
+    assert (pairing.effects, pairing.confirmed) == (("r", "w"), True)
+    assert (pairing.requested_by, pairing.confirmed_by) == ("host:anna", "host:bert")
+
+
+@pytest.mark.parametrize("effects", [["r", "w", "d", "x"], ["r", "x"]])
+def test_more_or_other_effects_than_confirmed_need_a_revocation(tmp_path, effects):
+    config = _requested(tmp_path, {**WORK_PAPERLESS, "effects": ["r", "w"]}, four_eyes="off")
+    before = rs.pairings_path(config).read_bytes()
+
+    with pytest.raises(pa.PairingError, match="other effects; revoke it first"):
+        pa.approve(config, REGISTER, "papaia-work", "mcp-paperless", effects,
+                   person="host:anna")
+    assert rs.pairings_path(config).read_bytes() == before
+
+
+def test_a_pairing_with_fixed_effects_is_not_narrowed(tmp_path):
+    config = _requested(
+        tmp_path, {"client": "papaia-me", "audience": "papaia-connect", "effects": ["r", "d"]}
+    )
+    before = rs.pairings_path(config).read_bytes()
+
+    with pytest.raises(pa.PairingError, match="only, no fewer and no more"):
+        pa.approve(config, REGISTER, "papaia-me", "papaia-connect", ["r"], person="host:bert")
+    assert rs.pairings_path(config).read_bytes() == before
+
+
+def test_the_hint_for_fewer_listed_effects_needs_no_revocation():
+    entry = pa.bom_pairings(_bom_with([{**WORK_PREFS_RW, "effects": ["r"]}]), REGISTER)[0]
+    recorded = rs.Pairing("papaia-work", "papaia-prefs", ("r", "w"), True, "host:anna",
+                          "host:bert")
+
+    hint = pa._change_hint(entry, recorded)
+
+    assert "revoke" not in hint and "second" not in hint
+    assert hint.endswith("'papaia-ctl pairing approve --client=papaia-work "
+                         "--audience=papaia-prefs --effects=r'")
 
 
 # ─────────────────────────────────────────────────────────────────────────

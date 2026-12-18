@@ -856,7 +856,8 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   for `r`): replacing the pairing would take away what is confirmed until a second person
   approves. `pairing list` shows such a pair with its recorded effects (`confirmed with r`,
   `recorded_effects` in `--json`), and `pairing list` and `pairing confirm` name the
-  `pairing revoke` and `pairing approve --effects=...` that give it the listed ones. The
+  command that gives it the listed ones: `pairing approve --effects=...`, preceded by
+  `pairing revoke` where the list names effects the file does not hold. The
   realm sync assigns only confirmed
   pairings, so a write pairing of the bill of materials reaches no client until
   `papaia-ctl pairing approve` is run by another host account than the one that
@@ -869,6 +870,14 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   materials: a read pairing is confirmed, a write pairing is recorded as `pending` with
   the caller as `requested_by` and needs a second person as well. `pairing revoke`
   removes a pairing in any state.
+- `pairing approve --effects=...` with a strict subset of the effects of a recorded pairing
+  narrows it without a revocation, for example the `r` an add-on recommends for a pairing
+  the bill of materials lists with `rwdx`. A waiting pairing narrowed to `r` and `x` is
+  confirmed by the person who runs the command; one that still writes or deletes keeps the
+  second person (where the requester narrows it, it waits again with the narrower
+  effects). A confirmed pairing stays confirmed. A pairing whose effects are fixed
+  (`papaia-me` -> `papaia-connect`) is not narrowed, and effects the file does not hold
+  need `pairing revoke` first.
 - `pairing approve ... --roles=<role>,...` records the realm roles of the person that may
   reach the audience in a token the client exchanges ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)):
   at most 16 realm role names, never `papaia-admin`, `offline_access`,
@@ -1571,7 +1580,7 @@ No Core changes required.
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
 | `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
-| `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Exit 2 when refused (same person, other effects or roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
+| `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Fewer effects than recorded narrow the pairing. Exit 2 when refused (same person, effects the pairing does not hold, other roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
 | `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |
 | `papaia-ctl service-account rotate <id> [--grace=SECONDS]` | Replace an account's key pair; the old key is refused at the latest 60 s after the rotation began (checked against Keycloak, exit 1 otherwise). `--grace` (0 to 60, default 30) keeps the old key registered that long. Exit 2 for an account that is not declared |
