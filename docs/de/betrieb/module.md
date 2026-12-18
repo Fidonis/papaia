@@ -350,6 +350,34 @@ nie das Token des Chats, sondern ein Token, das nur für ihn gilt. Einzelheiten:
   (sonst 503 `busy`). Fehlercodes und ihre Ursachen stehen in der Tabelle „Operation“ von
   docs/chat-relay.md.
 
+## Personen eines Moduls
+
+Ein Modul, das wissen muss, wer es nutzt (wen es benachrichtigt, wer vertreten kann, wer
+gegangen ist), liest diese Personen über `papaia-people` (Profil `people`) und bekommt dafür
+kein Recht in Keycloak. Einzelheiten:
+[docs/people.md](../../people.md#module-members).
+
+- Das Modul erklärt in seinem Manifest ein Dienstkonto mit der Audience `papaia-people` und
+  unter `module_members.fields` die Angaben, die es je Person braucht. Kennung, aktiv oder
+  gesperrt und die Rollen des Moduls erhält es immer.
+- Erst die Bestätigung gibt dem Konto Zugriff:
+
+  ```sh
+  papaia-ctl addon members allow  <add-on>
+  papaia-ctl addon members list
+  papaia-ctl addon members revoke <add-on>
+  ```
+
+  `allow` zeigt das Konto und die Angaben und fragt dann. Ohne Terminal nennt
+  `--approve=<Konto>` das angezeigte Konto; `-y` wird abgelehnt. Die Freigabe gilt ab dem
+  nächsten `papaia-ctl start`. Verlangt eine neue Version des Moduls weitere Angaben, ist
+  `allow` erneut nötig.
+- `revoke` nimmt das Konto sofort von der Liste, `addon uninstall` entfernt die Bestätigung.
+- `papaia-ctl doctor` warnt (`people_members`), solange das Profil `people` aus ist oder eine
+  Bestätigung fehlt.
+- Verteilte Installation: Läuft Keycloak auf einem anderen Knoten als der Controller, erreicht
+  die Bestätigung den Realm-Abgleich dort nicht, und jede Anfrage wird abgelehnt.
+
 ## Module entfernen
 
 ```sh
