@@ -53,6 +53,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import yaml
+
 from . import (
     addon_core_env,
     addon_data,
@@ -4651,6 +4653,50 @@ def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     return warns, {"master_key_held_by": held}
 
 
+def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the route class the chat hands to the search server
+    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
+    chat's models, and while the chat's web tools run beside a class above `public`."""
+    from . import model_routes, rag_chat
+
+    path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
+    try:
+        librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return [], {}
+    if rag_chat.server_entry(librechat) is None:
+        return [], {}
+    gateway = None
+    if model_routes.gateway_on(ctx.files_dir):
+        try:
+            gateway = model_routes.load_rendered(ctx.files_dir)
+        except model_routes.ModelRoutesError:
+            gateway = None
+    computed = rag_chat.chat_route_class(librechat, gateway)
+    rendered = rag_chat.rendered_class(librechat)
+    web = rag_chat.web_tools(librechat, ctx.installation_profiles)
+    warns: list[str] = []
+    if rendered is None:
+        warns.append(
+            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
+            "search server takes its default route class; run 'papaia-ctl start' to render it"
+        )
+    elif rag_chat.raised_by_overlay(rendered, computed):
+        warns.append(
+            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
+            "the lowest route class of the chat's models: collections up to "
+            f"{rendered} reach every model the chat offers"
+        )
+    shown = rendered or computed
+    if web and model_routes.rank(shown) > model_routes.rank("public"):
+        warns.append(
+            f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
+            "a conversation can combine both (docs/rag.md)"
+        )
+    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+                   "chat_web_tools": web}
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, and its servers call the gateway with keys of their own."""
@@ -4662,9 +4708,9 @@ def check_rag(ctx: Context) -> CheckResult:
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
-    key_warns, key_details = _rag_key_findings(ctx)
-    warns += key_warns
-    details.update(key_details)
+    for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
+        warns += more_warns
+        details.update(more_details)
     if fails:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:

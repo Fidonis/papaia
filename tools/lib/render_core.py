@@ -21,6 +21,7 @@ carries the realm hardening of the security profile (realm_hardening).
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -56,6 +57,7 @@ from . import (
     me_profile,
     model_gateway,
     model_routes,
+    rag_chat,
     realm_hardening,
     replay_access,
     service_account_keys,
@@ -1129,18 +1131,39 @@ def _merge_layer(merged, layer, label: str):
     return _deep_merge(merged, layer)
 
 
+def _chat_route_class(
+    repo_root: Path, config_dir: Path, active_addons: list[dict], librechat: object
+) -> str:
+    """The route class the chat hands to the RAG search server (lib/rag_chat.py): the lowest
+    class of the gateway configuration this render writes, `public` when it has none or
+    cannot be rendered (its own render then reports why)."""
+    gateway = None
+    if model_routes.gateway_on(config_dir):
+        try:
+            text = _effective_text(LITELLM_CONFIG, repo_root, config_dir, active_addons,
+                                   quiet=True)
+            gateway = yaml.safe_load(text) if text else None
+        except (RenderError, yaml.YAMLError):
+            gateway = None
+    return rag_chat.chat_route_class(librechat, gateway)
+
+
 def _effective_text(
     rel_path: str,
     repo_root: Path,
     config_dir: Path,
     active_addons: list[dict],
     overlay_text=_ON_DISK,
+    *,
+    quiet: bool = False,
 ) -> str | None:
     """What `rel_path` renders to, or None when the repository has no such file.
 
     `overlay_text` stands in for the overlay: the default reads it from disk, as `render`
     does, a string is used as if the file held it, and None means there is no overlay.
-    Shared by `render` and `preview`, so a preview cannot drift from what a render writes."""
+    Shared by `render` and `preview`, so a preview cannot drift from what a render writes.
+    `quiet` leaves the warnings out, for a second look at a file the render reports on its
+    own (the gateway configuration, which the chat's route class is taken from)."""
     base_path = repo_root / "src" / rel_path
     if not base_path.is_file():
         return None  # missing-source: mirrors sync-config.sh's [missing-source] skip
@@ -1160,10 +1183,21 @@ def _effective_text(
                 layer = _load_structured(overlay_path, overlay_label)
         elif overlay_text is not None:
             layer = _parse_structured(base_path.suffix, overlay_text, overlay_label)
+        computed: str | None = None
         if rel_path == LIBRECHAT_CONFIG:
             generated_chat = _chat_layer(config_dir, repo_root)
             if generated_chat:
                 merged = _merge_layer(merged, generated_chat, "platform catalog (generated)")
+            if rag_chat.server_entry(merged) is not None:
+                # The route class of the chat for the RAG search server, below the overlay so
+                # the operator can set it; judged on the endpoints the overlay leaves.
+                whole = copy.deepcopy(merged)
+                if layer is not None:
+                    whole = _merge_layer(whole, copy.deepcopy(layer), overlay_label)
+                computed = _chat_route_class(repo_root, config_dir, active_addons, whole)
+                merged = _merge_layer(
+                    merged, rag_chat.header_layer(computed), "route class of the chat (generated)"
+                )
         if rel_path == LITELLM_CONFIG:
             generated = _localai_models(repo_root, config_dir, active_addons)
             if generated is not None:
@@ -1175,7 +1209,8 @@ def _effective_text(
             # Only the overlay sets the data class of a route: an add-on or a profile
             # cannot raise it (ADR 0031).
             for report in model_routes.drop_layer_classes(merged):
-                logger.warning("%s", report)
+                if not quiet:
+                    logger.warning("%s", report)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
@@ -1183,6 +1218,20 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
+            if rag_chat.server_entry(merged) is not None:
+                try:
+                    rendered = rag_chat.check_rendered(merged)
+                except rag_chat.RagChatError as exc:
+                    raise RenderError(f"{rel_path}: {exc}") from exc
+                if computed is None:  # the overlay alone defines the server
+                    computed = _chat_route_class(repo_root, config_dir, active_addons, merged)
+                if rag_chat.raised_by_overlay(rendered, computed) and not quiet:
+                    logger.warning(
+                        "%s: the overlay sets %s of the MCP server %s to %s, above %s, the "
+                        "lowest route class of the chat's models: the search server returns "
+                        "collections up to %s to every model the chat offers (docs/rag.md)",
+                        rel_path, rag_chat.HEADER, rag_chat.SERVER, rendered, computed, rendered,
+                    )
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.
@@ -1193,7 +1242,8 @@ def _effective_text(
             except model_gateway.ModelGatewayError as exc:
                 raise RenderError(str(exc)) from exc
             for warning in warnings:
-                logger.warning("%s", warning)
+                if not quiet:
+                    logger.warning("%s", warning)
             # Every layer is in: a route outside the stack is refused here whichever
             # layer brought it, unless the test stack switched the hosted model on.
             try:
@@ -1209,7 +1259,8 @@ def _effective_text(
             except model_routes.ModelRoutesError as exc:
                 raise RenderError(f"model gateway: {exc}") from exc
             for report in reports:
-                logger.warning("%s", report)
+                if not quiet:
+                    logger.warning("%s", report)
         return _dump_structured(base_path.suffix, merged)
 
     # Non-structured file: the highest layer present replaces the base

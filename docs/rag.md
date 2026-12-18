@@ -55,3 +55,51 @@ judges each request by the collection it embeds for (Fidonis/papaia#864).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
+
+## Route class of the chat
+
+The search server returns hits only from collections whose data class is at most the route
+class it is given in `X-Papaia-Route-Class` (without the header it takes
+`RBAC_DEFAULT_ROUTE_CLASS`, `internal` by default; it never accepts more than
+`RBAC_MAX_ROUTE_CLASS`). The chat calls the gateway with one key and offers every model the
+gateway routes, and LibreChat sends the same headers to an MCP server whichever model a
+conversation uses. So the render gives the chat's MCP entry `Qdrant` one static header: the
+**lowest** route class among the models of the gateway
+([model-gateway.md](model-gateway.md#data-class-of-a-route)).
+
+- One hosted model at `public` lowers the class for the whole chat: from then on the chat
+  finds only `public` collections. Keep hosted models in a separate installation, or set the
+  header yourself (below) knowing that every model of the chat then reads what it returns.
+- An endpoint of the chat that does not lead to the gateway (an `openAI` section, a `custom`
+  entry with another address) has no route class: the header is then `public`. So it is
+  without the profile `litellm` or without any route.
+- The header follows the gateway configuration of the same render: `papaia-ctl start` after a
+  change of a route class sets it again.
+
+The operator may set the header in the overlay of the chat configuration:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml
+mcpServers:
+  Qdrant:
+    headers:
+      X-Papaia-Route-Class: confidential
+```
+
+A value off the scale stops the render. A value above the computed one is rendered, and both
+the render and `papaia-ctl doctor rag` warn about it, because collections up to that class
+then reach every model of the chat. The change of the overlay is a configuration change like
+any other and belongs in the change record of the installation.
+
+**Follow-up.** LibreChat binds MCP servers to model specs (`modelSpecs.list[].mcpServers`). A
+later step can offer the search server only in model specs whose models all have a route at
+or above the class of the collections, with one header per spec, instead of one header for the
+whole chat. That needs a key of its own for the chat and is not part of this release.
+
+## Web search beside the RAG system
+
+The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),
+which fetch pages from outside. A conversation can use them and the search server together.
+While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
+Keep the web search in an installation whose collections are `public`, or set the header to
+`public` while it runs.
