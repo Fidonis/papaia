@@ -72,6 +72,10 @@ cmd_pairing() {
                 set -- "$1=$2" "${@:3}"
                 continue
                 ;;
+            # An empty value would read as "not given": approve would take every recorded effect.
+            --client=|--audience=|--effects=)
+                error "${1%=} needs a value."; exit 2
+                ;;
             --config-dir=*) config_dir="${1#*=}" ;;
             --json) json=1 ;;
             --approve-pairings=*) approved="${1#*=}" ;;

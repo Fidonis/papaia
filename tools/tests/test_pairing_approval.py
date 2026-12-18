@@ -775,14 +775,17 @@ def test_the_command_an_add_on_prints_is_read_with_separate_values():
 
 
 @needs_bash
-@pytest.mark.parametrize("command", [
-    "approve --client", "approve --client --audience=mcp-paperless",
+@pytest.mark.parametrize(("command", "option"), [
+    ("approve --client", "--client"),
+    ("approve --client --audience=mcp-paperless", "--client"),
+    ("approve --client=papaia-work --audience=mcp-paperless --effects=", "--effects"),
+    ('approve --client papaia-work --audience mcp-paperless --effects ""', "--effects"),
 ])
-def test_an_option_without_its_value_is_refused(command):
+def test_an_option_without_its_value_is_refused(command, option):
     done = _cmd_pairing(command)
 
     assert done.returncode == 2
-    assert "--client needs a value." in done.stderr
+    assert f"{option} needs a value." in done.stderr
     assert "py_cli" not in done.stderr
 
 

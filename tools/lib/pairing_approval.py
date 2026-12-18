@@ -890,7 +890,8 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"{args.client} -> {args.audience} writes or deletes: it waits for a second "
               "person, who runs 'papaia-ctl pairing approve' with the same names.")
     else:
-        print(f"confirmed: {args.client} -> {args.audience}; the next realm sync assigns it.")
+        print(f"confirmed: {args.client} -> {args.audience}; the next realm sync applies it "
+              "(until then the servers release what the last one did).")
     return 0
 
 
