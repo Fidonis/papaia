@@ -573,6 +573,8 @@ def port_free(listen_port: str) -> bool:
     try:
         probe_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe_socket.bind(("127.0.0.1", number))
+    except OverflowError:
+        return True  # outside 0-65535: bind() does not report it as an OSError
     except OSError as exc:
         return exc.errno != errno.EADDRINUSE
     finally:

@@ -1329,6 +1329,8 @@ def test_a_port_with_a_listener_is_not_free_and_a_closed_one_is():
         assert not localai_native.port_free(number)
     assert localai_native.port_free(number), "a port the listener gave up is free again"
     assert localai_native.port_free("not-a-port")
+    # bind() raises OverflowError, not OSError, outside 0-65535; left to LocalAI.
+    assert localai_native.port_free("70000")
 
 
 def test_stop_command_unloads_the_job(native_install, monkeypatch, capsys):
