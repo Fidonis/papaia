@@ -14,11 +14,12 @@ import shutil
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from lib import backup, module_actions, startgate_seed
+from lib import backup, doctor, module_actions, startgate_seed
 from tests import test_host_loss_restore as host
 from tests import test_restore_journal_cli as harness
 from tests.test_lifecycle import GROUP, OTHER, PERSON, FakeKeycloak
@@ -209,8 +210,8 @@ def test_an_older_time_behind_a_later_entry_does_not_count_as_held(stack, tmp_pa
     assert not keycloak.users[PERSON]["enabled"]
 
 
-def _change(target: Path, change) -> None:
-    path = target / POINT / backup.MANIFEST_NAME
+def _change(target: Path, change, point: str = POINT) -> None:
+    path = target / point / backup.MANIFEST_NAME
     manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     change(manifest)
     path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
@@ -317,6 +318,7 @@ def _state(stack: dict) -> dict | None:
 def _restart_clean(tmp_path: Path, stack: dict, flags: str = "--restart-clean"):
     """`restore` on the installation as it is; `down -v` deletes the named volumes."""
     stub = host._start_stub(tmp_path, stack)
+    stub += "_require_profiles_resolve() { :; }\n"
     stub += (
         '_restore_teardown() { if [ "$1" -eq 1 ]; then rm -rf "' + stack["volumes"].as_posix()
         + '"/*; fi; }\n'
@@ -352,14 +354,174 @@ def test_a_restore_into_an_empty_volume_prepares_the_gate(tmp_path, installation
         "id": point, "due": 1, "contained": 1}
 
 
-def test_a_plain_restore_leaves_the_state_of_the_gate(tmp_path, installation):
-    host._backup(tmp_path, installation)
-    own = installation["volumes"] / VOLUME
+def _own_state(stack: dict) -> Path:
+    """The service's volume as the gate left it: both entries of `identity` applied, open."""
+    own = stack["volumes"] / VOLUME
     own.mkdir()
-    (own / lc.GATE_STATE_FILE).write_text('{"own":true}', encoding="utf-8")
+    state = lc._new_gate_state()
+    state.update(generation=4, applied={"identity": 2, "core-chat": 1, "flow": 3},
+                 status="open", credential_replay=[OTHER])
+    (own / lc.GATE_STATE_FILE).write_bytes(lc.canonical(lc._check_gate_state(state)))
+    (own / "signing.key").write_bytes(b"stays")
+    return own
+
+
+def _marker(stack: dict) -> Path:
+    return stack["config"] / startgate_seed.PLAN_FILE
+
+
+def _keycloak_profile(stack: dict) -> None:
+    """The database in a profile, so a scoped restore can name it (before the backup)."""
+    path = stack["repo"] / "src" / "infra" / "docker-compose.yml"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "    image: stub\n", "    image: stub\n    profiles: [keycloak]\n"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("only", ["", "--only=volume:papaia_keycloak-postgresql"])
+def test_a_plain_restore_takes_the_gate_back_to_the_point(tmp_path, installation, only):
+    _keycloak_profile(installation)
+    point = host._backup(tmp_path, installation)
+    _entry(installation)  # after the point, and applied by the gate
+    own = _own_state(installation)
+    (own / startgate_seed.MARK_FILE).write_text("2026-01-01_00-00-00\n", encoding="utf-8")
+
+    done, calls = _restart_clean(tmp_path, installation, only)
+    assert done.returncode == 0, done.stderr + done.stdout
+
+    state = _state(installation)
+    # What the point holds stays applied; the rest of `identity`, chat and gateway are due.
+    assert state["applied"] == {"identity": 1, "flow": 3}
+    assert [e["seq"] for e in state["pending"]] == [2]
+    assert state["pending_core"] is True and state["chat_built"] is False
+    assert state["generation"] == 4 and state["credential_replay"] == [OTHER]
+    assert sorted(p.name for p in own.iterdir()) == ["signing.key", lc.GATE_STATE_FILE]
+    assert (own / "signing.key").read_bytes() == b"stays"
+    assert not _marker(installation).exists()
+    assert "Start gate: set back to the restore point" in done.stdout
+    assert not any(c.startswith("docker volume rm") for c in calls)
+    row = next(r for r in harness._audit(installation["config"])
+               if r["event"] == "startgate_rewind")
+    assert {k: row["detail"][k] for k in ("id", "due", "seq")} == {
+        "id": point, "due": 1, "seq": 1}
+
+
+def test_a_point_without_the_record_replays_the_whole_journal(tmp_path, installation):
+    point = host._backup(tmp_path, installation)
+    _change(installation["target"], lambda m: m.pop("erasure_journal"), point)
+    _entry(installation)
+    _own_state(installation)
     done, _calls = _restart_clean(tmp_path, installation, "")
     assert done.returncode == 0, done.stderr + done.stdout
-    assert _state(installation) == {"own": True}
+    state = _state(installation)
+    assert state["applied"] == {"identity": 0, "flow": 3}
+    assert [e["seq"] for e in state["pending"]] == [1, 2]
+    assert "replays the whole erasure journal" in done.stderr
+
+
+def test_a_running_service_is_stopped_for_the_change(tmp_path, installation):
+    _keycloak_profile(installation)
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    (tmp_path / "in-use.tsv").write_text(f"{VOLUME}\tlifecycle-1\n", encoding="utf-8")
+    done, calls = _restart_clean(tmp_path, installation, "--only=volume:papaia_keycloak-postgresql")
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert _state(installation)["applied"]["identity"] == 1
+    stop = calls.index("docker stop lifecycle-1")
+    written = next(i for i, c in enumerate(calls)
+                   if c.startswith("py_cli startgate-rewind --state="))
+    assert stop < written < calls.index("docker start lifecycle-1")
+
+
+def test_no_restart_leaves_a_running_service_and_the_next_start_takes_it_back(
+        tmp_path, installation):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    (tmp_path / "in-use.tsv").write_text(f"{VOLUME}\tlifecycle-1\n", encoding="utf-8")
+    done, calls = _restart_clean(tmp_path, installation, "--no-restart")
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert _state(installation)["applied"]["identity"] == 2
+    assert _marker(installation).is_file() and "docker stop lifecycle-1" not in calls
+    assert "papaia-ctl start" in done.stderr
+    ctx = SimpleNamespace(configured=True, active_profiles={"lifecycle"},
+                          config_dir=installation["config"])
+    check = doctor.check_startgate(ctx)
+    assert (check.status, check.details) == (doctor.FAIL, {"status": "rewind_pending"})
+
+    again, calls = harness._run(tmp_path, installation, "_startgate_rewind_pending 0")
+    assert again.returncode == 0, again.stderr + again.stdout
+    assert _state(installation)["applied"]["identity"] == 1
+    assert not _marker(installation).exists()
+    assert "docker stop lifecycle-1" in calls and "docker start lifecycle-1" in calls
+
+
+def test_a_state_that_cannot_be_written_leaves_the_service_stopped(tmp_path, installation):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    (tmp_path / "in-use.tsv").write_text(f"{VOLUME}\tlifecycle-1\n", encoding="utf-8")
+    stub = host._start_stub(tmp_path, installation)
+    stub += "_STARTGATE_REWIND_WRITE='exit 1'\n"
+    done, calls = harness._run(
+        tmp_path, installation,
+        stub + "_restore_teardown() { :; }\n"
+        f'cmd_restore -y --backup-dir="{installation["target"]}" '
+        f'--identity="{installation["key"]}"',
+    )
+    assert done.returncode == 3, done.stderr + done.stdout
+    assert "left stopped" in done.stderr
+    assert "docker start lifecycle-1" not in calls
+    assert not any(c.startswith("start ") for c in calls)
+    assert _marker(installation).is_file()
+
+
+def test_a_restore_without_keycloaks_database_leaves_the_state_of_the_gate(
+        tmp_path, installation):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    done, calls = _restart_clean(tmp_path, installation, "--only=addon:flow")
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert _state(installation)["applied"]["identity"] == 2
+    assert not _marker(installation).exists()
+    assert not any("startgate-rewind" in c for c in calls)
+
+
+def test_a_damaged_plan_goes_back_to_the_beginning(tmp_path):
+    (tmp_path / startgate_seed.PLAN_FILE).write_text("{", encoding="utf-8")
+    plan = startgate_seed.read_plan(tmp_path)
+    assert (plan["seq"], plan["entries"]) == (0, [])
+
+
+def test_after_a_plain_restore_the_gate_deletes_again_and_only_then_opens(stack, tmp_path):
+    keycloak, config = _history(stack, tmp_path)
+    stack.journal.record("account_delete", object_ref="account", sub=PERSON,
+                         reason="account_deleted")
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+
+    plan, reason = startgate_seed.plan_rewind(config, host.REPO, stack.target.parent, POINT)
+    assert reason is None and plan["seq"] == 5
+    path = stack.key_dir / lc.GATE_STATE_FILE
+    rewind = startgate_seed.apply_rewind(config, host.REPO, plan, path.read_bytes())
+    with tarfile.open(fileobj=io.BytesIO(rewind.archive)) as tar:
+        tar.extractall(stack.key_dir, filter="tar")
+    (stack.key_dir / (lc.GATE_STATE_FILE + startgate_seed.REWIND_SUFFIX)).replace(path)
+
+    # The service's volume and the lease volume stay; Keycloak is the one of the point.
+    copy = tmp_path / "kept"
+    for name, folder in (("key", stack.key_dir), ("state", stack.state_dir)):
+        shutil.copytree(folder, copy / name)
+    assert PERSON in keycloak.users
+    _roll_back(stack, copy, keycloak)
+    _gate(stack)
+    stack.gate.modules = None
+    stack.service.start()
+
+    assert _enabled(keycloak) == {OTHER: False}
+    assert "erase_subject" in {j["kind"] for j in stack.replay.jobs}
+    assert _open_for(stack, "core") and stack.gate.status()["status"] == "open"
 
 
 def test_a_state_no_start_has_used_is_not_taken_for_another_point(tmp_path, installation):
