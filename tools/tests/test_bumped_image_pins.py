@@ -29,8 +29,8 @@ BUMPED = {
         "@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141"
     ),
     ("ai/litellm", "litellm"): (
-        "ghcr.io/berriai/litellm:1.113.4"
-        "@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed"
+        "ghcr.io/berriai/litellm:1.114.0"
+        "@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4"
     ),
     ("ai/rag", "qdrant"): (
         "qdrant/qdrant:v1.20.3"

@@ -16,6 +16,10 @@ general_settings:
   # changes this or the two settings below, any callback but the three registered
   # under litellm_settings.callbacks, response caching outside the process and alerting.
   store_prompts_in_spend_logs: false
+  # Every request on the spend ledger in the database, as before LiteLLM 1.114: with the
+  # flag unset, 1.114 queues the spend of ordinary requests in the memory of the process and
+  # leaves ledger rows written before the upgrade unapplied.
+  use_spend_logs_ledger: true
 
 litellm_settings:
   drop_params: true              # ignore unknown/unsupported params silently
