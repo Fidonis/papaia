@@ -40,6 +40,7 @@ class _Owners:
         real = os.lstat
         monkeypatch.setattr(pki, "_uid_of", lambda p: self.owners.get(Path(p), real(p).st_uid))
         monkeypatch.setattr(pki.os, "chown", self._chown)
+        monkeypatch.setattr(pki, "_chown_fd", lambda path, fd, uid: self._chown(path, uid, -1))
 
     def _chown(self, path, uid, gid, *, follow_symlinks=True) -> None:
         self.owners[Path(path)] = uid

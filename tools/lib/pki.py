@@ -51,7 +51,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, deployment, realm_sync, security_profile
+from . import common, config_owner, deployment, realm_sync, security_profile
 
 FORMAT = "papaia.platform-pki/1"
 LEAF_DAYS = 90
@@ -735,40 +735,70 @@ def _needs_root(request: ServiceRequest, directory: Path) -> str:
     )
 
 
+def _chown_fd(path: Path, fd: int, uid: int) -> None:
+    """`os.fchown` of the open `path`."""
+    os.fchown(fd, uid, -1)
+
+
+def _open_folder(directory: Path) -> int:
+    """A descriptor of a service directory. Neither it nor its module folder is followed
+    when it is a symbolic link."""
+    try:
+        parent = os.open(directory.parent, config_owner.DIR_FLAGS)
+        try:
+            return os.open(directory.name, config_owner.DIR_FLAGS, dir_fd=parent)
+        finally:
+            os.close(parent)
+    except OSError as exc:
+        raise PkiError(
+            f"{directory} is not a folder (a symbolic link is never followed); "
+            "remove it and run again"
+        ) from exc
+
+
+def _hand_over_file(folder: int, path: Path, uid: int) -> bool:
+    """One file of the open service directory `folder` to `uid`; False when it is not there
+    or is `uid`'s already."""
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise PkiError(f"{path} is not a regular file; remove it and run again") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PkiError(f"{path} is not a regular file; remove it and run again")
+        if _uid_of(path) == uid:
+            return False
+        _chown_fd(path, fd, uid)
+        return True
+    finally:
+        os.close(fd)
+
+
 def _hand_over(directory: Path, request: ServiceRequest) -> bool:
     """Run as root: the files of one service to its user (without `uid`: to the owner of the
     configuration directory), whether or not this run issued them. Only regular files with
     one name are touched and a link is never followed. True when something changed."""
     if _euid() != 0:
         return False
-    for folder in (directory.parent, directory):
-        if not stat.S_ISDIR(os.lstat(folder).st_mode):
-            raise PkiError(
-                f"{folder} is not a folder (a symbolic link is never followed); "
-                "remove it and run again"
-            )
     owner = _uid_of(directory.parents[2])  # <config>/pki/<module>/<service>
     uid = owner if request.uid is None else request.uid
     mode = 0o700 if uid == owner else HANDED_MODE
     changed = False
-    for name in _SERVICE_FILES:
-        path = directory / name
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise PkiError(f"{path} is not a regular file; remove it and run again")
-        if _uid_of(path) != uid:
-            os.chown(path, uid, -1, follow_symlinks=False)
+    folder = _open_folder(directory)
+    try:
+        for name in _SERVICE_FILES:
+            changed = _hand_over_file(folder, directory / name, uid) or changed
+        if _uid_of(directory) != uid:
+            _chown_fd(directory, folder, uid)
             changed = True
-    info = os.lstat(directory)
-    if _uid_of(directory) != uid:
-        os.chown(directory, uid, -1, follow_symlinks=False)
-        changed = True
-    if stat.S_IMODE(info.st_mode) != mode:
-        os.chmod(directory, mode)
-        changed = True
+        if stat.S_IMODE(os.fstat(folder).st_mode) != mode:
+            os.fchmod(folder, mode)
+            changed = True
+    finally:
+        os.close(folder)
     return changed
 
 
