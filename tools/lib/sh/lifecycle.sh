@@ -608,7 +608,11 @@ cmd_start() {
     # command ends non-zero with the cause and the retry command instead of the success
     # line. The proxy hosts of npm-provision grant nothing; a failure there stays a warning.
     local -a failed_steps=()
-    if ! py_cli npm-provision; then
+    local -a npm_flags=()
+    # A partial start that does not name nginx touches the proxy only when this
+    # installation's own proxy manager runs.
+    [ -n "$profiles" ] && npm_flags+=(--profiles="$profiles")
+    if ! py_cli npm-provision ${npm_flags[@]+"${npm_flags[@]}"}; then
         warn "NPM proxy-host provisioning failed. Once the stack is healthy, run 'papaia-ctl npm-provision' to retry."
     fi
 
@@ -669,8 +673,12 @@ cmd_start() {
             fi
         fi
     fi
+    # An add-on that did not start is the one failure that leaves the core as `start` meant
+    # it: the exit status says so (4, below) as long as no other step failed.
+    local addons_not_started=""
     if [ "${#failed_addons[@]}" -gt 0 ]; then
-        failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
+        addons_not_started="${failed_addons[*]}"
+        failed_steps+=("Add-on(s) not started: ${addons_not_started}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each (or upgrade the add-on to a version that starts).")
     fi
 
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
@@ -682,6 +690,12 @@ cmd_start() {
         for step_error in ${failed_steps[@]+"${failed_steps[@]}"}; do
             error "$step_error"
         done
+        # Exit status 4: the core runs and only add-ons did not start. `upgrade` goes on
+        # with a warning (docs/troubleshooting.md); every other failed step is 3.
+        if [ -n "$addons_not_started" ] && [ "${#failed_steps[@]}" -eq 1 ]; then
+            error "start ended without the add-on(s) above: the core runs."
+            return 4
+        fi
         error "start did not complete: the containers run, but the step(s) above failed."
         return 3
     fi
@@ -1655,6 +1669,12 @@ cmd_uninstall() {
             info "Removing the addon networks the core was attached to..."
             _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
         fi
+    fi
+
+    # A timer of 'checks timer enable' would keep running without its configuration.
+    if compgen -G '/etc/systemd/system/papaia-checks-*.service' >/dev/null \
+        && [ -f "$CONFIG_DIR/.env" ]; then
+        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
     fi
 
     if [ -d "$CONFIG_DIR" ]; then

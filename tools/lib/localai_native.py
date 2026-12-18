@@ -32,6 +32,7 @@ the job, `stop` unloads and disables it: a stopped stack stays stopped after a r
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import platform
@@ -39,6 +40,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -545,6 +547,118 @@ def wait_ready(
         if clock() >= deadline:
             return False
         sleep(interval)
+
+
+# ── the port ────────────────────────────────────────────────────────────────
+
+LSOF_TIMEOUT_SECONDS = 10
+LOG_TAIL_LINES = 5
+_LOG_TAIL_BYTES = 8192
+PortCheck = Callable[[str], bool]
+
+
+def port_free(listen_port: str) -> bool:
+    """Whether LocalAI can listen on `127.0.0.1:<listen_port>` right now.
+
+    The bind test mirrors Go's `net.Listen`, which LocalAI uses: a stream socket with
+    SO_REUSEADDR. A plain bind would report a port as busy that is only in TIME_WAIT after
+    LocalAI stopped, and the job would start fine. Only "address in use" counts as busy:
+    a port that cannot be bound for another reason (a number out of range, a privileged
+    port) is left to LocalAI, whose log then says why."""
+    try:
+        number = int(listen_port)
+    except ValueError:
+        return True
+    probe_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe_socket.bind(("127.0.0.1", number))
+    except OverflowError:
+        return True  # outside 0-65535: bind() does not report it as an OSError
+    except OSError as exc:
+        return exc.errno != errno.EADDRINUSE
+    finally:
+        probe_socket.close()
+    return True
+
+
+@dataclass(frozen=True)
+class Listener:
+    pid: int
+    command: str
+
+    def describe(self) -> str:
+        return f"{self.command} (pid {self.pid})"
+
+
+def listeners(listen_port: str, *, run: status.Runner | None = None) -> list[Listener]:
+    """The processes that listen on the port, from `lsof`. Empty when lsof is missing, has
+    no right to see the process (another user's) or finds none: callers treat "unknown"
+    and "none" alike."""
+    if not listen_port.isdigit():
+        return []
+    result = _runner(run)(
+        ["lsof", "-nP", f"-iTCP:{int(listen_port)}", "-sTCP:LISTEN", "-Fpc"], LSOF_TIMEOUT_SECONDS
+    )
+    found: list[Listener] = []
+    pid: int | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("c") and pid is not None:
+            found.append(Listener(pid, line[1:] or "unknown process"))
+            pid = None
+    return found
+
+
+def port_conflict(
+    root_env: dict[str, str],
+    *,
+    own_pid: int | None = None,
+    free: PortCheck | None = None,
+    run: status.Runner | None = None,
+) -> str | None:
+    """Why LocalAI cannot listen on its port, or None when it can.
+
+    `own_pid`: the process of this installation's running job. It holds the port
+    legitimately, so a listener with that pid is no conflict; where `lsof` cannot name the
+    listener, a running job is given the benefit of the doubt and the readiness wait (with
+    the log) speaks. Without a running job anything on the port is somebody else's."""
+    listen_port = port(root_env)
+    # Looked up at call time, so a test that replaces port_free reaches it here.
+    if (free or port_free)(listen_port):
+        return None
+    holders = listeners(listen_port, run=run)
+    if own_pid is not None and (not holders or any(item.pid == own_pid for item in holders)):
+        return None
+    held = f" by {', '.join(item.describe() for item in holders)}" if holders else ""
+    return (
+        f"port {listen_port} on 127.0.0.1 (LOCALAI_EXT_PORT) is already in use{held}."
+        " Stop that process, or choose another LOCALAI_EXT_PORT in the root .env and run"
+        " 'papaia-ctl setup' and 'papaia-ctl start' again"
+    )
+
+
+def log_tail(home: Path, lines: int = LOG_TAIL_LINES) -> list[str]:
+    """The last non-empty lines of the job's log; empty when there is none yet."""
+    path = log_path(home)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - _LOG_TAIL_BYTES))
+            data = handle.read()
+    except OSError:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    return [line.rstrip() for line in text.splitlines() if line.strip()][-lines:]
+
+
+def backend_downloaded(home: Path) -> bool:
+    """Whether the Metal backend is on disk, i.e. the first start's download is over."""
+    try:
+        return any((home / "backends").iterdir())
+    except OSError:
+        return False
 
 
 # ── protected folders ───────────────────────────────────────────────────────

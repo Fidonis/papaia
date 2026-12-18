@@ -261,7 +261,7 @@ def test_the_compose_file_reads_the_key_the_sync_writes():
     ]
     module = model_gateway.CORE_MODULES["papaia-work"]
     assert service["environment"]["WORK_LITELLM_API_KEY"] == f"${{{module[3]}:-}}"
-    assert module[4] == ("papaia-work-bff",)
+    assert module[4] == ("papaia-work-bff", "work-web")
 
 
 # ── the module API for Mein Bereich ──────────────────────────────────────────
@@ -547,3 +547,25 @@ def test_an_external_identity_provider_clears_the_local_ca_of_its_sign_in(config
     path = config_dir / "overrides" / "docker-compose.ssl-cert.override.yml"
     services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
     assert services["papaia-work-bff"]["environment"] == {"WORK_OIDC_CA_FILE": ""}
+
+
+def test_work_web_is_restarted_whenever_compose_recreates_its_backend():
+    # Fidonis/papaia#786: nginx resolves papaia-work-bff once, when it starts.
+    web = yaml.safe_load(WORK_COMPOSE.read_text(encoding="utf-8"))["services"]["work-web"]
+    assert web["depends_on"]["papaia-work-bff"] == {
+        "condition": "service_healthy",
+        "restart": True,
+    }
+
+
+def test_a_new_key_starts_the_front_of_the_backend_again_too(tmp_path, monkeypatch, capsys):
+    config_dir = _key_config(tmp_path, "litellm,work")
+    gateway = FakeLiteLLM()
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(REAL_REPO), timeout=1)
+
+    assert cli.cmd_model_keys_sync(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    # `start` recreates these with --no-deps, which Compose's restart-on-dependency ignores.
+    assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff work-web" in lines

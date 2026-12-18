@@ -136,6 +136,25 @@ compose file:
   reset links included, and exposes them in a web interface. It is used as the upstream in
   the tests only.
 
+## Addendum (2026-12-17): operator alerting (#617)
+
+Alerting is the first change that builds on the relay, as the Neutral note above
+announced. [`papaia-ctl checks run`](../alerting.md) runs health checks, the core's own and
+those an add-on declares under `checks:` in `papaia-app.yaml` (add-on contract generation
+25), and sends one digest mail per run to `ALERT_MAIL_TO`.
+
+- The mail goes through the relay without a login and without a network path from the
+  host: the check run hands it to `sendmail` inside the relay container. A mail the relay
+  does not take stays owed for the next run, and the queue of the relay covers an upstream
+  outage as for every other mail.
+- No new sender: the sender address is the relay's own `SMTP_RELAY_FROM_ADDRESS`, and the
+  recipients are the plain addresses of `ALERT_MAIL_TO` in the root `.env`.
+- The mail is told once per problem, repeated after `ALERT_REPEAT_HOURS` while it
+  persists, and once more for the recovery; nothing is sent while all is well.
+- What a check prints goes into the body of the mail only, never into the subject, and
+  only after control and format characters are removed and the text is cut to its last
+  ten lines and 1 KiB.
+
 ## References
 
 - [ADR 0002](0002-addon-core-compatibility-gating.md) — the add-on contract generation.

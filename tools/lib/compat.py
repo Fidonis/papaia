@@ -139,6 +139,11 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " can check the module role of an exchanged token; every `mcp-*` audience of the"
         " register is an audit source"
     ),
+    25: (
+        "`checks:` (docs/alerting.md): an add-on declares health checks, each a command run"
+        " in the running container of one of its services; the core runs them on an interval"
+        " and mails the operator when one fails"
+        ),
     26: (
         "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
         " service a `personal_settings` declaration of contract 2 names through its"
@@ -186,6 +191,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 23 would install the add-on and never provision the secret or the
     # address its events need.
     "events": 23,
+    # A core below 25 would install the add-on and never run its checks, so a failing
+    # service would stay silent.
+    "checks": 25,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -195,6 +203,7 @@ ERASURE_JOURNAL_AXIS = "erasure_journal"
 EXPOSES_AXIS = "exposes"
 KNOWLEDGE_AXIS = "knowledge"
 EVENTS_AXIS = "events"
+CHECKS_AXIS = "checks"
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
 
 MODE_ENFORCE = "enforce"
@@ -814,7 +823,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     `integration.nginx`; the other keys are only detected here, their schema
     is checked where they are rendered."""
     used: list[tuple[str, int]] = []
-    for key in ("exposes", "personal_settings", "pki", "volumes", "events"):
+    for key in ("exposes", "personal_settings", "pki", "volumes", "events", "checks"):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
     networks = manifest.get("networks")
@@ -1005,6 +1014,18 @@ def evaluate_addon(
         events.check_manifest(manifest, name, addon_path)
     except events.EventsError as exc:
         return CompatResult(name, STATUS_ERROR, axis=EVENTS_AXIS, reason=str(exc))
+
+    # Declared checks (generation 25): a declaration the core cannot run (an unknown field,
+    # a `schedule:` instead of `every:`, an interval out of range) or a check on a service
+    # the add-on's compose file does not have is malformed, whatever the core serves.
+    from . import checks  # checks reaches deployment, which imports this module
+
+    try:
+        checks.check_manifest(
+            manifest, name, checks.compose_services(addon_path) if addon_path else None
+        )
+    except checks.ChecksError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=CHECKS_AXIS, reason=str(exc))
 
     # Sign-in addresses (generation 18): a client the add-on does not own, a core client, a
     # client that signs nobody in through the browser, an unknown host key or a path that

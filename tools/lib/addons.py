@@ -16,6 +16,20 @@ import yaml
 from . import addon_core_env, addon_image_pins, common
 
 
+def install_notes(manifest: Mapping) -> list[str]:
+    """The steps the manifest's optional `install_notes` adds to the install checklist
+    (and, when a newer version adds one, to the follow-ups of `addon upgrade`), in the
+    order written. Display only: the key is a list of strings, or a single string for one
+    step. An empty entry is no step, and anything that is not a list or a string names none
+    (an older core ignores the key altogether)."""
+    notes = manifest.get("install_notes")
+    if isinstance(notes, str):
+        notes = [notes]
+    if not isinstance(notes, list):
+        return []
+    return [str(note).rstrip() for note in notes if note is not None and str(note).strip()]
+
+
 def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) -> None:
     """Non-destructively seed an addon's .env.example into <config>/addons/<name>/.env.
 
