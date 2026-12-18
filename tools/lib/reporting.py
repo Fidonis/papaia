@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import (
+    addons,
     chat_servers,
     common,
     envtree,
@@ -404,11 +405,9 @@ def print_keycloak_checklist(
         if v.startswith("REPLACE_WITH_") and k not in managed_keys
     ]
 
-    notes = manifest.get("install_notes") or []
     # Written by hand in the manifest: a single step as a plain string is a list of one,
     # not one step per character.
-    if isinstance(notes, str):
-        notes = [notes]
+    notes = addons.install_notes(manifest)
 
     if managed:
         print()

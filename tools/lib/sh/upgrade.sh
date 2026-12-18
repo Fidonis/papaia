@@ -317,7 +317,7 @@ cmd_upgrade() {
         local settled=0
         py_cli change-verify --if-finished || settled=$?
         [ "$settled" -ne 10 ] && return "$settled"
-        local resumed key value r_from="" r_to="" r_point="" r_key=0
+        local resumed key value r_from="" r_to="" r_point="" r_key=0 r_core_due=0
         resumed="$(py_cli upgrade-stage resume-check | tr -d '\r')" || exit 2
         while IFS=$'\t' read -r key value; do
             case "$key" in
@@ -327,11 +327,17 @@ cmd_upgrade() {
                 ROLLBACK_KEY) [ "$value" = "1" ] && r_key=1 ;;
                 # R0 written unencrypted by the release that began the run: no key needed.
                 R0_PLAIN) [ "$value" = "1" ] && r_key=1 ;;
+                CORE_DUE) [ "$value" = "1" ] && r_core_due=1 ;;
             esac
         done <<< "$resumed"
         # The run's rollback key is the way back; without it the operator key is checked.
         if [ "$r_key" != "1" ] || [ -n "$identity" ]; then
             _upgrade_check_key "$identity" || exit 2
+        fi
+        if [ "$r_core_due" -eq 1 ]; then
+            _upgrade_continue_core "$r_from" "$r_to" "$r_point" "$force" "$distributed" \
+                "$insecure_images" "$stage_sel"
+            return 0
         fi
         _upgrade_module_stages "$r_from" "$r_to" "$r_point" "$stage_sel" "$force" \
             "$insecure_images"
@@ -430,6 +436,24 @@ cmd_upgrade() {
     done <<< "$resolved"
 
     if [ "$status" = "up-to-date" ]; then
+        # A run to this target whose core stage did not complete (its start failed, for
+        # one) has stamped the target already: the retry its failure report names would
+        # find nothing to do. It is continued here, as `upgrade --resume` does.
+        if _upgrade_core_due_for "$current"; then
+            if [ "$dry_run" -eq 1 ]; then
+                warn "The upgrade to $current is unfinished: its core stage did not complete."
+                warn "Without --dry-run, 'papaia-ctl upgrade' continues it."
+                return 0
+            fi
+            local -a again=(--resume --config-dir="$CONFIG_DIR")
+            [ -n "$identity" ] && again+=(--identity="$identity")
+            [ "$force" -eq 1 ] && again+=(--force)
+            [ "$insecure_images" -eq 1 ] && again+=(--insecure-images)
+            [ "$assume_yes" -eq 1 ] && again+=(-y)
+            info "The upgrade to $current is unfinished: its core stage did not complete. Continuing it."
+            cmd_upgrade ${again[@]+"${again[@]}"}
+            return $?
+        fi
         success "Already at $current — no newer release available."
         return 0
     fi
@@ -887,6 +911,55 @@ _upgrade_bootstrap_notice() {
     warn "obtained out of band, before you rely on the check."
 }
 
+# Whether the run in progress goes to version $1, its checkout is there and its core stage
+# did not complete (`resume-check` prints CORE_DUE 1); silent either way.
+_upgrade_core_due_for() {
+    local out key value to="" due=0
+    out="$(py_cli upgrade-stage resume-check 2>/dev/null | tr -d '\r')" || return 1
+    while IFS=$'\t' read -r key value; do
+        case "$key" in
+            TO) to="$value" ;;
+            CORE_DUE) [ "$value" = "1" ] && due=1 ;;
+        esac
+    done <<< "$out"
+    [ "$due" -eq 1 ] && [ "$to" = "$1" ]
+}
+
+# `upgrade --resume` (or a retry that finds the target already stamped) for a run whose core
+# stage did not complete after the checkout moved: the second phase runs again from this
+# checkout. The migrations the ledger records are skipped, the configuration is applied
+# again, the stack starts, and the module stages and the finish stage follow, under the
+# run's write lock and restore point.
+# $1 = from version, $2 = target version, $3 = restore point, $4 = force flag,
+# $5 = 1 for a distributed installation, $6 = 1 for --insecure-images, $7 = stage selection
+_upgrade_continue_core() {
+    local from="$1" target="$2" restore_point="$3" force="$4" distributed="$5"
+    local insecure_images="$6" selection="$7"
+    info "The core stage of the upgrade to $target did not complete; running it again."
+    # Migrations run with the stack stopped (tools/migrations/README.md), and a start since
+    # the failure may have brought it up again. With none pending the stack is left running.
+    local pending
+    pending="$(py_cli upgrade-plan --from="$from" --to="$target" | tr -d '\r')" || pending="MIGRATION"
+    if [[ "$pending" == *MIGRATION* ]]; then
+        cmd_stop --clean-up --addons --config-dir="$CONFIG_DIR"
+    fi
+    _upgrade_apply "$from" "$target" "$restore_point" "$force" "$distributed" \
+        "$insecure_images" "$selection" "$(date +%s)"
+}
+
+# The final start of stage 2 ended with status 4: the core runs on $1 and only add-ons did
+# not start (`start` named them above). That does not hold the upgrade: the stages that
+# follow run and the finish stage ends the write lock. The add-ons stay down, and a step
+# that kept one from starting stays due (a module that may hold erased records does not
+# start, see docs/lifecycle.md).
+_UPGRADE_ADDONS_DOWN=0
+_upgrade_addons_down_warning() {
+    _UPGRADE_ADDONS_DOWN=1
+    warn "The core runs on $1; the add-on(s) named above did not start. The upgrade goes on."
+    warn "They stay down: fix the cause, then run 'papaia-ctl addon start <name>' for each, or"
+    warn "upgrade the add-on to a version that starts. A step still due for one stays due."
+}
+
 # Phase 2 — runs from the target release's checkout.
 # $1 = from version, $2 = target version, $3 = restore point (may be empty),
 # $4 = force flag, $5 = 1 for a distributed installation, $6 = 1 for --insecure-images,
@@ -960,16 +1033,22 @@ _upgrade_apply() {
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
     info "Starting the stack..."
     # In a subshell: a start that ends with `exit` (a refused image check among others)
-    # still reaches the failure report below.
-    if ! ( cmd_start ${start_flags[@]+"${start_flags[@]}"} ); then
+    # still reaches the failure report below. Status 4 is the one that leaves the core
+    # running: only add-ons did not start (see _upgrade_addons_down_warning).
+    local start_rc=0 log_detail=""
+    ( cmd_start ${start_flags[@]+"${start_flags[@]}"} ) || start_rc=$?
+    if [ "$start_rc" -eq 4 ]; then
+        _upgrade_addons_down_warning "$target"
+        log_detail=" addons_not_started=1"
+    elif [ "$start_rc" -ne 0 ]; then
         error "The stack did not come up on $target."
         _upgrade_failed "$from" "$target" "$restore_point" "$previous_tag" \
-            "the upgrade itself is complete — only the start failed, so 'papaia-ctl start --addons' may be all that is missing" \
+            "every migration ran and the configuration is applied — only the start failed" \
             "stage=start"
     fi
 
     _upgrade_log "$from" "$target" ok \
-        "migrations=${#ids[@]} restore_point=${restore_point:-none}"
+        "migrations=${#ids[@]} restore_point=${restore_point:-none}${log_detail}"
     _upgrade_core_done "$stopped_at"
     success "core and manager at $target (stage 2)"
     _upgrade_module_stages "$from" "$target" "$restore_point" "$selection" "$force" \
@@ -1061,6 +1140,10 @@ _upgrade_module_stages() {
     fi
     py_cli upgrade-stage finish || exit 3
     success "upgrade complete: $from → $target; the write lock is off."
+    if [ "$_UPGRADE_ADDONS_DOWN" -eq 1 ]; then
+        warn "Not every add-on started on $target (see the start above): start them with"
+        warn "'papaia-ctl addon start <name>' once the cause is fixed."
+    fi
     # Actions that write through a module (after_lock): shown now that the lock is off.
     py_cli change-verify --after-finish || true
     info "Restore point taken before the upgrade: $restore_point"
@@ -1095,7 +1178,7 @@ _upgrade_apply_distributed() {
         py_cli cluster-lock --clear
         UPGRADE_IN_PROGRESS=0
         _upgrade_failed "$from" "$target" "$restore_point" "$previous_tag" \
-            "the upgrade itself is complete — only the start failed, so 'papaia-ctl start --addons' may be all that is missing" \
+            "every migration ran and the configuration is applied — only the start failed" \
             "stage=start"
     fi
     py_cli cluster-lock --clear
@@ -1154,9 +1237,13 @@ _upgrade_failed() {
     fi
     error ""
     if [ "${_UPGRADE_STAGE:-core}" = "core" ]; then
-        error "To retry after fixing the cause, run 'papaia-ctl upgrade --version=$target'"
-        error "again: migrations that already succeeded are recorded and will be skipped, and"
-        error "restore point $restore_point is kept."
+        # The checkout is on the target and the target's configuration may be applied
+        # already, so `upgrade --version=$target` would not know where to go on: `--resume`
+        # runs the core stage again from the checkout.
+        error "To continue after fixing the cause, run 'papaia-ctl upgrade --resume"
+        error "--config-dir=$CONFIG_DIR': migrations that already succeeded are recorded and"
+        error "skipped, and restore point $restore_point is kept."
+        error "  (with --identity=FILE when the upgrade has no rollback key)"
     else
         error "To continue after fixing the cause:"
         error "    papaia-ctl upgrade --resume --config-dir=$CONFIG_DIR"

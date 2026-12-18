@@ -190,7 +190,7 @@ def test_the_running_core_services_the_addon_attaches_join_its_network(tmp_path)
     # librechat is attached too, but does not run: naming it to `up` would start it.
     assert _core_ups(calls) == [
         f"compose|-f|{tmp_path}/src/docker-compose.yml|-f|{override}|"
-        f"--env-file|{tmp_path}/src/.env|up|-d|--no-deps|papaia-work-bff|nginx-proxy-manager|"
+        f"--env-file|{tmp_path}/src/.env|up|-d|--no-deps|papaia-work-bff|nginx-proxy-manager|work-web|"
     ]
     addon_up = next(i for i, c in enumerate(calls) if c.startswith("compose|-p|docs|"))
     assert calls.index(_core_ups(calls)[0]) > addon_up
@@ -204,7 +204,7 @@ def test_the_images_of_the_recreated_services_are_checked_first(tmp_path):
     assert "|--command=start|" in check and "|--images-file=" in check
     images = [c for c in calls if "|config|--images|" in c and c.startswith("compose|-f|")]
     assert len(images) == 1
-    assert images[0].endswith("|config|--images|papaia-work-bff|nginx-proxy-manager|")
+    assert images[0].endswith("|config|--images|papaia-work-bff|nginx-proxy-manager|work-web|")
     assert calls.index(check) < calls.index(_core_ups(calls)[0])
 
 
@@ -317,3 +317,18 @@ def test_an_override_without_services_attaches_none(tmp_path, text):
 
     assert gen_override.attached_services(path) == []
     assert gen_override.attached_services(tmp_path / "missing.yml") == []
+
+
+def test_work_web_comes_up_with_its_backend_and_only_with_it(tmp_path):
+    # Fidonis/papaia#786: nginx of work-web keeps the address papaia-work-bff had when it
+    # started. Named in the same `up`, Compose restarts it when the backend is recreated.
+    done, calls = _run(tmp_path)
+    assert done.returncode == 0, done.stderr
+    (up,) = _core_ups(calls)
+    assert up.endswith("|up|-d|--no-deps|papaia-work-bff|nginx-proxy-manager|work-web|")
+
+    (tmp_path / "other").mkdir()
+    done, calls = _run(tmp_path / "other", running="nginx-proxy-manager")
+    assert done.returncode == 0, done.stderr
+    (up,) = _core_ups(calls)
+    assert up.endswith("|up|-d|--no-deps|nginx-proxy-manager|")
