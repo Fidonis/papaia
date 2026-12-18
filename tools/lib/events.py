@@ -40,6 +40,13 @@ only provisions. `papaia-ctl events list` shows what is provisioned, `--check` r
 missing secret or one no delivery uses. `papaia-ctl events rotate` replaces one secret: the
 provider gets the new one, the consumer the new one and, until the overlap window ends,
 the old one (`<prefix><ENTRY>_PREVIOUS`, `<prefix><ENTRY>_PREVIOUS_NOT_AFTER`).
+
+A core profile sends the same way (Fidonis/papaia#867). Its send declarations are fixed in
+`CORE_SENDS`, by profile, instead of a manifest: the provider is `core:<profile>`, its bundle
+the profile's own env file, and besides the address and the secret it gets the event
+source (the entry id) and, for an https receiver, the CA bundle of the platform. A core
+send counts only while its profile is on for the installation and the profile's
+`exposes.yaml` declares the entry with `events`; until then nothing is rendered for it.
 """
 
 from __future__ import annotations
@@ -100,6 +107,34 @@ class Send:
     entry: str
     url_env: str
     secret_env: str
+
+
+@dataclass(frozen=True)
+class CoreSend:
+    """The send declaration of a core profile: `env` is its bundle below the configuration
+    directory; `source_env` gets the entry id, `ca_env` the CA bundle for an https
+    receiver."""
+
+    send: Send
+    directory: str
+    env: str
+    source_env: str
+    ca_env: str
+    ca_file: str
+
+
+# The ingester of the profile rag reports the documents it adds, changes and removes
+# (`document.added@1`, `document.updated@1`, `document.removed@1`) from the release after
+# 1.1.3 on. Its catalog entry `qdrant.ingest` is declared once the ingester has a tool
+# server of its own (qdrant-ingest#62, Fidonis/papaia#868); until then this send is idle.
+CORE_SENDS: dict[str, CoreSend] = {
+    "rag": CoreSend(
+        Send("core:rag", "qdrant.ingest", "QI_EVENTS_TARGET_URL", "QI_EVENTS_SECRET"),
+        "src/ai/rag", "ai/rag/.env", "QI_EVENTS_SOURCE", "QI_EVENTS_CA_FILE",
+        "/certs/trust/ca-bundle.pem",
+    ),
+}
+CORE_PREFIX = "core:"
 
 
 @dataclass(frozen=True)
@@ -355,8 +390,46 @@ def _registered_declarations(
         sends.extend(found)
         if receive is not None:
             receives.append(receive)
+    active, _ = core_sends(config_dir, repo_root)
+    sends.extend(core.send for core in active)
     receives.sort(key=lambda receive: receive.addon)
     return sends, receives, problems, idle
+
+
+def _declares_events(repo_root: Path, core: CoreSend) -> bool:
+    """Whether the profile's exposes.yaml declares the send's entry with events."""
+    try:
+        doc = yaml.safe_load(
+            (Path(repo_root) / core.directory / "exposes.yaml").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    entries = doc.get("exposes") if isinstance(doc, dict) else None
+    return any(
+        isinstance(e, dict) and e.get("id") == core.send.entry and e.get("events")
+        for e in entries or ()
+    )
+
+
+def core_sends(config_dir: Path, repo_root: Path) -> tuple[list[CoreSend], list[CoreSend]]:
+    """The core sends that count (profile on, entry declared with events) and the others,
+    whose bundle loses what the core rendered into it."""
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    profiles = common.cluster_profiles(root)
+    active: list[CoreSend] = []
+    idle: list[CoreSend] = []
+    for profile, core in sorted(CORE_SENDS.items()):
+        if profile in profiles and _declares_events(repo_root, core):
+            active.append(core)
+        else:
+            idle.append(core)
+    return active, idle
+
+
+def _core(name: str) -> CoreSend | None:
+    if not name.startswith(CORE_PREFIX):
+        return None
+    return CORE_SENDS.get(name[len(CORE_PREFIX):])
 
 
 def plan(config_dir: Path, repo_root: Path) -> tuple[list[Delivery], list[str]]:
@@ -582,7 +655,28 @@ def _remove_secret(config_dir: Path, entry: str, consumer: str, operation: str,
 
 
 def _bundle_env(config_dir: Path, name: str) -> Path:
+    core = _core(name)
+    if core is not None:
+        return Path(config_dir) / core.env
     return Path(config_dir) / "addons" / name / ".env"
+
+
+def _core_values(send: Send, url: str = "") -> dict[str, str]:
+    """The source and the CA of a core send, empty without a delivery."""
+    core = _core(send.addon)
+    if core is None:
+        return {}
+    https = url.startswith("https://")
+    return {
+        core.source_env: send.entry if url else "",
+        core.ca_env: core.ca_file if https else "",
+    }
+
+
+def _start_hint(name: str) -> str:
+    return "'papaia-ctl start'" if name.startswith(CORE_PREFIX) else (
+        f"'papaia-ctl addon start {name}'"
+    )
 
 
 def update_env(path: Path, values: dict[str, str], drop_prefix: str | None = None) -> bool:
@@ -650,7 +744,9 @@ def render(
             _remove_secret(config_dir, entry, consumer, operation, correlation)
     provider_values: dict[str, dict[str, str]] = {}
     for send in sends:
-        provider_values.setdefault(send.addon, {}).update({send.url_env: "", send.secret_env: ""})
+        provider_values.setdefault(send.addon, {}).update(
+            {send.url_env: "", send.secret_env: "", **_core_values(send)}
+        )
     consumer_values: dict[str, dict[str, str]] = {r.addon: {} for r in receives}
     collected: dict[str, list[str]] = {r.addon: [] for r in receives if r.secrets_env}
     for delivery in deliveries:
@@ -660,9 +756,10 @@ def render(
             # Never passed on: both sides stay without it until the file is replaced.
             print(f"WARNING: event delivery: {exc}", file=sys.stderr)
             continue
-        provider_values[delivery.provider].update(
-            {delivery.send.url_env: delivery.url, delivery.send.secret_env: secret}
-        )
+        provider_values[delivery.provider].update({
+            delivery.send.url_env: delivery.url, delivery.send.secret_env: secret,
+            **_core_values(delivery.send, delivery.url),
+        })
         key = delivery.receive.secret_env_prefix + entry_key(delivery.entry)
         consumer_values[delivery.consumer][key] = secret
         try:
@@ -697,6 +794,15 @@ def render(
             if receive.secrets_env:
                 idle_values[receive.addon][receive.secrets_env] = ""
             idle_prefixes[receive.addon] = receive.secret_env_prefix
+    # A core send that does not count empties what the core rendered into its bundle and
+    # adds nothing to it: the profile's env file stays as it is while the send is idle.
+    for core in core_sends(config_dir, repo_root)[1]:
+        bundle = common.parse_env_file(Path(config_dir) / core.env) \
+            if (Path(config_dir) / core.env).is_file() else {}
+        keys = (core.send.url_env, core.send.secret_env, core.source_env, core.ca_env)
+        rendered = {key: "" for key in keys if bundle.get(key)}
+        if rendered:
+            idle_values.setdefault(core.send.addon, {}).update(rendered)
     for name, values in sorted(idle_values.items()):
         path = _bundle_env(config_dir, name)
         if path.is_file():
@@ -714,7 +820,7 @@ def render(
         if name not in starting:
             print(
                 f"NOTE: the event delivery of '{name}' changed; it takes effect at its next"
-                f" start ('papaia-ctl addon start {name}')",
+                f" start ({_start_hint(name)})",
                 file=sys.stderr,
             )
     return changed
@@ -801,7 +907,7 @@ def listing(config_dir: Path, repo_root: Path) -> dict:
             problems.append(
                 f"{delivery.entry} -> {delivery.consumer}: secret {state}"
                 f" ({secret_ref(delivery.entry, delivery.consumer)}); run"
-                f" 'papaia-ctl addon start {delivery.provider}'"
+                f" {_start_hint(delivery.provider)}"
             )
         rows.append({
             "provider": delivery.provider,
