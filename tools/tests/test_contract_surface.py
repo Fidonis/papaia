@@ -372,6 +372,7 @@ ATTACHABLE_SERVICES = {
     "prefs-db": ["me"],
     "qdrant": ["rag"],
     "qdrant-ingest": ["rag"],
+    "qdrant-ingest-init": ["rag"],
     "qdrant-ingest-tika": ["rag"],
     "qdrant-mcp": ["rag"],
     "searxng": ["librechat-websearch"],

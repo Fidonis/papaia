@@ -6,12 +6,13 @@
 # OPTIONAL — activate with profile `rag`:
 #   COMPOSE_PROFILES=...,rag   OR   papaia-ctl setup --rag
 #
-# Four services form one module (label `de.fidonis.module: papaia-rag`):
+# Four services and one start-up job form one module (label `de.fidonis.module: papaia-rag`):
 #
 #   qdrant              vector database, JWT RBAC enabled
 #   qdrant-mcp          OIDC + RBAC MCP server in front of Qdrant (for LibreChat)
 #   qdrant-ingest       scheduled document ingestion, REST + MCP (managed in papaia-manager)
 #   qdrant-ingest-tika  Apache Tika text extraction for the ingester
+#   qdrant-ingest-init  one-shot: hands the two volumes of the ingester to the user it runs as
 #
 # This is not LibreChat's built-in file search (`librechat-ragapi` and
 # `librechat-vectordb` in the librechat profile). Both can run side by side.
@@ -145,6 +146,39 @@ services:
       de.fidonis.role:   mcp-server
     profiles: [rag]
 
+  # Hands the two named volumes to the user the ingester runs as (UID:GID of the root
+  # .env); runs before every start of qdrant-ingest. A new volume takes the owner the image
+  # presets (1000:1000), so with another operator UID the service could not open its
+  # SQLite database. It runs from the ingester's own image, which has find and chown, and
+  # sets no entrypoint. It changes only what does not belong to that user yet, so a
+  # run on a volume that was handed over writes nothing; DAC_READ_SEARCH lets it walk the
+  # private folders the ingester made (a hand-over with CAP_CHOWN alone stops there).
+  qdrant-ingest-init:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/qdrant-ingest:1.1.3@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924
+    restart: "no"
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - >-
+        for dir in /data/state /data/cache; do
+        find "$$dir" \( ! -user ${UID:-1000} -o ! -group ${GID:-1000} \)
+        -exec chown -h ${UID:-1000}:${GID:-1000} {} + || exit 1;
+        done
+    volumes:
+      - qdrant-ingest-cache:/data/cache:nocopy
+      - qdrant-ingest-state:/data/state:nocopy
+    network_mode: none
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    labels:
+      de.fidonis.module: papaia-rag
+      de.fidonis.role:   init
+    profiles: [rag]
+
   # ═══════════════════════════════════════════════════════════════════════════
   #  INGESTER — scheduler, control plane and everything stateful
   #
@@ -202,10 +236,12 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      # rclone landing zone, one subdirectory per source label.
-      - qdrant-ingest-cache:/data/cache
+      # rclone landing zone, one subdirectory per source label. nocopy: Docker would
+      # otherwise give a volume that is still empty the image's owner (1000:1000) again
+      # whenever a container is created for it, after qdrant-ingest-init handed it over.
+      - qdrant-ingest-cache:/data/cache:nocopy
       # SQLite state (document fingerprints, run history) and rclone.conf.
-      - qdrant-ingest-state:/data/state
+      - qdrant-ingest-state:/data/state:nocopy
       # The job catalog papaia-manager edits (jobs.yaml, connections.yaml,
       # secrets.yaml). Read-only: the ingester never writes it. Only this
       # directory is mounted, not the whole ai/rag directory, so the container
@@ -216,7 +252,10 @@ services:
       # document directory; the default is created by papaia-ctl setup.
       - ${QI_LOCAL_MOUNT:-${PAPAIA_CONFIG_DIR}/ai/rag/documents}:/data/local:ro
     depends_on:
-      - qdrant-ingest-tika
+      qdrant-ingest-init:
+        condition: service_completed_successfully
+      qdrant-ingest-tika:
+        condition: service_started
     # No healthcheck here on purpose: the image ships one. /health answers 200
     # whenever the process can serve; a degraded container reports its reason in
     # the body instead of restart-looping.
