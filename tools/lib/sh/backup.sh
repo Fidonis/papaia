@@ -1780,7 +1780,7 @@ _restore_teardown_addons_clean() {
 _volume_has_files() {
     local found
     found="$(_docker_run -v "$1:/volume:ro" "$BACKUP_IMAGE" \
-        sh -c 'find /volume -type f -size +0 | head -n 1' < /dev/null)" || return 0
+        sh -c 'find /volume -type f -size +0 -print -quit' < /dev/null)" || return 0
     [ -n "$found" ]
 }
 

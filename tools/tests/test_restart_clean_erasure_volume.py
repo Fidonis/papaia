@@ -69,7 +69,7 @@ docker() {
                 [ "$1" != -v ] || spec="${2%%:*}"
                 shift
             done
-            find "@VOLUMES@/$spec" -type f -size +0 | head -n 1
+            find "@VOLUMES@/$spec" -type f -size +0 -print -quit
             ;;
     esac
 }
