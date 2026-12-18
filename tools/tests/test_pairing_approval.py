@@ -755,6 +755,37 @@ def _setup_step(*args: str, tty: bool = False, answer: str = "n", confirm_rc: in
     )
 
 
+def _cmd_pairing(command: str):
+    assert BASH is not None
+    harness = _HARNESS.replace("@PAIRING@", SETUP_SH.as_posix()).replace("@DIGEST@", "a" * 64)
+    stubs = "DEFAULT_CONFIG_DIR=/no/such/config\n_require_setup_done() { :; }"
+    return subprocess.run(
+        [BASH, "-c", f"{harness}\n{stubs}\ncmd_pairing {command}"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+
+
+@needs_bash
+def test_the_command_an_add_on_prints_is_read_with_separate_values():
+    done = _cmd_pairing("approve --client papaia-work --audience mcp-paperless --effects r")
+
+    assert done.returncode == 0, done.stderr
+    assert ("py_cli pairing-approve --client=papaia-work --audience=mcp-paperless "
+            "--effects=r") in done.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("command", [
+    "approve --client", "approve --client --audience=mcp-paperless",
+])
+def test_an_option_without_its_value_is_refused(command):
+    done = _cmd_pairing(command)
+
+    assert done.returncode == 2
+    assert "--client needs a value." in done.stderr
+    assert "py_cli" not in done.stderr
+
+
 @needs_bash
 def test_setup_with_y_never_confirms_pairings():
     done = _setup_step("1", "")
