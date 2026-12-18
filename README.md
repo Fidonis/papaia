@@ -741,6 +741,14 @@ The active add-ons start **before** the core, so that the add-on
 networks exist by the time the core's generated override files are applied. An override whose
 network does not exist yet is skipped rather than failing the start.
 
+**Exit status.** `start` ends with 0 when everything came up. A step after `up` that fails
+(the realm sync, the model keys, the chat role of papaia-replay) makes it end with 3 after
+the other steps ran. When the core runs and the only failure is an add-on that did not
+start, it ends with 4: the add-ons are named on stderr with the command that starts each
+one (`papaia-ctl addon start <name>`), the core and the other add-ons run. A script that
+treats every non-zero status as a failed start keeps working; [`upgrade`](#upgrade) takes 4
+as a warning and goes on.
+
 `start` runs the compatibility check of [`addon check`](#addon) against all active add-ons
 before bringing up the core, with or without `--addons`. If any add-on is INCOMPATIBLE the
 start is aborted: an add-on the core no longer supports, or one whose required add-ons
@@ -891,7 +899,9 @@ The run, in order:
    that run.
 6. Runs the pending migration scripts (see below), re-renders the configuration
    through the sticky setup pass — every answered question is kept — and starts the
-   stack again.
+   stack again. A start that ends with status 4 (the core runs, only add-ons did not
+   start, see [`start`](#start)) does not stop the upgrade: it names the add-ons, notes
+   that they stay down, and the stages go on (see *Add-ons that do not start* below).
 7. Runs the module stages and ends the write lock.
 
 `--dry-run` stops after step 3 and prints the current version, the target version, the
@@ -1064,6 +1074,29 @@ module stages. The state of the run is in `$PAPAIA_CONFIG_DIR/state/upgrade.json
 change of state (begin, each stage, a blocked module, finish, lock released) writes one
 `papaia.audit/1` row with the run's correlation id.
 
+**Continuing a failed core stage.** When stage 2 fails after the checkout moved (a
+migration, the render or the start), the failure report names `papaia-ctl upgrade --resume`.
+It runs stage 2 again from the target's checkout: the migrations the ledger records are
+skipped (with migrations still pending, the stack is stopped first, in case it was started
+since), the configuration is applied again and the stack starts, then the module stages and
+the finish stage follow, which end the write lock. `papaia-ctl upgrade --version=X.Y.Z`
+(the same target) does the same when the target's configuration is stamped already and
+the command would otherwise report "Already at X.Y.Z". `--resume` takes `--identity=FILE`
+for a run without a rollback key and `--insecure-images` as the upgrade itself does.
+
+**Add-ons that do not start.** The final start of stage 2 can end with status 4: the core
+runs and only add-ons did not start. A module that may hold erased records does not start
+while a step is due in `$PAPAIA_CONFIG_DIR/module-actions.pending` (left by
+`recover-snapshot`, `restore` and `rollback`) and the step fails, for example because the
+add-on's version does not know the trigger. The upgrade then goes on: it names the add-ons,
+records stage 2 as done, runs the module stages and the finish stage and ends the write lock.
+The add-on stays down and its step stays due; start it with `papaia-ctl addon start <name>`
+once the cause is fixed, or upgrade it to a version that starts. Every other failure of the
+start (status 3) keeps the write lock on, as above. Stage 0 names every add-on with a step
+due before anything is stopped (a warning, not a refusal), so it can be settled first with
+`papaia-ctl addon start <name>`, or the add-on upgraded; like the other checks of stage 0,
+it acts from the upgrade after the one that adds it.
+
 **First upgrade into the staged release.** The first phase of an upgrade (stage 0, the
 restore point, the stop and the checkout) always runs from the installed release. Coming
 from a release without staged upgrades (1.9.0 and earlier, including 1.8.0), that is the
@@ -1095,6 +1128,10 @@ installed first phase and therefore lacks these; check them by hand beforehand:
   crosses that line, and the installed first phase of such a release neither stops nor
   accepts the option (unknown option, exit code 2). Before that upgrade, move the proxy off
   the core ports as described under [External reverse proxy](#external-reverse-proxy).
+- The warning for an add-on with a step due in `module-actions.pending`. An installed first
+  phase without it says nothing; before the upgrade run `papaia-ctl doctor state_epoch` and
+  settle such a step with `papaia-ctl addon start <name>`, or upgrade the add-on (see
+  *Add-ons that do not start*).
 
 The stop at an incomplete R0 and `--exclude-volume` apply from the first upgrade that starts
 from 1.12.0 on.

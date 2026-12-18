@@ -11,12 +11,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import pytest
 import yaml
 
-from lib import backup, backup_crypt, cli, deployment, envtree, render_core
+from lib import backup, backup_crypt, cli, deployment, envtree, module_actions, render_core
 from lib import upgrade_stages as us
 from tests.test_chat_relay import cr
 
@@ -166,6 +167,61 @@ def test_a_kept_restore_point_skips_the_backup_checks(clean, monkeypatch):
     assert cli.upgrade_preflight_findings(
         clean, clean, kept_restore_point=True, migrations_due=False
     ) == ([], [])
+
+
+def _pending(config_dir: Path, modules: dict[str, list[str]]) -> None:
+    (config_dir / module_actions.MARKER).write_text(
+        json.dumps({
+            "format": module_actions.FORMAT,
+            "trigger": "recover-snapshot",
+            "correlation_id": "6f2f4e0c-9a58-4a52-b8a6-1d1d6c3a7c10",
+            "restore_point": "2026-12-01_10-00-00",
+            "modules": modules,
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_the_preflight_names_every_add_on_with_a_step_due(clean):
+    _pending(clean, {"papaia-flow": ["erasure-replay"],
+                     "papaia-data": ["erasure-replay", "post-restore"]})
+    findings, warnings = cli.upgrade_preflight_findings(
+        clean, clean, kept_restore_point=False, migrations_due=False
+    )
+    # A warning, never a refusal: the upgrade goes on and leaves the add-on down.
+    assert findings == []
+    assert len(warnings) == 2
+    assert warnings[0].startswith("add-on papaia-data has a step due before it starts "
+                                  "(erasure-replay, post-restore, trigger recover-snapshot)")
+    assert "papaia-flow" in warnings[1]
+    for text in warnings:
+        assert "papaia-ctl addon start " in text
+        assert "upgrade " in text and "knows the trigger recover-snapshot" in text
+
+
+def test_the_preflight_says_nothing_without_a_step_due(clean):
+    assert cli.upgrade_preflight_findings(
+        clean, clean, kept_restore_point=False, migrations_due=False
+    ) == ([], [])
+
+
+def test_the_preflight_warns_about_a_file_of_due_steps_it_cannot_read(clean):
+    (clean / module_actions.MARKER).write_text("{not json", encoding="utf-8")
+    findings, warnings = cli.upgrade_preflight_findings(
+        clean, clean, kept_restore_point=False, migrations_due=False
+    )
+    assert findings == []
+    assert len(warnings) == 1
+    assert "cannot be read" in warnings[0]
+
+
+def test_the_preflight_command_prints_the_step_due_as_a_warning(clean, capsys):
+    _pending(clean, {"papaia-flow": ["erasure-replay"]})
+    args = argparse.Namespace(config_dir=str(clean), repo_root=str(clean),
+                              kept_restore_point=False, migrations_due=False,
+                              external_proxy_checked=False)
+    assert cli.cmd_upgrade_preflight(args) == 0
+    assert "WARNING: add-on papaia-flow has a step due" in capsys.readouterr().err
 
 
 def test_the_preflight_command_exits_3_with_findings(clean, monkeypatch, capsys):
