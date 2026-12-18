@@ -36,6 +36,9 @@ Welcome to the papAIa documentation.
   OpenID Connect provider, groups mapped by immutable id, the status sync of locks
 - [Model gateway](./model-gateway.md) — LiteLLM for the modules: aliases, the default model,
   one key per module, no stored contents
+- [RAG system: networks, keys and data classes](./rag.md) — the internal extraction network,
+  the module keys of the search server and the ingester, the route class header of the chat,
+  the separation from web search, encryption at rest and the optional docling-serve
 - [Platform halt](./halt.md) — `papaia-ctl halt`: stop every write, send and delete of the
   installation with one host command
 - [Operator alerting](./alerting.md) — `papaia-ctl checks`: the checks add-ons declare and

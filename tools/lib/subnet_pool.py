@@ -77,6 +77,7 @@ CORE_NETWORKS = (
     "papaia-connect-net",
     "papaia-connect-db-net",
     "papaia-work-db-net",
+    "papaia-rag-extract-net",
 )
 
 _INSPECT_FORMAT = (

@@ -4567,6 +4567,90 @@ def check_model_gateway_classes(ctx: Context) -> CheckResult:
     return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 
+# ─── rag ─────────────────────────────────────────────────────────────────
+
+RAG_PROFILE = "rag"
+# The services of the profile rag that parse foreign documents. They sit on internal
+# networks only, with the ingester as their one peer (docs/rag.md).
+RAG_EXTRACTORS = ("qdrant-ingest-tika",)
+
+
+def _container_networks(ctx: Context, container: str) -> tuple[dict[str, bool] | None, str]:
+    """(network -> internal flag, reason) for the networks of `container`; None with the
+    reason when they cannot be read."""
+    listed = ctx.run(
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+        DOCKER_PROBE_TIMEOUT_SECONDS,
+    )
+    if listed.returncode != 0:
+        return None, status.first_line(listed.stderr) or f"exit {listed.returncode}"
+    try:
+        attached = json.loads(listed.stdout or "{}")
+    except ValueError:
+        return None, "unreadable answer"
+    if not isinstance(attached, dict):
+        return None, "unreadable answer"
+    found: dict[str, bool] = {}
+    for name in sorted(n for n in attached if isinstance(n, str)):
+        inspected = ctx.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", name],
+            DOCKER_PROBE_TIMEOUT_SECONDS,
+        )
+        try:
+            data = json.loads(inspected.stdout or "{}") if inspected.returncode == 0 else None
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if not isinstance(data, dict):
+            return None, f"docker network inspect {name} failed"
+        found[name] = data.get("Internal") is True
+    return found, ""
+
+
+def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every running text extractor of the profile rag is on
+    internal networks only, so it has no route out of the host."""
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, list[str]] = {}
+    for service in RAG_EXTRACTORS:
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        seen[service] = sorted(networks)
+        routed = [n for n, internal in sorted(networks.items()) if not internal]
+        if routed:
+            fails.append(
+                f"{service} is on {', '.join(routed)}, which is not internal: it can open "
+                "connections out of the host (run 'papaia-ctl start' to recreate it)"
+            )
+    return fails, warns, {"extractor_networks": seen}
+
+
+def check_rag(ctx: Context) -> CheckResult:
+    """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
+    of the host."""
+    name = "rag"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    fails, warns, details = _rag_extractor_findings(ctx)
+    if fails:
+        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+    if warns:
+        return CheckResult(name, WARN, "; ".join(warns), details)
+    return CheckResult(name, PASS, "the text extractors have no route out of the host",
+                       details)
+
+
 # ─── halt ────────────────────────────────────────────────────────────────
 
 
@@ -4985,6 +5069,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("ctl_runtime", check_ctl_runtime),
     ("rendered_files", check_rendered_files),
     ("env_files", check_env_files),
+    ("rag", check_rag),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

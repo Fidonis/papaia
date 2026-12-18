@@ -54,15 +54,41 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
     assert all(services[name] == ["rag"] for name in RAG_SERVICES)
 
 
-def test_every_service_is_labelled_for_the_module_and_joins_papaia_net():
+# The networks of each service (Fidonis/papaia#861): the text extractors parse foreign
+# documents and sit on the internal extraction network alone, with the ingester as their
+# only peer; the services the chat, the manager and the edge reach stay on papaia-net.
+NETWORKS = {
+    "qdrant": ["papaia-net"],
+    "qdrant-mcp": ["papaia-net"],
+    "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
+    "qdrant-ingest-tika": ["papaia-rag-extract-net"],
+}
+
+
+def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
     for name, service in _compose()["services"].items():
         assert service["labels"]["de.fidonis.module"] == "papaia-rag", name
         assert service["labels"]["de.fidonis.role"], name
         if service.get("network_mode") == "none":
             assert name == "qdrant-ingest-init", name  # the one-shot job needs no network
         else:
-            assert service["networks"] == ["papaia-net"], name
+            assert service["networks"] == NETWORKS[name], name
         assert service["profiles"] == ["rag"], name
+
+
+def test_the_extraction_network_is_internal_and_holds_only_the_ingester_and_extractors():
+    compose = _compose()
+    assert compose["networks"]["papaia-rag-extract-net"] == {
+        "driver": "bridge", "internal": True,
+    }
+    members = {
+        name for name, service in compose["services"].items()
+        if "papaia-rag-extract-net" in (service.get("networks") or [])
+    }
+    assert members == {"qdrant-ingest", "qdrant-ingest-tika"}
+    tika = compose["services"]["qdrant-ingest-tika"]
+    assert tika["cap_drop"] == ["ALL"]
+    assert tika["security_opt"] == ["no-new-privileges:true"]
 
 
 def test_every_interpolated_variable_is_documented():

@@ -1,0 +1,111 @@
+"""`papaia-ctl doctor rag`: the checks of the profile rag (docs/rag.md)."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from lib import doctor
+from lib.status import CommandResult
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Docker:
+    """Answers `docker inspect` (the networks of a container) and `docker network
+    inspect` (whether a network is internal) from two tables."""
+
+    def __init__(self, attached: dict[str, list[str]], internal: dict[str, bool]):
+        self.attached = attached
+        self.internal = internal
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, timeout):
+        cmd = list(cmd)
+        self.calls.append(cmd)
+        if cmd[:2] == ["docker", "inspect"]:
+            container = cmd[-1]
+            if container not in self.attached:
+                return CommandResult(1, "", f"Error: No such object: {container}")
+            return CommandResult(
+                0, json.dumps({n: {} for n in self.attached[container]}), ""
+            )
+        if cmd[:3] == ["docker", "network", "inspect"]:
+            network = cmd[-1]
+            if network not in self.internal:
+                return CommandResult(1, "", f"Error: network {network} not found")
+            return CommandResult(0, json.dumps([{"Internal": self.internal[network]}]), "")
+        return CommandResult(127, "", f"unexpected {cmd}")
+
+
+def _config(tmp_path: Path, profiles: str = "rag,litellm") -> Path:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    (config / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+    return config
+
+
+def _ctx(config: Path, run) -> doctor.Context:
+    return doctor.Context(config, REPO, run=run, probes=doctor.Probes(),
+                          now=datetime.now(timezone.utc))  # fmt: skip
+
+
+@pytest.fixture
+def containers(monkeypatch):
+    """service -> (container, state) as the status report would give them."""
+    found: dict[str, tuple[str | None, str | None]] = {}
+    monkeypatch.setattr(doctor, "_core_container", lambda ctx, service: found.get(service))
+    return found
+
+
+def test_the_check_is_skipped_while_the_profile_is_off(tmp_path, containers):
+    config = _config(tmp_path, profiles="litellm")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.SKIP
+
+
+def test_an_extractor_on_internal_networks_only_passes(tmp_path, containers):
+    config = _config(tmp_path)
+    containers["qdrant-ingest-tika"] = ("papaia-qdrant-ingest-tika-1", "running")
+    docker = Docker(
+        {"papaia-qdrant-ingest-tika-1": ["papaia_papaia-rag-extract-net"]},
+        {"papaia_papaia-rag-extract-net": True},
+    )
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["extractor_networks"] == {
+        "qdrant-ingest-tika": ["papaia_papaia-rag-extract-net"]
+    }
+
+
+def test_an_extractor_with_a_routed_network_fails(tmp_path, containers):
+    config = _config(tmp_path)
+    containers["qdrant-ingest-tika"] = ("papaia-qdrant-ingest-tika-1", "running")
+    docker = Docker(
+        {"papaia-qdrant-ingest-tika-1": ["papaia-net", "papaia_papaia-rag-extract-net"]},
+        {"papaia-net": False, "papaia_papaia-rag-extract-net": True},
+    )
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.FAIL
+    assert "qdrant-ingest-tika is on papaia-net, which is not internal" in result.summary
+
+
+def test_networks_that_cannot_be_read_are_a_warning(tmp_path, containers):
+    config = _config(tmp_path)
+    containers["qdrant-ingest-tika"] = ("papaia-qdrant-ingest-tika-1", "running")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.WARN
+    assert "could not be read" in result.summary
+
+
+def test_a_stopped_extractor_is_not_inspected(tmp_path, containers):
+    config = _config(tmp_path)
+    containers["qdrant-ingest-tika"] = ("papaia-qdrant-ingest-tika-1", "exited")
+    docker = Docker({}, {})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS
+    assert docker.calls == []
