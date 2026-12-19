@@ -1787,6 +1787,9 @@ def build_plan(
 
     chain_owner = register.clients[CHAIN_HOLDER].owner
     person_audiences: set[str] = set()
+    # audience -> the first entry that uses it for a personal area, or lists `service` on it.
+    personal_areas: dict[str, str] = {}
+    for_services: dict[str, str] = {}
     origins: tuple[str, ...] | None = None
 
     names = [m.name for m in modules]
@@ -1831,6 +1834,10 @@ def build_plan(
                             f"{entry_label}: {audience} admits persons only; "
                             "identity must not list service"
                         )
+                    if entry.get("kind") == "me":
+                        personal_areas.setdefault(audience, entry_label)
+                    if identity and "service" in identity:
+                        for_services.setdefault(audience, entry_label)
                     if person_only or identity == ("person",):
                         person_audiences.add(audience)
                 elif isinstance(audience, str) and register.successor(audience, "audience"):
@@ -1885,8 +1892,21 @@ def build_plan(
         register.check(audience, "audience", "core profile audience")
         audiences.add(audience)
         identities.setdefault(audience, set()).update(admitted)
+        if "service" in admitted:
+            for_services.setdefault(audience, "a server of the core")
         if audience in PERSON_ONLY_AUDIENCES or set(admitted) == {"person"}:
             person_audiences.add(audience)
+
+    # A `kind: me` entry makes its audience person-only, for every entry that shares it: a
+    # tool declared for services would get no token for it (ADR 0045).
+    shared = sorted(personal_areas.keys() & for_services.keys())
+    if shared:
+        audience = shared[0]
+        raise RealmSyncError(
+            f"{personal_areas[audience]}: {audience} is the audience of a personal area (kind me)"
+            f" and admits persons only, but {for_services[audience]} declares it for services;"
+            " give the personal area an audience of its own"
+        )
 
     _plan_chat_relay(
         register,
