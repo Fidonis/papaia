@@ -33,8 +33,8 @@ The other services keep `papaia-net` for now:
   from the public URL, which an internal network does not reach. The profile already hands
   both the internal address of the signing keys, `OIDC_JWKS_URL` of the root `.env`
   (`OIDC_JWKS_URL` for the search server, `QI_OIDC_JWKS_URL` for the ingester); the `iss`
-  of a token is still checked against the public issuer. qdrant-mcp-rbac 0.7.0 and the
-  ingester release after 1.1.3 read it, the pinned ones ignore it (Fidonis/papaia#864). With
+  of a token is still checked against the public issuer. The pinned qdrant-mcp-rbac 0.7.0
+  and qdrant-ingest 1.4.0 read it (Fidonis/papaia#864). With
   an external identity provider (`AUTH_PROVIDER=external_oidc`) the override
   `docker-compose.ssl-cert.override.yml` clears both, and the servers read the provider's
   discovery document. Once the new releases are pinned, the two servers can move onto an
@@ -148,8 +148,8 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
 The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
 professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
-(catalog entry `qdrant.collections`). The pinned 0.5.3 ignores all of these settings and does
-not offer the operation; they take effect with the pin of 0.6.0 (Fidonis/papaia#864).
+(catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
+(Fidonis/papaia#864).
 
 ## Operations of the search server
 
@@ -172,8 +172,7 @@ Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
 and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
-it, not even for an administrator. The pinned 0.5.3 does not offer any of these operations
-and refuses a call as unknown; they take effect with the pin of 0.7.0 (Fidonis/papaia#864).
+it, not even for an administrator. The pinned 0.7.0 offers them (Fidonis/papaia#864).
 
 **Pairings for the next bill of materials.** The pairings come from the signed bill of
 materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
@@ -204,10 +203,9 @@ pairing, whatever the person holds.
 The file holds the clients with the effects of their pairing in the kit's format, for
 example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
 writes an empty list before the first realm sync. With an external identity provider the
-list follows the confirmed pairings whose sides are both installed. The pinned 0.5.3 ignores
-the file and both settings: until the release with Fidonis/qdrant-mcp-rbac#127 is pinned, a
-token for `mcp-qdrant` reaches every operation within the person's rights, whatever the
-letters of its pairing.
+list follows the confirmed pairings whose sides are both installed. The pinned 0.7.0 reads
+the file and both settings (Fidonis/qdrant-mcp-rbac#127): a token for `mcp-qdrant` reaches
+only the operations of the letters of its pairing.
 
 **TLS bridge in front of the search server** (ADR 0048 decision 14, Fidonis/papaia#882).
 qdrant-mcp-rbac has no TLS listener, and a module sends a person's token only over TLS (Flow's
@@ -283,6 +281,15 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
 bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
 
+## The ingester's tool server
+
+The catalog lists the ingester as `qdrant.ingest` (`src/ai/rag/exposes.yaml`, the entry of the
+ingester's `docs/catalog.md`, Fidonis/papaia#868): its jobs and runs, `trigger_reindex`, the
+standard operations `describe_access` and `check_access`, and the events `document.added`,
+`document.updated` and `document.removed`. The chat reaches it through the server the core
+generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the
+search server. Every operation needs the realm role `qdrant-ingest-operator`.
+
 ## Source credentials from the connection registry
 
 A job of the ingester may name a credential of the connection registry
@@ -322,9 +329,8 @@ The search server joins `papaia-rag-extract-net` for it. The network stays inter
 out of the host, and the extractors still reach nothing but their callers. A file that makes
 Tika fail harms Tika, not the search server, which only receives the text.
 
-**Not active yet.** The pinned qdrant-mcp-rbac 0.5.3 has no personal collection and ignores
-both settings; the join of the network is the only change it sees. They take effect with the
-pin of the release that accepts a file in `add_personal_document` (Fidonis/papaia#864).
+The pinned qdrant-mcp-rbac 0.7.0 reads both settings and accepts a file in
+`add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
 
@@ -354,6 +360,4 @@ they were fetched once (30 s later at the latest), and one document may take 900
 and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
 fails when it runs on a network that is not internal.
 
-**Not used yet.** The pinned ingester 1.1.3 does not read `QI_DOCLING_URL` and never calls
-docling-serve; the profile costs memory and nothing else until the release that does is
-pinned (Fidonis/papaia#864). Leave it off until then.
+The pinned ingester 1.4.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).

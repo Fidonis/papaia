@@ -636,13 +636,14 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
   `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
   Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
-  nur. Das wirkt erst mit der Version des Suchservers, die Fidonis/qdrant-mcp-rbac#127
-  enthält; 0.5.3 ignoriert Datei und Einstellungen, bis dahin kann ein Token von
-  `flow-engine` im Rahmen der Rechte der Person auch schreiben.
+  nur. Der festgelegte Suchserver 0.7.0 liest Datei und Einstellungen
+  (Fidonis/qdrant-mcp-rbac#127).
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
-  `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
-  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
+  `ai/rag/.env` bereit; sein Katalogeintrag `qdrant.ingest` steht in
+  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868). Der Chat erreicht den Ingester über den
+  Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
+  des Profils nennt nur noch den Suchserver. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
   Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
   dem internen Netz `papaia-flow-modules` bei, in dem Flows Empfänger `flow-link-in`
