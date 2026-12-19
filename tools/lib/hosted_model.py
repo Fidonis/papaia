@@ -14,12 +14,15 @@ Production: `PAPAIA_MODEL_TRUSTED_ENDPOINTS` in the root .env names the inferenc
 the operator vouches for, as `https://host[:port]`. The render keeps an entry that leaves
 the stack when
 
-  * the entry comes from the operator overlay;
+  * the entry comes from the operator overlay, not from a layer below it;
   * it uses a provider that sends to `api_base` only, and `api_base` is an `https` URL on
     a declared host and port;
-  * its `api_key` is `os.environ/INFERENCE_HOST_<NAME>`, set in
-    `$PAPAIA_CONFIG_DIR/ai/litellm/.env`, or the literal `none`, so no other secret of the
-    gateway is ever sent to that host.
+  * its `api_key` is `os.environ/INFERENCE_HOST_<NAME>` or the literal `none`, and no
+    other value of its `litellm_params` takes anything but such a variable from the
+    environment (LiteLLM resolves `os.environ/` anywhere), so the entry sends no other
+    secret of the gateway to that host; each variable is set in
+    `$PAPAIA_CONFIG_DIR/ai/litellm/.env`;
+  * it leaves the verification of the certificate on.
 
 Its data class is the one the overlay declares, up to the highest.
 
@@ -54,6 +57,7 @@ import ipaddress
 import os
 import re
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -375,26 +379,79 @@ def _destination(entry: object) -> tuple[str, int] | None:
     return host, parts.port or 443
 
 
-def _check_host_key(entry: dict, config_dir: Path) -> None:
-    """The key of a declared inference host: its own variable, or none at all. Without a
-    key LiteLLM would fall back to a provider variable such as OPENAI_API_KEY and send
-    that to the host."""
-    key = entry["litellm_params"].get("api_key")
-    if key == NO_KEY:
-        return
-    match = _ENV_REF.match(key) if isinstance(key, str) else None
+def _env_references(value: object) -> Iterator[str]:
+    """Every string in `value` that LiteLLM replaces by a variable of its environment; it
+    does so at any depth of the configuration."""
+    if isinstance(value, str):
+        if value.startswith("os.environ/"):
+            yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _env_references(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _env_references(item)
+
+
+def _host_key_var(value: object) -> str | None:
+    """The variable of `os.environ/INFERENCE_HOST_<NAME>`, else None."""
+    match = _ENV_REF.match(value) if isinstance(value, str) else None
     if match is None or not _HOST_KEY_VAR.fullmatch(match.group(1)):
-        # The value is never repeated: it may be the key itself.
+        return None
+    return match.group(1)
+
+
+def _check_host_entry(entry: dict, config_dir: Path) -> None:
+    """What an entry to a declared inference host may take from the gateway: the variables
+    of that host, or nothing at all. Without a key LiteLLM would fall back to a provider
+    variable such as OPENAI_API_KEY and send that to the host. No message repeats a
+    value: it may be the key itself."""
+    params = entry["litellm_params"]
+    name = _name(entry)
+    if params.get("ssl_verify", True) is not True:
         raise HostedModelError(
-            f"model '{_name(entry)}': api_key must be os.environ/INFERENCE_HOST_<NAME>"
+            f"model '{name}': the certificate of a declared inference host is always"
+            " verified; remove ssl_verify and import a company root with 'papaia-ctl setup"
+            " --ca-bundle=FILE'"
+        )
+    key = params.get("api_key")
+    if key != NO_KEY and _host_key_var(key) is None:
+        raise HostedModelError(
+            f"model '{name}': api_key must be os.environ/INFERENCE_HOST_<NAME>"
             f" (upper case) with the key in $PAPAIA_CONFIG_DIR/{LITELLM_ENV}, or"
             f" '{NO_KEY}' for a host without authentication"
         )
-    if not common.parse_env_file(config_dir / LITELLM_ENV).get(match.group(1)):
+    keys = common.parse_env_file(config_dir / LITELLM_ENV)
+    for reference in _env_references(params):
+        variable = _host_key_var(reference)
+        if variable is None:
+            raise HostedModelError(
+                f"model '{name}': litellm_params may take only os.environ/INFERENCE_HOST_<NAME>"
+                " from the environment; everything in them goes to the declared host"
+            )
+        if not keys.get(variable):
+            raise HostedModelError(
+                f"model '{name}': {variable} is not set in $PAPAIA_CONFIG_DIR/{LITELLM_ENV}"
+            )
+
+
+def _check_host_environment(config: dict) -> None:
+    """`environment_variables` would overwrite a host's key with whatever it names, another
+    secret of the gateway included."""
+    variables = config.get("environment_variables")
+    if isinstance(variables, dict) and any(
+        str(key).upper().startswith("INFERENCE_HOST_") for key in variables
+    ):
         raise HostedModelError(
-            f"model '{_name(entry)}': {match.group(1)} is not set in"
-            f" $PAPAIA_CONFIG_DIR/{LITELLM_ENV}"
+            f"{LITELLM_CONFIG}: environment_variables may not set INFERENCE_HOST_<NAME>; the"
+            f" keys of a declared inference host come from $PAPAIA_CONFIG_DIR/{LITELLM_ENV}"
         )
+
+
+def layer_entries(config: object) -> list:
+    """The entries of a configuration's model_list, as they are now."""
+    models = config.get("model_list") if isinstance(config, dict) else None
+    return list(models) if isinstance(models, list) else []
 
 
 def _key_var(entry: dict) -> str:
@@ -479,13 +536,18 @@ def _check_settings(config: object) -> None:
 
 
 def guard(
-    config: dict, config_dir: Path, names: frozenset[str], overlay: object = None
+    config: dict,
+    config_dir: Path,
+    names: frozenset[str],
+    overlay: object = None,
+    below: list | None = None,
 ) -> dict:
     """LiteLLM's merged configuration as the render may write it. Raises HostedModelError
     for a route outside the stack that is neither a declared inference host nor allowed by
     the test switch. `names` are the service names of the rendered stack (stack_names),
-    `overlay` the operator overlay's own layer: only its entries may address a declared
-    inference host."""
+    `overlay` the operator overlay's own layer and `below` the entries of the layers under
+    it (layer_entries): only an entry the overlay adds may address a declared inference
+    host."""
     from . import topology
 
     _check_settings(config)
@@ -504,12 +566,17 @@ def guard(
     if not outside:
         return config
     declared = trusted_endpoints(env)
-    own = overlay.get("model_list") if isinstance(overlay, dict) else None
-    # The aliases are copies of entries under another name, so the parameters decide.
-    own_params = [_params(e) for e in own] if isinstance(own, list) else []
+    # The aliases are copies of entries under another name, so the parameters decide. A
+    # lower layer that copies the overlay's parameters is told apart by its own name.
+    own = [_params(e) for e in layer_entries(overlay)]
+    lower = [(_name(e), _params(e)) for e in below or []]
     trusted, hosted = [], []
     for entry in outside:
-        if _destination(entry) in declared and _params(entry) in own_params:
+        if (
+            _destination(entry) in declared
+            and _params(entry) in own
+            and (_name(entry), _params(entry)) not in lower
+        ):
             trusted.append(entry)
         else:
             hosted.append(entry)
@@ -527,8 +594,10 @@ def guard(
         raise HostedModelError(
             f"{what} runs on a single host only, not on a distributed installation"
         )
+    if trusted:
+        _check_host_environment(config)
     for entry in trusted:
-        _check_host_key(entry, config_dir)
+        _check_host_entry(entry, config_dir)
     if not hosted:
         return config
     endpoints = {_endpoint(e) for e in hosted}

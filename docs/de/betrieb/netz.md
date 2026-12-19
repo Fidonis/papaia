@@ -166,7 +166,10 @@ Der Schlüssel heißt `INFERENCE_HOST_<NAME>` und steht in `ai/litellm/.env`; ei
 Anmeldung bekommt `api_key: none`. Löst der Name auf eine private Adresse auf, braucht es
 zusätzlich einen Eintrag für `litellm` in `security/egress-internal-targets.yaml`. Stammt das
 Zertifikat von der Firmen-CA, muss deren Wurzel mit `papaia-ctl setup --ca-bundle=DATEI`
-eingespielt sein. `papaia-ctl doctor model_endpoints` prüft die Verbindung,
+eingespielt sein; nach einem späteren Import braucht LiteLLM einen Neustart. Solange eine
+Route den Stack verlässt, gehen alle übrigen HTTP-Aufrufe von LiteLLM über den Ausgang und
+werden abgewiesen, außer zu den Modelldiensten des Stacks, zum Identitätsanbieter und zu
+`papaia-audit`. `papaia-ctl doctor model_endpoints` prüft die Verbindung,
 `papaia-ctl topology firewall` führt sie auf. Die Datenklasse der Route setzt das Overlay
 (`model_info.papaia_max_class`, sonst `PAPAIA_MODEL_MAX_CLASS`, sonst `internal`); mit der
 Erklärung des Hosts verantwortet der Betreiber, was dorthin geht. Alle Einzelheiten:

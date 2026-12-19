@@ -160,7 +160,7 @@ def pki_dir(config_dir: Path) -> Path:
 
 
 def trust_bundle_path(config_dir: Path) -> Path:
-    """The one place of the trust anchors (BE-04). Not mounted by a core service yet."""
+    """The one place of the trust anchors (BE-04)."""
     return config_dir / "certs" / "trust" / "ca-bundle.pem"
 
 

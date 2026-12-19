@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 
 from . import (
+    common,
     config_owner,
     deployment,
     edge_pki,
     envtree,
+    hosted_model,
     ingress,
     pki,
     service_files,
@@ -246,9 +248,16 @@ def _running_containers(config_dir: Path) -> list[str] | None:
 TRUST_READERS = ("keycloak", "papaia-lifecycle")
 
 
+def _trust_readers(config_dir: Path) -> tuple[str, ...]:
+    """TRUST_READERS, and LiteLLM while an inference host is declared (lib/hosted_model.py)."""
+    declared = common.parse_env_file(config_dir / ".env").get(hosted_model.TRUSTED_VAR, "")
+    return (*TRUST_READERS, hosted_model.SERVICE) if declared.strip() else TRUST_READERS
+
+
 def _running_trust_readers(config_dir: Path) -> list[str]:
     """The running containers of the installation that read the trust bundle at their
     start; [] when there are none or Docker can't say."""
+    readers = _trust_readers(config_dir)
     project = status.compose_project(config_dir)
     done = status.run_command(
         ["docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
@@ -259,7 +268,7 @@ def _running_trust_readers(config_dir: Path) -> list[str]:
     names = []
     for line in done.stdout.splitlines():
         name, _, service = line.partition("\t")
-        if service.strip() in TRUST_READERS and name.strip():
+        if service.strip() in readers and name.strip():
             names.append(name.strip())
     return sorted(names)
 
@@ -313,6 +322,8 @@ def cmd_pki_import_bundle(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     print(f"  {count} company CA certificate(s) in {pki.trust_bundle_path(config_dir)}")
     print("  Keycloak and papaia-lifecycle read them at their next start.")
+    if hosted_model.SERVICE in _trust_readers(config_dir):
+        print("  So does LiteLLM, for the declared inference hosts.")
     running = _running_trust_readers(config_dir)
     if running:
         print(f"  They are running now; restart them: docker restart {' '.join(running)}")

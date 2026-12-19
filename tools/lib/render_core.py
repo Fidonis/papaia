@@ -1184,6 +1184,8 @@ def _effective_text(
             # cannot raise it (ADR 0031).
             for report in model_routes.drop_layer_classes(merged):
                 logger.warning("%s", report)
+            # Only an entry the overlay adds may address a declared inference host.
+            below = hosted_model.layer_entries(merged)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
@@ -1207,7 +1209,9 @@ def _effective_text(
             # the test stack switched the hosted model on.
             try:
                 names = hosted_model.stack_names(repo_root, config_dir, active_addons)
-                merged = hosted_model.guard(merged, config_dir, names, overlay=layer)
+                merged = hosted_model.guard(
+                    merged, config_dir, names, overlay=layer, below=below
+                )
             except hosted_model.HostedModelError as exc:
                 raise RenderError(str(exc)) from exc
             # The data class of every route, after the aliases and the hosted marks.

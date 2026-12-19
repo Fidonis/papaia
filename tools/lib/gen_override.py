@@ -304,15 +304,16 @@ def _write_front_override(name: str, active: bool, path: Path, config_dir: Path)
 def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[Path]:
     """Read deployment.yaml's active addons and (re-)generate every
     Seam-1 override, plus the attachment of papaia-egress to each add-on's
-    egress network (lib/egress.py) and, while the test stack's hosted model is on, the
-    override that puts LiteLLM behind papaia-egress (lib/hosted_model.py).
+    egress network (lib/egress.py) and, while a model route leaves the stack (a declared
+    inference host or the test stack's hosted model), the override that puts LiteLLM
+    behind papaia-egress (lib/hosted_model.py).
 
     `repo_root` is used as the base when resolving relative addon paths
     from deployment.yaml (matching render_core.render's behaviour). When
     omitted, Path.cwd() is used — kept for backwards compatibility but
     callers should always supply repo_root.
     """
-    # LiteLLM behind papaia-egress while the test stack's hosted model is on.
+    # LiteLLM behind papaia-egress while a model route leaves the stack.
     hosted = hosted_model.generate_override(config_dir, repo_root)
     written: list[Path] = [hosted] if hosted is not None else []
     # The proxy, me-web and the workplace with their platform certificates under kritis.

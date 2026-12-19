@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from lib import (
+    cli_pki,
     comm_matrix,
     doctor,
     egress,
@@ -308,6 +309,91 @@ def test_a_key_variable_that_is_not_set_is_refused(repo_root, config_dir):
 
     with pytest.raises(render_core.RenderError, match="INFERENCE_HOST_OTHER is not set"):
         render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"extra_headers": {"X-Key": "os.environ/LITELLM_MASTER_KEY"}},
+        {"organization": "os.environ/DATABASE_URL"},
+        {"extra_body": {"a": [{"b": "os.environ/LITELLM_MASTER_KEY"}]}},
+    ],
+)
+def test_no_other_parameter_takes_a_secret_of_the_gateway(repo_root, config_dir, changes):
+    # LiteLLM resolves os.environ/ at any depth of its configuration.
+    _declared(repo_root, config_dir, _entry(**changes))
+
+    with pytest.raises(render_core.RenderError, match="may take only os.environ/INFERENCE_HOST_"):
+        render_core.render(config_dir, repo_root)
+
+
+def test_a_header_may_carry_the_key_of_the_host(repo_root, config_dir):
+    _declared(
+        repo_root,
+        config_dir,
+        _entry(api_key=hosted_model.NO_KEY, extra_headers={"X-Key": f"os.environ/{KEY_VAR}"}),
+    )
+
+    _render(repo_root, config_dir)
+
+    [source] = _egress_sources(config_dir)
+    assert source["allow"] == [{"host": HOST, "ports": [8443]}]
+
+
+def test_a_header_variable_that_is_not_set_is_refused(repo_root, config_dir):
+    _declared(
+        repo_root,
+        config_dir,
+        _entry(extra_headers={"X-Key": "os.environ/INFERENCE_HOST_OTHER"}),
+    )
+
+    with pytest.raises(render_core.RenderError, match="INFERENCE_HOST_OTHER is not set"):
+        render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize("value", [False, "false", None])
+def test_the_certificate_of_a_declared_host_is_always_verified(repo_root, config_dir, value):
+    entry = _entry()
+    entry["litellm_params"]["ssl_verify"] = value
+    _declared(repo_root, config_dir, entry)
+
+    with pytest.raises(render_core.RenderError, match="certificate .* is always verified"):
+        render_core.render(config_dir, repo_root)
+
+
+def test_environment_variables_cannot_replace_the_key_of_a_host(repo_root, config_dir):
+    _declared(repo_root, config_dir)
+    overlay = config_dir / "overlay" / "ai" / "litellm" / "config.yaml"
+    document = yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    document["environment_variables"] = {KEY_VAR: "os.environ/LITELLM_MASTER_KEY"}
+    overlay.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    with pytest.raises(render_core.RenderError, match="environment_variables may not set"):
+        render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize("name", ["copied", "papaia-chat"])
+def test_a_lower_layer_cannot_copy_the_overlays_route(repo_root, config_dir, name):
+    # The copy would get the default class, above the one the operator gave the host.
+    entry = _entry()
+    entry["model_info"] = {"papaia_max_class": "internal"}
+    _declared(repo_root, config_dir, entry)
+    _set_root(config_dir, PAPAIA_MODEL_MAX_CLASS="professional_secret")
+    base = repo_root / "src" / "ai" / "litellm" / "config.yaml"
+    document = yaml.safe_load(base.read_text(encoding="utf-8")) or {}
+    document["model_list"] = [_entry(name)]
+    base.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    with pytest.raises(render_core.RenderError, match=f"'{name}' route outside the stack"):
+        render_core.render(config_dir, repo_root)
+
+
+def test_the_gateway_reads_the_trust_bundle_only_with_a_declared_host(config_dir):
+    assert cli_pki._trust_readers(config_dir) == cli_pki.TRUST_READERS
+
+    _set_root(config_dir, **{hosted_model.TRUSTED_VAR: ENDPOINT})
+
+    assert cli_pki._trust_readers(config_dir) == (*cli_pki.TRUST_READERS, hosted_model.SERVICE)
 
 
 @pytest.mark.parametrize(
