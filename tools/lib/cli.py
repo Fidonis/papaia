@@ -86,6 +86,7 @@ from . import (
     pairing_approval,
     paperless_gate,
     paperless_gate_services,
+    people_members,
     person,
     person_request,
     pki,
@@ -4964,6 +4965,7 @@ def build_parser() -> argparse.ArgumentParser:
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
+    people_members.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)

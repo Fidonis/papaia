@@ -442,6 +442,14 @@ def render(config_dir: Path, repo_root: Path) -> None:
         addon_azp.render(config_dir, repo_root)
     except (addon_azp.rs.RealmSyncError, OSError) as exc:
         raise RenderError(f"add-on azp allow lists: {exc}") from exc
+    # The list of the accounts that may list the persons of their module: the folder
+    # papaia-people mounts and, until the realm sync writes it, an empty list.
+    from . import people_members  # it imports realm_sync, like me_area
+
+    try:
+        people_members.render(config_dir, _active_profiles(config_dir))
+    except (addon_azp.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"module members: {exc}") from exc
 
 
 LIFECYCLE_ACCOUNT = "svc-papaia-lifecycle"

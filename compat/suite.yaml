@@ -139,7 +139,7 @@ suites:
     core: ">=1.15.0,<1.16.0"
     addon_api:
       min: 1
-      current: 27
+      current: 28
     # Planned versions: those of 1.14.0, until a module of the suite moves.
     versions:
       manager: ">=1.12.0,<1.13.0"
