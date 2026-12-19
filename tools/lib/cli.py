@@ -3614,6 +3614,59 @@ def cmd_startgate_seed(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_startgate_rewind(args: argparse.Namespace) -> int:
+    """The start gate taken back after a restore replaced Keycloak's database under its state
+    (lib/startgate_seed.py): `--mark` records that the whole journal is due, `--plan` narrows
+    that to what the restore point does not hold, neither prints anything else than `VOLUME`
+    with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
+    With --state and --output the archive for the volume and `DONE`, the entries due and the
+    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
+    the plan could not be applied to a state that reads."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        volume = startgate_seed.volume_name(config_dir)
+        if volume is None:
+            return 0
+        if args.mark or args.plan:
+            if args.restore_point is None:
+                print("ERROR: --mark and --plan need --restore-point", file=sys.stderr)
+                return 2
+            backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+            if args.mark:
+                plan = startgate_seed.strict_plan(repo_root, backup_dir, args.restore_point)
+            else:
+                plan, reason = startgate_seed.plan_rewind(
+                    config_dir, repo_root, backup_dir, args.restore_point)
+                if reason is not None:
+                    print(f"WARNING: {reason}", file=sys.stderr)
+                    print(f"STRICT\t{reason}")
+            startgate_seed.write_plan(config_dir, plan)
+            print(f"VOLUME\t{volume}")
+            return 0
+        plan = startgate_seed.read_plan(config_dir)
+        if plan is None:
+            return 0
+        if args.state is None:
+            print(f"VOLUME\t{volume}")
+            return 0
+        rewind = startgate_seed.apply_rewind(
+            config_dir, repo_root, plan, Path(args.state).read_bytes())
+        startgate_seed.write(rewind, Path(args.output))
+        startgate_seed.record_rewind(config_dir, plan, rewind, module_actions.env_correlation())
+    except startgate_seed.StateUnreadable as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
+        return 4
+    except startgate_seed.SeedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    print(f"DONE\t{rewind.due}\t{rewind.seq}")
+    return 0
+
+
 def cmd_recover_snapshot_record(args: argparse.Namespace) -> int:
     """The audit row of one recover-snapshot; prints one line per add-on."""
     try:
@@ -5608,6 +5661,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_seed.add_argument("--restore-point", required=True)
     p_seed.add_argument("--output", default=None)
     p_seed.set_defaults(func=cmd_startgate_seed)
+    p_rewind = sub.add_parser("startgate-rewind")
+    p_rewind.add_argument("--backup-dir", default=None)
+    p_rewind.add_argument("--restore-point", default=None)
+    p_rewind.add_argument("--mark", action="store_true")
+    p_rewind.add_argument("--plan", action="store_true")
+    p_rewind.add_argument("--state", default=None)
+    p_rewind.add_argument("--output", default=None)
+    p_rewind.set_defaults(func=cmd_startgate_rewind)
 
     p_recover_record = sub.add_parser("recover-snapshot-record")
     p_recover_record.add_argument("--result", choices=["ok", "failed"], required=True)

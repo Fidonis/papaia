@@ -1580,9 +1580,11 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
 (accounts, chat, model gateway) are not applied here. The core start gate applies them when
 its own state is older than they are: after a snapshot, on a new host and with
-`--restart-clean`. A restore without that flag leaves its state as it is, so it applies
-nothing; `person verify-erasures` then reports deleted and deactivated accounts and removed
-groups that are back, and `start` deletes revoked module keys again
+`--restart-clean`. A restore without that flag keeps the service's volume; when it writes
+Keycloak's database (whole or with `--only`), `papaia-ctl` sets that state back to what the
+restore point holds, and the gate applies the later entries before the platform opens
+([docs/lifecycle.md](docs/lifecycle.md#core-start-gate)). `start` deletes revoked module
+keys again
 ([docs/model-gateway.md](docs/model-gateway.md#revocation-and-the-erasure-journal)).
 Passwords, roles, pairings and secrets changed since the point are back as they were; repeat
 those changes.

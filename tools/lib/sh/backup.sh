@@ -470,6 +470,8 @@ _restore_distributed() {
         partial) warn "restore completed with errors: $restore_id" ;;
         *)       error "restore failed: $restore_id"; exit 3 ;;
     esac
+    warn "The start gate of papaia-lifecycle is not set back either: repeat every erasure that"
+    warn "came after the restore point ('papaia-ctl person verify-erasures' lists what is back)."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
@@ -957,7 +959,7 @@ cmd_restore() {
         fi
     fi
 
-    local i failed=0
+    local i failed=0 keycloak_restored=0
     for i in "${!kinds[@]}"; do
         _restore_step artifact "${targets[$i]}" begin
         # A scoped teardown leaves most of the stack up, so a volume can still
@@ -977,6 +979,23 @@ cmd_restore() {
                 continue
             fi
         fi
+        # Written or failed on the way: either way the database is no longer the one the
+        # start gate compared with. Recorded before the first byte, so a run cut off from
+        # here on leaves the plan behind: until it is narrowed, the whole journal is due.
+        case "${kinds[$i]}:${targets[$i]}" in
+            volume:*_keycloak-postgresql)
+                if [ -f "$snapshot/${archives[$i]}" ]; then
+                    if ! py_cli startgate-rewind --mark --backup-dir="$backup_dir" \
+                            --restore-point="$restore_id" > /dev/null; then
+                        warn "  skipped ${targets[$i]}: could not record that the start gate has to be set back"
+                        _restore_step artifact "${targets[$i]}" failed
+                        failed=$((failed + 1))
+                        continue
+                    fi
+                    keycloak_restored=1
+                fi
+                ;;
+        esac
         if ! _restore_artifact "$snapshot" "${kinds[$i]}" "${archives[$i]}" \
                 "${targets[$i]}" "${owners[$i]}"; then
             failed=$((failed + 1))
@@ -1045,10 +1064,17 @@ cmd_restore() {
             || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
         # Before anything starts, and only when every archive was written: what the point
         # already holds must not lock its persons out.
+        _STARTGATE_STATE_KEPT=1
         if [ -z "$only" ]; then
             local seed=0
             [ "$result" = "ok" ] && seed=1
             _restore_seed_startgate "$backup_dir" "$restore_id" "$seed"
+        fi
+        if [ "$keycloak_restored" -eq 1 ] \
+                && ! _restore_rewind_startgate "$backup_dir" "$restore_id" "$no_restart"; then
+            _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
+                "post_restore=pending startgate=failed"
+            exit 3
         fi
         _restore_open "$backup_dir" "$op" "$restore_id" "$result" "$details" "$since" "$started"
     fi
@@ -1729,9 +1755,102 @@ _RESTORE_VOLUME='src="/backup/$ARCHIVE"; [ "$ARCHIVE" = - ] && src=-
 rm -rf /volume/..?* /volume/.[!.]* /volume/* 2>/dev/null
 tar xzf "$src" -C /volume'
 
+# A restore that replaced Keycloak's database leaves the start gate's own state where it was,
+# counting every deletion since the restore point as applied. The plan to take it back
+# (lib/startgate_seed.py) is a file in the configuration directory until it is in the
+# service's volume.
+_startgate_rewind_marker() {
+    printf '%s/startgate-rewind.pending' "$CONFIG_DIR"
+}
+
+# The new state under a name of its own first, so the state is replaced in one step. The mark
+# of a seeded state goes: the volume holds more than the point of one restore.
+_STARTGATE_REWIND_WRITE='rm -f /volume/startgate-seed && tar xf - -C /volume &&
+mv -f /volume/startgate-state.json.rewind /volume/startgate-state.json'
+
+# Write a pending plan into the volume; a service that runs on it is stopped for that moment
+# and started again. $1 = 1 to leave a running service alone (--no-restart): the next `start`
+# then does it. Non-zero when the state could not be written; the service stays stopped, so
+# the edge stays closed.
+_startgate_rewind_pending() {
+    local keep_running="${1:-0}" marker volume volumes holders state archive out="" rc=0
+    marker="$(_startgate_rewind_marker)"
+    [ -f "$marker" ] || return 0
+    volume="$(py_cli startgate-rewind | tr -d '\r' | cut -f2)" || return 1
+    [ -n "$volume" ] || return 0
+    volumes="$(docker volume ls -q --filter "name=$volume")" || return 1
+    if ! grep -qx "$volume" <<< "$volumes"; then
+        # Nothing of the service is left: it starts from nothing and replays the whole journal.
+        rm -f "$marker"
+        return 0
+    fi
+    holders="$(_containers_using_volume "$volume")"
+    if [ -n "$holders" ]; then
+        if [ "$keep_running" -eq 1 ]; then
+            warn "The start gate still counts every deletion since the restore point as applied."
+            warn "Run 'papaia-ctl stop', then 'papaia-ctl start': it is set back before anything"
+            warn "starts."
+            return 0
+        fi
+        # shellcheck disable=SC2086  # one argument per container id
+        docker stop $holders >/dev/null || return 1
+    fi
+    state="$(mktemp)"
+    archive="$(mktemp)"
+    _docker_run -v "$volume:/volume:ro" "$BACKUP_IMAGE" \
+        sh -c 'if [ -f /volume/startgate-state.json ]; then cat /volume/startgate-state.json; fi' \
+        > "$state" || rc=1
+    if [ "$rc" -eq 0 ] && [ -s "$state" ]; then
+        out="$(py_cli startgate-rewind --state="$state" --output="$archive" | tr -d '\r')" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            _docker_run -i -v "$volume:/volume" "$BACKUP_IMAGE" \
+                sh -c "$_STARTGATE_REWIND_WRITE" < "$archive" || rc=1
+        fi
+    fi
+    rm -f "$state" "$archive"
+    if [ "$rc" -eq 4 ]; then
+        # The service cannot read that state either and keeps the edge closed.
+        warn "The start gate was not set back; see 'papaia-ctl doctor startgate'."
+    elif [ "$rc" -ne 0 ]; then
+        error "The start gate could not be set back to the restore point. papaia-lifecycle is"
+        error "left stopped, so the platform stays closed; fix the reason above, then run"
+        error "'papaia-ctl start'."
+        return 1
+    else
+        rm -f "$marker"
+        [ -z "$out" ] || info "Start gate: set back to the restore point; the erasure journal is applied again before the platform opens."
+    fi
+    if [ -n "$holders" ]; then
+        # shellcheck disable=SC2086  # one argument per container id
+        docker start $holders >/dev/null \
+            || warn "papaia-lifecycle was not started again; run 'papaia-ctl start'."
+    fi
+}
+
+# A state the start gate keeps counts what was deleted since the point as applied: take it
+# back (lib/startgate_seed.py). A state seeded just now, or none, needs nothing.
+# $1 backup dir, $2 restore point, $3 1 for --no-restart
+_restore_rewind_startgate() {
+    local backup_dir="$1" point="$2" no_restart="$3" out=""
+    if [ "${_STARTGATE_STATE_KEPT:-1}" -eq 0 ]; then
+        rm -f "$(_startgate_rewind_marker)"
+        return 0
+    fi
+    if ! out="$(py_cli startgate-rewind --plan --backup-dir="$backup_dir" \
+            --restore-point="$point" | tr -d '\r')"; then
+        error "The start gate could not be set back; the stack was not started again."
+        return 1
+    fi
+    if grep -q '^STRICT' <<< "$out"; then
+        warn "The start gate replays the whole erasure journal: accounts whose password or role"
+        warn "ever changed may be deactivated, see docs/de/wiederherstellung.md."
+    fi
+    _startgate_rewind_pending "$no_restart"
+}
+
 # The start gate's own state for this restore (lib/startgate_seed.py), written into its
 # volume while that is empty: after --restart-clean and after the loss of the host. A volume
-# in use keeps its state. Whatever goes wrong leaves the volume empty, and the gate then
+# in use keeps its state (_restore_rewind_startgate takes it back). Whatever goes wrong leaves the volume empty, and the gate then
 # replays the whole journal. $1 backup dir, $2 restore point, $3 1 to write the state
 _restore_seed_startgate() {
     local backup_dir="$1" point="$2" write="$3" volume="" out="" rc=0 archive
@@ -1748,6 +1867,7 @@ _restore_seed_startgate() {
             exit 3
         fi
     fi
+    _STARTGATE_STATE_KEPT=0
     [ "$write" -eq 1 ] || return 0
     archive="$(mktemp)"
     _BACKUP_TMPFILES+=("$archive")
