@@ -262,15 +262,19 @@ def _install_flow(tmp_path: Path, profiles: str = "rag") -> tuple[Path, Path]:
     return config_dir, repo_root
 
 
-def test_a_counted_flow_pairing_puts_the_search_bridge_on_flows_network(tmp_path):
+def test_a_counted_flow_pairing_puts_the_search_bridge_on_flows_link_network(tmp_path):
+    # Flow sends a person's token from provider-link, which is on flow-p-link alone
+    # (Fidonis/papaia-flow#69): the bridge joins that network, not Flow's app network.
     config_dir, repo_root = _install_flow(tmp_path)
     _pair(config_dir, FLOW_ENGINE)
 
     _render(config_dir, repo_root)
 
-    assert _override(config_dir, "papaia-flow")["services"] == {
-        "qdrant-mcp-tls": {"networks": ["papaia-papaia-flow-net"]}
+    override = _override(config_dir, "papaia-flow")
+    assert override["services"] == {
+        "qdrant-mcp-tls": {"networks": ["papaia-papaia-flow-p-link"]}
     }
+    assert override["networks"] == {"papaia-papaia-flow-p-link": {"external": True}}
     assert _override(config_dir, "paperless")["services"].keys() == {
         "nginx-proxy-manager", "librechat",
     }
@@ -343,3 +347,37 @@ def test_distributed_flow_on_another_node_gets_no_bridge_and_a_warning(tmp_path,
     err = capsys.readouterr().err
     assert "qdrant-mcp-tls runs on node 'hub'" in err
     assert "flow-engine -> mcp-qdrant" in err
+
+
+def test_the_link_network_follows_the_project_name(tmp_path):
+    config_dir, repo_root = _install_flow(tmp_path)
+    env = config_dir / ".env"
+    env.write_text(env.read_text(encoding="utf-8") + "PAPAIA_PROJECT=acme\n", encoding="utf-8")
+    _pair(config_dir, FLOW_ENGINE)
+
+    _render(config_dir, repo_root)
+
+    override = _override(config_dir, "papaia-flow")
+    assert override["services"]["qdrant-mcp-tls"] == {"networks": ["acme-papaia-flow-p-link"]}
+
+
+def test_the_manager_stays_on_flows_app_network_beside_the_bridge(tmp_path, monkeypatch):
+    from tests.test_manager_api import AUDIENCE, _registered_snapshot
+
+    _registered_snapshot(tmp_path, monkeypatch)
+    config_dir, repo_root = _install_flow(tmp_path, "rag,manager")
+    _pair(
+        config_dir,
+        FLOW_ENGINE,
+        ("flow-engine", AUDIENCE, ["w"], "confirmed",
+         {"requested_by": "host:anna", "confirmed_by": "host:bert"}),
+    )
+
+    _render(config_dir, repo_root)
+
+    override = _override(config_dir, "papaia-flow")
+    assert override["services"] == {
+        "qdrant-mcp-tls": {"networks": ["papaia-papaia-flow-p-link"]},
+        "papaia-manager": {"networks": ["papaia-papaia-flow-net"]},
+    }
+    assert set(override["networks"]) == {"papaia-papaia-flow-net", "papaia-papaia-flow-p-link"}

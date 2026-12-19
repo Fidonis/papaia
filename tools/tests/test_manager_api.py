@@ -32,6 +32,10 @@ _REAL_LOAD = rs.load_register
 def registered(tmp_path, monkeypatch):
     """The naming register as the kit release with Fidonis/papaia-kit#120 gives it: the
     audience and bearer-only client papaia-manager-api with its exchange scope."""
+    return _registered_snapshot(tmp_path, monkeypatch)
+
+
+def _registered_snapshot(tmp_path, monkeypatch):
     data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
     data["entries"] += [
         {"name": AUDIENCE, "kind": "audience", "owner": "papaia-manager"},

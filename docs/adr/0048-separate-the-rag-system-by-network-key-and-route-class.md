@@ -113,6 +113,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     Flow's `flow-engine`), never the plain search server. The search server is unchanged;
     a listener of its own was not chosen, so that the server keeps one way of serving and
     the certificate handling stays in the core.
+    *Amended:* for papaia Flow the bridge joins `${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link`
+    instead of Flow's app network: Flow sends a person's token only from its component
+    `provider-link`, which is on that network alone (Fidonis/papaia-flow#69). The bridge
+    stays the only core service there (`gen_override.PAIRED_SERVER_NETWORKS`); an add-on
+    without such an entry keeps the bridge on its app network.
 15. **The ingester reaches Flow's event receiver.** While the core send of `rag` counts,
     the core override of the add-on that receives events at an own service puts
     `qdrant-ingest` on the internal networks with a name that this service joins, without
