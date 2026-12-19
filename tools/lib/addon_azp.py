@@ -63,7 +63,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, deployment, me_area
+from . import common, deployment, kit_names, me_area
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/addon-azp"
@@ -168,8 +168,13 @@ def released(
     plan: rs.Plan, pairings: list[rs.Pairing] | tuple[rs.Pairing, ...], audience: str
 ) -> dict[str, list[str]]:
     """The clients released for `audience` with their effects: the confirmed pairings
-    with it that the plan assigns."""
-    scope = rs.exchange_scope(audience)
+    with it that the plan assigns. An audience the naming register does not list yet
+    (`papaia-manager-api` before the kit release with Fidonis/papaia-kit#120) has no
+    exchange scope, so no pairing with it is assigned and nobody is released."""
+    try:
+        scope = rs.exchange_scope(audience)
+    except kit_names.UnknownAudience:
+        return {}
     clients: dict[str, list[str]] = {}
     for pairing in pairings:
         if pairing.audience != audience or not pairing.confirmed:

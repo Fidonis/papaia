@@ -127,6 +127,17 @@ def test_without_the_register_entry_the_sync_refuses_a_pairing(tmp_path, monkeyp
     assert _list(config_dir) == {"version": 1, "audiences": {AUDIENCE: {}}}
 
 
+def test_without_the_register_entry_the_sync_keeps_the_empty_list(tmp_path):
+    # The realm sync of an installation with the profile `manager` and today's kit: the
+    # audience has no exchange scope yet, the list stays empty and the sync goes on.
+    config_dir = _install(tmp_path, "manager", [])
+    tree = {"": {"COMPOSE_PROFILES": "manager"}}
+    plan, pairings = rs.installation_plan(tree, config_dir, REPO)
+    assert addon_azp.released(plan, pairings, AUDIENCE) == {}
+    addon_azp.sync_allowlists(plan, pairings, config_dir, REPO, apply=True)
+    assert _list(config_dir) == {"version": 1, "audiences": {AUDIENCE: {}}}
+
+
 def test_a_confirmed_pairing_is_released_with_write(tmp_path, monkeypatch, registered):
     _flow(monkeypatch)
     config_dir = _install(tmp_path, "manager", [FLOW])
