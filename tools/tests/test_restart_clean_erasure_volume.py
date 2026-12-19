@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import erasure_targetless
+from lib import cli, deployment, erasure_targetless
 
 TOOLS = Path(__file__).resolve().parents[1]
 BACKUP_SH = TOOLS / "lib" / "sh" / "backup.sh"
@@ -124,6 +124,35 @@ def test_the_named_volume_is_kept_and_the_others_go(tmp_path: Path, labels: obje
 def test_an_add_on_without_the_label_has_no_plan(tmp_path: Path):
     addon = _addon(tmp_path / "flow", _compose({"de.fidonis.erasure.local-copy": "1"}))
     assert erasure_targetless.journal_volumes(addon, "migrate", "flow") is None
+
+
+@pytest.mark.parametrize("manifest", [None, "name: [", "actions: {erasure-replay: broken}"])
+def test_an_unreadable_manifest_still_keeps_the_named_volume(
+        tmp_path: Path, monkeypatch, manifest):
+    addon = _addon(tmp_path / "flow", _compose({LABEL: "journal"}))
+    if manifest is None:
+        (addon / "papaia-app.yaml").unlink()
+    else:
+        (addon / "papaia-app.yaml").write_text(manifest, encoding="utf-8")
+    monkeypatch.setattr(deployment, "addon_project_of", lambda *args: "flow")
+    plan = cli._journal_volumes(tmp_path, tmp_path, "flow", addon)
+    assert plan.problem is None
+    assert plan.keep == ("journal", "flow_journal")
+
+
+def test_labels_that_disagree_without_a_manifest_delete_nothing(tmp_path: Path):
+    compose = _compose({LABEL: "journal"})
+    compose["services"]["app"]["labels"] = {LABEL: "db"}
+    addon = _addon(tmp_path / "flow", compose)
+    plan = erasure_targetless.journal_volumes(addon, None, "flow")
+    assert plan.problem and plan.keep is None and not plan.drop
+
+
+def test_an_unreadable_manifest_without_the_label_changes_nothing(tmp_path: Path, monkeypatch):
+    addon = _addon(tmp_path / "flow", _compose())
+    (addon / "papaia-app.yaml").unlink()
+    monkeypatch.setattr(deployment, "addon_project_of", lambda *args: "flow")
+    assert cli._journal_volumes(tmp_path, tmp_path, "flow", addon) is None
 
 
 def test_a_label_that_names_no_volume_is_a_problem(tmp_path: Path):

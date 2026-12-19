@@ -1751,8 +1751,8 @@ _restore_teardown_addons_clean() {
             || warn "  addon $addon_name: its anonymous volumes were not removed"
         _addon_compose down "$addon_name" "$addon_path" < /dev/null
         if [ "$plan" = "ALL" ]; then
-            warn "  addon $addon_name: none of its volumes is deleted, so the copy of its erasure"
-            warn "  journal cannot be lost; remove the others with 'docker volume rm' if wanted."
+            warn "  addon $addon_name: none of its volumes is deleted; one the restore point holds"
+            warn "  is still overwritten by it. Remove the others with 'docker volume rm' if wanted."
             continue
         fi
         project=""

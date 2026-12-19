@@ -347,8 +347,9 @@ volumes:
 other named volumes one by one and leaves this one in place; the module applies it afterwards.
 A restore point that holds the volume does not overwrite it, unless it is empty. The volume has
 to hold nothing but the journal: whatever else is in it survives a "clean" restore as well. A
-label that names no key under `volumes:` leaves every volume of that add-on in place, with a
-warning. Add-ons without the label are deleted as a whole, as before.
+label that names no key under `volumes:` deletes no volume of that add-on, with a warning; a
+volume the restore point holds is still overwritten by it. The label counts also when
+`papaia-app.yaml` cannot be read. Add-ons without the label are deleted as a whole, as before.
 
 What the module answers to `PAPAIA_ERASURE_TARGET=none`:
 

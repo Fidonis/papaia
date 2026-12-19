@@ -226,21 +226,33 @@ class Volumes:
     problem: str | None = None
 
 
-def journal_volumes(addon_path: Path, service: str, project: str) -> Volumes | None:
+def _labels(definition: object) -> dict:
+    labels = (definition or {}).get("labels") or {}
+    if isinstance(labels, list):
+        labels = dict(str(item).partition("=")[::2] for item in labels)
+    return labels
+
+
+def journal_volumes(addon_path: Path, service: str | None, project: str) -> Volumes | None:
     """None when `service`, that of the add-on's `erasure-replay` action, names no volume:
-    every volume is deleted as ever."""
+    every volume is deleted as ever. `service` None: the manifest does not say which service
+    that is; the label then names the volume by itself, whichever service carries it."""
     try:
         doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text(encoding="utf-8"))
-        definition = doc["services"].get(service) or {}
-        labels = definition.get("labels") or {}
         declared = doc.get("volumes") or {}
-        if isinstance(labels, list):
-            labels = dict(str(item).partition("=")[::2] for item in labels)
-        if VOLUME_LABEL not in labels:
+        carriers = (doc["services"].values() if service is None
+                    else [doc["services"].get(service)])
+        found = {str(labels[VOLUME_LABEL]) for labels in map(_labels, carriers)
+                 if VOLUME_LABEL in labels}
+        if not found:
             return None
-        named = str(labels[VOLUME_LABEL])
+        if len(found) > 1:
+            return Volumes(problem=f"its services name different volumes with {VOLUME_LABEL} "
+                                   "and its papaia-app.yaml cannot be read")
+        (named,) = found
         if named not in declared:
-            return Volumes(problem=f"the label {VOLUME_LABEL} of service {service} names "
+            where = f" of service {service}" if service else ""
+            return Volumes(problem=f"the label {VOLUME_LABEL}{where} names "
                                    f"{named!r}, which is no key under volumes:")
         keep, drop = None, []
         for key, spec in declared.items():

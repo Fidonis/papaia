@@ -3489,14 +3489,18 @@ def _journal_volumes(
 ) -> erasure_targetless.Volumes | None:
     """The volumes of the add-on `name` when it names the copy of its erasure journal."""
     manifest, _problem = deployment.load_addon_manifest(path)
-    try:
-        action = compat.addon_actions(manifest or {}).get("erasure-replay")
-    except ValueError:
-        return None
-    if action is None:
-        return None
+    service = None
+    if manifest is not None:
+        try:
+            action = compat.addon_actions(manifest).get("erasure-replay")
+        except ValueError:
+            pass  # which service it names is unknown, as with no manifest at all
+        else:
+            if action is None:
+                return None
+            service = action["service"]
     project = deployment.addon_project_of(config_dir, repo_root, name) or name
-    return erasure_targetless.journal_volumes(path, action["service"], project)
+    return erasure_targetless.journal_volumes(path, service, project)
 
 
 def cmd_erasure_volumes(args: argparse.Namespace) -> int:
