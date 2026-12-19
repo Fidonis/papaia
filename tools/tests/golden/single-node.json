@@ -359,7 +359,7 @@
       "overrides/docker-compose.litellm-config.override.yml": "8c25abee5b57e5777adf748a0124b6dfc7cafee2cda917818390539e58ae0c70",
       "personal-settings/registry.yaml": "8fea6a4f21ea36a39dadd85d173a5e4b96cbc7f8890b61ebfb3260706000a08e",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
-      "platform/services.json": "b561c6ba38652ebbc6b8938307f645e41f7836c1da69c37f99e0b0d787e4ac64",
+      "platform/services.json": "3702a1b2c181aff7bf7dcedb46da4935a0e9473fbffd09afa22fb34d4b292e2c",
       "secrets/paperless-gate/proxy/nginx.conf": "a9cc3c142044f8a6f3e45052791d4a34d0f96fa1dc5d166707eeb8edbbbf70f1",
       "secrets/paperless-gate/proxy/secret": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "security/addon-azp/mcp-qdrant/azp-allowlist.json": "d5cac3e29c1b58ad4ea53a3b5071e8bf568b2c33f355a4f2fb5322e2d0c5efe1",

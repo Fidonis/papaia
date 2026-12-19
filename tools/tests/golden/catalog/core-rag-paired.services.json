@@ -757,14 +757,49 @@
           "input_schema": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "text"
-            ],
             "properties": {
               "text": {
-                "type": "string",
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "minLength": 1,
                 "maxLength": 1000000
+              },
+              "file": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "content_base64",
+                  "media_type"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "content_base64": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 69905068,
+                    "contentEncoding": "base64"
+                  },
+                  "media_type": {
+                    "type": "string",
+                    "enum": [
+                      "application/pdf",
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/vnd.oasis.opendocument.text",
+                      "text/plain",
+                      "text/markdown"
+                    ]
+                  }
+                }
               },
               "document_id": {
                 "type": [
@@ -1353,7 +1388,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:e5fb6a1aaaa31a52ab77336d4074408d3c8e35f58156a783fc96b08fa1e89746"
+      "content_hash": "sha256:e94e22c7a3c78b70855d53f07af9ede0dfeb9e53f60c0396e64d67d0fea70747"
     },
     {
       "id": "work.me",

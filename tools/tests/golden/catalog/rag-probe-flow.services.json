@@ -888,14 +888,49 @@
           "input_schema": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "text"
-            ],
             "properties": {
               "text": {
-                "type": "string",
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "minLength": 1,
                 "maxLength": 1000000
+              },
+              "file": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "content_base64",
+                  "media_type"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "content_base64": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 69905068,
+                    "contentEncoding": "base64"
+                  },
+                  "media_type": {
+                    "type": "string",
+                    "enum": [
+                      "application/pdf",
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/vnd.oasis.opendocument.text",
+                      "text/plain",
+                      "text/markdown"
+                    ]
+                  }
+                }
               },
               "document_id": {
                 "type": [
@@ -1484,7 +1519,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:189ba4aad4971db6440107ad9a287e5b7d9504b15304327a98d13ca615be6a5a"
+      "content_hash": "sha256:2fe17fccb6aa94381686fdc312cce15e129faef170e17fe089e5a49b9dab5671"
     }
   ],
   "models": [],

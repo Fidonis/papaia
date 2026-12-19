@@ -279,12 +279,35 @@ exposes:
         via: tools
         effect: write
         retry: at_most_once
+        # Exactly one of `text` and `file` (checked by the server, not by a top-level
+        # oneOf, which several model APIs refuse in a tool schema). A file is extracted by
+        # the search server through Tika (RBAC_EXTRACT_URL, Fidonis/qdrant-mcp-rbac#129);
+        # Mein Bereich offers PDF, DOCX and ODT once `file` is declared here.
         input_schema:
           type: object
           additionalProperties: false
-          required: [text]
           properties:
-            text: {type: string, minLength: 1, maxLength: 1000000}
+            text: {type: [string, "null"], minLength: 1, maxLength: 1000000}
+            file:
+              type: [object, "null"]
+              additionalProperties: false
+              required: [name, content_base64, media_type]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 255}
+                # 50 MiB, the largest RBAC_EXTRACT_MAX_BYTES the server takes, in base64.
+                content_base64:
+                  type: string
+                  minLength: 1
+                  maxLength: 69905068
+                  contentEncoding: base64
+                media_type:
+                  type: string
+                  enum:
+                    - application/pdf
+                    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+                    - application/vnd.oasis.opendocument.text
+                    - text/plain
+                    - text/markdown
             document_id: {type: [string, "null"], minLength: 1, maxLength: 255}
             title: {type: [string, "null"], maxLength: 500}
             metadata: {type: [object, "null"], maxProperties: 32}

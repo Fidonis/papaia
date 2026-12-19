@@ -245,10 +245,12 @@ carries them, and no operation of the entry answers in the shape a widget reads 
 
 ## Text of personal documents
 
-Mein Bereich uploads a person's own PDF or DOCX file to the search server
-(`add_personal_document` with `file`, Fidonis/papaia-me#101); the search server extracts the
-text and stores it in the person's collection. Me itself gets no extraction and no new
-network: it calls the operation of the catalog as before.
+Mein Bereich uploads a person's own PDF, DOCX or ODT file to the search server
+(`add_personal_document` with `file: {name, content_base64, media_type}` instead of `text`,
+Fidonis/papaia-me#101, Fidonis/qdrant-mcp-rbac#129); the search server extracts the text and
+stores it in the person's collection. Me itself gets no extraction and no new network: it
+calls the operation of the catalog as before, and offers files only while the catalog entry
+declares `file`, which `src/ai/rag/exposes.yaml` does.
 
 | Setting of `qdrant-mcp` | Value | Meaning |
 |---|---|---|

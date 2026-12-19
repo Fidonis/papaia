@@ -430,3 +430,18 @@ def test_the_audit_outbox_of_the_search_server_belongs_to_its_user_before_it_sta
     assert "user" not in search
     script = " ".join(init["command"])
     assert "/data/mcp-audit" in script and "chown -h 999:999" in script
+
+
+def test_add_personal_document_declares_a_file_for_the_extraction():
+    # Mein Bereich offers PDF, DOCX and ODT only while the catalog declares `file`
+    # (Fidonis/papaia-me#101); the server takes exactly one of `text` and `file`.
+    doc = yaml.safe_load((RAG_DIR / "exposes.yaml").read_text(encoding="utf-8"))
+    entry = next(e for e in doc["exposes"] if e["id"] == "qdrant.collections")
+    op = next(o for o in entry["operations"] if o["name"] == "add_personal_document")
+    schema = op["input_schema"]
+    assert "required" not in schema
+    file = schema["properties"]["file"]
+    assert file["required"] == ["name", "content_base64", "media_type"]
+    assert "application/pdf" in file["properties"]["media_type"]["enum"]
+    limit = int(_compose()["services"]["qdrant-mcp"]["environment"]["RBAC_EXTRACT_MAX_BYTES"])
+    assert file["properties"]["content_base64"]["maxLength"] >= (limit + 2) // 3 * 4
