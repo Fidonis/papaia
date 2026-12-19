@@ -13,15 +13,18 @@ that reads it.
 | Service | Networks | Route out of the host |
 |---|---|---|
 | `qdrant` | `papaia-net` | yes (it opens none: telemetry is off) |
-| `qdrant-mcp` | `papaia-net` | yes, for the signing keys of the public issuer |
+| `qdrant-mcp` | `papaia-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | yes, for the signing keys of the public issuer |
 | `qdrant-ingest` | `papaia-net`, `papaia-rag-extract-net` | yes, for the issuer and its remote sources |
 | `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 `papaia-rag-extract-net` is an internal network (`internal: true`): Docker gives it no route out
-of the host. The text extractors read foreign documents, so they share it with the ingester
-alone; they reach no other service of the stack and nothing outside. `papaia-ctl doctor rag`
-fails when an extractor runs on a network that is not internal.
+of the host. The text extractors read foreign documents, so they share it only with their two
+callers, the ingester and the search server; they reach no other service of the stack and
+nothing outside. `papaia-ctl doctor rag` fails when an extractor runs on a network that is not
+internal. The search server joins it for the text of a person's own documents
+([below](#text-of-personal-documents)); docling-serve has no key, so the search server could
+reach it there too, but it calls Tika only.
 
 The other services keep `papaia-net` for now:
 
@@ -219,6 +222,26 @@ entry `qdrant.ingest` is declared (Fidonis/papaia#868, qdrant-ingest#62).
 The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that
 carries them, and no operation of the entry answers in the shape a widget reads (`count`, or
 `items` with `title`); `list_collections` answers with `collections`.
+
+## Text of personal documents
+
+Mein Bereich uploads a person's own PDF or DOCX file to the search server
+(`add_personal_document` with `file`, Fidonis/papaia-me#101); the search server extracts the
+text and stores it in the person's collection. Me itself gets no extraction and no new
+network: it calls the operation of the catalog as before.
+
+| Setting of `qdrant-mcp` | Value | Meaning |
+|---|---|---|
+| `RBAC_EXTRACT_URL` | `http://qdrant-ingest-tika:9998` | Tika on `papaia-rag-extract-net`, the same extractor as the ingester's |
+| `RBAC_EXTRACT_MAX_BYTES` | `20971520` (20 MiB) | a larger file is refused before Tika sees it |
+
+The search server joins `papaia-rag-extract-net` for it. The network stays internal: no route
+out of the host, and the extractors still reach nothing but their callers. A file that makes
+Tika fail harms Tika, not the search server, which only receives the text.
+
+**Not active yet.** The pinned qdrant-mcp-rbac 0.5.3 has no personal collection and ignores
+both settings; the join of the network is the only change it sees. They take effect with the
+pin of the release that accepts a file in `add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
 

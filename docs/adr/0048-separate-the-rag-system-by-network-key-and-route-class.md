@@ -92,6 +92,14 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     derives from the entry and the only one its receiver accepts; the rule is the same for
     add-ons and core profiles (`docs/events.md`, Fidonis/papaia#882).
 
+13. **The search server extracts personal documents.** Mein Bereich hands a person's own
+    file to the search server (`add_personal_document` with `file`), not to an extractor:
+    Me gets no extraction and joins no network of the profile (Fidonis/papaia-me#101). The
+    search server joins `papaia-rag-extract-net` and calls Tika there (`RBAC_EXTRACT_URL`),
+    with a size limit set by the core (`RBAC_EXTRACT_MAX_BYTES`, 20 MiB). The network stays
+    internal; its members are the two callers and the extractors. This amends decision 1,
+    whose only peer of the extractors was the ingester.
+
 ## Consequences
 
 - A fresh installation keeps working: the module keys declare `internal`, the default class of
@@ -124,3 +132,6 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   its own) or a link bridge in front of it (Fidonis/papaia#882). Decision 12 takes effect
   once the ingester sends events and its entry `qdrant.ingest` is declared
   (Fidonis/papaia#868).
+- Decision 13 takes effect with the pin of the search server release that accepts a file
+  (Fidonis/papaia#864); 0.5.3 ignores both settings. docling-serve has no key, so the
+  search server can reach it on the same network; it calls Tika only.

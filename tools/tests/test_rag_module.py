@@ -69,11 +69,12 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
 
 
 # The networks of each service (Fidonis/papaia#861): the text extractors parse foreign
-# documents and sit on the internal extraction network alone, with the ingester as their
-# only peer; the services the chat, the manager and the edge reach stay on papaia-net.
+# documents and sit on the internal extraction network alone, with the ingester and the
+# search server (the text of a person's own documents, ADR 0048 decision 13) as their only
+# peers; the services the chat, the manager and the edge reach stay on papaia-net.
 NETWORKS = {
     "qdrant": ["papaia-net"],
-    "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net"],
+    "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
     "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-rag-extract-net"],
     "qdrant-ingest-docling": ["papaia-rag-extract-net"],
@@ -91,7 +92,7 @@ def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
         assert service["profiles"] == OWN_PROFILE.get(name, ["rag"]), name
 
 
-def test_the_extraction_network_is_internal_and_holds_only_the_ingester_and_extractors():
+def test_the_extraction_network_is_internal_and_holds_only_its_callers_and_extractors():
     compose = _compose()
     assert compose["networks"]["papaia-rag-extract-net"] == {
         "driver": "bridge", "internal": True,
@@ -100,12 +101,28 @@ def test_the_extraction_network_is_internal_and_holds_only_the_ingester_and_extr
         name for name, service in compose["services"].items()
         if "papaia-rag-extract-net" in (service.get("networks") or [])
     }
-    assert members == {"qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-docling"}
-    for name in members - {"qdrant-ingest"}:
+    callers = {"qdrant-ingest", "qdrant-mcp"}
+    assert members == callers | {"qdrant-ingest-tika", "qdrant-ingest-docling"}
+    for name in members - callers:
         extractor = compose["services"][name]
         assert extractor["cap_drop"] == ["ALL"], name
         assert extractor["security_opt"] == ["no-new-privileges:true"], name
-        assert set(doctor.RAG_EXTRACTORS) == members - {"qdrant-ingest"}
+        assert set(doctor.RAG_EXTRACTORS) == members - callers
+
+
+def test_the_search_server_extracts_personal_documents_through_tika_with_a_size_limit():
+    # Fidonis/papaia-me#101: the search server takes a file for a person's own document and
+    # has Tika extract it on the internal network; nothing else of the server changes.
+    server = _compose()["services"]["qdrant-mcp"]
+    env = server["environment"]
+    tika = _compose()["services"]["qdrant-ingest-tika"]
+    assert env["RBAC_EXTRACT_URL"] == "http://qdrant-ingest-tika:9998"
+    assert env["RBAC_EXTRACT_URL"] == _compose()["services"]["qdrant-ingest"]["environment"][
+        "QI_TIKA_URL"
+    ]
+    assert int(env["RBAC_EXTRACT_MAX_BYTES"]) == 20 * 1024 * 1024
+    assert tika["networks"] == ["papaia-rag-extract-net"]
+    assert "ports" not in server
 
 
 def test_docling_opens_no_connection_of_its_own_and_writes_only_to_memory():

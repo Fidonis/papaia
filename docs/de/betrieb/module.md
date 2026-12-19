@@ -579,9 +579,14 @@ Das Profil `rag` trennt seine Dienste so (Einzelheiten in [docs/rag.md](../../ra
 Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)):
 
 - **Textextraktion ohne Weg nach außen.** Tika und, mit `setup --rag-docling`, docling-serve
-  liegen allein mit dem Ingester im internen Netz `papaia-rag-extract-net`. Sie erreichen
-  keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag` meldet einen
-  Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
+  liegen allein mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie
+  erreichen keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag`
+  meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
+- **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
+  hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
+  je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
+  weder Extraktion noch ein neues Netz. Das wirkt erst mit der Version des Suchservers, die
+  Dateien annimmt (Fidonis/papaia#864); 0.5.3 ignoriert beide Einstellungen.
 - **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
   Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
   Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert

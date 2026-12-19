@@ -23,10 +23,10 @@
 #                            qdrant-mcp:8000 and qdrant-ingest:8300 by service name,
 #                            papaia-manager and the edge reach Qdrant, and the two
 #                            servers read the signing keys of the public issuer.
-#   papaia-rag-extract-net   internal, no route out: the ingester and its text
-#                            extractors (Tika, and docling-serve with the profile
-#                            rag-docling). They parse foreign documents and see
-#                            nothing but the ingester.
+#   papaia-rag-extract-net   internal, no route out: the ingester, the search server
+#                            and the text extractors (Tika, and docling-serve with the
+#                            profile rag-docling). The extractors parse foreign
+#                            documents and see nothing but their two callers.
 #
 # None of them publishes a host port: the Qdrant dashboard is served by the edge
 # proxy; direct port access (no_proxy) publishes Qdrant and the ingester through
@@ -163,6 +163,13 @@ services:
       # Fidonis/qdrant-mcp-rbac#127 on; 0.5.3 ignores them.
       RBAC_CLIENT_EFFECTS:      librechat=rwdm
       RBAC_CLIENT_EFFECTS_FILE: /run/papaia/client-effects/azp-allowlist.json
+      # Text extraction of personal documents (`add_personal_document` with a file,
+      # Fidonis/papaia-me#101): the search server hands the file to Tika on the internal
+      # extraction network and stores the text; it refuses a file above the limit before
+      # it calls Tika. Read from the release that accepts files (Fidonis/papaia#864);
+      # 0.5.3 ignores both.
+      RBAC_EXTRACT_URL:         http://qdrant-ingest-tika:9998
+      RBAC_EXTRACT_MAX_BYTES:   "20971520"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -197,6 +204,9 @@ services:
       - papaia-net
       # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.
       - papaia-audit-ingest-net
+      # papaia-rag-extract-net: internal, no route out; only for Tika, which extracts the
+      # text of a person's own documents (RBAC_EXTRACT_URL).
+      - papaia-rag-extract-net
     security_opt: [no-new-privileges:true]
     labels:
       de.fidonis.module: papaia-rag
@@ -343,7 +353,8 @@ services:
   #  ingester's QI_TIKA_OCR_* variables, and needs qdrant-ingest 1.1.0 or later.
   #
   #  It reads foreign documents, so it sits on the internal extraction network
-  #  alone: the ingester is its only peer and it has no route out of the host.
+  #  alone: the ingester and the search server (the text of a person's own
+  #  documents) are its only peers, and it has no route out of the host.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-tika:
     logging: *papaia-logging
@@ -368,8 +379,9 @@ services:
   #  so it sits on the internal extraction network alone, publishes no port, drops
   #  every capability and runs with a read-only root file system; its scratch space
   #  and /tmp are in memory. Callbacks, remote services and external plugins are
-  #  off, so it opens no connection of its own. No API key: the ingester is its only
-  #  peer. qdrant-ingest uses it from the release that reads QI_DOCLING_URL on
+  #  off, so it opens no connection of its own. No API key: its peers are the two
+  #  callers on the extraction network, of which only the ingester uses it.
+  #  qdrant-ingest uses it from the release that reads QI_DOCLING_URL on
   #  (Fidonis/papaia#864); the pinned 1.1.3 ignores the setting and never calls it.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-docling:
