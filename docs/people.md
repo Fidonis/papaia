@@ -131,6 +131,10 @@ same name.
 In a distributed installation whose Keycloak runs on another node than the controller, the
 confirmations do not reach the realm sync there, and the route refuses every request.
 
+A core below `addon_api` 28 refuses the whole realm sync while the profile `people` is on and
+an installed add-on declares such an account. Remove that add-on, or put it back to a version
+without the account, before a rollback to such a release.
+
 `doctor people_members` warns while the profile `people` is off or a module waits for its
 confirmation.
 
