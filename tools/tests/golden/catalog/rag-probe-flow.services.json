@@ -280,7 +280,7 @@
         "de": "Sammlungen und Punkte einer Qdrant-Instanz suchen, lesen und pflegen, mit den Rechten der Person aus der Rechteliste des Servers.",
         "en": "Search, read and maintain collections and points of a Qdrant instance with the rights of the person from the grant list of the server."
       },
-      "address": "http://qdrant-mcp:8000/mcp",
+      "address": "https://qdrant-mcp-tls:8443/mcp",
       "audience": "mcp-qdrant",
       "identity": [
         "person"
@@ -1484,7 +1484,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:fd0d5a773e9d07b872bb74aa00f92f1d5ac48b12623a7de31f437e8af88b5893"
+      "content_hash": "sha256:189ba4aad4971db6440107ad9a287e5b7d9504b15304327a98d13ca615be6a5a"
     }
   ],
   "models": [],

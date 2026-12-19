@@ -902,6 +902,15 @@ def _same_address(url: object, address: object) -> bool:
     )
 
 
+# Catalog entries whose server the chat calls at another internal address than the one the
+# catalog names: entry id -> the chat's address. The catalog names the TLS bridge of the
+# search server for the modules; the chat calls the search server directly (docs/rag.md,
+# ADR 0048 decision 14).
+CHAT_ADDRESSES: dict[str, str] = {
+    "qdrant.collections": "http://qdrant-mcp:8000/mcp",
+}
+
+
 def catalog_aliases(
     doc: dict | None,
     servers: dict[str, dict] | None,
@@ -916,7 +925,8 @@ def catalog_aliases(
     - the entry's audience: the chat names the server of a catalog entry after it
       (lib/chat_servers.py, and the relay's entries of add-ons outside the suite);
     - a server of the merged chat configuration (`servers`) whose `url` is the entry's
-      internal address (the shipped fragment of a core profile: `Qdrant`);
+      internal address, or the chat's own address of it (CHAT_ADDRESSES; the shipped
+      fragment of a core profile: `Qdrant`);
     - the one server of a module's own LibreChat fragment where the module declares
       exactly one `kind: mcp` entry (a fragment that points at a public address).
 
@@ -937,7 +947,9 @@ def catalog_aliases(
         add(entry.get("audience"), entry_id)
         by_provider.setdefault(str(entry.get("provider")), []).append(entry_id)
         for name, cfg in (servers or {}).items():
-            if _same_address(cfg.get("url"), entry.get("address")):
+            if _same_address(cfg.get("url"), entry.get("address")) or _same_address(
+                cfg.get("url"), CHAT_ADDRESSES.get(entry_id)
+            ):
                 add(name, entry_id)
     for provider, provided in by_provider.items():
         if len(provided) != 1:

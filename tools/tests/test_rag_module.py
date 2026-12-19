@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
 RAG_SERVICES = {
     "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
-    "qdrant-ingest-docling",
+    "qdrant-ingest-docling", "qdrant-mcp-tls",
 }
 # The optional layout extractor runs with its own profile beside rag.
 OWN_PROFILE = {"qdrant-ingest-docling": ["rag-docling"]}
@@ -75,6 +75,7 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
 NETWORKS = {
     "qdrant": ["papaia-net"],
     "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
+    "qdrant-mcp-tls": ["papaia-net"],
     "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-rag-extract-net"],
     "qdrant-ingest-docling": ["papaia-rag-extract-net"],

@@ -237,3 +237,67 @@ def test_the_command_prints_the_services(tmp_path, capsys):
 
     assert rc == 0
     assert capsys.readouterr().out.split() == ["nginx-proxy-manager", "librechat", "me-web"]
+
+
+# ── a core server on the network of the add-on whose client is paired with it ─────────
+# The search server of `rag` has no TLS listener; papaia Flow sends a person's token only
+# over TLS. Its TLS bridge joins Flow's network once `flow-engine -> mcp-qdrant` counts
+# (ADR 0048 decision 14); the plain search server never does.
+
+FLOW = {"name": "papaia-flow", "networks": {"app_network": "papaia-papaia-flow-net"}}
+FLOW_ENGINE = ("flow-engine", "mcp-qdrant", ["r"], "confirmed")
+
+
+def _install_flow(tmp_path: Path, profiles: str = "rag") -> tuple[Path, Path]:
+    config_dir, repo_root = _install(tmp_path, profiles)
+    folder = tmp_path / "addons" / "papaia-flow"
+    folder.mkdir(parents=True)
+    (folder / "papaia-app.yaml").write_text(yaml.safe_dump(FLOW), encoding="utf-8")
+    (folder / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"flow-api": {"image": "x"}}}), encoding="utf-8"
+    )
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed["addons"].append({"name": "papaia-flow", "path": str(folder), "active": True})
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    return config_dir, repo_root
+
+
+def test_a_counted_flow_pairing_puts_the_search_bridge_on_flows_network(tmp_path):
+    config_dir, repo_root = _install_flow(tmp_path)
+    _pair(config_dir, FLOW_ENGINE)
+
+    _render(config_dir, repo_root)
+
+    assert _override(config_dir, "papaia-flow")["services"] == {
+        "qdrant-mcp-tls": {"networks": ["papaia-papaia-flow-net"]}
+    }
+    assert _override(config_dir, "paperless")["services"].keys() == {
+        "nginx-proxy-manager", "librechat",
+    }
+
+
+@pytest.mark.parametrize(
+    ("profiles", "row"),
+    [
+        ("rag", ("flow-engine", "mcp-qdrant", ["r"], "pending")),
+        ("me", FLOW_ENGINE),  # the search server does not run
+    ],
+)
+def test_no_bridge_without_a_counted_pairing_or_without_rag(tmp_path, profiles, row):
+    config_dir, repo_root = _install_flow(tmp_path, profiles)
+    _pair(config_dir, row)
+
+    _render(config_dir, repo_root)
+
+    assert _override(config_dir, "papaia-flow") is None
+
+
+def test_the_bridge_leaves_flows_network_when_the_pairing_goes(tmp_path):
+    config_dir, repo_root = _install_flow(tmp_path)
+    _pair(config_dir, FLOW_ENGINE)
+    _render(config_dir, repo_root)
+    _pair(config_dir)
+
+    _render(config_dir, repo_root)
+
+    assert _override(config_dir, "papaia-flow") is None

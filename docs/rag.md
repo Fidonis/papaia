@@ -209,14 +209,34 @@ the file and both settings: until the release with Fidonis/qdrant-mcp-rbac#127 i
 token for `mcp-qdrant` reaches every operation within the person's rights, whatever the
 letters of its pairing.
 
-**Workflows on the search server: still open** (Fidonis/papaia#882). Flow sends a person's
-run token only over TLS, and the catalog address of `qdrant.collections` is
-`http://qdrant-mcp:8000/mcp`; qdrant-mcp-rbac has no TLS listener. Until a TLS address (a
-terminating service with a certificate of the platform PKI, or a listener in the server) or
-a link bridge in front of it exists, a workflow step that calls the search server as the
-person fails, even with `flow-engine` in `azp`. The ingester's change events carry the
-source `urn:papaia:addon:qdrant-ingest` ([events.md](events.md)); they are sent once its
-entry `qdrant.ingest` is declared (Fidonis/papaia#868, qdrant-ingest#62).
+**TLS bridge in front of the search server** (ADR 0048 decision 14, Fidonis/papaia#882).
+qdrant-mcp-rbac has no TLS listener, and a module sends a person's token only over TLS (Flow's
+link bridge never sends a run token in clear text). The profile therefore runs
+`qdrant-mcp-tls`: HAProxy in TCP mode (the pinned image of the link gateway) that ends TLS on
+port 8443 with a server certificate of the platform PKI for the name `qdrant-mcp-tls`
+(`src/ai/rag/pki.yaml`, issued in both security profiles) and passes the bytes on to
+`qdrant-mcp:8000`. It reads no request, holds no token and keeps nothing; the search server
+checks every token itself. The search server is unchanged.
+
+- **Catalog.** `qdrant.collections` names `https://qdrant-mcp-tls:8443/mcp`. The chat keeps
+  `http://qdrant-mcp:8000/mcp` (its MCP entry is rendered from the profile's fragment, not
+  from the catalog).
+- **Mein Bereich** calls the entry at that address under every security profile. Under
+  `standard` it trusts no platform CA, so the render copies the bridge's `ca.crt` to
+  `personal-settings/module-ca/qdrant.collections.pem`, the CA Me trusts for that entry alone
+  (`me_area.CORE_ENTRY_CAS`); every run of the PKI writes it again.
+- **Flow.** The bridge joins Flow's network while the pairing `flow-engine` -> `mcp-qdrant`
+  counts (confirmed, both sides installed), written into the core override of `papaia-flow`
+  (`gen_override.PAIRED_CORE_SERVERS`), and leaves it when the pairing goes. The plain search
+  server never joins an add-on network this way. Flow's link bridge must trust the platform
+  CA for the name `qdrant-mcp-tls` and reach the address from its own network; that is
+  Flow's side.
+- **Renewal.** HAProxy reads the certificate at start. After `papaia-ctl pki renew` restart
+  it (`docker restart <project>-qdrant-mcp-tls-1`) within the 30 days before the old
+  certificate ends, as for the other services that do not watch `generation`
+  ([pki.md](pki.md)).
+- **Distributed installations:** the bridge runs on the node of the profile `rag`; the link
+  gateway carries no route to it yet.
 
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
 The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that

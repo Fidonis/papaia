@@ -16,7 +16,9 @@ exposes:
     description:
       de: "Sammlungen und Punkte einer Qdrant-Instanz suchen, lesen und pflegen, mit den Rechten der Person aus der Rechteliste des Servers."
       en: "Search, read and maintain collections and points of a Qdrant instance with the rights of the person from the grant list of the server."
-    address: {service: qdrant-mcp, port: 8000, scheme: http, path: /mcp}
+    # The TLS bridge in front of qdrant-mcp (ADR 0048 decision 14): a module sends a
+    # person's token only over TLS. The chat calls qdrant-mcp:8000 directly.
+    address: {service: qdrant-mcp-tls, port: 8443, scheme: https, path: /mcp}
     audience: mcp-qdrant
     identity: [person]
     standard_operations: [describe_access, check_access]

@@ -393,6 +393,44 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
     return found
 
 
+# The audiences of core profiles whose server an add-on reaches through a core service on
+# the add-on's network, once a pairing of one of the add-on's clients with the audience
+# counts: audience -> (profile, service). The search server of `rag` has no TLS listener,
+# and a module sends a person's token only over TLS: its TLS bridge joins the network of
+# the add-on whose client (papaia Flow's `flow-engine`) is paired with `mcp-qdrant`
+# (docs/rag.md, ADR 0048 decision 14). The plain search server never does.
+PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
+    "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
+}
+
+
+def _paired_core_servers(
+    config_dir: Path, pairings: list, register: object
+) -> dict[str, list[str]]:
+    """The core services of PAIRED_CORE_SERVERS each active add-on's network takes: for
+    every confirmed pairing whose audience is one of them, with its profile on, and whose
+    client the register gives to that add-on."""
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    active = {
+        str(addon.get("name") or "")
+        for addon in deployment.active_addons(deployment.load(config_dir) or {})
+    }
+    clients = getattr(register, "clients", {}) or {}
+    found: dict[str, list[str]] = {}
+    for pairing in pairings:
+        served = PAIRED_CORE_SERVERS.get(pairing.audience)
+        entry = clients.get(pairing.client)
+        owner = getattr(entry, "owner", None)
+        if not pairing.confirmed or served is None or served[0] not in profiles:
+            continue
+        if not isinstance(owner, str) or owner not in active:
+            continue
+        services = found.setdefault(owner, [])
+        if served[1] not in services:
+            services.append(served[1])
+    return found
+
+
 def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     """The core services each active add-on's network takes because of a pairing, by
     add-on: for every pairing the realm sync counts (`realm_sync.counted_pairings`:
@@ -401,7 +439,9 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     of `_paired_client_services` and whose audience an active add-on declares in
     `exposes`, the client's service. Mein Bereich (`papaia-me -> mcp-paperless`) thus
     reaches the add-on's server once the pairing is confirmed, and no longer after it is
-    revoked.
+    revoked. The other way round, the server of a core profile in PAIRED_CORE_SERVERS
+    joins the network of the add-on whose client is paired with its audience (papaia
+    Flow's `flow-engine -> mcp-qdrant`: the TLS bridge `qdrant-mcp-tls`).
 
     A pairings file the realm sync would refuse joins nothing; the warning names it and
     the realm sync itself fails on it."""
@@ -409,7 +449,8 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     from . import realm_sync as rs
 
     clients = _paired_client_services(config_dir)
-    if not clients:
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    if not clients and not any(p in profiles for p, _ in PAIRED_CORE_SERVERS.values()):
         return {}
     try:
         register = rs.load_register()
@@ -421,8 +462,10 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
             file=sys.stderr,
         )
         return {}
+    found = _paired_core_servers(config_dir, pairings, register)
+    if not clients:
+        return found
     audiences = addon_azp.audiences(config_dir, repo_root)
-    found: dict[str, list[str]] = {}
     for pairing in pairings:
         service = clients.get(pairing.client)
         addon = audiences.get(pairing.audience)

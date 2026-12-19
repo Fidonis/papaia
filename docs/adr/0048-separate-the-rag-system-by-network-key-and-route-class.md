@@ -100,6 +100,20 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     internal; its members are the two callers and the extractors. This amends decision 1,
     whose only peer of the extractors was the ingester.
 
+14. **A TLS bridge in front of the search server.** The core has no link bridge of its own;
+    it combines two patterns it has: the HAProxy of the link gateway and a server
+    certificate of the platform PKI requested in a core `pki.yaml`. The profile runs
+    `qdrant-mcp-tls`, HAProxy in TCP mode that ends TLS on 8443 with the certificate for
+    `qdrant-mcp-tls` and passes the bytes to `qdrant-mcp:8000`; it parses nothing and holds
+    no token. The catalog entry `qdrant.collections` names
+    `https://qdrant-mcp-tls:8443/mcp` under both security profiles; the chat keeps the plain
+    address. Mein Bereich trusts the bridge's CA through
+    `personal-settings/module-ca/qdrant.collections.pem`. The bridge joins the network of
+    the add-on whose client is paired with `mcp-qdrant` while that pairing counts (papaia
+    Flow's `flow-engine`), never the plain search server. The search server is unchanged;
+    a listener of its own was not chosen, so that the server keeps one way of serving and
+    the certificate handling stays in the core.
+
 ## Consequences
 
 - A fresh installation keeps working: the module keys declare `internal`, the default class of
@@ -126,12 +140,13 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   and the settings, so until then a token of `flow-engine` for `mcp-qdrant` can still write
   within the person's rights. With that release the `r` of `flow-engine` limits the token,
   and decision 10's fixed letters for `papaia-me` hold at the server as well.
-- Flow sends a run token only over TLS, and the catalog address of the search server is
-  `http`: a workflow cannot act as the person on it until the search server has a TLS
-  address (a terminating service with a certificate of the platform PKI, or a listener of
-  its own) or a link bridge in front of it (Fidonis/papaia#882). Decision 12 takes effect
-  once the ingester sends events and its entry `qdrant.ingest` is declared
-  (Fidonis/papaia#868).
+- Decision 14 replaces the open point of a TLS address for the search server
+  (Fidonis/papaia#882): the address is `https` now. Flow's link bridge must trust the
+  platform CA for the name `qdrant-mcp-tls`. HAProxy reads the certificate at start, so a
+  renewal needs a restart of the bridge, as for the other services that do not watch
+  `generation`. In a distributed installation the link gateway carries no route to the
+  bridge yet. Decision 12 takes effect once the ingester sends events and its entry
+  `qdrant.ingest` is declared (Fidonis/papaia#868).
 - Decision 13 takes effect with the pin of the search server release that accepts a file
   (Fidonis/papaia#864); 0.5.3 ignores both settings. docling-serve has no key, so the
   search server can reach it on the same network; it calls Tika only.

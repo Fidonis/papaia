@@ -639,10 +639,15 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
   Quelle lehnt Flow ab (Fidonis/papaia#882).
-- **Lauf-Token an den Suchserver.** Flow schickt das Token der Person nur über TLS. Die
-  Katalogadresse des Suchservers ist noch `http`, ein Ablauf kann ihn daher noch nicht als
-  die Person aufrufen, auch wenn `azp` `flow-engine` nennt. Eine TLS-Adresse folgt
-  (Fidonis/papaia#882).
+- **TLS-Brücke vor dem Suchserver.** Flow schickt das Token der Person nur über TLS, der
+  Suchserver hat aber keinen TLS-Port. Der Dienst `qdrant-mcp-tls` (HAProxy, dasselbe
+  Abbild wie das Link-Gateway) beendet TLS mit einem Zertifikat der Plattform-PKI und reicht
+  die Bytes an `qdrant-mcp:8000` weiter; er liest keine Anfrage und hält kein Token. Der
+  Katalogeintrag `qdrant.collections` nennt `https://qdrant-mcp-tls:8443/mcp`, der Chat ruft
+  den Suchserver weiter direkt auf. Mein Bereich vertraut der CA der Brücke über
+  `personal-settings/module-ca/qdrant.collections.pem`. Die Brücke tritt dem Netz von Flow
+  bei, solange die Kopplung `flow-engine` -> `mcp-qdrant` gilt. Nach `papaia-ctl pki renew`
+  die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das

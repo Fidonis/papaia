@@ -6,10 +6,11 @@
 # OPTIONAL — activate with profile `rag`:
 #   COMPOSE_PROFILES=...,rag   OR   papaia-ctl setup --rag
 #
-# Four services and one start-up job form one module (label `de.fidonis.module: papaia-rag`):
+# Five services and one start-up job form one module (label `de.fidonis.module: papaia-rag`):
 #
 #   qdrant              vector database, JWT RBAC enabled
 #   qdrant-mcp          OIDC + RBAC MCP server in front of Qdrant (for LibreChat)
+#   qdrant-mcp-tls      TLS bridge in front of qdrant-mcp, the address of the catalog
 #   qdrant-ingest       scheduled document ingestion, REST + MCP (managed in papaia-manager)
 #   qdrant-ingest-tika  Apache Tika text extraction for the ingester
 #   qdrant-ingest-init  one-shot: hands the two volumes of the ingester to the user it runs as
@@ -19,8 +20,9 @@
 #
 # Networks (docs/rag.md):
 #
-#   papaia-net               qdrant, qdrant-mcp, qdrant-ingest. LibreChat reaches
-#                            qdrant-mcp:8000 and qdrant-ingest:8300 by service name,
+#   papaia-net               qdrant, qdrant-mcp, qdrant-mcp-tls, qdrant-ingest. LibreChat
+#                            reaches qdrant-mcp:8000 and qdrant-ingest:8300 by service name,
+#                            the modules qdrant-mcp-tls:8443 (catalog),
 #                            papaia-manager and the edge reach Qdrant, and the two
 #                            servers read the signing keys of the public issuer.
 #   papaia-rag-extract-net   internal, no route out: the ingester, the search server
@@ -211,6 +213,40 @@ services:
     labels:
       de.fidonis.module: papaia-rag
       de.fidonis.role:   mcp-server
+    profiles: [rag]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  #  TLS BRIDGE — qdrant-mcp-tls in front of the search server
+  #
+  #  qdrant-mcp-rbac has no TLS listener. Modules that send a person's token only
+  #  over TLS (papaia Flow's link bridge, Mein Bereich) reach the search
+  #  server through this bridge: the catalog entry qdrant.collections names
+  #  https://qdrant-mcp-tls:8443/mcp. HAProxy in TCP mode ends TLS with the server
+  #  certificate of the platform PKI (src/ai/rag/pki.yaml) and passes the bytes to
+  #  qdrant-mcp:8000; it reads no request and holds no token. The chat keeps calling
+  #  qdrant-mcp:8000 directly. Same image as the link gateway of a distributed
+  #  installation. ADR 0048 decision 14, docs/rag.md.
+  # ═══════════════════════════════════════════════════════════════════════════
+  qdrant-mcp-tls:
+    logging: *papaia-logging
+    image: haproxy:3.2.26-alpine@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./qdrant-mcp-tls/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # The folder, not the files: a renewal replaces them.
+      - ${PAPAIA_CONFIG_DIR}/pki/core/qdrant-mcp-tls:/run/papaia/tls:ro
+    depends_on:
+      qdrant-mcp:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - papaia-net
+    labels:
+      de.fidonis.module: papaia-rag
+      de.fidonis.role:   tls-bridge
     profiles: [rag]
 
   # Hands the two named volumes to the user the ingester runs as (UID:GID of the root

@@ -398,6 +398,9 @@ ATTACHABLE_SERVICES = {
     # (compat.NEVER_ATTACHABLE). Additive.
     "qdrant-ingest-docling": ["rag-docling"],
     "qdrant-mcp": ["rag"],
+    # The TLS bridge in front of the search server (ADR 0048 decision 14); the core joins
+    # it to the network of an add-on whose client is paired with mcp-qdrant. Additive.
+    "qdrant-mcp-tls": ["rag"],
     "searxng": ["librechat-websearch"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],

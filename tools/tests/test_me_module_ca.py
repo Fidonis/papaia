@@ -591,3 +591,62 @@ def test_a_second_run_finds_nothing_to_do(tmp_path):
     done, calls = _run(tmp_path, due_rc=1)
     assert done.returncode == 0, done.stderr
     assert _restarts(calls) == []
+
+
+# ── the TLS bridge of the search server (ADR 0048 decision 14) ─────────────────
+
+
+def _search_ca(config: Path) -> Path:
+    return config / "personal-settings" / "module-ca" / "qdrant.collections.pem"
+
+
+def _issue_bridge(config: Path) -> None:
+    folder = config / "pki" / "core" / "qdrant-mcp-tls"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ca.crt").write_text(FAKE_CA)
+
+
+def test_the_ca_of_the_search_bridge_is_copied_for_its_catalog_entry(tmp_path):
+    # Me calls qdrant.collections at https://qdrant-mcp-tls:8443/mcp under every security
+    # profile and trusts `module-ca/<entry id>.pem` for that entry alone.
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+    _issue_bridge(config)
+
+    assert me_area.render(config, repo) is True
+
+    assert _search_ca(config).read_text() == FAKE_CA
+    assert _listed(config, repo) == ["paperless"]  # no module of the area: only the CA
+    assert me_area.render(config, repo) is False
+
+
+def test_the_ca_of_the_search_bridge_goes_with_the_profile_rag(tmp_path):
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+    _issue_bridge(config)
+    me_area.render(config, repo)
+    (config / ".env").write_text(
+        "COMPOSE_PROFILES=keycloak,me\nPAPAIA_SECURITY_PROFILE=standard\n", encoding="utf-8"
+    )
+
+    assert me_area.render(config, repo) is True
+
+    assert not _search_ca(config).exists()
+
+
+def test_no_ca_of_the_search_bridge_before_the_pki_issued_it(tmp_path):
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+
+    me_area.render(config, repo)
+
+    assert not _search_ca(config).exists()
+
+
+def test_the_bridge_is_the_service_of_the_catalog_entry():
+    exposes = yaml.safe_load((TOOLS.parent / "src" / "ai" / "rag" / "exposes.yaml").read_text())
+    entry = next(e for e in exposes["exposes"] if e["id"] == "qdrant.collections")
+    pki_doc = yaml.safe_load((TOOLS.parent / "src" / "ai" / "rag" / "pki.yaml").read_text())
+    profile, service = me_area.CORE_ENTRY_CAS["qdrant.collections"]
+    assert entry["address"] == {
+        "service": service, "port": 8443, "scheme": "https", "path": "/mcp",
+    }
+    assert pki_doc["profile"] == profile
+    assert pki_doc["pki"]["services"] == [{"name": service, "server": {"dns": [service]}}]
