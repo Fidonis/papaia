@@ -239,9 +239,17 @@ checks every token itself. The search server is unchanged.
   gateway carries no route to it yet.
 
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that
-carries them, and no operation of the entry answers in the shape a widget reads (`count`, or
-`items` with `title`); `list_collections` answers with `collections`.
+The kit contract allows widgets (Fidonis/papaia-kit#104), but three parts are missing:
+
+- the core's catalog does not copy `widgets[]` into `services.json` yet, and a workplace with
+  an older kit refuses a catalog that carries them;
+- the workplace does not render widgets yet (Fidonis/papaia-work#34);
+- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
+  with `title`): `list_collections` answers with `collections`, and the search over all of a
+  person's collections is still open (Fidonis/qdrant-mcp-rbac#109).
+
+The widget is declared once all three are released; until then the start page shows nothing for
+the profile `rag`.
 
 ## Documents from other modules
 
