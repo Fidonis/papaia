@@ -153,6 +153,25 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `librechat-websearch` | nur mit Websuche | ja, Profil aus |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
 
+**Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als
+Modellroute zulässig, wenn der Betreiber ihn in `$PAPAIA_CONFIG_DIR/.env` erklärt und das
+Overlay `overlay/ai/litellm/config.yaml` ihn anspricht:
+
+```
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
+```
+
+Nur `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit einem Host.
+Der Schlüssel heißt `INFERENCE_HOST_<NAME>` und steht in `ai/litellm/.env`; ein Host ohne
+Anmeldung bekommt `api_key: none`. Löst der Name auf eine private Adresse auf, braucht es
+zusätzlich einen Eintrag für `litellm` in `security/egress-internal-targets.yaml`. Stammt das
+Zertifikat von der Firmen-CA, muss deren Wurzel mit `papaia-ctl setup --ca-bundle=DATEI`
+eingespielt sein. `papaia-ctl doctor model_endpoints` prüft die Verbindung,
+`papaia-ctl topology firewall` führt sie auf. Die Datenklasse der Route setzt das Overlay
+(`model_info.papaia_max_class`, sonst `PAPAIA_MODEL_MAX_CLASS`, sonst `internal`); mit der
+Erklärung des Hosts verantwortet der Betreiber, was dorthin geht. Alle Einzelheiten:
+[model-gateway.md](../../model-gateway.md#an-inference-host-of-your-own).
+
 Prüfen lässt sich die Liste mit einem Mitschnitt am Ausgang des Hosts (zum Beispiel
 `tcpdump` auf der Schnittstelle nach außen) über einen Arbeitstag: Jede Verbindung muss zu
 einer Zeile dieser Liste gehören.
