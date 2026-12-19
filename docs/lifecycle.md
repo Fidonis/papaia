@@ -406,6 +406,27 @@ gate key in `X-Papaia-Gate-Service`, `GET /maintenance` the maintenance page (50
 that is missing, unreadable, `closed` or expired, and a check service that does not
 answer, show the maintenance page.
 
+**A restore sets the state back.** `papaia-ctl restore` replaces Keycloak's database but
+not the service's volume, whose state counts every entry as applied. When a restore writes
+that database (the whole point, or `--only` with its volume or module), `papaia-ctl`
+therefore changes `startgate-state.json` before the platform opens again: `applied.identity`
+goes back to the last entry the restore point holds (the authenticated `erasure_journal`
+record of its manifest), the journals `core-chat` and `model-gateway` are due from their
+beginning, and `pending_core` is set. Nothing else in the volume changes. The gate then
+replays as after a snapshot: deactivations, deletions, removed roles and groups and
+credential resets since the point are applied to Keycloak again, and every account is logged
+out. Without a record to rely on (a point made before 1.14.0, or a journal that no longer
+matches it) the state goes back to 0: the whole journal `identity` is replayed, which also
+deactivates accounts whose password or role changed at any time.
+
+The change is kept as `startgate-rewind.pending` in the configuration directory until it is
+written, so a restore that stopped on the way is made up by the next `start`. With
+`--no-restart` a running service is left alone and the next `start` sets the state back;
+run `papaia-ctl stop` first, so that Keycloak reads the restored database. When the state
+cannot be written the service stays stopped and the edge closed. Not covered: a restore of a
+distributed installation, and an `--only` that replaces chat or gateway data without
+Keycloak's database; repeat the erasures since the restore point there.
+
 **The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
 persons back after `restore`, `rollback` or `recover-snapshot`
 ([person-requests.md](person-requests.md#erasure-check-after-a-restore)), it writes

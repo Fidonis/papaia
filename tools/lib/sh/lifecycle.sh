@@ -343,6 +343,8 @@ _post_restore_hint() {
 # shellcheck disable=SC2034  # POST_RESTORE_STATUS is read by restore (backup.sh)
 _post_restore_before_modules() {
     local insecure="${1:-0}" since
+    # A restore that stopped on the way, or one with --no-restart (lib/sh/backup.sh).
+    [ ! -f "$CONFIG_DIR/startgate-rewind.pending" ] || _startgate_rewind_pending 0 || return 3
     since="$(_post_restore_pending)" || return 0
     POST_RESTORE_STATUS="failed"
     info "A restore left post-restore pending; running it before any module starts..."

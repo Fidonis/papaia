@@ -44,6 +44,9 @@ ADMIN_ROLE = "papaia-admin"
 FRESH_LOGIN_SECONDS = 300
 WRITER = "papaia-ctl/startgate"
 GATE_STATUSES = ("checking", "open", "behind", "unverified", "replay_failed", "override")
+# A restore recorded that the gate's state has to go back and has not written that yet
+# (lib/startgate_seed.py, lib/sh/backup.sh), in the configuration directory.
+REWIND_PLAN_FILE = "startgate-rewind.pending"
 PROFILES = ("standard", "kritis")
 _SUB_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 # An add-on's journal name, as lifecycle.py takes it (`_MODULE_JOURNAL_RE`).

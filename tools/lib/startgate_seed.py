@@ -1,4 +1,9 @@
-"""What the core start gate still has to replay after a restore into an empty volume.
+"""What the core start gate still has to replay after a restore.
+
+A plain `restore` replaces Keycloak's database and leaves the volume of papaia-lifecycle
+alone: its state says that every entry of the journal is applied, so a deletion after the
+restore point would stay undone. `plan_rewind` records how far back the gate has to go and
+`apply_rewind` writes that into the gate's state (further down).
 
 `restore --restart-clean` (a `rollback` uses it) and a restore after the loss of the host
 leave papaia-lifecycle without its volume `papaia-lifecycle-key`. With no state of its own
@@ -30,6 +35,13 @@ authenticated with the installation key `security/erasure-hmac`, which is at the
 only inside the encrypted archive of the configuration, together with the id of the point and
 the checksum of Keycloak's database archive: whoever can write to the target can neither move
 an entry before the point nor pair the record with an older database.
+
+Over a state in use (`plan_rewind`, `apply_rewind`) only the position goes back: the last
+applied entry of `identity` becomes the last one the point holds, or 0 without a record to rely
+on, so the whole journal is replayed; chat and model gateway are replayed from their beginning.
+Everything else in the state and in the volume stays. The plan is a file in the configuration
+directory until it is written, so a restore that stopped on the way makes it up at the next
+`start`.
 """
 
 from __future__ import annotations
@@ -37,6 +49,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+import json
 import os
 import tarfile
 import time
@@ -51,6 +64,7 @@ from . import (
     images,
     model_gateway,
     module_actions,
+    startgate,
 )
 
 PROFILE = "lifecycle"
@@ -61,11 +75,21 @@ LOCAL_DIR = "erasure-journal"
 FIELD = "erasure_journal"
 # Marks a state written here, with the id of its restore point (_restore_seed_startgate).
 MARK_FILE = "startgate-seed"
+# The name a state taken back is unpacked under, before it replaces the state.
+REWIND_SUFFIX = ".rewind"
 _CONTEXT = b"papaia.restore-point-journal/1\n"
+# The plan of a rewind not yet written into the volume, in the configuration directory.
+PLAN_FILE = startgate.REWIND_PLAN_FILE
+PLAN_FORMAT = "papaia.startgate-rewind/1"
 
 
 class SeedError(Exception):
     """The gate's state cannot be prepared; it replays the whole journal."""
+
+
+class StateUnreadable(SeedError):
+    """The gate's own state does not read. The service reads it the same way and keeps the
+    edge closed; after any other failure it would open on the state as it is."""
 
 
 @dataclass
@@ -73,6 +97,13 @@ class Seed:
     archive: bytes
     due: int
     contained: int
+
+
+@dataclass
+class Rewind:
+    archive: bytes
+    due: int
+    seq: int
 
 
 def volume_name(config_dir: Path) -> str | None:
@@ -180,8 +211,9 @@ def _owner(root: dict[str, str], name: str) -> int:
     return int(value)
 
 
-def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: str) -> Seed:
-    """The gate's state for the restored point."""
+def _position(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: str):
+    """(the point, its record, the service's module, `epoch`, the journal `identity`) when the
+    journal at the target can be relied on to say what the point holds; SeedError otherwise."""
     try:
         entry, _warnings = backup.resolve_restore_point(Path(backup_dir), restore_point)
         manifest = backup.read_manifest(backup.snapshot_path(Path(backup_dir), entry))
@@ -198,13 +230,27 @@ def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: 
         raise SeedError(f"the journal {source} is shorter than the epoch records")
     if _digest(lifecycle, place, last["seq"]) != last["sha256"]:
         raise SeedError(f"the journal {source} holds other entries than at the restore point")
-    ordered = sorted(place.entries.values(), key=lambda e: e["seq"])
-    due = [
-        e for e in ordered
-        if e["seq"] > last["seq"]
+    return entry, last, lifecycle, epoch, place
+
+
+def _due(lifecycle, place, seq: int) -> list[dict]:
+    """The entries to apply after a restore to a point that holds the journal up to `seq`:
+    every later one, and of the earlier ones those that deactivate nobody."""
+    return [
+        e for e in sorted(place.entries.values(), key=lambda e: e["seq"])
+        if e["seq"] > seq
         or e["kind"] == "account_delete"
         or (e["kind"] == "role_revoke" and lifecycle._ROLE_GROUP_RE.match(e["object_ref"]))
     ]
+
+
+def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: str) -> Seed:
+    """The gate's state for the restored point."""
+    entry, last, lifecycle, epoch, place = _position(
+        config_dir, repo_root, backup_dir, restore_point)
+    source = lifecycle.IDENTITY_SOURCE
+    ordered = sorted(place.entries.values(), key=lambda e: e["seq"])
+    due = _due(lifecycle, place, last["seq"])
     try:
         host_replays = (module_actions.load(Path(config_dir)) or {}).get("modules", {})
     except module_actions.ModuleActionError as exc:
@@ -244,8 +290,111 @@ def record(config_dir: Path, restore_point: str, seed: Seed, correlation_id: str
     ))
 
 
-def write(seed: Seed, path: Path) -> None:
-    """The archive, readable by this user alone: it names references, no person."""
+def _private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as handle:
-        handle.write(seed.archive)
+        handle.write(data)
+
+
+def write(seed: Seed | Rewind, path: Path) -> None:
+    """The archive, readable by this user alone: it names references, no person."""
+    _private(path, seed.archive)
+
+
+def _plan(restore_point: str, seq: int, entries: list[dict]) -> dict:
+    return {"format": PLAN_FORMAT, "restore_point": restore_point, "seq": seq,
+            "entries": entries}
+
+
+def strict_plan(repo_root: Path, backup_dir: Path, restore_point: str) -> dict:
+    """The rewind to the beginning of the journal: everything it holds is applied again."""
+    try:
+        _lifecycle, _epoch, place = _journal(repo_root, backup_dir)
+    except SeedError:
+        return _plan(restore_point, 0, [])
+    return _plan(restore_point, 0, sorted(place.entries.values(), key=lambda e: e["seq"]))
+
+
+def plan_rewind(config_dir: Path, repo_root: Path, backup_dir: Path,
+                restore_point: str) -> tuple[dict, str | None]:
+    """The plan for a restore that replaced Keycloak's database under a state in use, and
+    why it goes back to the beginning of the journal when it does."""
+    try:
+        _entry, last, lifecycle, _epoch, place = _position(
+            config_dir, repo_root, backup_dir, restore_point)
+    except SeedError as exc:
+        return strict_plan(repo_root, backup_dir, restore_point), str(exc)
+    return _plan(restore_point, last["seq"], _due(lifecycle, place, last["seq"])), None
+
+
+def write_plan(config_dir: Path, plan: dict) -> None:
+    path = Path(config_dir) / PLAN_FILE
+    staged = path.with_name(path.name + ".tmp")
+    _private(staged, json.dumps(plan, sort_keys=True).encode())
+    os.replace(staged, path)
+
+
+def read_plan(config_dir: Path) -> dict | None:
+    """The pending plan; None when there is none. A file that does not read as one goes back
+    to the beginning of the journal: a damaged plan is never no plan."""
+    path = Path(config_dir) / PLAN_FILE
+    if not path.is_file():
+        return None
+    try:
+        plan = json.loads(path.read_bytes())
+        if (plan["format"] == PLAN_FORMAT and type(plan["seq"]) is int and plan["seq"] >= 0
+                and isinstance(plan["entries"], list)):
+            return _plan(str(plan["restore_point"]), plan["seq"], plan["entries"])
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return _plan("unknown", 0, [])
+
+
+def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) -> Rewind:
+    """The gate's state `state` taken back by `plan`, as an archive holding that file under a
+    name of its own (the caller renames it over the state)."""
+    try:
+        lifecycle = model_gateway._lifecycle_module(Path(repo_root))
+    except (model_gateway.ModelGatewayError, ImportError, OSError) as exc:
+        raise SeedError(str(exc)) from None
+    try:
+        doc = lifecycle._check_gate_state(lifecycle._strict_json(state))
+    except (lifecycle.LifecycleError, ValueError, RecursionError) as exc:
+        raise StateUnreadable(f"the state of the start gate cannot be read: {exc}") from None
+    source = lifecycle.IDENTITY_SOURCE
+    try:
+        for entry in plan["entries"]:
+            lifecycle._check_entry(entry, source)
+    except (ValueError, TypeError):
+        # A damaged plan is never no plan: from the beginning, the journal holds the entries.
+        plan = _plan(plan["restore_point"], 0, [])
+    applied = dict(doc["applied"])
+    applied[source] = min(applied.get(source, 0), plan["seq"])
+    for name in lifecycle.CORE_SOURCES[1:]:
+        applied.pop(name, None)
+    try:
+        pending = {e["id"]: e for e in [*plan["entries"], *doc["pending"]]}
+        doc.update(
+            applied=applied,
+            pending=sorted(pending.values(), key=lambda e: e["seq"]),
+            pending_core=True,
+            chat_built=False,
+            status="checking",
+        )
+        data = lifecycle.canonical(lifecycle._check_gate_state(doc))
+    except (lifecycle.LifecycleError, KeyError, TypeError, ValueError) as exc:
+        raise SeedError(f"the plan does not fit the state of the start gate: {exc}") from None
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    archive = _tar(
+        [(lifecycle.GATE_STATE_FILE + REWIND_SUFFIX, data, 0o600)],
+        _owner(root, "UID"), _owner(root, "GID"),
+    )
+    return Rewind(archive, len(doc["pending"]), applied[source])
+
+
+def record_rewind(config_dir: Path, plan: dict, rewind: Rewind, correlation_id: str) -> None:
+    """One row in the host's audit journal, counts only."""
+    images.append_audit(Path(config_dir), module_actions._row(
+        "restore", "startgate_rewind", "write", "allowed", None,
+        {"id": plan["restore_point"], "due": rewind.due, "seq": rewind.seq}, correlation_id,
+    ))
