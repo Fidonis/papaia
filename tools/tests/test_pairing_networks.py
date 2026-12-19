@@ -301,3 +301,45 @@ def test_the_bridge_leaves_flows_network_when_the_pairing_goes(tmp_path):
     _render(config_dir, repo_root)
 
     assert _override(config_dir, "papaia-flow") is None
+
+
+# ── distributed: the bridge joins only the network of an add-on on its own node ──────
+# The profile `rag` runs on the controller; Flow's network exists on Flow's node only
+# (ADR 0048 decision 18).
+
+TWO_NODES = {
+    "mode": "distributed",
+    "controller": "hub",
+    "nodes": {"hub": {"address": "10.0.0.1", "executor": "local"}, "edge": {"address": "e"}},
+}
+
+
+def _place_flow(config_dir: Path, node: str | None) -> None:
+    path = config_dir / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    deployed["topology"] = TWO_NODES
+    for addon in deployed["addons"]:
+        if addon["name"] == "papaia-flow" and node:
+            addon["node"] = node
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+
+def test_distributed_flow_on_the_controller_gets_the_bridge(tmp_path):
+    config_dir, repo_root = _install_flow(tmp_path)
+    _place_flow(config_dir, None)
+    _pair(config_dir, FLOW_ENGINE)
+
+    assert gen_override.paired_services(config_dir, repo_root) == {
+        "papaia-flow": ["qdrant-mcp-tls"]
+    }
+
+
+def test_distributed_flow_on_another_node_gets_no_bridge_and_a_warning(tmp_path, capsys):
+    config_dir, repo_root = _install_flow(tmp_path)
+    _place_flow(config_dir, "edge")
+    _pair(config_dir, FLOW_ENGINE)
+
+    assert gen_override.paired_services(config_dir, repo_root) == {}
+    err = capsys.readouterr().err
+    assert "qdrant-mcp-tls runs on node 'hub'" in err
+    assert "flow-engine -> mcp-qdrant" in err

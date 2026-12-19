@@ -235,8 +235,11 @@ checks every token itself. The search server is unchanged.
   it (`docker restart <project>-qdrant-mcp-tls-1`) within the 30 days before the old
   certificate ends, as for the other services that do not watch `generation`
   ([pki.md](pki.md)).
-- **Distributed installations:** the bridge runs on the node of the profile `rag`; the link
-  gateway carries no route to it yet.
+- **Distributed installations:** the bridge runs on the controller, like every service of the
+  profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
+  there without a route of the link gateway. Flow installed on another node cannot reach it;
+  the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
+  [distributed.md](distributed.md#add-ons)).
 
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
 The kit contract allows widgets (Fidonis/papaia-kit#104), but three parts are missing:

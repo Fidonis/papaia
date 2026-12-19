@@ -144,6 +144,15 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     `svc-papaia-realm-sync` is the precedent. The secret reaches nothing but a token for the
     registry, which also demands a client certificate of the platform CA and admits the
     account only for the accounts it owns (`CONNECT_PERSON_TOKEN_SERVICES` with `rag`).
+18. **In a distributed installation the bridge is reached on the controller, not through the
+    link gateway.** Its callers are Mein Bereich and papaia Flow. The profiles `rag` and `me`
+    are controller-only, so me-web dials `qdrant-mcp-tls:8443` on its own node. Flow is an
+    add-on, which the link gateway does not serve (its routes join catalogue services), and
+    whose network exists on its node only; without `--node` it is installed on the
+    controller. The render joins a server of `PAIRED_CORE_SERVERS` to an add-on's network
+    only on the server's node and otherwise warns with the pairing, instead of naming a
+    service the node does not run. A gateway route for add-ons would need a placement rule
+    for add-on callers first.
 
 ## Consequences
 
