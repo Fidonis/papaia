@@ -36,9 +36,9 @@ BUMPED = {
         "qdrant/qdrant:v1.20.3"
         "@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"
     ),
+    # TODO(release day): the digest of 1.4.0, as in the compose file.
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.1.3"
-        "@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924"
+        "ghcr.io/fidonis/qdrant-ingest:1.4.0"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
         "docker.io/apache/tika:4.2.0-1"

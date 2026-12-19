@@ -1,6 +1,6 @@
 {
   "format": "papaia.connect-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-connect:0.1.1@sha256:2a59b9d1e5fb0c91598b8b967d23fe26b1deacc63166616d1fee54edba24844c",
+  "image": "ghcr.io/fidonis/papaia-connect:0.2.0",
   "source": {
     "repository": "papaia-connect",
     "commit": "238c5e3c0699bfbcb1c6fed4e7a7f39da5148143"
