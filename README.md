@@ -1578,9 +1578,11 @@ and stops with exit code 3 without starting the stack. Only a whole restore repl
 audit journal `$PAPAIA_CONFIG_DIR/audit/papaia-ctl.jsonl`. The journals of the core itself
 (accounts, chat, model gateway) are not applied here. The core start gate applies them when
 its own state is older than they are: after a snapshot, on a new host and with
-`--restart-clean`. A restore without that flag leaves its state as it is, so it applies
-nothing; `person verify-erasures` then reports deleted and deactivated accounts and removed
-groups that are back, and `start` deletes revoked module keys again
+`--restart-clean`. A restore without that flag keeps the service's volume; when it writes
+Keycloak's database (whole or with `--only`), `papaia-ctl` sets that state back to what the
+restore point holds, and the gate applies the later entries before the platform opens
+([docs/lifecycle.md](docs/lifecycle.md#core-start-gate)). `start` deletes revoked module
+keys again
 ([docs/model-gateway.md](docs/model-gateway.md#revocation-and-the-erasure-journal)).
 Passwords, roles, pairings and secrets changed since the point are back as they were; repeat
 those changes.
@@ -1590,7 +1592,8 @@ applies the copy it keeps itself, if its version can. Otherwise the add-on start
 `papaia-ctl` warns that what was deleted in it since the restore point may be back; `doctor`
 repeats it until you confirm with
 `papaia-ctl erasure-journal accept-loss --module=<name> --confirm`. After `--restart-clean` and
-`rollback` that is always so: they delete the module's copy as well. An add-on whose journal
+`rollback` that is so unless the add-on names the volume of its copy (label
+`de.fidonis.erasure.volume`), which they then keep. An add-on whose journal
 does lie at the target stays down until the profile is on. See
 [docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile).
 

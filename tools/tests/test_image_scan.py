@@ -217,7 +217,14 @@ def test_a_wrong_version_is_refused(tmp_path: Path):
 
 
 def test_the_shipped_exception_file_is_valid_and_unexpired():
-    accepted = image_scan.load_exceptions(REPO / image_scan.EXCEPTIONS_PATH, date.today())
+    # Read as `scan-images check` reads it: an entry scoped to a digest must name an
+    # image the checkout pins, which only the checkout's own pins can tell.
+    accepted = image_scan.load_exceptions(
+        REPO / image_scan.EXCEPTIONS_PATH,
+        date.today(),
+        image_scan.pinned_keys(REPO),
+        image_scan.own_image_names(REPO),
+    )
 
     assert image_scan.expired(accepted, date.today()) == []
 

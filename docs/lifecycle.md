@@ -318,8 +318,8 @@ key when it is empty; one with content stops `render`.
 
 With the profile off there is no journal at the backup target: a module has only its own copy,
 in a volume no backup holds. A plain `restore` leaves that volume alone. `restore
---restart-clean`, and so `rollback`, deletes it with every other named volume: the copy is
-`missing` afterwards. Each of them and `recover-snapshot` leave the module's `erasure-replay`
+--restart-clean`, and so `rollback`, deletes it with every other named volume, and the copy is
+`missing` afterwards, unless the add-on names that volume (below). Each of them and `recover-snapshot` leave the module's `erasure-replay`
 due as ever, and the core decides what that comes to when the add-on starts (`start`, `addon
 start`). This also settles a step an earlier core left due.
 
@@ -329,6 +329,27 @@ start`). This also settles a step an earlier core left due.
 | Profile off, no journal of the add-on was ever there | The action runs with `PAPAIA_ERASURE_TARGET=none`; see below. |
 | Profile off, entries of the add-on: in its journal, counted in `epoch`, at the target recorded in `security/erasure-journal-target`, or in the mirror | The add-on stays down, the action does not run. Add `lifecycle` to `COMPOSE_PROFILES`, then `papaia-ctl start` and `papaia-ctl addon start <name>`. |
 | Profile off, nobody can tell: the target or the mirror is not reachable, the folder cannot be read or was there once and is gone, `epoch` is damaged | The add-on stays down, the action does not run. Make it readable, then `papaia-ctl addon start <name>`. |
+
+**The volume of the copy.** An add-on whose own copy lies in a volume of its own names it
+on the service of its `erasure-replay` action:
+
+```yaml
+services:
+  migrate:                                   # the service of `erasure-replay`
+    labels:
+      de.fidonis.erasure.local-copy: "1"
+      de.fidonis.erasure.volume: "erasure"   # a key under `volumes:` of this file
+volumes:
+  erasure:
+```
+
+`restore --restart-clean`, and so `rollback`, then removes the add-on's containers, deletes its
+other named volumes one by one and leaves this one in place; the module applies it afterwards.
+A restore point that holds the volume does not overwrite it, unless it is empty. The volume has
+to hold nothing but the journal: whatever else is in it survives a "clean" restore as well. A
+label that names no key under `volumes:` deletes no volume of that add-on, with a warning; a
+volume the restore point holds is still overwritten by it. The label counts also when
+`papaia-app.yaml` cannot be read. Add-ons without the label are deleted as a whole, as before.
 
 What the module answers to `PAPAIA_ERASURE_TARGET=none`:
 
@@ -405,6 +426,27 @@ gate key in `X-Papaia-Gate-Service`, `GET /maintenance` the maintenance page (50
 `Retry-After: 60`, no caching) with the contact point and the correlation id. A lease
 that is missing, unreadable, `closed` or expired, and a check service that does not
 answer, show the maintenance page.
+
+**A restore sets the state back.** `papaia-ctl restore` replaces Keycloak's database but
+not the service's volume, whose state counts every entry as applied. When a restore writes
+that database (the whole point, or `--only` with its volume or module), `papaia-ctl`
+therefore changes `startgate-state.json` before the platform opens again: `applied.identity`
+goes back to the last entry the restore point holds (the authenticated `erasure_journal`
+record of its manifest), the journals `core-chat` and `model-gateway` are due from their
+beginning, and `pending_core` is set. Nothing else in the volume changes. The gate then
+replays as after a snapshot: deactivations, deletions, removed roles and groups and
+credential resets since the point are applied to Keycloak again, and every account is logged
+out. Without a record to rely on (a point made before 1.14.0, or a journal that no longer
+matches it) the state goes back to 0: the whole journal `identity` is replayed, which also
+deactivates accounts whose password or role changed at any time.
+
+The change is kept as `startgate-rewind.pending` in the configuration directory until it is
+written, so a restore that stopped on the way is made up by the next `start`. With
+`--no-restart` a running service is left alone and the next `start` sets the state back;
+run `papaia-ctl stop` first, so that Keycloak reads the restored database. When the state
+cannot be written the service stays stopped and the edge closed. Not covered: a restore of a
+distributed installation, and an `--only` that replaces chat or gateway data without
+Keycloak's database; repeat the erasures since the restore point there.
 
 **The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
 persons back after `restore`, `rollback` or `recover-snapshot`

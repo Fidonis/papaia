@@ -249,7 +249,7 @@ _addon_compose_with_env() {
     # by its project name alone, as when its compose file is missing.
     local rc=0
     case "$verb" in
-        stop|down|ps)
+        stop|down|ps|rm)
             if ! COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" \
                     ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} \
                     config -q > /dev/null 2>&1; then
@@ -270,7 +270,7 @@ _addon_compose_with_env() {
     return "$rc"
 }
 
-# `docker compose -p <project> stop|down` for an addon whose docker-compose.yml
+# `docker compose -p <project> stop|down|rm` for an addon whose docker-compose.yml
 # is missing. Neither -f nor --env-file is passed, so nothing but the project
 # name tells compose what to act on, and the COMPOSE_* variables of the caller
 # are dropped for the same reason. Compose then finds the containers (and, for
@@ -282,7 +282,7 @@ _addon_compose_by_name() {
     local verb="$1" addon_name="$2" addon_path="$3"; shift 3
     local project
     case "$verb" in
-        stop|down) ;;
+        stop|down|rm) ;;
         *)
             error "Cannot run 'docker compose $verb' for addon $addon_name: $addon_path/docker-compose.yml not found."
             return 1

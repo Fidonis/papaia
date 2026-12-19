@@ -56,7 +56,13 @@ docker() {
     case "$1" in
         volume)
             case "$2" in
-                ls) cat "@VOLUME_LIST@" ;;
+                ls)
+                    case " $* " in
+                        *" --filter name="*)
+                            local want="${5#name=}"
+                            ( cd "@VOLUMES@" && ls -d -- *"$want"* 2>/dev/null ) || true ;;
+                        *) cat "@VOLUME_LIST@" ;;
+                    esac ;;
                 inspect) [ -d "@VOLUMES@/$3" ] ;;
                 create) mkdir -p "@VOLUMES@/$3" ;;
             esac

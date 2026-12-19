@@ -3485,6 +3485,58 @@ def cmd_module_actions_done(args: argparse.Namespace) -> int:
     return 0
 
 
+def _journal_volumes(
+    config_dir: Path, repo_root: Path, name: str, path: Path
+) -> erasure_targetless.Volumes | None:
+    """The volumes of the add-on `name` when it names the copy of its erasure journal."""
+    manifest, _problem = deployment.load_addon_manifest(path)
+    service = None
+    if manifest is not None:
+        try:
+            action = compat.addon_actions(manifest).get("erasure-replay")
+        except ValueError:
+            pass  # which service it names is unknown, as with no manifest at all
+        else:
+            if action is None:
+                return None
+            service = action["service"]
+    project = deployment.addon_project_of(config_dir, repo_root, name) or name
+    return erasure_targetless.journal_volumes(path, service, project)
+
+
+def cmd_erasure_volumes(args: argparse.Namespace) -> int:
+    """What `restore --restart-clean` does with the volumes of the add-on --name: nothing
+    printed for one that names no copy of its erasure journal (all of them are deleted);
+    else `PROJECT`, `KEEP key volume` and one `DROP key volume` per other volume, or `ALL`
+    when the named one cannot be told apart. With --unnamed, the active add-ons that keep
+    no copy, one per line."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if args.unnamed:
+        for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+            name = str(entry.get("name"))
+            plan = _journal_volumes(
+                config_dir, repo_root, name, deployment.resolve_addon_path(entry, repo_root))
+            if plan is None or plan.keep is None:
+                print(name)
+        return 0
+    if args.name is None or args.path is None:
+        print("ERROR: erasure-volumes needs --name and --path, or --unnamed", file=sys.stderr)
+        return 2
+    plan = _journal_volumes(config_dir, repo_root, args.name, Path(args.path))
+    if plan is None:
+        return 0
+    if plan.problem is not None or plan.keep is None:
+        print(f"WARNING: add-on {args.name}: {plan.problem}", file=sys.stderr)
+        print("ALL")
+        return 0
+    project = deployment.addon_project_of(config_dir, repo_root, args.name) or args.name
+    print(f"PROJECT\t{project}")
+    print("\t".join(("KEEP", *plan.keep)))
+    for volume in plan.drop:
+        print("\t".join(("DROP", *volume)))
+    return 0
+
+
 def cmd_erasure_journal_kept(args: argparse.Namespace) -> int:
     """`yes`, or `no` when this installation never had an erasure journal folder."""
     print("yes" if erasure_targetless.ever_kept(Path(args.config_dir)) else "no")
@@ -3610,6 +3662,59 @@ def cmd_startgate_seed(args: argparse.Namespace) -> int:
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
     print(f"SEED\t{seed.due}\t{seed.contained}")
+    return 0
+
+
+def cmd_startgate_rewind(args: argparse.Namespace) -> int:
+    """The start gate taken back after a restore replaced Keycloak's database under its state
+    (lib/startgate_seed.py): `--mark` records that the whole journal is due, `--plan` narrows
+    that to what the restore point does not hold, neither prints anything else than `VOLUME`
+    with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
+    With --state and --output the archive for the volume and `DONE`, the entries due and the
+    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
+    the plan could not be applied to a state that reads."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        volume = startgate_seed.volume_name(config_dir)
+        if volume is None:
+            return 0
+        if args.mark or args.plan:
+            if args.restore_point is None:
+                print("ERROR: --mark and --plan need --restore-point", file=sys.stderr)
+                return 2
+            backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+            if args.mark:
+                plan = startgate_seed.strict_plan(repo_root, backup_dir, args.restore_point)
+            else:
+                plan, reason = startgate_seed.plan_rewind(
+                    config_dir, repo_root, backup_dir, args.restore_point)
+                if reason is not None:
+                    print(f"WARNING: {reason}", file=sys.stderr)
+                    print(f"STRICT\t{reason}")
+            startgate_seed.write_plan(config_dir, plan)
+            print(f"VOLUME\t{volume}")
+            return 0
+        plan = startgate_seed.read_plan(config_dir)
+        if plan is None:
+            return 0
+        if args.state is None:
+            print(f"VOLUME\t{volume}")
+            return 0
+        rewind = startgate_seed.apply_rewind(
+            config_dir, repo_root, plan, Path(args.state).read_bytes())
+        startgate_seed.write(rewind, Path(args.output))
+        startgate_seed.record_rewind(config_dir, plan, rewind, module_actions.env_correlation())
+    except startgate_seed.StateUnreadable as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
+        return 4
+    except startgate_seed.SeedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    print(f"DONE\t{rewind.due}\t{rewind.seq}")
     return 0
 
 
@@ -5384,6 +5489,12 @@ def build_parser() -> argparse.ArgumentParser:
                                    default="install")
     p_addon_image_env.set_defaults(func=cli_addon.cmd_addon_image_env)
 
+    p_erasure_volumes = sub.add_parser("erasure-volumes")
+    p_erasure_volumes.add_argument("--name", default=None)
+    p_erasure_volumes.add_argument("--path", default=None)
+    p_erasure_volumes.add_argument("--unnamed", action="store_true")
+    p_erasure_volumes.set_defaults(func=cmd_erasure_volumes)
+
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
@@ -5607,6 +5718,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_seed.add_argument("--restore-point", required=True)
     p_seed.add_argument("--output", default=None)
     p_seed.set_defaults(func=cmd_startgate_seed)
+    p_rewind = sub.add_parser("startgate-rewind")
+    p_rewind.add_argument("--backup-dir", default=None)
+    p_rewind.add_argument("--restore-point", default=None)
+    p_rewind.add_argument("--mark", action="store_true")
+    p_rewind.add_argument("--plan", action="store_true")
+    p_rewind.add_argument("--state", default=None)
+    p_rewind.add_argument("--output", default=None)
+    p_rewind.set_defaults(func=cmd_startgate_rewind)
 
     p_recover_record = sub.add_parser("recover-snapshot-record")
     p_recover_record.add_argument("--result", choices=["ok", "failed"], required=True)
