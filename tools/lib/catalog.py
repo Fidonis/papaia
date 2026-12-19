@@ -89,6 +89,9 @@ CORE_PROFILES: dict[str, str] = {
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
+    # papaia-manager's service routes for other modules (`rag.uploads`, audience
+    # papaia-manager-api; Fidonis/papaia#881).
+    "manager": "src/manager",
 }
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form

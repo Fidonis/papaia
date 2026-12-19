@@ -634,6 +634,13 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 }
 
 
+# Servers of core profiles whose bearer-only client the sync keeps itself, because the
+# realm template has none: audience -> owning module. The manager's service routes
+# (`rag.uploads`, Fidonis/papaia#881): the exchange scope's audience mapper names the
+# client, so the client must exist for a token to carry the audience.
+PROFILE_BEARER_CLIENTS: dict[str, str] = {"papaia-manager-api": "papaia-manager"}
+
+
 # Owners in the register that are the core: the core itself and the modules of its
 # profiles. Their clients' addresses come from the core's own settings (realm_hardening).
 CORE_OWNERS = frozenset({"papaia", *(name for name, _ in CORE_PROFILE_MODULES.values())})
@@ -1897,10 +1904,13 @@ def build_plan(
 
     # The servers of core profiles without a module (the tool server of `rag`): installed,
     # so a confirmed pairing to them is active as with the add-on that serves the same
-    # audience; their client stays the one of the realm template (Fidonis/papaia#666).
+    # audience; their client stays the one of the realm template (Fidonis/papaia#666),
+    # except for the audiences of PROFILE_BEARER_CLIENTS, which the template does not carry.
     for audience, admitted in sorted((profile_audiences or {}).items()):
         register.check(audience, "audience", "core profile audience")
         audiences.add(audience)
+        if audience in PROFILE_BEARER_CLIENTS and audience in product_clients:
+            manage(audience, PROFILE_BEARER_CLIENTS[audience])
         identities.setdefault(audience, set()).update(admitted)
         if audience in PERSON_ONLY_AUDIENCES or set(admitted) == {"person"}:
             person_audiences.add(audience)

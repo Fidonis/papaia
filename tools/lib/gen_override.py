@@ -497,9 +497,13 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
 # counts: audience -> (profile, service). The search server of `rag` has no TLS listener,
 # and a module sends a person's token only over TLS: its TLS bridge joins the network of
 # the add-on whose client (papaia Flow's `flow-engine`) is paired with `mcp-qdrant`
-# (docs/rag.md, ADR 0048 decision 14). The plain search server never does.
+# (docs/rag.md, ADR 0048 decision 14). The plain search server never does. The manager's
+# service routes (`rag.uploads`, audience papaia-manager-api) are reached on
+# `papaia-manager:8000` itself: it joins the network of an add-on whose client is paired
+# with that audience (Fidonis/papaia#881, ADR 0048 decision 16).
 PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
     "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
+    "papaia-manager-api": ("manager", "papaia-manager"),
 }
 
 

@@ -651,6 +651,17 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   `personal-settings/module-ca/qdrant.collections.pem`. Die Brücke tritt dem Netz von Flow
   bei, solange die Kopplung `flow-engine` -> `mcp-qdrant` gilt. Nach `papaia-ctl pki renew`
   die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
+- **Dokumente von anderen Modulen.** Mit dem Profil `manager` nennt der Katalog den Eintrag
+  `rag.uploads` des Managers (Zielgruppe `papaia-manager-api`): ein anderes Modul, etwa ein
+  Ablauf in Flow, legt ein Dokument in den Ordner eines Einlesejobs und stößt ihn an
+  (Fidonis/papaia#881). Der Manager prüft jedes Token gegen
+  `security/manager-api/azp-allowlist.json`; der Kern schreibt die Liste vor dem ersten
+  Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
+  `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
+  Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
+  Gilt eine Kopplung, tritt `papaia-manager` dem Netz des Add-ons bei. Zusätzlich gibt eine
+  Verwalterin den Client je Job im Manager frei. Die Adresse ist `http`; wer Token nur über
+  TLS sendet, braucht dafür noch eine TLS-Adresse.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das

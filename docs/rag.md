@@ -243,6 +243,35 @@ The catalog does not render widgets yet, a workplace with an older kit refuses a
 carries them, and no operation of the entry answers in the shape a widget reads (`count`, or
 `items` with `title`); `list_collections` answers with `collections`.
 
+## Documents from other modules
+
+papaia-manager offers `rag.uploads/put_document@1` (Fidonis/papaia-manager#332): another
+module, such as a Flow workflow with its service token or a person's delegated token, puts one
+document into the folder of an ingest job, and the job runs. The core wires it while the profile
+`manager` is on (ADR 0048 decision 16, Fidonis/papaia#881):
+
+- **Catalog.** `src/manager/exposes.yaml`, a copy of the manager's `catalog/exposes.yaml`,
+  declares the entry `rag.uploads` (kind `rest`, `http://papaia-manager:8000`, audience
+  `papaia-manager-api`, persons and services, effect `write`, `data_class_max: confidential`).
+- **Allow list.** The manager checks every token with the kit's check chain against
+  `security/manager-api/azp-allowlist.json`, which it reads through its mount of the
+  configuration directory. `start` writes it empty before the first realm sync, so the manager
+  refuses every token; the realm sync names the clients of confirmed, assigned pairings with
+  their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
+  revoked one out on the same run. The list goes with the profile.
+- **Realm.** Once the naming register lists `papaia-manager-api` (the kit release with
+  Fidonis/papaia-kit#120), the realm sync keeps its bearer-only client and gives paired clients
+  the exchange scope `aud-papaia-manager-api`. Before that release the realm sync refuses a
+  pairing with the audience as unregistered.
+- **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
+  joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
+  `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
+- **Approval per job.** The manager admits a client for a job only after an administrator
+  approves it on the job's Overview tab; the pairing alone puts no document anywhere.
+
+Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
+bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
+
 ## Text of personal documents
 
 Mein Bereich uploads a person's own PDF, DOCX or ODT file to the search server

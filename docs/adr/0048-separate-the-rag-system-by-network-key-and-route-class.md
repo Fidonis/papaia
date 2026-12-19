@@ -120,6 +120,19 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     `flow-link-in` listens. The ingester sends signed events there; the relay passes them to
     Flow's ingress, which checks the signature. The direction is the core's: a core profile
     has no manifest with `networks.join_addons`, and the receiver stays unchanged.
+16. **Other modules put documents through the manager.** The profile `manager` declares the
+    manager's service routes in the catalog (`src/manager/exposes.yaml`, a copy of the
+    manager's `catalog/exposes.yaml`): `rag.uploads/put_document@1`, audience
+    `papaia-manager-api`. While the naming register lists the audience, the realm sync keeps
+    its bearer-only client (the realm template has none) and assigns `aud-papaia-manager-api`
+    to the clients of confirmed pairings. The manager's azp allow list lies in a folder of its
+    own, `security/manager-api/azp-allowlist.json`, the path the manager reads through its
+    mount of the configuration directory; the core writes it like the add-ons' lists: empty
+    before the first realm sync, with the effect names of the pairings afterwards
+    (`w` -> `write`). The manager joins the network of an add-on whose client is paired with
+    the audience, as the TLS bridge does for `mcp-qdrant`. No read-only mount of its own:
+    the manager runs `papaia-ctl` itself and writes the configuration directory, so a
+    read-only folder would stop its own realm sync, and it gains no right it does not have.
 
 ## Consequences
 
@@ -160,3 +173,9 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
 - Decision 15 writes nothing until the ingester's entry `qdrant.ingest` declares its events
   (Fidonis/papaia#868, Fidonis/papaia#864). On that network the ingester also reaches Flow's
   relay `flow-module-relay`, which checks every call against a token.
+- Decision 16 (Fidonis/papaia#881): the entry is listed and the empty list written now, so
+  the manager refuses every token. Pairings with `papaia-manager-api` work once the core
+  vendors the kit release that registers the audience (Fidonis/papaia-kit#120's release);
+  until then the realm sync refuses a pairing with it as unregistered. The address is
+  `http`: a caller that sends tokens only over TLS (Flow's link bridge for run tokens) needs
+  a TLS address like decision 14's, which is not built yet.
