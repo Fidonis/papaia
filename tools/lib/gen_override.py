@@ -110,6 +110,13 @@ def generate_override(
         # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
         attach.append(INGRESS_PROXY)
+    # A paired server with a network of its own (PAIRED_SERVER_NETWORKS) joins only that
+    # one, unless the manifest attaches it to the app network as well.
+    own = {
+        service: resolve_app_network(PAIRED_SERVER_NETWORKS[(name, service)], config_dir)
+        for service in paired
+        if (name, service) in PAIRED_SERVER_NETWORKS and service not in attach
+    }
     attach.extend(service for service in paired if service not in attach)
     # Generation 16: the add-on's isolated networks, validated again here so that no
     # path around the compatibility check puts more than LiteLLM on one of them.
@@ -133,9 +140,15 @@ def generate_override(
     app_network = resolve_app_network(app_network, config_dir)
 
     override = {
-        "services": {service: {"networks": [app_network]} for service in attach},
+        "services": {
+            service: {"networks": [own.get(service, app_network)]} for service in attach
+        },
         "networks": {app_network: {"external": True}},
     }
+    for network in sorted(set(own.values())):
+        override["networks"][network] = {"external": True}
+    if all(service in own for service in attach):
+        del override["networks"][app_network]
     if name in paperless_gate.FRONT_SERVICES:
         # The add-on takes the person from a request header: only the proxy joins its
         # network. Every other core service it attaches (the chat service) joins the
@@ -504,6 +517,14 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
 PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
     "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
     "papaia-manager-api": ("manager", "papaia-manager"),
+}
+# A paired core server that joins another network of the add-on than its app network:
+# (add-on, core service) -> network. papaia Flow sends a person's token only from its
+# component `provider-link`, which is on its network `flow-p-link` alone
+# (Fidonis/papaia-flow#69); the TLS bridge joins that network, not Flow's app network
+# (ADR 0048 decision 14, amendment).
+PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
+    ("papaia-flow", "qdrant-mcp-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
 }
 
 

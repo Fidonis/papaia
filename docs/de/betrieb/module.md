@@ -655,8 +655,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   die Bytes an `qdrant-mcp:8000` weiter; er liest keine Anfrage und hält kein Token. Der
   Katalogeintrag `qdrant.collections` nennt `https://qdrant-mcp-tls:8443/mcp`, der Chat ruft
   den Suchserver weiter direkt auf. Mein Bereich vertraut der CA der Brücke über
-  `personal-settings/module-ca/qdrant.collections.pem`. Die Brücke tritt dem Netz von Flow
-  bei, solange die Kopplung `flow-engine` -> `mcp-qdrant` gilt. Nach `papaia-ctl pki renew`
+  `personal-settings/module-ca/qdrant.collections.pem`. Die Brücke tritt dem Netz
+  `${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link` bei, auf dem Flows `provider-link` die Token
+  sendet, nicht dem App-Netz von Flow, solange die Kopplung `flow-engine` -> `mcp-qdrant`
+  gilt (Fidonis/papaia-flow#69). Nach `papaia-ctl pki renew`
   die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
 - **Dokumente von anderen Modulen.** Mit dem Profil `manager` nennt der Katalog den Eintrag
   `rag.uploads` des Managers (Zielgruppe `papaia-manager-api`): ein anderes Modul, etwa ein

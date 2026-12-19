@@ -223,8 +223,9 @@ checks every token itself. The search server is unchanged.
   `standard` it trusts no platform CA, so the render copies the bridge's `ca.crt` to
   `personal-settings/module-ca/qdrant.collections.pem`, the CA Me trusts for that entry alone
   (`me_area.CORE_ENTRY_CAS`); every run of the PKI writes it again.
-- **Flow.** The bridge joins Flow's network while the pairing `flow-engine` -> `mcp-qdrant`
-  counts (confirmed, both sides installed), written into the core override of `papaia-flow`
+- **Flow.** The bridge joins Flow's network `${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link`,
+  where Flow's token-sending `provider-link` runs, not Flow's app network, while the pairing
+  `flow-engine` -> `mcp-qdrant` counts (confirmed, both sides installed), written into the core override of `papaia-flow`
   (`gen_override.PAIRED_CORE_SERVERS`), and leaves it when the pairing goes. The plain search
   server never joins an add-on network this way. Flow's link bridge must trust the platform
   CA for the name `qdrant-mcp-tls` and reach the address from its own network; that is
