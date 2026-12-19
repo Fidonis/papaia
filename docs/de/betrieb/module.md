@@ -638,7 +638,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
   (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
-  Quelle lehnt Flow ab (Fidonis/papaia#882).
+  Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
+  dem internen Netz `papaia-flow-modules` bei, in dem Flows Empfänger `flow-link-in`
+  lauscht (Override des Kerns für `papaia-flow`); App- und Ausgangsnetz von Flow bleiben
+  ihm verschlossen.
 - **TLS-Brücke vor dem Suchserver.** Flow schickt das Token der Person nur über TLS, der
   Suchserver hat aber keinen TLS-Port. Der Dienst `qdrant-mcp-tls` (HAProxy, dasselbe
   Abbild wie das Link-Gateway) beendet TLS mit einem Zertifikat der Plattform-PKI und reicht

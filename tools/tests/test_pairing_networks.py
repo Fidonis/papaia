@@ -216,9 +216,9 @@ def test_the_render_writes_the_pairing_joins_too(tmp_path, monkeypatch):
     calls: list[tuple] = []
     real = gen_override.generate_override
 
-    def spy(manifest, config_dir, addon_path=None, paired=()):
+    def spy(manifest, config_dir, addon_path=None, paired=(), docked=()):
         calls.append((manifest["name"], tuple(paired)))
-        return real(manifest, config_dir, addon_path, paired)
+        return real(manifest, config_dir, addon_path, paired, docked)
 
     monkeypatch.setattr(gen_override, "generate_override", spy)
     gen_override.generate_overrides(config_dir, repo_root)

@@ -82,6 +82,7 @@ def generate_override(
     config_dir: Path,
     addon_path: Path | None = None,
     paired: Collection[str] = (),
+    docked: Collection[tuple[str, str]] = (),
 ) -> Path | None:
     """Generate a single addon's network-attachment override.
 
@@ -93,7 +94,10 @@ def generate_override(
 
     `paired` names the core services that join the add-on's network because a
     confirmed pairing lets their client exchange a token for one of its audiences
-    (`paired_services`); they join like the services of `attach`.
+    (`paired_services`); they join like the services of `attach`. `docked` names
+    (core service, network) pairs: a core service that sends a core profile's events to
+    the add-on's receiver joins the internal network the receiver's service is on
+    (`core_event_dockings`), never the add-on's app network.
 
     Returns the written path, or None if there is nothing to attach; a file left from an
     earlier render (a pairing since revoked) is then removed.
@@ -110,9 +114,11 @@ def generate_override(
     # Generation 16: the add-on's isolated networks, validated again here so that no
     # path around the compatibility check puts more than LiteLLM on one of them.
     isolated = _isolated_networks(addon_manifest, config_dir, addon_path)
-    if name and isolated and not (app_network and attach):
-        return _write_override(name, _with_isolated({"services": {}, "networks": {}}, isolated),
-                               config_dir)
+    if name and (isolated or docked) and not (app_network and attach):
+        empty: dict = {"services": {}, "networks": {}}
+        return _write_override(
+            name, _with_docked(_with_isolated(empty, isolated), docked), config_dir
+        )
     if not name or not app_network or not attach:
         if isinstance(name, str) and name:
             override_path(config_dir, name).unlink(missing_ok=True)
@@ -151,11 +157,13 @@ def generate_override(
         override["services"] = services
         if any(body["networks"] == [front] for body in services.values()):
             override["networks"][front] = {"external": True}
-        if not services and not isolated:
+        if not services and not isolated and not docked:
             override_path(config_dir, name).unlink(missing_ok=True)
             return None
 
-    return _write_override(name, _with_isolated(override, isolated), config_dir)
+    return _write_override(
+        name, _with_docked(_with_isolated(override, isolated), docked), config_dir
+    )
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
@@ -230,6 +238,95 @@ def _with_isolated(override: dict, isolated: list[tuple[str, list[str]]]) -> dic
                 body["networks"].append(network)
         override["networks"][network] = {"external": True}
     return override
+
+
+def _with_docked(override: dict, docked: Collection[tuple[str, str]]) -> dict:
+    """`override` with each (core service, network) of `docked`: the service joins the
+    network after the networks it already has here."""
+    for service, network in docked:
+        body = override["services"].setdefault(service, {"networks": []})
+        if network not in body["networks"]:
+            body["networks"].append(network)
+        override["networks"][network] = {"external": True}
+    return override
+
+
+# The core services that send the events of a core profile (lib/events.py, CORE_SENDS):
+# profile -> service. The ingester of `rag` sends its document events to the receiver of
+# an add-on, papaia Flow's relay `flow-link-in` (docs/events.md, ADR 0048 decision 15).
+CORE_EVENT_SENDERS: dict[str, str] = {"rag": "qdrant-ingest"}
+
+
+def core_event_dockings(config_dir: Path, repo_root: Path) -> dict[str, list[tuple[str, str]]]:
+    """(core service, network) pairs by add-on: while a core send counts
+    (`events.core_sends`: its profile on, its entry declared with events), its service joins
+    every internal network with a name of the add-on that receives events at an own service
+    (`events.receive.address`), as long as that service is on it and the network is neither
+    the add-on's app network nor its egress network. The receiver is the first active add-on
+    by name, as for the delivery. Nothing else of the add-on is reached."""
+    from . import events  # events imports compat, which imports this module
+
+    active, _ = events.core_sends(config_dir, repo_root)
+    senders = [
+        CORE_EVENT_SENDERS[profile]
+        for profile, send in sorted(events.CORE_SENDS.items())
+        if send in active and profile in CORE_EVENT_SENDERS
+    ]
+    if not senders:
+        return {}
+    addons = sorted(
+        deployment.active_addons(deployment.load(config_dir) or {}),
+        key=lambda a: str(a.get("name") or ""),
+    )
+    for addon in addons:
+        name = addon.get("name")
+        if not isinstance(name, str) or not name or not addon.get("path"):
+            continue
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        if not isinstance(manifest, dict):
+            continue
+        try:
+            _, receive = events.declarations(manifest, name)
+        except events.EventsError:
+            continue
+        if receive is None or receive.address is None:
+            continue
+        networks = _receiver_networks(manifest, Path(addon_path), receive.address[0], config_dir)
+        return {name: [(s, n) for n in networks for s in senders]} if networks else {}
+    return {}
+
+
+def _receiver_networks(
+    manifest: dict, addon_path: Path, service: str, config_dir: Path
+) -> list[str]:
+    """The internal networks with a name that `service` of the add-on joins, resolved,
+    without the app network and the egress network."""
+    try:
+        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    body = (doc.get("services") or {}).get(service)
+    joined = body.get("networks") if isinstance(body, dict) else None
+    declared = doc.get("networks") if isinstance(doc.get("networks"), dict) else {}
+    networks = manifest.get("networks") if isinstance(manifest.get("networks"), dict) else {}
+    excluded = set()
+    for raw in (networks.get("app_network"), (networks.get("egress") or {}).get("network")
+                if isinstance(networks.get("egress"), dict) else None):
+        if isinstance(raw, str):
+            excluded.add(resolve_app_network(raw, config_dir))
+    found: list[str] = []
+    for key in joined or ():
+        config = declared.get(key) if isinstance(key, str) else None
+        if not isinstance(config, dict) or config.get("internal") is not True:
+            continue
+        raw = config.get("name")
+        if not isinstance(raw, str) or not raw:
+            continue
+        network = resolve_app_network(raw, config_dir)
+        if network not in excluded and network not in found:
+            found.append(network)
+    return found
 
 
 # The bundled proxy's service in the core compose (src/infra/nginx/docker-compose.yml).
@@ -359,13 +456,15 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         raise ValueError(f"chat relay: {exc}") from None
     _check_isolated_claims(deployed, base, config_dir)
     paired = paired_services(config_dir, base)
+    docked = core_event_dockings(config_dir, base)
     for addon in deployment.active_addons(deployed):
         addon_path = deployment.resolve_addon_path(addon, base)
         manifest, _ = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             continue
+        name = str(addon.get("name"))
         result = generate_override(
-            manifest, config_dir, addon_path, paired.get(str(addon.get("name")), ())
+            manifest, config_dir, addon_path, paired.get(name, ()), docked.get(name, ())
         )
         if result is not None:
             written.append(result)
@@ -488,6 +587,7 @@ def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
     if not deployed:
         return []
     paired = paired_services(config_dir, repo_root)
+    docked = core_event_dockings(config_dir, repo_root)
     services: list[str] = []
     for addon in deployment.active_addons(deployed):
         name = addon.get("name")
@@ -499,7 +599,9 @@ def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
             continue
         path = override_path(config_dir, name)
         before = attached_services(path)
-        generate_override(manifest, config_dir, addon_path, paired.get(name, ()))
+        generate_override(
+            manifest, config_dir, addon_path, paired.get(name, ()), docked.get(name, ())
+        )
         for service in [*before, *attached_services(path)]:
             if service not in services:
                 services.append(service)

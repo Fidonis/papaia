@@ -113,6 +113,13 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     Flow's `flow-engine`), never the plain search server. The search server is unchanged;
     a listener of its own was not chosen, so that the server keeps one way of serving and
     the certificate handling stays in the core.
+15. **The ingester reaches Flow's event receiver.** While the core send of `rag` counts,
+    the core override of the add-on that receives events at an own service puts
+    `qdrant-ingest` on the internal networks with a name that this service joins, without
+    the add-on's app and egress networks: for Flow `papaia-flow-modules`, where
+    `flow-link-in` listens. The ingester sends signed events there; the relay passes them to
+    Flow's ingress, which checks the signature. The direction is the core's: a core profile
+    has no manifest with `networks.join_addons`, and the receiver stays unchanged.
 
 ## Consequences
 
@@ -150,3 +157,6 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
 - Decision 13 takes effect with the pin of the search server release that accepts a file
   (Fidonis/papaia#864); 0.5.3 ignores both settings. docling-serve has no key, so the
   search server can reach it on the same network; it calls Tika only.
+- Decision 15 writes nothing until the ingester's entry `qdrant.ingest` declares its events
+  (Fidonis/papaia#868, Fidonis/papaia#864). On that network the ingester also reaches Flow's
+  relay `flow-module-relay`, which checks every call against a token.
