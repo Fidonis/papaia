@@ -155,8 +155,9 @@ The render keeps an entry that leaves the stack only when all of these hold:
 
 - it comes from the overlay; an entry of the repository, a profile or an add-on fragment
   cannot use the declaration;
-- its provider sends to `api_base` and nowhere else (`openai/`, `text-completion-openai/`,
-  `hosted_vllm/`, `ollama/` or `ollama_chat/`) and `litellm_params` names no other endpoint;
+- its provider sends to `api_base` and nowhere else (the prefixes are listed in
+  [hosted-test-model.md](hosted-test-model.md#production-installations-no-route-outside-the-stack))
+  and `litellm_params` names no other endpoint;
 - `api_base` is an `https` URL on a declared host and port;
 - `api_key` is `os.environ/INFERENCE_HOST_<NAME>` (upper case) with a value in
   `ai/litellm/.env`, or `none`. Without a key LiteLLM would fall back to a provider variable,

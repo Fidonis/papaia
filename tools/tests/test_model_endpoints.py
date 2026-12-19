@@ -49,7 +49,7 @@ KEY_VALUE = "synthetic-inference-key-0000"
 
 def _entry(name: str = "inside-large", base: str = f"{ENDPOINT}/v1", **changes: object) -> dict:
     params = {
-        "model": "openai/large",
+        "model": "hosted_vllm/large",
         "api_base": base,
         "api_key": f"os.environ/{KEY_VAR}",
     }
