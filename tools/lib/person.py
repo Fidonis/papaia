@@ -134,6 +134,8 @@ CORE_SERVICES = (
     ("keycloak", "core:identity", "keycloak", pc.IDENTITY),
     ("lifecycle", "core:lifecycle", "papaia-lifecycle", None),
     ("audit", "core:audit", "papaia-audit", None),
+    ("rag", "core:rag", "qdrant-personal", None),
+    ("rag", "core:rag", "qdrant-shared", None),
 )
 # (reason for export, reason for erase) of the rows without a core path.
 _CORE_REASONS = {
@@ -171,6 +173,28 @@ _CORE_REASONS = {
         "kept: the tombstone stays as long as the erasure journal (security 1.14 no. 2b)",
     ),
     "papaia-audit": (_NO_PATH, "kept: the audit trail is evidence and is not erased"),
+    # Fidonis/papaia#866. The search server exports and erases the personal collection of
+    # one person (export_personal_data, erase_personal_data) from qdrant-mcp-rbac 0.7.0 on,
+    # for a token with its administrator role; the core holds no identity with that role
+    # for the search server's audience, and the pinned release has neither operation.
+    "qdrant-personal": (
+        "the person's own documents in the search server (collection personal-<SHA-256 of "
+        "sub>) are not part of this version: the pinned search server keeps none, and "
+        "export_personal_data of qdrant-mcp-rbac 0.7.0 needs a service account of the core "
+        "with the search server's administrator role (Fidonis/papaia#864, #866)",
+        "not erased by the core: the pinned search server keeps no personal collection; "
+        "once it does, erase_personal_data of qdrant-mcp-rbac 0.7.0 removes it for an "
+        "administrator's token, which the core does not hold yet (Fidonis/papaia#864, #866)",
+    ),
+    # Shared collections belong to their source: the ingester writes them again from it.
+    "qdrant-shared": (
+        "documents in shared collections that name the person in acl_users or acl_groups "
+        "are not exported: they belong to the source the ingester reads, not to the person; "
+        "the grant names the person by user name",
+        "not erased: documents in shared collections that name the person in acl_users "
+        "come from a source the ingester reads and would be written again; they are "
+        "named, not deleted, and the grant ends with the account",
+    ),
 }
 _NO_LIFECYCLE = (
     "needs the lifecycle profile: the identity provider is reached as svc-papaia-lifecycle"

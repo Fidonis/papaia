@@ -29,11 +29,20 @@ Who writes it:
 - the render (`setup`, `start`, `addon install`, `addon start`), before `up`: the folder
   of every audience of an active add-on (0755; Compose must not create it as root) and,
   while there is none yet, an empty list, so the server starts and refuses every token
-  until the realm sync has written the pairings. With an external identity provider no
-  realm sync runs and the list stays empty: the pairings are the provider's business
-  there.
+  until the realm sync has written the pairings.
 - the realm sync, after the realm is in line: a pairing is released once its scope is
   assigned and withdrawn on the same run it is revoked.
+- with an external identity provider, where no realm is synced, the same step of
+  `realm sync` (`realm_sync.sync_external_allowlist`, run by `setup`, `start` and the
+  add-on commands): the list follows the confirmed pairings whose sides are both
+  installed, as the list of prefs does and as `azp` of the catalog names them
+  (Fidonis/papaia#880). Whether the provider lets the client exchange for the audience
+  stays the operator's step; the list is the second lock behind it.
+
+The search server of the core profile `rag` (qdrant-mcp-rbac, audience `mcp-qdrant`)
+reads its list the same way, as the file of its client effects (`RBAC_CLIENT_EFFECTS_FILE`,
+Fidonis/qdrant-mcp-rbac#127): a calling client may use only the effects its pairing
+releases (ADR 0048 decision 11).
 
 Both remove the list of an audience that no active add-on declares any longer (the
 add-on was switched off or uninstalled), and its folder once that is empty. Every write
@@ -60,12 +69,16 @@ ALLOWLIST_VERSION = 1
 # An audience as the naming register spells it; it is also the name of its folder.
 _AUDIENCE_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 _AUDIENCE_MAX = 64
-# Core profiles whose servers check tokens with the kit's chain like an add-on's, and so
-# read their lists from the same place: profile -> (module, directory of its exposes.yaml).
-# The workplace's module API for Mein Bereich (audience papaia-work-me) is the one; the
-# preference store and the connection registry keep lists of their own (lib/me_area.py,
-# the registry's database).
-CORE_PROFILES: dict[str, tuple[str, str]] = {"work": ("papaia-work", "src/infra/work")}
+# Core profiles whose servers read their lists from the same place: profile -> (module,
+# directory of its exposes.yaml). The workplace's module API for Mein Bereich (audience
+# papaia-work-me) checks tokens with the kit's chain like an add-on's; the search server
+# of `rag` (audience mcp-qdrant) reads the list as its client effects (Fidonis/papaia#880).
+# The preference store and the connection registry keep lists of their own
+# (lib/me_area.py, the registry's database).
+CORE_PROFILES: dict[str, tuple[str, str]] = {
+    "work": ("papaia-work", "src/infra/work"),
+    "rag": ("papaia-rag", "src/ai/rag"),
+}
 STALE = "no active add-on declares the audience"
 
 

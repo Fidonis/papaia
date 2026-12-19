@@ -126,6 +126,34 @@ consumer offers ([offered-networks.md](offered-networks.md), "Optional docking")
 that the provider joins (`networks.join_addons[].network`), or `events list --check`
 warns that the events cannot reach the receiver.
 
+## A core profile as provider
+
+A core profile sends the same way (Fidonis/papaia#867). Its send declaration is fixed in
+`CORE_SENDS` of `tools/lib/events.py` instead of a manifest; the provider is
+`core:<profile>` and its bundle the profile's own env file:
+
+| Profile | Entry | Bundle | Keys |
+|---|---|---|---|
+| `rag` | `qdrant.ingest` (the ingester) | `ai/rag/.env` | `QI_EVENTS_TARGET_URL`, `QI_EVENTS_SECRET`, `QI_EVENTS_SOURCE` (`urn:papaia:addon:qdrant-ingest`), `QI_EVENTS_CA_FILE` (`/certs/trust/ca-bundle.pem` for an https receiver, empty otherwise) |
+
+**Source.** The CloudEvents source of a delivery to a receiver of the catalog is
+`urn:papaia:addon:<entry slug>` (the entry id with `.` as `-`), the same for add-ons and
+core profiles: the receiver derives the link from the entry (`/links/{entry_slug}/events`)
+and refuses a structured CloudEvent with any other source (Flow: `wrong_source`). The core
+renders it into the source key of a core send; an add-on sets it itself.
+
+A core send counts only while its profile is on for the installation and the profile's
+`exposes.yaml` declares the entry with `events`. While it does not, the render adds nothing
+to the profile's env file and empties the keys it once wrote there. A change takes effect at
+the next `papaia-ctl start`.
+
+**Not active yet.** The ingester's entry `qdrant.ingest` with `document.added@1`,
+`document.updated@1` and `document.removed@1` (`data_class_max: internal`) is declared once
+the ingester has a tool server of its own (qdrant-ingest#62, Fidonis/papaia#868), and the
+release after 1.1.3 that sends them is pinned (Fidonis/papaia#864). The ingester runs on
+`papaia-net`; reaching a receiver on the network an add-on offers (Flow's `flow-link-in` on
+`papaia-flow-modules`) needs a network join of its own, a later step.
+
 ## When a side goes away
 
 When the provider or the consumer is switched off or uninstalled, or drops its

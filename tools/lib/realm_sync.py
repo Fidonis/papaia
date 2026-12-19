@@ -132,6 +132,8 @@ What it manages:
   the manager's, set while the profiles `me` and `audit` are both on. `papaia-me` ->
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, a write pairing like any other (`PAIRING_EFFECTS`, lib/me_connect.py).
+  `papaia-me` -> `mcp-qdrant` (the person's own documents in the search server) holds
+  exactly r, w and d the same way.
 - the `azp` allow-list of the knowledge map (profile `knowledge-map`,
   lib/knowledge_map_access.py), `$PAPAIA_CONFIG_DIR/security/knowledge-map/
   azp-allowlist.json`: the chat client `librechat` while its profile is on and the clients
@@ -141,6 +143,12 @@ What it manages:
   (lib/addon_azp.py), `$PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/
   azp-allowlist.json`: the clients of the assigned confirmed pairings with that audience,
   written after the realm; the list of an audience no active add-on declares is removed.
+  The workplace's module API and the search server of `rag` (`mcp-qdrant`, its client
+  effects) read theirs from the same place. With an external identity provider the lists
+  follow the confirmed pairings whose sides are both installed.
+- the platform catalog, rendered again after the lists (`refresh_catalog`): `azp` of each
+  entry names the clients of the pairings with its audience that this plan assigns
+  (`installation_plan`, lib/catalog.py; Fidonis/papaia#880).
 
 Every input is checked before the first write: a rejected declaration changes nothing. A
 second run reports 0 changes; `--check` compares without writing and reports every
@@ -379,7 +387,16 @@ AUDIENCE_LIMITS = {
 # The pair holds exactly these effects: the registry does not limit the operations of a
 # person client, so the exchanged token is the same whatever the letters say, and a pairing
 # that ends mandates is a write pairing (approved as approvals.four_eyes says).
-PAIRING_EFFECTS = {("papaia-me", "papaia-connect"): ("r", "d")}
+#
+# Mein Bereich keeps a person's own documents in the search server's personal collection
+# (qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): it lists, searches and exports them (r),
+# adds one (w) and deletes one (d). The server does not limit the operations of a client
+# either, so the pair holds exactly r, w and d, a write pairing that a second person
+# approves while approvals.four_eyes is on. It takes effect once a bill of materials ships it.
+PAIRING_EFFECTS = {
+    ("papaia-me", "papaia-connect"): ("r", "d"),
+    ("papaia-me", "mcp-qdrant"): ("r", "w", "d"),
+}
 # Audiences the realm sync pairs itself (lib/audit_report_account.py for the manager,
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
 # asked for and confirmed by `platform`.
@@ -5127,6 +5144,8 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             f"Realm check: {'fail' if changes else 'ok'} ({len(changes)} deviation(s)).", flush=True
         )
         return 1 if changes else 0
+    # The catalog names the approved callers of each entry (`azp`) from the same pairings.
+    refresh_catalog(config_dir, repo_root)
     if skipped:
         print(
             f"Realm sync incomplete: {len(changes)} change(s), {len(skipped)} "
@@ -5158,35 +5177,20 @@ def sync_external_allowlist(
     the list is the second lock behind the provider, not a statement that the exchange
     works. The name list of the Paperless gate follows the names the operator keeps in
     `security/paperless-gate-users.yaml` (lib/paperless_gate_users.py, Fidonis/papaia#615).
+    The lists of the add-ons' audiences and of the search server (lib/addon_azp.py) follow
+    the pairings by the same rule, and the catalog is rendered again, so `azp` of its
+    entries names them (Fidonis/papaia#880).
     0: in line (or written), 1: --check found a deviation or a write failed, 2: a
     declaration or the operator's list was refused (nothing changed)."""
     from . import (  # they import this module
-        audit_report_account,
+        addon_azp,
         me_area,
         paperless_gate_users,
-        people_account,
     )
 
     root = tree.get("", {})
     try:
-        register = load_register()
-        modules = load_modules(config_dir, repo_root, root)
-        pairings, four_eyes_notes = counted_pairings(config_dir, register)
-        relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
-        plan = build_plan(
-            register,
-            modules,
-            pairings,
-            core_audiences=people_account.core_audiences(tree)
-            | audit_report_account.core_audiences(tree),
-            profile_audiences=core_profile_audiences(config_dir, repo_root, register),
-            platform_pairings=audit_report_account.platform_pairings(tree)
-            + me_area.platform_pairings(tree),
-            relay_eligible=relay_eligible,
-            relay_jwks=relay_jwks,
-            chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
-        )
-        plan.notes.extend(four_eyes_notes)
+        plan, pairings = installation_plan(tree, config_dir, repo_root)
         # Checked before the first write: a refused operator list changes nothing.
         paperless_gate_users.names(config_dir)
         audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())
@@ -5213,10 +5217,18 @@ def sync_external_allowlist(
                 apply=not check,
                 audit=audit,
             )
+            # The lists of the add-ons' audiences (and of the search server, lib/addon_azp.py)
+            # by the same rule as the list of prefs: the confirmed pairings whose sides are
+            # both installed, as the catalog's `azp` names them (Fidonis/papaia#880).
+            changes += addon_azp.sync_allowlists(
+                plan, pairings, config_dir, repo_root, apply=not check, audit=audit
+            )
     except (RealmSyncError, OSError) as exc:
         print(f"Allow-list of prefs and Paperless name list stopped: {exc}", file=sys.stderr,
               flush=True)  # fmt: skip
         return 1
+    if not check:
+        refresh_catalog(config_dir, repo_root)
     if check:
         print(
             f"Allow-list of prefs and Paperless name list: {'fail' if changes else 'ok'} "
@@ -5225,6 +5237,69 @@ def sync_external_allowlist(
         )
         return 1 if changes else 0
     return 0
+
+
+def installation_plan(
+    tree: dict,
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    catalog_doc: dict | None = None,
+) -> tuple[Plan, list[Pairing]]:
+    """The target state of the realm for this installation and the pairings as they count
+    (`counted_pairings`), built offline: what `realm sync` assigns, and with an external
+    identity provider what the allow lists release. `catalog_doc`: the catalog being
+    built, for the audiences an opt-in of the chat relay may name; without it they are
+    read from a catalog built here (`_chat_relay_inputs`). RealmSyncError for a
+    declaration or a pairings file the realm sync refuses."""
+    from . import audit_report_account, me_area, people_account  # they import this module
+
+    root = tree.get("", {})
+    register = load_register()
+    modules = load_modules(config_dir, repo_root, root)
+    pairings, four_eyes_notes = counted_pairings(config_dir, register)
+    if catalog_doc is None:
+        relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
+    elif any(p.client == chat_relay.RELAY for p in pairings):
+        try:
+            relay_eligible = chat_relay.eligible_entries(
+                catalog_doc, chat_relay.attaching(config_dir, repo_root)
+            )
+            relay_jwks = chat_relay.public_jwks(config_dir)
+        except chat_relay.ChatRelayError as exc:
+            raise RealmSyncError(f"chat relay: {exc}") from None
+    else:
+        relay_eligible, relay_jwks = {}, None
+    plan = build_plan(
+        register,
+        modules,
+        pairings,
+        core_audiences=people_account.core_audiences(tree)
+        | audit_report_account.core_audiences(tree),
+        profile_audiences=core_profile_audiences(config_dir, repo_root, register),
+        platform_pairings=audit_report_account.platform_pairings(tree)
+        + me_area.platform_pairings(tree),
+        relay_eligible=relay_eligible,
+        relay_jwks=relay_jwks,
+        chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
+    )
+    plan.notes.extend(four_eyes_notes)
+    return plan, pairings
+
+
+def refresh_catalog(config_dir: Path, repo_root: Path) -> bool:
+    """Render the platform catalog again after the pairings were applied, so `azp` of its
+    entries follows them (Fidonis/papaia#880); it is written only when its content
+    changed. A catalog that cannot be rendered is a warning here: the realm is in line,
+    and the next render names the fault. Returns whether services.json was written."""
+    from . import catalog  # it imports this module through the render path
+
+    try:
+        return catalog.render(config_dir, repo_root)
+    except (catalog.CatalogError, OSError) as exc:
+        print(f"WARNING: platform catalog not rendered again: {exc}", file=sys.stderr,
+              flush=True)  # fmt: skip
+        return False
 
 
 def _chat_relay_inputs(

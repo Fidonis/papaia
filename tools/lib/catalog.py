@@ -19,6 +19,16 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   expiry dates from it). An operation carries the lower of its declared `data_class_max`
   and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
   that way has a platform notice `class-ceiling.<id>`.
+- `azp` of an entry with an `audience`: the approved callers, the clients of the pairings
+  with that audience that the realm sync counts (`realm_sync.counted_pairings`: confirmed,
+  a self-approved write pairing only while approvals.four_eyes is off) and assigns (the
+  plan of the installation, `realm_sync.installation_plan`: both sides installed), sorted,
+  at most 100 (Fidonis/papaia#880). Rendered from the pairings, never from a manifest
+  (the `exposes` schema has no such field); an audience without such a pairing has no
+  `azp`. With an external identity provider the same plan is the rule: the confirmed
+  pairings whose sides are both installed. `pairing approve`, `pairing revoke` and the
+  realm sync render the catalog again, so the field follows the pairings without an
+  add-on operation. A pairings file the realm sync refuses renders no `azp` (warning).
 - `groups.json` (`papaia.platform-groups/1`): the realm's groups with `id`, `path`,
   `display_name` and `technical` only, written by `realm sync` from the identity
   provider; no member lists, no personal data.
@@ -121,6 +131,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
 
@@ -871,6 +882,10 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    if deployed is None:
+        # Only for the installation as saved: an add-on verb's check builds a registration
+        # that is not saved yet, and the pairings follow the saved one.
+        _apply_azp(config_dir, repo_root, entries)
     notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
     notices += _apply_ceilings(config_dir, entries)
 
@@ -904,6 +919,65 @@ def build(
         "platform_notices": notices,
         "delegations": delegations,
     }
+
+
+def approved_callers(
+    config_dir: Path, repo_root: Path, doc: dict | None = None
+) -> dict[str, list[str]]:
+    """{audience: clients}: the clients of the pairings the realm sync counts and assigns
+    for each audience, with the platform's own pairings, sorted. `doc`: the catalog
+    being built (the audiences an opt-in of the chat relay may name come from it).
+    RealmSyncError for a declaration or pairings file the realm sync refuses."""
+    from . import addon_azp, audit_report_account, envtree, me_area  # they reach this module
+    from . import realm_sync as rs
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    plan, pairings = rs.installation_plan(tree, config_dir, repo_root, catalog_doc=doc)
+    counted = (
+        pairings
+        + audit_report_account.platform_pairings(tree)
+        + me_area.platform_pairings(tree)
+    )
+    found: dict[str, list[str]] = {}
+    for audience in sorted({p.audience for p in counted if p.confirmed}):
+        clients = sorted(addon_azp.released(plan, counted, audience))
+        if clients:
+            found[audience] = clients
+    return found
+
+
+def _apply_azp(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> None:
+    """Set `azp` of every entry with an audience from approved_callers. A pairings file
+    or declaration the realm sync refuses leaves every entry without `azp`: the catalog
+    still renders, and the realm sync names the fault."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if not any(entry.get("audience") for entry in entries.values()):
+        return
+    try:
+        callers = approved_callers(
+            config_dir, repo_root, {"services": list(entries.values())}
+        )
+    except (rs.RealmSyncError, CatalogError, OSError, ValueError, yaml.YAMLError) as exc:
+        logger.warning("approved callers (azp) not rendered: %s", exc)
+        return
+    for entry in entries.values():
+        clients = callers.get(entry.get("audience") or "")
+        if not clients:
+            continue
+        if len(clients) > AZP_MAX:
+            logger.warning(
+                "entry '%s': %d approved callers, the catalog lists the first %d",
+                entry["id"], len(clients), AZP_MAX,
+            )
+        # Beside `audience`, as the schema lists it; the hash covers the new field.
+        fields = {k: v for k, v in entry.items() if k not in ("azp", "content_hash")}
+        entry.clear()
+        for key, value in fields.items():
+            entry[key] = value
+            if key == "audience":
+                entry["azp"] = clients[:AZP_MAX]
+        entry["content_hash"] = content_hash(entry)
 
 
 def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:

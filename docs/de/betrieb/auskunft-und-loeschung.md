@@ -143,3 +143,10 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   Anmeldung, dazu die Protokolldateien im Volume `librechat-logs`) und Modell-Gateway
   (Chat-Konto-Kennung): Rotation nach Größe, 5 × 10 MiB je Container, ohne Frist; sie
   verschwinden mit dem Container. Die Seite im Manager zum Bestätigen folgt.
+- Mit Profil `rag`: die eigene Sammlung der Person im Suchserver (`core:rag`,
+  `qdrant-personal`, ab qdrant-mcp-rbac 0.7.0). Der gepinnte Suchserver führt keine;
+  Auskunft und Löschung darüber brauchen ein Dienstkonto des Kerns mit der
+  Administratorrolle des Suchservers, das es noch nicht gibt (Fidonis/papaia#864, #866).
+- Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
+  `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
+  werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.

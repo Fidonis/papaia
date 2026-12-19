@@ -94,7 +94,11 @@ def test_start_makes_the_workplace_key_on_litellms_node(nodes, litellm):
     # Started with the group of the controller, then again for the new key, from a new bundle.
     last_admin = max(i for i, (_, c) in enumerate(log) if c == ["model-admin"])
     after = log[last_admin + 1 :]
-    assert after.index(("push", ["internal"])) < after.index(("internal", ["compose-up", "work"]))
+    # With rag on, its servers get their module keys in the same start (ADR 0031 amendment 2).
+    up = next(i for i, (node, c) in enumerate(after)
+              if node == "internal" and c[:1] == ["compose-up"] and "work" in c)
+    assert after.index(("push", ["internal"])) < up
+    assert len(after[up][1]) == len(set(after[up][1]))
 
     # A second start keeps the key and starts nothing again.
     log.clear()
