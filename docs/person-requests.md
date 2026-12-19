@@ -201,8 +201,8 @@ erasure is checked and listed like the one of an add-on (module `papaia-work`, t
 of `src/infra/work/exposes.yaml`). One thing differs: **the workplace keeps no erasure journal
 yet.** The proof says `not journaled`, and a `note` line says so as well: restoring a restore
 point taken before the erasure, or going back to an earlier VM snapshot, brings the data back,
-so erase that person again afterwards. `person verify-erasures` does not check the workplace;
-`restore` warns when it brings back the workplace database.
+so erase that person again afterwards. `person verify-erasures` does not check the workplace
+and says so in its result; `restore` warns when it brings back the workplace database.
 
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
