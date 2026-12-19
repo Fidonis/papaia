@@ -554,12 +554,12 @@ class Installation:
 
 def _processors(repo_root: Path, config_dir: Path) -> list[list[str]]:
     try:
-        route = hosted_model.route(
+        found = hosted_model.routes(
             config_dir, hosted_model.rendered_stack_names(config_dir, repo_root)
         )
     except hosted_model.HostedModelError as exc:
         raise PrivacyPackError(f"model route: {exc}") from None
-    model = f"{route[0]}:{route[1]}" if route else NO_EXTERNAL_MODEL
+    model = ", ".join(f"{host}:{port}" for host, port in found) or NO_EXTERNAL_MODEL
     relay = common.parse_env_file(config_dir / smtp.MODULE_DIR / ".env")
     host = relay.get(smtp.KEY_HOST, "")
     mail = f"{host}:{relay.get(smtp.KEY_PORT) or smtp.RELAY_PORT}" if host else NO_MAIL

@@ -92,9 +92,10 @@ services:
           create_host_path: false
     entrypoint: ["/bin/sh", "-c"]
     # SSL_CERT_FILE replaces Python's trust store, so the bundle starts from the
-    # public roots. The local CA is generated only for the bundled Keycloak.
+    # public roots. The local CA is generated only for the bundled Keycloak. The override of
+    # a declared inference host names the installation's trust bundle (lib/hosted_model.py).
     command:
-      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
+      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && if [ -r \"$${PAPAIA_GATEWAY_CA_BUNDLE:-}\" ]; then cat \"$$PAPAIA_GATEWAY_CA_BUNDLE\" >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
     depends_on:
       litellm-db:
         condition: service_healthy
