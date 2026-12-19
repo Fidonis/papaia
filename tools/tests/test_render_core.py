@@ -207,12 +207,12 @@ def test_render_merges_the_rag_fragment_only_while_the_profile_is_active(repo_ro
     rendered = _rendered_librechat(config_dir)
 
     assert rendered["mcpServers"]["Qdrant"]["url"] == "http://qdrant-mcp:8000/mcp"
-    assert rendered["mcpServers"]["QdrantIngest"]["url"] == "http://qdrant-ingest:8300/mcp"
+    # The ingester comes from its catalog entry, not from the fragment.
+    assert "QdrantIngest" not in rendered["mcpServers"]
     assert "FirecrawlMCP" in rendered["mcpServers"], "base servers must be preserved"
     domains = rendered["mcpSettings"]["allowedDomains"]
     assert "http://mcp-firecrawl:3000" in domains
     assert "http://qdrant-mcp:8000" in domains
-    assert "http://qdrant-ingest:8300" in domains
 
 
 def test_render_drops_the_rag_servers_again_when_the_profile_is_removed(repo_root, config_dir):

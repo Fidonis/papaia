@@ -128,9 +128,8 @@ class CoreSend:
 
 
 # The ingester of the profile rag reports the documents it adds, changes and removes
-# (`document.added@1`, `document.updated@1`, `document.removed@1`) from the release after
-# 1.1.3 on. Its catalog entry `qdrant.ingest` is declared once the ingester has a tool
-# server of its own (qdrant-ingest#62, Fidonis/papaia#868); until then this send is idle.
+# (`document.added@1`, `document.updated@1`, `document.removed@1`), declared in its catalog
+# entry `qdrant.ingest` (src/ai/rag/exposes.yaml, Fidonis/papaia#868).
 CORE_SENDS: dict[str, CoreSend] = {
     "rag": CoreSend(
         Send("core:rag", "qdrant.ingest", "QI_EVENTS_TARGET_URL", "QI_EVENTS_SECRET"),

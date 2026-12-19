@@ -331,10 +331,11 @@ def test_compose_constants_match_the_realm_and_the_librechat_fragment():
     )
     servers = fragment["mcpServers"]
     assert servers["Qdrant"]["url"] == f"http://qdrant-mcp:{mcp['MCP_PORT']}{mcp['MCP_PATH']}"
-    ingest_port = services["qdrant-ingest"]["environment"]["QI_HTTP_PORT"]
-    assert servers["QdrantIngest"]["url"] == f"http://qdrant-ingest:{ingest_port}/mcp"
+    # The ingester reaches the chat through its catalog entry qdrant.ingest
+    # (lib/chat_servers.py), not through this fragment.
+    assert set(servers) == {"Qdrant"}
     allowed = set(fragment["mcpSettings"]["allowedDomains"])
-    assert allowed == {f"http://qdrant-mcp:{mcp['MCP_PORT']}", f"http://qdrant-ingest:{ingest_port}"}
+    assert allowed == {f"http://qdrant-mcp:{mcp['MCP_PORT']}"}
 
 
 def _interpolation(value: str) -> tuple[str, str]:

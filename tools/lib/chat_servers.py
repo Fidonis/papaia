@@ -10,9 +10,10 @@ core sets it, never the add-on), identity `person` (LibreChat sends the person's
 token) and an internal address and audience. LibreChat passes one token that carries the
 audience of every such server; a server outside the suite must not receive it.
 
-- The `mcpServers` entry is generated only where the module ships no chat fragment of its
-  own (`integration/ai/librechat/librechat.yaml` of an add-on or of a core profile): a
-  shipped fragment stays the description of that module until the module drops it.
+- The `mcpServers` entry is generated only where the module's own chat fragment
+  (`integration/ai/librechat/librechat.yaml` of an add-on or of a core profile) does not
+  name the server's address: a shipped fragment stays the description of the servers it
+  names until the module drops it.
 - The audience mapper is generated for every qualifying entry. It is named
   `<audience>-audience` and is left out where the rendered realm's `librechat` client
   already maps that audience (the template's mappers of the core profiles).
@@ -34,6 +35,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import yaml
 
 from . import catalog, common, deployment
 
@@ -112,13 +115,29 @@ def servers(config_dir: Path, repo_root: Path) -> list[ChatServer]:
     return [found[key] for key in sorted(found)]
 
 
+def _fragment_urls(path: Path) -> set[str]:
+    """The server addresses a shipped chat fragment names."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return set()
+    servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+    return {
+        str(body["url"])
+        for body in (servers.values() if isinstance(servers, dict) else ())
+        if isinstance(body, dict) and isinstance(body.get("url"), str)
+    }
+
+
 def shipping_fragments(
     config_dir: Path, repo_root: Path, profile_fragments: dict[str, str]
-) -> set[str]:
+) -> dict[str, set[str]]:
     """The catalog providers (add-on name, `core:<profile>`) whose module ships a chat
-    fragment of its own."""
+    fragment of its own, with the server addresses it names. A catalog server of such a
+    provider at another address is still generated: the profile rag describes its search
+    server in its fragment, and its ingester only in the catalog."""
     shipped = {
-        f"core:{profile}"
+        f"core:{profile}": _fragment_urls(repo_root / path / "integration" / LIBRECHAT_FRAGMENT)
         for profile, path in profile_fragments.items()
         if (repo_root / path / "integration" / LIBRECHAT_FRAGMENT).is_file()
     }
@@ -127,7 +146,9 @@ def shipping_fragments(
             continue
         path = deployment.resolve_addon_path(addon, repo_root)
         if (path / "integration" / LIBRECHAT_FRAGMENT).is_file():
-            shipped.add(str(addon["name"]))
+            shipped[str(addon["name"])] = _fragment_urls(
+                path / "integration" / LIBRECHAT_FRAGMENT
+            )
     return shipped
 
 
@@ -137,13 +158,23 @@ def _origin(url: str) -> str:
 
 
 def fragment(
-    chat: list[ChatServer], shipped: set[str], relayed: list[ChatServer] | None = None
+    chat: list[ChatServer],
+    shipped: set[str] | dict[str, set[str]],
+    relayed: list[ChatServer] | None = None,
 ) -> dict:
-    """The generated layer of librechat.yaml: one entry per server whose module ships no
-    fragment, one per add-on outside the suite the operator allowed (`relayed`, pointing
-    to the chat relay, lib/chat_optin.py), and their origins among the allowed domains.
-    Empty when there is none."""
-    entries = [server for server in chat if server.provider not in shipped]
+    """The generated layer of librechat.yaml: one entry per server whose module's fragment
+    does not describe it (no fragment, or one without its address; `shipped` as
+    `shipping_fragments` gives it, a plain set counts every server of the provider), one
+    per add-on outside the suite the operator allowed (`relayed`, pointing to the chat
+    relay, lib/chat_optin.py), and their origins among the allowed domains. Empty when
+    there is none."""
+
+    def described(server: ChatServer) -> bool:
+        if server.provider not in shipped:
+            return False
+        return not isinstance(shipped, dict) or server.url in shipped[server.provider]
+
+    entries = [server for server in chat if not described(server)]
     direct = {server.audience for server in chat}
     entries += [server for server in relayed or [] if server.audience not in direct]
     if not entries:
