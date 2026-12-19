@@ -165,5 +165,18 @@ def test_a_pairing_waiting_for_approval_is_not_released(tmp_path, monkeypatch, r
 # ── the network path ─────────────────────────────────────────────────────────
 
 
-def test_the_manager_joins_the_network_of_a_paired_add_on():
-    assert gen_override.PAIRED_CORE_SERVERS[AUDIENCE] == ("manager", "papaia-manager")
+def test_the_manager_joins_the_network_of_a_paired_add_on(tmp_path, registered):
+    from tests.test_pairing_networks import _install_flow, _pair
+
+    config_dir, repo_root = _install_flow(tmp_path, "rag,manager")
+    _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "confirmed", TWO_PERSONS))
+    assert gen_override.paired_services(config_dir, repo_root) == {
+        "papaia-flow": ["papaia-manager"]
+    }
+    # Waiting for approval: no network.
+    _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "pending", {"requested_by": "host:anna"}))
+    assert gen_override.paired_services(config_dir, repo_root) == {}
+    # Without the profile `manager` the manager joins nothing.
+    config_dir, repo_root = _install_flow(tmp_path / "off", "rag")
+    _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "confirmed", TWO_PERSONS))
+    assert "papaia-manager" not in str(gen_override.paired_services(config_dir, repo_root))
