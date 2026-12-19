@@ -206,6 +206,15 @@ the file and both settings: until the release with Fidonis/qdrant-mcp-rbac#127 i
 token for `mcp-qdrant` reaches every operation within the person's rights, whatever the
 letters of its pairing.
 
+**Workflows on the search server: still open** (Fidonis/papaia#882). Flow sends a person's
+run token only over TLS, and the catalog address of `qdrant.collections` is
+`http://qdrant-mcp:8000/mcp`; qdrant-mcp-rbac has no TLS listener. Until a TLS address (a
+terminating service with a certificate of the platform PKI, or a listener in the server) or
+a link bridge in front of it exists, a workflow step that calls the search server as the
+person fails, even with `flow-engine` in `azp`. The ingester's change events carry the
+source `urn:papaia:addon:qdrant-ingest` ([events.md](events.md)); they are sent once its
+entry `qdrant.ingest` is declared (Fidonis/papaia#868, qdrant-ingest#62).
+
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
 The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that
 carries them, and no operation of the entry answers in the shape a widget reads (`count`, or

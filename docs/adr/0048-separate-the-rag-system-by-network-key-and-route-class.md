@@ -87,6 +87,10 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     not through a pairing, and `manage` keeps the break-glass role `qdrant-admin` usable in
     the chat. Strict mode (`RBAC_CLIENT_EFFECTS_STRICT`) stays off: an unknown client reads
     only, until every caller of the search server is paired.
+12. **Source of the ingester's events.** The core renders `QI_EVENTS_SOURCE` as
+    `urn:papaia:addon:<entry slug>` (`urn:papaia:addon:qdrant-ingest`), the source Flow
+    derives from the entry and the only one its receiver accepts; the rule is the same for
+    add-ons and core profiles (`docs/events.md`, Fidonis/papaia#882).
 
 ## Consequences
 
@@ -114,3 +118,9 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   and the settings, so until then a token of `flow-engine` for `mcp-qdrant` can still write
   within the person's rights. With that release the `r` of `flow-engine` limits the token,
   and decision 10's fixed letters for `papaia-me` hold at the server as well.
+- Flow sends a run token only over TLS, and the catalog address of the search server is
+  `http`: a workflow cannot act as the person on it until the search server has a TLS
+  address (a terminating service with a certificate of the platform PKI, or a listener of
+  its own) or a link bridge in front of it (Fidonis/papaia#882). Decision 12 takes effect
+  once the ingester sends events and its entry `qdrant.ingest` is declared
+  (Fidonis/papaia#868).

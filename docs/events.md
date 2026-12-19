@@ -134,7 +134,13 @@ A core profile sends the same way (Fidonis/papaia#867). Its send declaration is 
 
 | Profile | Entry | Bundle | Keys |
 |---|---|---|---|
-| `rag` | `qdrant.ingest` (the ingester) | `ai/rag/.env` | `QI_EVENTS_TARGET_URL`, `QI_EVENTS_SECRET`, `QI_EVENTS_SOURCE` (the entry id), `QI_EVENTS_CA_FILE` (`/certs/trust/ca-bundle.pem` for an https receiver, empty otherwise) |
+| `rag` | `qdrant.ingest` (the ingester) | `ai/rag/.env` | `QI_EVENTS_TARGET_URL`, `QI_EVENTS_SECRET`, `QI_EVENTS_SOURCE` (`urn:papaia:addon:qdrant-ingest`), `QI_EVENTS_CA_FILE` (`/certs/trust/ca-bundle.pem` for an https receiver, empty otherwise) |
+
+**Source.** The CloudEvents source of a delivery to a receiver of the catalog is
+`urn:papaia:addon:<entry slug>` (the entry id with `.` as `-`), the same for add-ons and
+core profiles: the receiver derives the link from the entry (`/links/{entry_slug}/events`)
+and refuses a structured CloudEvent with any other source (Flow: `wrong_source`). The core
+renders it into the source key of a core send; an add-on sets it itself.
 
 A core send counts only while its profile is on for the installation and the profile's
 `exposes.yaml` declares the entry with `events`. While it does not, the render adds nothing

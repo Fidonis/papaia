@@ -44,9 +44,13 @@ the old one (`<prefix><ENTRY>_PREVIOUS`, `<prefix><ENTRY>_PREVIOUS_NOT_AFTER`).
 A core profile sends the same way (Fidonis/papaia#867). Its send declarations are fixed in
 `CORE_SENDS`, by profile, instead of a manifest: the provider is `core:<profile>`, its bundle
 the profile's own env file, and besides the address and the secret it gets the event
-source (the entry id) and, for an https receiver, the CA bundle of the platform. A core
-send counts only while its profile is on for the installation and the profile's
-`exposes.yaml` declares the entry with `events`; until then nothing is rendered for it.
+source and, for an https receiver, the CA bundle of the platform. The source is
+`urn:papaia:addon:<entry slug>` (`qdrant.ingest` -> `urn:papaia:addon:qdrant-ingest`), the
+same rule as for an add-on: the receiver derives the link from the entry and accepts a
+structured CloudEvent only with that source (CORE-P09 of Fidonis/papaia-flow#70,
+Fidonis/papaia#882). A core send counts only while its profile is on for the installation
+and the profile's `exposes.yaml` declares the entry with `events`; until then nothing is
+rendered for it.
 """
 
 from __future__ import annotations
@@ -112,8 +116,8 @@ class Send:
 @dataclass(frozen=True)
 class CoreSend:
     """The send declaration of a core profile: `env` is its bundle below the configuration
-    directory; `source_env` gets the entry id, `ca_env` the CA bundle for an https
-    receiver."""
+    directory; `source_env` gets the event source (`event_source`), `ca_env` the CA bundle
+    for an https receiver."""
 
     send: Send
     directory: str
@@ -135,6 +139,9 @@ CORE_SENDS: dict[str, CoreSend] = {
     ),
 }
 CORE_PREFIX = "core:"
+# The CloudEvents source of a delivery to a receiver of the catalog: the link the receiver
+# derives from the entry, for an add-on and a core profile alike.
+SOURCE_PREFIX = "urn:papaia:addon:"
 
 
 @dataclass(frozen=True)
@@ -350,9 +357,19 @@ def entry_key(entry: str) -> str:
     return re.sub(r"[.-]", "_", entry).upper()
 
 
+def entry_slug(entry: str) -> str:
+    """`qdrant.ingest` -> `qdrant-ingest`: the entry as a link name (`{entry_slug}`)."""
+    return entry.replace(".", "-")
+
+
+def event_source(entry: str) -> str:
+    """The CloudEvents source of the events of `entry`: `urn:papaia:addon:<entry slug>`."""
+    return f"{SOURCE_PREFIX}{entry_slug(entry)}"
+
+
 def _receiver_url(address: str, receive: Receive, provider: str, entry: str) -> str:
     parts = urllib.parse.urlsplit(address)
-    path = receive.path.format(provider=provider, entry=entry, entry_slug=entry.replace(".", "-"))
+    path = receive.path.format(provider=provider, entry=entry, entry_slug=entry_slug(entry))
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
@@ -668,7 +685,7 @@ def _core_values(send: Send, url: str = "") -> dict[str, str]:
         return {}
     https = url.startswith("https://")
     return {
-        core.source_env: send.entry if url else "",
+        core.source_env: event_source(send.entry) if url else "",
         core.ca_env: core.ca_file if https else "",
     }
 

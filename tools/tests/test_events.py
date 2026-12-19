@@ -808,13 +808,29 @@ def test_the_ingester_gets_address_secret_source_and_ca(config, tmp_path, monkey
         "QI_API_TOKEN": "x",
         "QI_EVENTS_TARGET_URL": "https://link-receiver:8080/links/qdrant-ingest/events",
         "QI_EVENTS_SECRET": secret,
-        "QI_EVENTS_SOURCE": "qdrant.ingest",
+        "QI_EVENTS_SOURCE": "urn:papaia:addon:qdrant-ingest",
         "QI_EVENTS_CA_FILE": "/certs/trust/ca-bundle.pem",
     }
     assert _bundle(config, "flow") == {"KEEP": "1", "FLOW_EVENT_SECRET_QDRANT_INGEST": secret}
     err = capsys.readouterr().err
     assert "'core:rag' changed" in err and "('papaia-ctl start')" in err
     assert secret not in err
+
+
+def test_the_source_is_the_link_the_receiver_derives_from_the_entry(
+    config, tmp_path, monkeypatch
+):
+    """Flow's receiver derives the link `qdrant-ingest` from the entry and refuses a
+    structured CloudEvent with another source (`wrong_source`, CORE-P09): the source is
+    `urn:papaia:addon:<entry slug>`, the slug of the receiver's path."""
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+    events.render(config, REPO)
+    env = _rag_env(config)
+    slug = env["QI_EVENTS_TARGET_URL"].rsplit("/links/", 1)[1].split("/")[0]
+    assert env["QI_EVENTS_SOURCE"] == f"urn:papaia:addon:{slug}" == events.event_source(
+        "qdrant.ingest"
+    )
 
 
 def test_an_http_receiver_gets_no_ca_file(config, tmp_path, monkeypatch):

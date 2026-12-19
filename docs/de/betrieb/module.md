@@ -603,7 +603,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
   `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
-  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert.
+  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
+  `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
+  Quelle lehnt Flow ab (Fidonis/papaia#882).
+- **Lauf-Token an den Suchserver.** Flow schickt das Token der Person nur über TLS. Die
+  Katalogadresse des Suchservers ist noch `http`, ein Ablauf kann ihn daher noch nicht als
+  die Person aufrufen, auch wenn `azp` `flow-engine` nennt. Eine TLS-Adresse folgt
+  (Fidonis/papaia#882).
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
