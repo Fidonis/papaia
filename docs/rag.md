@@ -272,6 +272,27 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
 bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
 
+## Source credentials from the connection registry
+
+A job of the ingester may name a credential of the connection registry
+(`${connect:<account>}`, Fidonis/qdrant-ingest#83) instead of a stored secret. The ingester then
+asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
+never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
+
+- **Account.** While `rag` and `connect` are on and the core's naming register lists
+  `svc-rag-ingest` for `papaia-rag`, the realm sync keeps the client: client credentials only,
+  audience `papaia-connect` and nothing else, no role, no group. It authenticates with
+  `QI_CONNECT_CLIENT_SECRET` from `ai/rag/.env`, which the sync generates once and never
+  replaces. Without one of the profiles or the register entry the client goes; the value stays.
+- **Registry.** Under the same condition the registry gets `svc-rag-ingest=rag` in
+  `CONNECT_SERVICE_CLIENTS` and `rag` in `CONNECT_PERSON_TOKEN_SERVICES`.
+- **Not rendered yet:** the ingester's client certificate, its join of `papaia-connect-net`,
+  `QI_CONNECT_URL`, `QI_CONNECT_TOKEN_URL` and a CA file for both the registry and the token
+  endpoint. Until they are, keep source credentials in the ingester's own `secrets.yaml`.
+
+The register entry comes with the kit release that contains Fidonis/papaia-kit#120; the core
+and papaia-connect must both vendor it.
+
 ## Text of personal documents
 
 Mein Bereich uploads a person's own PDF, DOCX or ODT file to the search server

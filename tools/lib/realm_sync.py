@@ -227,8 +227,9 @@ PAIRINGS_FORMAT = "papaia.pairings/1"
 SYNC_CLIENT = "svc-papaia-realm-sync"
 # Core accounts the realm sync keeps outside the module declarations: its own, the one
 # of papaia-lifecycle (lib/lifecycle_account.py), the one of papaia-people
-# (lib/people_account.py) and the report account of papaia-audit
-# (lib/audit_report_account.py). Keycloak's `admin-permissions` client (admin permissions
+# (lib/people_account.py), the report account of papaia-audit
+# (lib/audit_report_account.py) and the RAG ingester's account at the connection registry
+# (lib/rag_ingest_account.py). Keycloak's `admin-permissions` client (admin permissions
 # switched on for papaia-lifecycle) carries a service account Keycloak needs for its
 # authorization settings.
 CORE_ACCOUNTS = frozenset(
@@ -237,6 +238,8 @@ CORE_ACCOUNTS = frozenset(
         "svc-papaia-lifecycle",
         "svc-papaia-people",
         "svc-papaia-audit-report",
+        # The RAG ingester's account at the connection registry (lib/rag_ingest_account.py).
+        "svc-rag-ingest",
         "admin-permissions",
     }
 )
@@ -5128,6 +5131,15 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
                 MasterAdmin(base_url, ctx, admin_password).call,
                 keystore(config_dir),
                 enabled=audit_report_account.enabled(tree),
+                apply=not check,
+                audit=audit,
+            )
+            from . import rag_ingest_account  # it imports this module
+
+            changes += rag_ingest_account.align(
+                MasterAdmin(base_url, ctx, admin_password).call,
+                config_dir,
+                enabled=rag_ingest_account.enabled(tree),
                 apply=not check,
                 audit=audit,
             )

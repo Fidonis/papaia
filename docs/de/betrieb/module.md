@@ -131,7 +131,13 @@ bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst geset
 Mit Profil `manager` nimmt das Register ebenso `papaia-manager` als Personen-Client an; mit
 Profil `rag` zusätzlich `svc-rag-ingest=rag` als Dienst-Client und `rag` in
 `CONNECT_PERSON_TOKEN_SERVICES`, aber erst, wenn das Namensregister des Kerns
-`svc-rag-ingest` als Dienstkonto von `papaia-rag` führt (Fidonis/papaia#879; heute nicht).
+`svc-rag-ingest` als Dienstkonto von `papaia-rag` führt (Fidonis/papaia#879; ab dem
+Kit-Release mit Fidonis/papaia-kit#120). Dann legt der Realm-Abgleich auch das Konto
+`svc-rag-ingest` an: nur Client-Credentials, Zielgruppe allein `papaia-connect`, keine Rolle.
+Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgleich einmal
+erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register sind
+noch nicht verdrahtet; Zugangsdaten der Quellen bleiben bis dahin im `secrets.yaml` des
+Ingesters.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist

@@ -133,6 +133,17 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     the audience, as the TLS bridge does for `mcp-qdrant`. No read-only mount of its own:
     the manager runs `papaia-ctl` itself and writes the configuration directory, so a
     read-only folder would stop its own realm sync, and it gains no right it does not have.
+17. **The ingester's account at the connection registry authenticates with a client
+    secret.** While `rag` and `connect` are on and the naming register lists
+    `svc-rag-ingest` (owner `papaia-rag`), the realm sync keeps it as a core account
+    (`CORE_ACCOUNTS`, lib/rag_ingest_account.py): client credentials only, exactly one
+    audience mapper for `papaia-connect`, no role, no group. Declared service accounts use
+    `private_key_jwt` (docs/architecture.md); this one takes a client secret,
+    `QI_CONNECT_CLIENT_SECRET` in `ai/rag/.env`, generated once by the sync, because the
+    ingester's registry client knows no other method. The sync account
+    `svc-papaia-realm-sync` is the precedent. The secret reaches nothing but a token for the
+    registry, which also demands a client certificate of the platform CA and admits the
+    account only for the accounts it owns (`CONNECT_PERSON_TOKEN_SERVICES` with `rag`).
 
 ## Consequences
 
@@ -179,3 +190,16 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   until then the realm sync refuses a pairing with it as unregistered. The address is
   `http`: a caller that sends tokens only over TLS (Flow's link bridge for run tokens) needs
   a TLS address like decision 14's, which is not built yet.
+- Decision 16 lets the manager's whole port 8000 be reached from the network of a paired
+  add-on. The manager holds the Docker socket; its routes check a session or, for the service
+  routes, a token of the check chain, and the per-job approval in the manager stays the
+  second lock.
+- Decision 17 waits for three releases: the kit release with the register entry (the core
+  vendors it, so the account and the registry's service list appear), papaia-connect with
+  that kit (it refuses an unlisted service client) and an ingester that reads the
+  registry. The ingester's side of the wiring is not rendered yet: its client certificate
+  (a `client` request in `src/ai/rag/pki.yaml` with `with_profiles: [connect]`), the join of
+  `papaia-connect-net`, `QI_CONNECT_URL`, `QI_CONNECT_TOKEN_URL` and one CA file that
+  trusts both the platform CA (registry) and the identity provider (token endpoint). Until
+  then a job that names `${connect:...}` fails to load. Moving the account to
+  `private_key_jwt` needs the ingester to sign a client assertion.
