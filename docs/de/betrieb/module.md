@@ -584,8 +584,22 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
 - **Kopplung für Abläufe.** Für die nächste Stückliste vorgeschlagen: `flow-engine` ->
   `mcp-qdrant` mit `r`, damit ein Ablauf als die delegierende Person in einer Sammlung sucht.
-  Der Suchserver begrenzt die Operationen eines Clients nicht; das `r` beschreibt, was Flow
-  nutzt, nicht, was das Token kann (Fidonis/papaia#880).
+- **Freigegebene Aufrufer im Katalog.** Jeder Katalogeintrag mit einer Zielgruppe nennt in
+  `azp` die Clients der bestätigten Kopplungen mit dieser Zielgruppe, deren beide Seiten
+  installiert sind; eine selbst freigegebene schreibende Kopplung nur, solange
+  `approvals.four_eyes` aus ist. Ein Manifest kann das Feld nicht setzen. `pairing approve`,
+  `pairing revoke` und der Realm-Abgleich schreiben den Katalog neu, ein Modul sieht die
+  Änderung also ohne Add-on-Befehl. Mit `sudo` (zweites Konto) folgt der Katalog beim
+  nächsten `papaia-ctl start`. Flow fordert Lauf-Token nur für Einträge an, deren `azp`
+  `flow-engine` nennt (Fidonis/papaia#880).
+- **Wirkungen je Client am Suchserver.** Der Suchserver erhält dieselben Kopplungen als Datei
+  `security/addon-azp/mcp-qdrant/azp-allowlist.json` (Ordner schreibgeschützt eingehängt,
+  Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
+  `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
+  Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
+  nur. Das wirkt erst mit der Version des Suchservers, die Fidonis/qdrant-mcp-rbac#127
+  enthält; 0.5.3 ignoriert Datei und Einstellungen, bis dahin kann ein Token von
+  `flow-engine` im Rahmen der Rechte der Person auch schreiben.
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
   `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist

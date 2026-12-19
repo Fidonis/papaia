@@ -180,11 +180,31 @@ materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/pap
 | `papaia-me` -> `mcp-qdrant` | `r`, `w`, `d` (fixed, `realm_sync.PAIRING_EFFECTS`) | Mein Bereich keeps the person's own documents (Fidonis/papaia-me#100) |
 | `flow-engine` -> `mcp-qdrant` | `r` | a workflow searches a collection as the delegating person (Fidonis/papaia-flow#69) |
 
-The search server does not limit the operations of a calling client: a token for
-`mcp-qdrant` reaches every operation within the person's rights, whatever the letters of
-its pairing. The `r` of `flow-engine` therefore states what Flow uses, not what the token
-can do; Flow names the catalog entries it calls with run tokens from `azp` of the catalog
-entry, which the core does not render yet (Fidonis/papaia#880).
+**Approved callers and client effects** (ADR 0048 decision 11, Fidonis/papaia#880). The
+catalog names in `azp` of `qdrant.collections` the clients of the pairings with `mcp-qdrant`
+that the realm sync counts and assigns: confirmed (a self-approved write pairing only while
+`approvals.four_eyes` is off) and both sides installed. Flow derives its run-token targets
+from it (Fidonis/papaia-flow#69): a workflow acts as the person on the search server only
+while `flow-engine` is listed. `pairing approve`, `pairing revoke` and the realm sync render
+the catalog again; with `sudo` (the second person) it follows with the next `start`.
+
+The search server reads the same pairings as its client effects
+(Fidonis/qdrant-mcp-rbac#127): a calling client (`azp`) may use only the effects of its
+pairing, whatever the person holds.
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `RBAC_CLIENT_EFFECTS_FILE` | `/run/papaia/client-effects/azp-allowlist.json` | the list of `mcp-qdrant` (`security/addon-azp/mcp-qdrant/`, lib/addon_azp.py), the folder mounted read-only; the realm sync replaces the file by rename |
+| `RBAC_CLIENT_EFFECTS` | `librechat=rwdm` | the chat holds the audience through its audience mapper, not a pairing; `m` keeps the break-glass role `qdrant-admin` usable in the chat |
+| `RBAC_CLIENT_EFFECTS_STRICT` | not set | an unknown client reads only (`r`), until every caller is paired |
+
+The file holds the clients with the effects of their pairing in the kit's format, for
+example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
+writes an empty list before the first realm sync. With an external identity provider the
+list follows the confirmed pairings whose sides are both installed. The pinned 0.5.3 ignores
+the file and both settings: until the release with Fidonis/qdrant-mcp-rbac#127 is pinned, a
+token for `mcp-qdrant` reaches every operation within the person's rights, whatever the
+letters of its pairing.
 
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
 The catalog does not render widgets yet, a workplace with an older kit refuses a catalog that

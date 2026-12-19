@@ -69,6 +69,24 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     search server does not limit the operations of a client, so a narrower pairing would
     grant the same token and only skip the second person a write pairing needs. The pairing
     comes from the bill of materials of the release that pins 0.7.0.
+11. **Approved callers and client effects follow the pairings.** `catalog render` names in
+    `azp` of every entry with an `audience` the clients of the pairings with that audience
+    that the realm sync counts and assigns: confirmed (a self-approved write pairing only
+    while `approvals.four_eyes` is off), both sides installed, sorted, at most 100; never
+    from a manifest, and no `azp` without such a pairing (Fidonis/papaia#880). The plan is
+    built offline (`realm_sync.installation_plan`), so with an external identity provider the
+    same rule applies: the confirmed pairings whose sides are both installed. The add-on
+    allow lists (`lib/addon_azp.py`) now follow the same rule there too, instead of staying
+    empty; whether the provider lets a client exchange stays the operator's step. `pairing
+    approve`, `pairing revoke` and the realm sync render the catalog again; as root
+    (`sudo`, the second person) the catalog follows with the next `start`. The search server
+    reads the same pairings as its client effects: the list of `mcp-qdrant` in
+    `security/addon-azp/mcp-qdrant/`, mounted read-only as a folder and replaced by rename
+    (`RBAC_CLIENT_EFFECTS_FILE`, Fidonis/qdrant-mcp-rbac#127). The chat is set with
+    `RBAC_CLIENT_EFFECTS=librechat=rwdm`: it holds the audience through its audience mapper,
+    not through a pairing, and `manage` keeps the break-glass role `qdrant-admin` usable in
+    the chat. Strict mode (`RBAC_CLIENT_EFFECTS_STRICT`) stays off: an unknown client reads
+    only, until every caller of the search server is paired.
 
 ## Consequences
 
@@ -90,3 +108,9 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   add-ons attaching it today. docling-serve is not attachable from the start.
 - `papaia-rag-extract-net` takes a block of the address pool only while `rag` is on, so the
   upgrade never makes a pool too small for an installation without the profile.
+- Decision 11: `azp` is rendered now, and Flow derives run-token targets from it
+  (Fidonis/papaia-flow#69). The client effects take effect with the pin of the first
+  qdrant-mcp-rbac release that contains Fidonis/qdrant-mcp-rbac#127; 0.5.3 ignores the file
+  and the settings, so until then a token of `flow-engine` for `mcp-qdrant` can still write
+  within the person's rights. With that release the `r` of `flow-engine` limits the token,
+  and decision 10's fixed letters for `papaia-me` hold at the server as well.

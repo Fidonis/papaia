@@ -155,6 +155,14 @@ services:
       AUDIT_SOURCE:           mcp-qdrant
       AUDIT_TLS_DIR:          /run/papaia/audit
       AUDIT_INGEST_URL:       https://papaia-audit:8443/v1/ingest
+      # Client effects (docs/rag.md): a calling client (`azp`) may use only the effects
+      # released for it. The chat is set here with every effect, `manage` included, so the
+      # break-glass role qdrant-admin keeps its way in the chat; every other client gets the
+      # effects of its confirmed pairing with mcp-qdrant from the file papaia-ctl renders
+      # (lib/addon_azp.py), and an unknown client reads only. Read from the release with
+      # Fidonis/qdrant-mcp-rbac#127 on; 0.5.3 ignores them.
+      RBAC_CLIENT_EFFECTS:      librechat=rwdm
+      RBAC_CLIENT_EFFECTS_FILE: /run/papaia/client-effects/azp-allowlist.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -166,6 +174,10 @@ services:
       # The client certificate of the audit source mcp-qdrant, which `start` issues: the
       # folder, not the files, because `papaia-ctl audit cert mcp-qdrant` replaces them.
       - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/mcp-qdrant:/run/papaia/audit:ro
+      # The client effects of the confirmed pairings with mcp-qdrant: the folder, not the
+      # file, because the realm sync replaces the file by rename and a file mount would
+      # keep showing the old one. `start` creates it before `up`.
+      - ${PAPAIA_CONFIG_DIR}/security/addon-azp/mcp-qdrant:/run/papaia/client-effects:ro
     depends_on:
       qdrant:
         condition: service_healthy
