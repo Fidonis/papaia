@@ -87,8 +87,9 @@ höchstens 60 Minuten.
   Modul seine eigene Kopie ein, wenn seine Version das kann. Kann sie es nicht, startet das
   Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
   gelöscht wurde, kann wieder da sein (bei papaia-flow ein Lauf, Benachrichtigungen). Nach
-  `rollback` und `restore --restart-clean` ist das immer so, denn sie löschen auch die eigene
-  Kopie. (Auf 1.13.0 startet es nicht: [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).)
+  `rollback` und `restore --restart-clean` ist das so, denn sie löschen auch die eigene Kopie,
+  es sei denn, das Add-on benennt deren Volume (Label `de.fidonis.erasure.volume`,
+  [lifecycle.md](../lifecycle.md#restore-without-the-lifecycle-profile)). (Auf 1.13.0 startet es nicht: [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).)
   Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
   ist dann zu tun:
   1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im

@@ -1384,11 +1384,22 @@ cmd_rollback() {
     warn "$point is restored with --restart-clean (named volumes are deleted first) and the"
     warn "stack starts again."
     # Without a journal at the target nothing applies the add-ons' own deletions again: their
-    # local copies go with the volumes (lib/erasure_targetless.py).
+    # local copies go with the volumes (lib/erasure_targetless.py). A release that has the
+    # function looked for here keeps the copy an add-on names.
     if [ -n "$(py_cli active-addons 2>/dev/null)" ] \
             && [ "$(py_cli erasure-journal-kept | tr -d '\r')" = "no" ]; then
-        warn "What was deleted in the add-ons themselves since $point is back afterwards and"
-        warn "has to be deleted there again (docs/lifecycle.md)."
+        local lost
+        if git -C "$REPO_ROOT" grep -q '^_restore_teardown_addons_clean()' \
+                "$commit" -- tools/lib/sh/backup.sh; then
+            lost="$(py_cli erasure-volumes --unnamed | tr -d '\r' | paste -sd ' ' -)"
+            if [ -n "$lost" ]; then
+                warn "What was deleted since $point in these add-ons themselves is back afterwards"
+                warn "and has to be deleted there again (docs/lifecycle.md): $lost"
+            fi
+        else
+            warn "What was deleted in the add-ons themselves since $point is back afterwards and"
+            warn "has to be deleted there again (docs/lifecycle.md)."
+        fi
     fi
     # With an empty volume papaia-lifecycle applies the whole erasure journal of the accounts
     # again (docs/de/wiederherstellung.md). No release up to this one prevents that; one that
