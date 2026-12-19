@@ -262,6 +262,16 @@ def test_on_the_host_the_admin_step_reads_no_key_and_writes_no_file(install):
 # ── the run ──────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("profiles, noted", [("keycloak,work", True), ("keycloak", False)])
+def test_the_workplace_is_named_as_not_checked(install, profiles, noted):
+    with open(install.config / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    install.plan()
+    result = install.finish(_keycloak(install, {}))
+    assert result["exit_code"] == 0
+    assert ("the workplace is not checked" in ev.render(result)) is noted
+
+
 def test_an_account_erased_after_the_restore_point_that_came_back_is_one_finding(install):
     """Restore point Q1, then the erasure of Anna's account, then a restore of Q1: the
     account is back."""

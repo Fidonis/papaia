@@ -472,6 +472,16 @@ SERVICE_ACCOUNT = "service-account"
 ACCOUNT_EFFECTS = ("read", "write", "send", "delete", "check")
 MAX_ACCOUNT_AUDIENCES = 12
 MAX_ACCOUNT_ROLES = 20
+# The one person-only audience a declared account may reach: papaia-people lists it the persons
+# of its module (Fidonis/papaia#792), and only after the operator confirmed the module
+# (lib/people_members.py). The attribute takes such an account, and no other, out of the
+# refusal of client_credentials for the audience.
+MEMBERS_AUDIENCE = "papaia-people"
+MEMBERS_ATTRIBUTE = "papaia.people_members"
+# `module_members.fields` of the add-on's manifest: what such a list carries per person in
+# addition to `sub`, `active` and `roles`, which every list carries.
+MEMBERS_KEY = "module_members"
+MEMBER_FIELDS = ("user_name", "display_name", "mail", "groups")
 # Days between key rotations the core asks for; `service-account list` marks an account
 # whose key is older as due.
 ROTATION_DAYS = 90
@@ -1015,6 +1025,8 @@ class Module:
     client_addresses: object = None
     host_keys: frozenset[str] = frozenset()
     hosts: dict[str, str] = field(default_factory=dict)
+    # `module_members:` of the manifest as declared (None: not declared).
+    module_members: object = None
 
 
 def load_modules(
@@ -1094,6 +1106,7 @@ def load_modules(
                 client_addresses=manifest.get(ca.KEY),
                 host_keys=ca.host_keys_of(manifest),
                 hosts=hosts,
+                module_members=manifest.get(MEMBERS_KEY),
             )
         )
     return modules + core_profile_modules(config_dir, repo_root)
@@ -1253,6 +1266,9 @@ class Plan:
     # flow-control): a module's own setup creates them and they cannot be declared in
     # service_accounts[] yet, so the sync names them and leaves them alone.
     legacy_accounts: frozenset[str] = frozenset()
+    # The confirmed accounts that may list the persons of their module at papaia-people:
+    # account -> {"module", "roles"}.
+    people_members: dict[str, dict] = field(default_factory=dict)
     # Realm settings, client hardening and client policy (realm_hardening); `sync` sets
     # it from the security profile and the configured hosts.
     hardening: rh.Hardening = field(default_factory=rh.Hardening)
@@ -1307,6 +1323,27 @@ class Account:
     roles: tuple[str, ...]
     audiences: tuple[str, ...]
     effects: tuple[str, ...]
+    # With the audience papaia-people: the declared `module_members.fields`.
+    person_fields: tuple[str, ...] = ()
+
+
+def _person_fields(declared: object, label: str) -> tuple[str, ...]:
+    """The fields `module_members:` declares, in the order of MEMBER_FIELDS; none without
+    the key."""
+    if declared is None:
+        return ()
+    fields = declared.get("fields") if isinstance(declared, dict) else None
+    if (
+        not isinstance(fields, list)
+        or set(declared) != {"fields"}
+        or not all(isinstance(f, str) and f in MEMBER_FIELDS for f in fields)
+        or len(set(fields)) != len(fields)
+    ):
+        raise RealmSyncError(
+            f"{label}: module_members must be a mapping with `fields`, distinct values out of "
+            f"{', '.join(MEMBER_FIELDS)}"
+        )
+    return tuple(f for f in MEMBER_FIELDS if f in fields)
 
 
 def _names_list(value: object, limit: int, label: str) -> list:
@@ -1407,6 +1444,8 @@ def _parse_accounts(
                 tuple(roles),
                 tuple(audiences),
                 tuple(effects),
+                _person_fields(module.module_members, label)
+                if MEMBERS_AUDIENCE in audiences else (),
             )
         )
     return parsed
@@ -1568,6 +1607,7 @@ def _client_policies(
     person_audiences: set[str],
     origins: tuple[str, ...],
     chat_clients: tuple[str, ...] = (),
+    members: bool = False,
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The client policies and profiles the identity provider enforces (security 1.4,
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
@@ -1607,10 +1647,15 @@ def _client_policies(
         if scope not in exchange_scopes:
             continue
         name = f"{PERSON_POLICY_PREFIX}{audience}-client-credentials"
+        refused = [_grant("client_credentials"), _scope_condition(scope, "Any")]
+        purpose = f"{audience} admits persons only: no client_credentials"
+        if audience == MEMBERS_AUDIENCE and members:
+            refused.append(_attribute_condition(MEMBERS_ATTRIBUTE, "true", negative=True))
+            purpose += ", except the accounts confirmed to list their module's persons"
         policies[name] = _policy(
             name,
-            f"{audience} admits persons only: no client_credentials",
-            [_grant("client_credentials"), _scope_condition(scope, "Any")],
+            purpose,
+            refused,
             REJECT_PROFILE,
             mode=PERSON_POLICY_MODE,
         )
@@ -1721,6 +1766,7 @@ def build_plan(
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
     chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
+    members_confirmed: dict[tuple[str, str], frozenset[str]] | None = None,
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
@@ -1936,6 +1982,7 @@ def build_plan(
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
+    members: dict[str, Account] = {}
     for account in accounts:
         if account.id in clients:
             raise RealmSyncError(f"service account {account.id} is declared twice")
@@ -1946,6 +1993,18 @@ def build_plan(
                     f"service account {account.id}: audience {audience} is not installed; "
                     "its scope is assigned once it is"
                 )
+            elif audience == MEMBERS_AUDIENCE:
+                granted = (members_confirmed or {}).get((account.module, account.id))
+                if granted is not None and granted.issuperset(account.person_fields):
+                    members[account.id] = account
+                    active.append(audience)
+                    exchange_scopes[exchange_scope(audience)] = audience
+                else:
+                    notes.append(
+                        f"service account {account.id}: audience {audience} lists persons and "
+                        "needs the operator's confirmation "
+                        f"('papaia-ctl addon members allow {account.module}')"
+                    )
             elif "service" not in identities.get(audience, set()):
                 raise RealmSyncError(
                     f"service account {account.id}: audience {audience} accepts persons only"
@@ -1954,6 +2013,10 @@ def build_plan(
                 active.append(audience)
                 exchange_scopes[exchange_scope(audience)] = audience
         clients[account.id] = _account_spec(account, active)
+        if MEMBERS_AUDIENCE in account.audiences:
+            clients[account.id].record[MEMBERS_ATTRIBUTE] = (
+                "true" if account.id in members else "false"
+            )
 
     roles = {name: "papaia" for name in PLATFORM_ROLES}
     for module_name, declared in own_roles.items():
@@ -2003,7 +2066,8 @@ def build_plan(
             )
     relay_chats = chat_clients if chat_relay.RELAY in clients else ()
     policies, profiles = _client_policies(
-        clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats
+        clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats,
+        members=bool(members),
     )
     never = register.exchange_clients() - {CHAIN_HOLDER}
     return Plan(
@@ -2017,6 +2081,14 @@ def build_plan(
         profiles=profiles,
         never_audiences=never,
         legacy_accounts=legacy,
+        people_members={
+            name: {
+                "module": a.module,
+                "roles": sorted(own_roles.get(a.module, set())),
+                "fields": list(a.person_fields),
+            }
+            for name, a in members.items()
+        },
         person_scope=any(PERSON_SCOPE in s.default_scopes for s in clients.values()),
         template_scopes=template_scopes,
         client_addresses=client_addresses,
@@ -4861,10 +4933,12 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             knowledge_map_access,
             me_area,
             people_account,
+            people_members,
         )
 
         modules = load_modules(config_dir, repo_root, root)
         pairings, four_eyes_notes = counted_pairings(config_dir, register)
+        members_confirmed = people_members.confirmed(config_dir)
         from . import paperless_gate_services  # it imports this module
 
         # Read before the first write: a refused file of admissions changes nothing.
@@ -4882,6 +4956,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
+            members_confirmed=members_confirmed,
         )
         plan.notes.extend(four_eyes_notes)
         from . import topology  # through render_core it imports this module
@@ -5011,6 +5086,11 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             # assigned pairings with that audience.
             changes += addon_azp.sync_allowlists(
                 plan, pairings, config_dir, repo_root, apply=not check, audit=audit
+            )
+            # And what papaia-people reads: the confirmed accounts that may list the
+            # persons of their module, with the module's roles.
+            changes += people_members.sync_allowlist(
+                plan, config_dir, apply=not check, audit=audit
             )
             from . import lifecycle_account  # it imports this module
 

@@ -45,7 +45,9 @@ from . import (
     module_actions,
     module_offer,
     npm_provision,
+    pairing_approval,
     paperless_gate,
+    people_members,
     pki,
     realm_sync,
     render_core,
@@ -2209,6 +2211,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     except (chat_optin.OptInError, realm_sync.RealmSyncError, OSError) as exc:
         print(f"ERROR: addon '{name}': its opt-in for the chat cannot be removed: {exc}. "
               "Nothing was uninstalled.", file=sys.stderr)
+        return 2
+    # Likewise the confirmation that it may list persons (lib/people_members.py).
+    try:
+        people_members.forget(config_dir, name)
+    except (people_members.MembersError, pairing_approval.PairingError,
+            realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': its confirmation to list persons cannot be removed: "
+              f"{exc}. Nothing was uninstalled.", file=sys.stderr)
         return 2
     hostnames = npm_provision.uninstalled_hostnames(
         manifest or {},

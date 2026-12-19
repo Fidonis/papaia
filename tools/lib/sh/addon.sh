@@ -249,7 +249,7 @@ _addon_compose_with_env() {
     # by its project name alone, as when its compose file is missing.
     local rc=0
     case "$verb" in
-        stop|down|ps)
+        stop|down|ps|rm)
             if ! COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" \
                     ${compose_files[@]+"${compose_files[@]}"} ${env_files[@]+"${env_files[@]}"} \
                     config -q > /dev/null 2>&1; then
@@ -270,7 +270,7 @@ _addon_compose_with_env() {
     return "$rc"
 }
 
-# `docker compose -p <project> stop|down` for an addon whose docker-compose.yml
+# `docker compose -p <project> stop|down|rm` for an addon whose docker-compose.yml
 # is missing. Neither -f nor --env-file is passed, so nothing but the project
 # name tells compose what to act on, and the COMPOSE_* variables of the caller
 # are dropped for the same reason. Compose then finds the containers (and, for
@@ -282,7 +282,7 @@ _addon_compose_by_name() {
     local verb="$1" addon_name="$2" addon_path="$3"; shift 3
     local project
     case "$verb" in
-        stop|down) ;;
+        stop|down|rm) ;;
         *)
             error "Cannot run 'docker compose $verb' for addon $addon_name: $addon_path/docker-compose.yml not found."
             return 1
@@ -1755,6 +1755,82 @@ _addon_uninstall_sync() {
             warn "removed at the next 'papaia-ctl start' (or run 'papaia-ctl $step')."
         fi
     done
+}
+
+# `papaia-ctl addon members allow|revoke|list` (lib/people_members.py): the operator's
+# confirmation that an add-on may list the persons who hold one of its roles (papaia-people).
+# `allow` shows the account and what it receives, then asks; without a terminal the account
+# that was shown is named with --approve=<account>. -y never allows.
+cmd_addon_members() {
+    local config_dir="$DEFAULT_CONFIG_DIR" action="${1:-}" addon_name="" json=0 approve=""
+    shift || true
+    case "$action" in
+        allow|revoke|list) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'addon members' subcommand: '${action:-<none>}'. Valid: allow, revoke, list."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --json) json=1 ;;
+            --approve=*) approve="${1#*=}" ;;
+            -y|--yes)
+                error "addon members $action takes no -y: a confirmation is explicit (--approve=<account>)."
+                exit 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            -*) error "Unknown option for addon members $action: $1"; exit 2 ;;
+            *)
+                if [ -n "$addon_name" ]; then
+                    error "addon members $action takes one add-on name."; exit 2
+                fi
+                addon_name="$1"
+                ;;
+        esac
+        shift
+    done
+    if [ "$json" -eq 1 ] && [ "$action" != "list" ]; then
+        error "--json is an option of 'addon members list' only."; exit 2
+    fi
+    if [ -n "$approve" ] && [ "$action" != "allow" ]; then
+        error "--approve is an option of 'addon members allow' only."; exit 2
+    fi
+    if [ "$action" = "list" ] && [ -n "$addon_name" ]; then
+        error "addon members list takes no add-on name."; exit 2
+    fi
+    if [ "$action" != "list" ] && [ -z "$addon_name" ]; then
+        error "Usage: papaia-ctl addon members $action <name>"; exit 2
+    fi
+    # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    case "$action" in
+        list)
+            if [ "$json" -eq 1 ]; then
+                py_cli addon-members-list --json
+            else
+                py_cli addon-members-list
+            fi
+            ;;
+        revoke)
+            py_cli addon-members-revoke --name="$addon_name"
+            ;;
+        allow)
+            py_cli addon-members-show --name="$addon_name" || exit 2
+            if [ -z "$approve" ]; then
+                if ! is_tty; then
+                    error "Without a terminal, name the account shown above: --approve=<account>."
+                    exit 2
+                fi
+                approve="$(py_cli addon-members-show --name="$addon_name" --account-only)" || exit 2
+                if ! confirm "Let $addon_name list these persons?" "N"; then
+                    warn "Nothing was confirmed."
+                    exit 1
+                fi
+            fi
+            py_cli addon-members-allow --name="$addon_name" --approve="$approve"
+            ;;
+    esac
 }
 
 # `papaia-ctl addon chat allow|revoke|list` (ADR 0029, lib/chat_optin.py): the operator's

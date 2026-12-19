@@ -156,6 +156,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`"
         " (ADR 0043)"
     ),
+    28: (
+        "a service account in `exposes[].service_accounts[]` may name the audience"
+        " `papaia-people`, and `module_members.fields` the fields of a person it needs: after"
+        " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
+        " (docs/people.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -203,6 +209,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 27 would install the add-on and mount no revocation list, so a
     # deactivated person would keep access until the token expires.
     "revocations": 27,
+    # A core below 28 refuses the whole realm sync over an account with this audience.
+    "exposes.service_accounts.audiences.papaia-people": 28,
+    "module_members": 28,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -830,6 +839,17 @@ def _validate_ingress_entries(entries: list) -> None:
             raise ValueError(f"{where}.max_body must be a size such as 10m")
 
 
+def _lists_persons(exposes: object) -> bool:
+    """Whether a service account of `exposes[]` names the audience papaia-people."""
+    for entry in exposes if isinstance(exposes, list) else ():
+        accounts = entry.get("service_accounts") if isinstance(entry, dict) else None
+        for account in accounts if isinstance(accounts, list) else ():
+            audiences = account.get("audiences") if isinstance(account, dict) else None
+            if isinstance(audiences, list) and "papaia-people" in audiences:
+                return True
+    return False
+
+
 def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     """The generation-gated keys a manifest uses, as (key, generation) in
     GENERATION_FEATURES order. Raises ValueError for a malformed
@@ -838,6 +858,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     used: list[tuple[str, int]] = []
     for key in (
         "exposes", "personal_settings", "pki", "volumes", "events", "checks", "revocations",
+        "module_members",
     ):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
@@ -880,6 +901,11 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
             ))
     if manifest.get(client_addresses.KEY) is not None:
         used.append((client_addresses.KEY, GENERATION_FEATURES[client_addresses.KEY]))
+    if _lists_persons(manifest.get("exposes")):
+        used.append((
+            "a service account with the audience papaia-people",
+            GENERATION_FEATURES["exposes.service_accounts.audiences.papaia-people"],
+        ))
     if isinstance(actions, dict):
         for name, spec in actions.items():
             # Named per action, so the generation gate names the action it refuses.

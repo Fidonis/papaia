@@ -86,6 +86,7 @@ from . import (
     pairing_approval,
     paperless_gate,
     paperless_gate_services,
+    people_members,
     person,
     person_request,
     pki,
@@ -3486,6 +3487,58 @@ def cmd_module_actions_done(args: argparse.Namespace) -> int:
     return 0
 
 
+def _journal_volumes(
+    config_dir: Path, repo_root: Path, name: str, path: Path
+) -> erasure_targetless.Volumes | None:
+    """The volumes of the add-on `name` when it names the copy of its erasure journal."""
+    manifest, _problem = deployment.load_addon_manifest(path)
+    service = None
+    if manifest is not None:
+        try:
+            action = compat.addon_actions(manifest).get("erasure-replay")
+        except ValueError:
+            pass  # which service it names is unknown, as with no manifest at all
+        else:
+            if action is None:
+                return None
+            service = action["service"]
+    project = deployment.addon_project_of(config_dir, repo_root, name) or name
+    return erasure_targetless.journal_volumes(path, service, project)
+
+
+def cmd_erasure_volumes(args: argparse.Namespace) -> int:
+    """What `restore --restart-clean` does with the volumes of the add-on --name: nothing
+    printed for one that names no copy of its erasure journal (all of them are deleted);
+    else `PROJECT`, `KEEP key volume` and one `DROP key volume` per other volume, or `ALL`
+    when the named one cannot be told apart. With --unnamed, the active add-ons that keep
+    no copy, one per line."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if args.unnamed:
+        for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+            name = str(entry.get("name"))
+            plan = _journal_volumes(
+                config_dir, repo_root, name, deployment.resolve_addon_path(entry, repo_root))
+            if plan is None or plan.keep is None:
+                print(name)
+        return 0
+    if args.name is None or args.path is None:
+        print("ERROR: erasure-volumes needs --name and --path, or --unnamed", file=sys.stderr)
+        return 2
+    plan = _journal_volumes(config_dir, repo_root, args.name, Path(args.path))
+    if plan is None:
+        return 0
+    if plan.problem is not None or plan.keep is None:
+        print(f"WARNING: add-on {args.name}: {plan.problem}", file=sys.stderr)
+        print("ALL")
+        return 0
+    project = deployment.addon_project_of(config_dir, repo_root, args.name) or args.name
+    print(f"PROJECT\t{project}")
+    print("\t".join(("KEEP", *plan.keep)))
+    for volume in plan.drop:
+        print("\t".join(("DROP", *volume)))
+    return 0
+
+
 def cmd_erasure_journal_kept(args: argparse.Namespace) -> int:
     """`yes`, or `no` when this installation never had an erasure journal folder."""
     print("yes" if erasure_targetless.ever_kept(Path(args.config_dir)) else "no")
@@ -4915,6 +4968,7 @@ def build_parser() -> argparse.ArgumentParser:
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
+    people_members.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)
@@ -5437,6 +5491,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_image_env.add_argument("--for", dest="purpose", choices=("install", "start"),
                                    default="install")
     p_addon_image_env.set_defaults(func=cli_addon.cmd_addon_image_env)
+
+    p_erasure_volumes = sub.add_parser("erasure-volumes")
+    p_erasure_volumes.add_argument("--name", default=None)
+    p_erasure_volumes.add_argument("--path", default=None)
+    p_erasure_volumes.add_argument("--unnamed", action="store_true")
+    p_erasure_volumes.set_defaults(func=cmd_erasure_volumes)
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)

@@ -1173,11 +1173,21 @@ _person_run() {
         [ -n "$line" ] || break
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
-        addon_path="$(_addon_path "$addon_name")" || exit 2
-        info "  addon $addon_name: ${parts[$((${#parts[@]} - 1))]}"
         status=0
-        (umask 077 && _addon_compose run "$addon_name" "$addon_path" --rm -T \
-            "${parts[@]:1}" < /dev/null > "$work/step.out") || status=$?
+        if [ "$addon_name" = "core:work" ]; then
+            # The workplace is a core service (lib/person.py): the core's compose files, and
+            # nothing that runs is started or recreated for it.
+            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+            _core_compose_args 0
+            (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
+                run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \
+                || status=$?
+        else
+            addon_path="$(_addon_path "$addon_name")" || exit 2
+            info "  addon $addon_name: ${parts[$((${#parts[@]} - 1))]}"
+            (umask 077 && _addon_compose run "$addon_name" "$addon_path" --rm -T \
+                "${parts[@]:1}" < /dev/null > "$work/step.out") || status=$?
+        fi
         code=(--exit-code="$status")
     done
     py_cli person-finish --work="$work" || rc=$?

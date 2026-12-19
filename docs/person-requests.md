@@ -195,6 +195,17 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 call is a row with `result: error` and a code (`backend_failed`, `not_running`,
 `invalid_answer`, `journal_failed`).
 
+**The workplace** (`work`). `papaia-work-bff` answers the person actions of the module
+contract itself ([The module side](#the-module-side-contract-generation-15)). `papaia-ctl` runs them with the core's Compose
+files (`docker compose run --rm -T --no-deps papaia-work-bff person-export|person-erase`), so
+the workplace and its database have to run. Its part of an archive is `papaia-work.json`; its
+erasure is checked and listed like the one of an add-on (module `papaia-work`, the categories
+of `src/infra/work/exposes.yaml`). One thing differs: **the workplace keeps no erasure journal
+yet.** The proof says `not journaled`, and a `note` line says so as well: restoring a restore
+point taken before the erasure, or going back to an earlier VM snapshot, brings the data back,
+so erase that person again afterwards. `person verify-erasures` does not check the workplace
+and says so in its result; `restore` warns when it brings back the workplace database.
+
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
 logging, a logging callback, a response cache, the log level `DEBUG`): the usage the core
@@ -291,7 +302,8 @@ of `backup --retention-period-days` or `--keep`, or by `backup-delete`). Until t
 erased data is still in the backups. The erasure journal keeps it from coming back:
 `restore` and `rollback` run every module's `erasure-replay` before the module starts, so
 the entries the modules wrote here are applied again (see
-[Wiederherstellung](de/wiederherstellung.md)).
+[Wiederherstellung](de/wiederherstellung.md)). The workplace is the exception: it writes no
+entry yet ("The workplace" above).
 
 ## Erasure check after a restore
 
@@ -363,4 +375,6 @@ know it offers it as a plain action, which only reads.
 - The reconciliation over every volume, log and backup (governance GV-30 in full); the
   reconciliation after an erasure covers the core services.
 - A central deletion lock in the core; modules report their own (`legal_hold`).
+- The erasure journal of the workplace: an erasure there is not applied again after a restore
+  (see "The workplace" above).
 - Distributed installations.

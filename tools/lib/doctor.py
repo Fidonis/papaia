@@ -4263,6 +4263,43 @@ def _journal_mounts(
     return findings
 
 
+def check_people_members(ctx: Context) -> CheckResult:
+    """Modules that list their persons at papaia-people (`doctor people_members`,
+    Fidonis/papaia#792): `warn` while the profile `people` is off or the operator has not
+    confirmed a module that declares it, so that its directory stays empty; `skip` without
+    such a module."""
+    name = "people_members"
+    if not ctx.configured:
+        return _not_set_up(name)
+    from . import people_members
+
+    try:
+        declared = people_members.declared(ctx.files_dir, ctx.repo_root)
+        confirmed = people_members.confirmed(ctx.files_dir)
+    except (people_members.rs.RealmSyncError, OSError) as exc:
+        return CheckResult(name, WARN, f"cannot be checked: {exc}")
+    if not declared:
+        return CheckResult(name, SKIP, "no module lists persons of the realm")
+    modules = ", ".join(sorted(declared))
+    if "people" not in common.cluster_profiles(common.parse_env_file(ctx.files_dir / ".env")):
+        return CheckResult(
+            name, WARN,
+            f"{modules} lists persons through papaia-people, but the profile 'people' is off "
+            "(add it to COMPOSE_PROFILES in src/.env, docs/people.md)",
+        )
+    waiting = sorted(
+        module for module, accounts in declared.items()
+        if not all(people_members.covers(confirmed, account) for account in accounts)
+    )
+    if waiting:
+        return CheckResult(
+            name, WARN,
+            "waits for the operator's confirmation: "
+            + ", ".join(f"'papaia-ctl addon members allow {m}'" for m in waiting),
+        )
+    return CheckResult(name, PASS, f"confirmed: {modules}")
+
+
 def check_person_export(ctx: Context) -> CheckResult:
     """Archives of information requests (`doctor person_export`, security 1.14 no. 2b):
     `warn` while one waits for its hand-over in state/person-export/, `fail` for one
@@ -5211,6 +5248,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("identity", check_identity),
     ("realm", check_realm),
     ("paperless_gate", check_paperless_gate),
+    ("people_members", check_people_members),
     ("rollback_window", check_rollback_window),
     ("upgrade_changes", check_upgrade_changes),
     ("person_export", check_person_export),

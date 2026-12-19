@@ -614,6 +614,10 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
     cid = doc["correlation_id"]
     problems: list[str] = list(doc["problems"])
     notes: list[str] = []
+    if "work" in common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")):
+        # lib/person.py: erasures of the workplace are in no journal, so nothing to compare.
+        notes.append("the workplace is not checked: it keeps no erasure journal. After a "
+                     "restore of its database, erase again who was erased since that point")
     identity: dict = {"state": "not_checked", "skipped": {}}
     found: dict[str, list[int]] = {"account_back": [], "account_enabled": [], "group_back": []}
     gate = None
