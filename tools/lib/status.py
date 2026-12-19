@@ -681,22 +681,31 @@ def inactive_running(
     return sorted(found, key=lambda c: c.name)
 
 
-def addon_inventory(addon_path: Path, fallback_module: str) -> list[ExpectedService]:
+def addon_inventory(
+    addon_path: Path, fallback_module: str, core_profiles: set[str]
+) -> list[ExpectedService]:
     """Every service of one add-on's Compose file that `addon start` brings up.
 
-    An active add-on is expected in full, less the services that declare
-    `profiles`: `addon.sh` unsets `COMPOSE_PROFILES` before `up`, so such a
-    service never runs permanently. It is a one-shot one that `addon run`,
-    `person` and `restore` start with `docker compose run --rm` (`actions:` in
-    `papaia-app.yaml`); expecting it would report a healthy add-on as missing.
+    An active add-on is expected in full, less the services whose `profiles` are
+    all off. A profile is on as `up` reads it: `COMPOSE_PROFILES` of the add-on's
+    `.env`, else of the core's, both passed with `--env-file`. EspoCRM's websocket
+    service is such a permanent one. A service that stays off is a one-shot one
+    that `addon run`, `person` and `restore` start with `docker compose run --rm`
+    (`actions:` in `papaia-app.yaml`); expecting it would report a healthy add-on
+    as missing.
     `de.fidonis.module` is not part of the add-on contract, hence the fallback
     to the add-on's own name; without it such an add-on would land in `other`.
     """
     document = _load_yaml(addon_path / "docker-compose.yml")
+    try:
+        own = common.parse_env_file(addon_path / ".env").get("COMPOSE_PROFILES")
+    except (OSError, UnicodeDecodeError):
+        own = None
+    on = core_profiles if own is None else {p.strip() for p in own.split(",") if p.strip()}
     return [
         _expected(service, body, fallback_module=fallback_module, active=None)
         for service, body in _services(document).items()
-        if not _profiles_of(body)
+        if not (declared := _profiles_of(body)) or declared & on
     ]
 
 
@@ -878,7 +887,7 @@ def collect(
                 continue
             path = deployment.resolve_addon_path(entry, repo_root)
             addon_projects.append(
-                (deployment.addon_project(entry, repo_root), addon_inventory(path, name))
+                (deployment.addon_project(entry, repo_root), addon_inventory(path, name, active))
             )
 
     report = StatusReport(

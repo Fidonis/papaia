@@ -370,9 +370,9 @@ def test_addon_without_a_module_label_is_named_after_the_addon(stack):
 
 
 def test_a_profiled_addon_service_is_not_expected(stack):
-    """`addon start` unsets COMPOSE_PROFILES, so a profiled add-on service is a
-    one-shot one (`addon run`, `person`, `restore` start it with `run --rm`) and
-    its absence must not read as a missing container."""
+    """A profiled add-on service whose profile is off is a one-shot one (`addon
+    run`, `person`, `restore` start it with `run --rm`) and its absence must not
+    read as a missing container."""
     compose = stack["addon"] / "docker-compose.yml"
     compose.write_text(
         "services:\n"
@@ -387,6 +387,33 @@ def test_a_profiled_addon_service_is_not_expected(stack):
     assert report.aggregate_addons is Health.HEALTHY
     assert len(report.addons[0].containers) == 2
     assert "not deployed" not in status.format_table(report)
+
+
+@pytest.mark.parametrize(
+    ("addon_env", "profile"),
+    [("COMPOSE_PROFILES=websocket\n", "websocket"), (None, "oauth2-proxy")],
+    ids=["add-on .env", "core .env"],
+)
+def test_a_profiled_addon_service_that_is_switched_on_is_expected(stack, addon_env, profile):
+    """`up` reads COMPOSE_PROFILES from both env files (EspoCRM's websocket), so such
+    a service is a permanent one and its absence is a missing container."""
+    (stack["addon"] / "docker-compose.yml").write_text(
+        "services:\n"
+        "  paperless:\n    image: x\n"
+        "  paperless-db:\n    image: x\n"
+        f"  paperless-ws:\n    image: x\n    profiles: [{profile}]\n",
+        encoding="utf-8",
+    )
+    if addon_env:
+        (stack["addon"] / ".env").write_text(addon_env, encoding="utf-8")
+    (stack["config"] / ".env").write_text(
+        "COMPOSE_PROJECT_NAME=papaia\nCOMPOSE_PROFILES=oauth2-proxy\n", encoding="utf-8"
+    )
+
+    report = collect(stack, FakeDocker(healthy_core() + healthy_addon()), include_addons=True)
+
+    assert report.aggregate_addons is not Health.HEALTHY
+    assert len(report.addons[0].containers) == 3
 
 
 def test_profiles_filter_narrows_core_modules_and_groups(stack):
