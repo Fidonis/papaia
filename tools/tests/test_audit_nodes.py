@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_audit_delivery import Ingest
+from test_audit_delivery import Ingest, _legacy_pki_rows
 from test_node_shell import remote_node
 
 from lib import (
@@ -298,6 +298,43 @@ def test_only_rows_of_papaia_ctl_are_taken(world):
     assert (reports[0].taken, reports[0].released) == (2, 2)
     assert "no valid audit row of papaia-ctl" in reports[0].text()
     assert [row["source_seq"] for row in _rows(world.node_outbox)] == [3, 4]
+
+
+@pytest.mark.refused_audit_rows
+def test_rows_an_earlier_core_wrote_do_not_hold_a_node(world):
+    """Nothing delivered a node's outbox before: legacy rows head it on an upgraded
+    installation. They are taken, quarantined unchanged as on one host, and release the rest."""
+    legacy = _legacy_pki_rows(world.edge.config_dir, audit_outbox.QUARANTINE_LIMIT + 1)
+    _write(world.edge.config_dir, 2)
+
+    result, reports = world.deliver()
+
+    assert result.error is None and result.quarantined == len(legacy)
+    assert (reports[0].taken, reports[0].released) == (len(legacy) + 2, len(legacy) + 2)
+    assert world.node_outbox.read_bytes() == b""
+    found = audit_outbox.quarantined(world.config, "papaia-ctl")
+    assert [entry["line"].encode() for entry in found] == [
+        json.dumps({**json.loads(line), "source_seq": entry["source_seq"]}, sort_keys=True).encode()
+        for line, entry in zip(legacy, found, strict=True)
+    ]
+    assert all(entry["legacy"] is True for entry in found)
+    assert audit_outbox.hold_reason(world.config, "papaia-ctl") is None
+    assert [row["writer"] for row in world.ingest.stored()][-3:] == [
+        "papaia-ctl/realm-sync",
+        "papaia-ctl/realm-sync",
+        "papaia-ctl/audit-delivery",
+    ]
+
+
+def test_what_a_root_run_creates_is_handed_back(world, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        audit_nodes.config_owner, "give_back", lambda config, places: seen.append((config, places))
+    )
+    _write(world.edge.config_dir, 1)
+    world.deliver()
+    assert seen == [(world.config, audit_nodes._HAND_BACK)]
+    assert str(audit_nodes.STATE_DIR) in audit_nodes._HAND_BACK
 
 
 @pytest.mark.refused_audit_rows

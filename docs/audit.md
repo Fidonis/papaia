@@ -885,8 +885,12 @@ appending rows and saving that record takes the rows of that batch again: a row 
 papaia-audit twice under two numbers, never not at all. Keep the folder with the backups of
 the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
 `papaia-ctl/` and that pass the schema of papaia-audit are taken (a refused row would be
-quarantined, and three of them in an hour hold the delivery of the controller's own rows);
-the others, and every row after them, wait on the node. A node that is compromised can still
+quarantined, and three of them in an hour hold the delivery of the controller's own rows).
+Rows an earlier core wrote outside the schema ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)) are taken as well and quarantined
+unchanged, marked legacy, as on one host: nothing delivered a node's outbox before, so they
+may head it after an upgrade. Any other row that fails, and every row after it, waits on the
+node, which keeps warning in `doctor audit_outbox`: read the line in the node's outbox and
+remove or correct it there, leaving the counter file alone. A node that is compromised can still
 write false rows that pass, as it can issue false tokens when it runs Keycloak, which is
 why the row after a batch names the node.
 `doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that

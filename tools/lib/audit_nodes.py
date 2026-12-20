@@ -42,7 +42,15 @@ from typing import TYPE_CHECKING
 
 from papaia_kit.audit import AuditEventError, validate_event
 
-from . import audit_delivery, common, executor, node_audit_outbox, realm_sync
+from . import (
+    audit_delivery,
+    audit_outbox,
+    common,
+    config_owner,
+    executor,
+    node_audit_outbox,
+    realm_sync,
+)
 
 if TYPE_CHECKING:
     from .cluster import Cluster
@@ -138,8 +146,8 @@ def _parse(line: str) -> dict | None:
     """The row of one outbox line of a node, None when it is not one this log takes: a row
     papaia-audit accepts (the schema is checked here, as a refused row would be
     quarantined and three of them in an hour hold the delivery of the controller's own
-    rows) of the source papaia-ctl (the writer's prefix is the source papaia-audit
-    expects of this certificate)."""
+    rows; a legacy row of an earlier core excepted) of the source papaia-ctl (the writer's
+    prefix is the source papaia-audit expects of this certificate)."""
     try:
         row = json.loads(line, parse_constant=_refuse_constant)
     except ValueError:
@@ -154,7 +162,11 @@ def _parse(line: str) -> dict | None:
     try:
         validate_event(row)
     except AuditEventError:
-        return None
+        # Rows an earlier core wrote outside the schema: nothing delivered a node's outbox
+        # before, so such a row may head it. The delivery quarantines it unchanged, marked
+        # legacy and not counted by the circuit breaker, as on one host.
+        if not audit_outbox.legacy_row(audit_delivery.SOURCE, line.encode("utf-8")):
+            return None
     return row
 
 
@@ -304,6 +316,21 @@ def _release(
     report.released = count
 
 
+# A root run in the configuration directory of another account hands back what it created.
+_HAND_BACK = (
+    str(STATE_DIR),
+    "audit/outbox/papaia-ctl.jsonl",
+    "audit/outbox/papaia-ctl.seq",
+)
+
+
+def _hand_back(config_dir: Path) -> None:
+    try:
+        config_owner.give_back(Path(config_dir), _HAND_BACK)
+    except (OSError, config_owner.OwnerError):
+        pass  # the next run as the owner reports what it cannot open
+
+
 def _lock(config_dir: Path) -> int | None:
     folder = Path(config_dir) / STATE_DIR
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -360,5 +387,6 @@ def deliver_all(
                 report.error = str(exc)
         return result, reports
     finally:
+        _hand_back(config_dir)
         if lock is not None:
             os.close(lock)
