@@ -931,7 +931,13 @@ def approved_callers(
     for each audience, with the platform's own pairings, sorted. `doc`: the catalog
     being built (the audiences an opt-in of the chat relay may name come from it).
     RealmSyncError for a declaration or pairings file the realm sync refuses."""
-    from . import addon_azp, audit_report_account, envtree, me_area  # they reach this module
+    from . import (  # they reach this module
+        addon_azp,
+        audit_report_account,
+        envtree,
+        me_area,
+        rag_manager_access,
+    )
     from . import realm_sync as rs
 
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
@@ -940,6 +946,7 @@ def approved_callers(
         pairings
         + audit_report_account.platform_pairings(tree)
         + me_area.platform_pairings(tree)
+        + rag_manager_access.platform_pairings(tree)
     )
     found: dict[str, list[str]] = {}
     for audience in sorted({p.audience for p in counted if p.confirmed}):
