@@ -1750,6 +1750,7 @@ def build_plan(
     relay_jwks: list[dict] | None = None,
     chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
     members_confirmed: dict[tuple[str, str], frozenset[str]] | None = None,
+    person_policies: bool = True,
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
@@ -1761,7 +1762,9 @@ def build_plan(
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
     add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
     file (None: no file) and `chat_clients` the chat clients that run (chat_relay.
-    chat_clients; none: the relay is not planned)."""
+    chat_clients; none: the relay is not planned). `person_policies` is False where the
+    sync sets no client policy (external identity provider): nothing then makes a shared
+    audience person-only, so there is none to refuse."""
     clients: dict[str, ClientSpec] = {}
     own_roles: dict[str, set[str]] = {}
     visible: set[str] = set()
@@ -1787,6 +1790,9 @@ def build_plan(
 
     chain_owner = register.clients[CHAIN_HOLDER].owner
     person_audiences: set[str] = set()
+    # audience -> the first entry that uses it for a personal area, or lists `service` on it.
+    personal_areas: dict[str, str] = {}
+    for_services: dict[str, str] = {}
     origins: tuple[str, ...] | None = None
 
     names = [m.name for m in modules]
@@ -1831,6 +1837,10 @@ def build_plan(
                             f"{entry_label}: {audience} admits persons only; "
                             "identity must not list service"
                         )
+                    if entry.get("kind") == "me":
+                        personal_areas.setdefault(audience, entry_label)
+                    if identity and "service" in identity:
+                        for_services.setdefault(audience, entry_label)
                     if person_only or identity == ("person",):
                         person_audiences.add(audience)
                 elif isinstance(audience, str) and register.successor(audience, "audience"):
@@ -1885,8 +1895,21 @@ def build_plan(
         register.check(audience, "audience", "core profile audience")
         audiences.add(audience)
         identities.setdefault(audience, set()).update(admitted)
+        if "service" in admitted:
+            for_services.setdefault(audience, "a server of the core")
         if audience in PERSON_ONLY_AUDIENCES or set(admitted) == {"person"}:
             person_audiences.add(audience)
+
+    # A `kind: me` entry makes its audience person-only, for every entry that shares it: a
+    # tool declared for services would get no token for it (ADR 0045).
+    shared = sorted(personal_areas.keys() & for_services.keys())
+    if person_policies and shared:
+        audience = shared[0]
+        raise RealmSyncError(
+            f"{personal_areas[audience]}: {audience} is the audience of a personal area (kind me)"
+            f" and admits persons only, but {for_services[audience]} declares it for services;"
+            " give the personal area an audience of its own"
+        )
 
     _plan_chat_relay(
         register,
@@ -5185,6 +5208,7 @@ def sync_external_allowlist(
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
+            person_policies=False,
         )
         plan.notes.extend(four_eyes_notes)
         # Checked before the first write: a refused operator list changes nothing.
