@@ -23,6 +23,7 @@ from lib import (
     npm_provision,
     realm_hardening,
     realm_sync,
+    render_core,
     secrets,
     support,
     topology,
@@ -1220,3 +1221,71 @@ def test_a_topology_that_cannot_be_read_names_no_node():
     deployed = _clients_deployment(nodes=["hub"])
 
     assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def _chat_content_addon(inst: Installation, *, active: bool = True) -> None:
+    """An add-on with one LibreChat agent and one prompt, rendered as `start` does."""
+    content = inst.repo / "addons" / "notes" / "integration" / "ai" / "librechat"
+    (content / "agents").mkdir(parents=True, exist_ok=True)
+    (content / "agents" / "helper.yaml").write_text(
+        "id: agent_notes\nname: Notes\nprovider: Private-LLM\nmodel: m\n", encoding="utf-8"
+    )
+    (content / "prompts").mkdir(exist_ok=True)
+    (content / "prompts" / "summary.md").write_text(
+        "---\nname: Summary\ncommand: summary\n---\nSum up.\n", encoding="utf-8"
+    )
+    manifest = deployment.load(inst.config)
+    manifest["addons"] = [{"name": "notes", "path": "addons/notes", "active": active}]
+    deployment.save(inst.config, manifest)
+    render_core.render_librechat_addon_content(inst.config, inst.repo)
+
+
+def _chat_mounts(bundle: Path) -> dict[str, str]:
+    text = (bundle / render_core.LIBRECHAT_ADDON_OVERRIDE).read_text(encoding="utf-8")
+    assert common.is_generated_override(text)
+    librechat = yaml.safe_load(text)["services"]["librechat"]
+    assert isinstance(librechat["labels"]["org.papaia.addon-content"], str)
+    return {v["target"]: v["source"] for v in librechat["volumes"]}
+
+
+def test_the_node_of_librechat_gets_the_addon_agents_and_prompts(full: Installation):
+    topo = two_nodes(librechat="edge", websearch="edge")
+    _chat_content_addon(full)
+    project(full, topo)
+    edge = topology.bundle_dir(full.config, "edge")
+    internal = topology.bundle_dir(full.config, "internal")
+
+    there = f"{topo.nodes['edge'].config_dir}/ai/librechat"
+    assert _chat_mounts(edge) == {
+        "/app/api/data/addon-agents": f"{there}/addon-agents",
+        "/app/api/data/addon-prompts": f"{there}/addon-prompts",
+    }
+    assert (edge / "ai/librechat/addon-agents/notes__helper.yaml").is_file()
+    assert (edge / "ai/librechat/addon-prompts/notes__summary.md").is_file()
+    assert not (internal / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not (internal / "ai/librechat/addon-agents").exists()
+
+    # The add-on gone, the next render takes its content off the node again.
+    _chat_content_addon(full, active=False)
+    project(full, topo)
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not (edge / "ai/librechat/addon-agents").exists()
+    assert not (edge / "ai/librechat/addon-prompts").exists()
+
+
+def test_librechat_on_the_controller_mounts_the_addon_content_of_its_config_dir(
+    full: Installation,
+):
+    """The controller's Compose reads the overrides of its bundle, not of its config dir."""
+    _chat_content_addon(full)
+    project(full, two_nodes(localai="edge"))
+    internal = topology.bundle_dir(full.config, "internal")
+    edge = topology.bundle_dir(full.config, "edge")
+
+    assert _chat_mounts(internal) == {
+        "/app/api/data/addon-agents": f"{full.config}/ai/librechat/addon-agents",
+        "/app/api/data/addon-prompts": f"{full.config}/ai/librechat/addon-prompts",
+    }
+    assert not (internal / "ai/librechat/addon-agents").exists()
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not (edge / "ai/librechat/addon-agents").exists()
