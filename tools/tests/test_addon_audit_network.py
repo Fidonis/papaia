@@ -169,7 +169,14 @@ def test_the_render_needs_the_addon_directory(tmp_path):
 
 
 def test_a_core_below_the_generation_refuses_the_key(tmp_path):
-    result = _evaluate(_manifest(), _addon(tmp_path), _core(current=28))
+    addon = _addon(tmp_path)
+    built_for_it = _evaluate(_manifest(), addon, _core(current=28))
+    assert built_for_it.status == compat.STATUS_INCOMPATIBLE
+    assert "missing generation 29" in built_for_it.reason
+
+    manifest = _manifest()
+    manifest["requires"] = {"addon_api": [7, 16]}
+    result = _evaluate(manifest, addon, _core(current=28))
     assert result.status == compat.STATUS_INCOMPATIBLE
     assert "`networks.audit` (addon_api 29)" in result.reason
 
