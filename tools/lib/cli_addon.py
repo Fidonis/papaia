@@ -1185,7 +1185,8 @@ def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
         return
     for module in model_gateway.active_core_modules(config_dir):
         try:
-            manifest = model_gateway.core_manifest_for(config_dir, Path(repo_root), module)
+            manifest = model_gateway.core_manifest_for(config_dir, Path(repo_root), module,
+                                                       judged=True)
             aliases, classes, settings = model_gateway.core_module_judged(
                 config_dir, repo_root, module
             )

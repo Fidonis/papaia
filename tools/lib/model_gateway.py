@@ -82,7 +82,7 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
 # gateway judges each of their requests at the declared class, and a declaration above the
 # default route class would refuse every embedding of a fresh installation. The class
 # rises once the images name the class of each collection in `x-papaia-data-class`
-# (Fidonis/papaia#864).
+# (Fidonis/papaia#864, CLASS_HEADER_RELEASES).
 ROUTE_NEEDS: dict[str, tuple[str, str]] = {
     "papaia-rag-search": ("embeddings", "internal"),
     "papaia-rag-ingest": ("embeddings", "internal"),
@@ -99,6 +99,19 @@ PERSONAL_NEEDS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
         rag_images.PERSONAL_EMBEDDING_MODEL, "personal", rag_images.SEARCH_SERVICE,
         rag_images.SEARCH_PERSONAL,
     ),
+}
+# From these releases on every embedding request of the module names the class of its
+# collection in `x-papaia-data-class` (search server 0.7.0, ingester 1.2.0). Its key then
+# declares the top of the scale for every need: the gateway judges each request by the
+# class it names against the class of the route, so a collection above `internal` is
+# embedded on a route that takes its class. While the key declared `internal`, every
+# request for such a collection was refused with `class_exceeded`, on any route. The class
+# a module is judged by in the warnings of `start` and `doctor` stays the one above
+# (ROUTE_NEEDS, PERSONAL_NEEDS): the class every installation sends, not the highest a
+# collection may hold.
+CLASS_HEADER_RELEASES: dict[str, tuple[str, tuple[int, int, int]]] = {
+    "papaia-rag-search": (rag_images.SEARCH_SERVICE, rag_images.SEARCH_PERSONAL),
+    "papaia-rag-ingest": (rag_images.INGEST_SERVICE, rag_images.INGEST_CLASS_HEADER),
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
@@ -1128,11 +1141,21 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
-def core_manifest_for(config_dir: Path, repo_root: Path, module: str) -> dict:
+def names_request_class(repo_root: Path, module: str) -> bool:
+    """Whether the pinned release of a module of ROUTE_NEEDS names the class of each request
+    (CLASS_HEADER_RELEASES)."""
+    release = CLASS_HEADER_RELEASES.get(module)
+    return release is not None and rag_images.at_least(Path(repo_root), *release)
+
+
+def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
+                      judged: bool = False) -> dict:
     """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
     module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
     offers the feature, with the declared class. Without a rendered configuration such a
-    module needs nothing yet."""
+    module needs nothing yet. A module that names the class of each request declares the
+    top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it is judged by in
+    the warnings instead."""
     if module not in ROUTE_NEEDS:
         return core_manifest(Path(repo_root), CORE_MODULES[module][1])
     feature, declared = ROUTE_NEEDS[module]
@@ -1152,6 +1175,10 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str) -> dict:
         for need in needs:
             if need["alias"] == personal[0]:
                 need["max_class"] = model_routes.highest((need["max_class"], personal[1]))
+    if not judged and names_request_class(Path(repo_root), module):
+        top = model_routes.scale()[-1]
+        for need in needs:
+            need["max_class"] = top
     return {"exposes": [{"models": {"needs": needs}}]} if needs else {"exposes": []}
 
 
@@ -1248,6 +1275,9 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
     aliases, declared = core_module_needs(repo_root, module, config_dir)
     settings = core_request_classes(config_dir, module)
     if not settings:
+        if module in ROUTE_NEEDS:
+            manifest = core_manifest_for(config_dir, Path(repo_root), module, judged=True)
+            return aliases, module_need_classes(manifest), settings
         return aliases, declared, settings
     named = model_routes.highest(settings.values())
     judged = {alias: model_routes.lowest((cls, named)) for alias, cls in declared.items()}

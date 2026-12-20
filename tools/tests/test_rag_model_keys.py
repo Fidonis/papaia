@@ -154,15 +154,20 @@ def test_the_profile_off_makes_no_key(config_dir):
     assert gateway.keys == {}
 
 
-def _pinned_search(monkeypatch, release: tuple[int, int, int]) -> None:
+def _pinned_search(monkeypatch, release: tuple[int, int, int],
+                   ingest: tuple[int, int, int] | None = None) -> None:
     from lib import rag_images
 
     real = rag_images.pinned_version
-    monkeypatch.setattr(
-        rag_images, "pinned_version",
-        lambda root, service: release if service == rag_images.SEARCH_SERVICE
-        else real(root, service),
-    )
+
+    def pinned(root, service):
+        if service == rag_images.SEARCH_SERVICE:
+            return release
+        if service == rag_images.INGEST_SERVICE and ingest is not None:
+            return ingest
+        return real(root, service)
+
+    monkeypatch.setattr(rag_images, "pinned_version", pinned)
 
 
 def test_the_pinned_search_server_keeps_every_need_internal(config_dir):
@@ -173,14 +178,42 @@ def test_the_pinned_search_server_keeps_every_need_internal(config_dir):
     assert set(classes.values()) == {"internal"}
 
 
-def test_from_0_7_0_the_personal_model_is_declared_personal(config_dir, monkeypatch):
-    _pinned_search(monkeypatch, (0, 7, 0))
+def test_from_0_7_0_the_personal_model_is_judged_personal(config_dir, monkeypatch):
+    _pinned_search(monkeypatch, (0, 7, 0), ingest=(1, 1, 3))
     _config(config_dir, models=MODELS)
-    _, classes = model_gateway.core_module_needs(REAL_REPO, SEARCH, config_dir)
-    assert classes["papaia-embed"] == "personal"
-    assert classes["nomic-embed-text"] == classes["hosted-embed"] == "internal"
+    _, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, SEARCH)
+    assert judged["papaia-embed"] == "personal"
+    assert judged["nomic-embed-text"] == judged["hosted-embed"] == "internal"
     _, ingest = model_gateway.core_module_needs(REAL_REPO, INGEST, config_dir)
     assert set(ingest.values()) == {"internal"}
+
+
+def test_a_release_that_names_the_class_declares_the_top_of_the_scale(config_dir, monkeypatch):
+    # Search server 0.7.0 and ingester 1.2.0 name the class of the collection on every
+    # embedding. A key that declared `internal` refused every request for a collection above
+    # it, on any route; the class of the route alone decides now.
+    _pinned_search(monkeypatch, (0, 7, 0), ingest=(1, 2, 0))
+    _config(config_dir, models=MODELS)
+    top = model_routes.scale()[-1]
+    for module in (SEARCH, INGEST):
+        _, declared = model_gateway.core_module_needs(REAL_REPO, module, config_dir)
+        assert set(declared.values()) == {top}
+    _, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, INGEST)
+    assert set(judged.values()) == {"internal"}
+
+
+def test_the_key_of_a_release_that_names_the_class_is_replaced(config_dir, monkeypatch):
+    _config(config_dir, models=MODELS)
+    gateway = FakeLiteLLM()
+    model_gateway.sync(config_dir, REAL_REPO, gateway)
+    _pinned_search(monkeypatch, (0, 7, 0), ingest=(1, 2, 0))
+
+    changed, failed = model_gateway.sync(config_dir, REAL_REPO, gateway)
+
+    assert sorted(changed) == [INGEST, SEARCH] and failed == []
+    top = model_routes.scale()[-1]
+    for row in gateway.keys.values():
+        assert set(row["metadata"][model_gateway.NEED_CLASSES_KEY].values()) == {top}
 
 
 def test_the_compose_file_names_the_personal_model_and_the_internal_keys():
