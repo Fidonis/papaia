@@ -168,10 +168,12 @@ render it; the running proxy applies it within five seconds of the render.
 
 `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml` is created empty on the first
 render. An entry opens address ranges inside the company network for the add-ons it names.
-Two services of the stack are sources of their own and are named the same way: `papaia-audit`
-for an internal SIEM target ([audit.md](audit.md)) and `lifecycle` for a directory at a
-private address in the status sync of the federation
-([federation.md](federation.md#the-directory-at-a-private-address)):
+Three services of the stack are sources of their own and are named the same way: `papaia-audit`
+for an internal SIEM target ([audit.md](audit.md)), `lifecycle` for a directory at a private
+address in the status sync of the federation
+([federation.md](federation.md#the-directory-at-a-private-address)) and `litellm` for a declared
+inference host whose name resolves to a private address
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)):
 
 ```yaml
 - name: company-llm
@@ -183,7 +185,7 @@ private address in the status sync of the federation
 |---|---|
 | `name` | Short name, lower case (`a-z`, `0-9`, `-`, `_`, `.`) |
 | `ranges` | IP addresses or address ranges (CIDR). Required, not empty |
-| `addons` | The add-ons, or the sources `papaia-audit` and `lifecycle`, that may reach them. Required, not empty |
+| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle` and `litellm`, that may reach them. Required, not empty |
 
 The add-on still needs the host on its allow list, the protected hosts still win, and the
 proxy itself, its gateways and the egress networks of the add-ons stay unreachable whatever

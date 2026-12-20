@@ -364,8 +364,10 @@ checked:
 A provider whose certificate comes from the company PKI is therefore trusted once its root
 is imported as below; a provider with a certificate of a public CA works with or without
 imported roots. Both services read the file at their start: after a later import, setup
-names them and, when they run, the `docker restart` that loads the new roots. On another
-node they get the file with their node bundle. The mail sender still uses its own
+names them and, when they run, the `docker restart` that loads the new roots. LiteLLM reads
+it too while an [inference host of your own](model-gateway.md#an-inference-host-of-your-own)
+is declared, and setup then names it as well. On another node the two services get the file
+with their node bundle. The mail sender still uses its own
 defaults, so a company root does not reach it in this release.
 
 `papaia-ctl doctor` checks an https address of the platform catalog (check `modules`)
