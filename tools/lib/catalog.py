@@ -941,7 +941,11 @@ def approved_callers(
     from . import realm_sync as rs
 
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
-    plan, pairings = rs.installation_plan(tree, config_dir, repo_root, catalog_doc=doc)
+    # The catalog only reads `azp` here; refusing a shared audience is the realm
+    # sync's part, so a declaration it refuses does not stop the catalog.
+    plan, pairings = rs.installation_plan(
+        tree, config_dir, repo_root, catalog_doc=doc, person_policies=False
+    )
     counted = (
         pairings
         + audit_report_account.platform_pairings(tree)
