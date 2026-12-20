@@ -493,6 +493,22 @@ def test_with_an_external_provider_the_list_follows_the_confirmed_pairings(
     assert rs.sync(tree, config_dir, REPO, check=True) == 0
 
 
+def test_with_an_external_provider_a_shared_personal_area_audience_is_not_refused(
+    tmp_path, monkeypatch
+):
+    # The sync sets no person-only policy here, so the services of the audience stay served.
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    tools = {"id": "flow.runs", "kind": "rest", "audience": "flow"}
+    tools["identity"] = ["person", "service"]
+    area = {"id": "flow.me", "kind": "me", "audience": "flow", "identity": ["person"]}
+    flow = rs.Module("papaia-flow", [tools, area], {})
+    load = rs.load_modules
+    monkeypatch.setattr(rs, "load_modules", lambda *args: [*load(*args), flow])
+
+    assert rs.sync(tree, config_dir, REPO) == 0
+    assert _allowlist_file(config_dir).exists()
+
+
 def test_with_an_external_provider_a_waiting_write_pairing_is_not_on_the_list(tmp_path):
     waiting = ("papaia-me", "papaia-prefs", ["r", "w"], "pending", "host:anna", "host:anna")
     config_dir, tree = _external(tmp_path, "audit,me", waiting)
