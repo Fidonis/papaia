@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 import yaml
 from test_model_gateway import FakeLiteLLM
 
@@ -19,6 +20,13 @@ from lib import common, model_gateway, model_routes
 REAL_REPO = Path(__file__).resolve().parents[2]
 MASTER = "sk-synthetic-master"
 SEARCH, INGEST = "papaia-rag-search", "papaia-rag-ingest"
+
+
+@pytest.fixture(autouse=True)
+def _releases_without_the_class_header(monkeypatch):
+    """Each test names the releases it is about; by default the last ones that name no class
+    per request, whatever the checkout pins."""
+    _pinned_search(monkeypatch, (0, 5, 3), ingest=(1, 1, 3))
 
 
 def _config(config_dir: Path, *, profiles: str = "litellm,rag", models: list[dict]) -> None:
