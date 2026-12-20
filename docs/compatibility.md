@@ -571,23 +571,18 @@ name) stays next to the new one. The final stage sets the environment of the bas
 itself. apk keeps no log and no index cache, so the build stays reproducible.
 `tests/test_own_images_registry.py` reads the built image back and fails on a file
 that an older package version listed and no package lists any more, in this image
-and in the Debian-based ones. Today these are `krb5-libs` `1.22.4-r0` (CVE-2026-107364,
+and in the Debian-based ones. Today these are `krb5-libs` `1.22.5-r0` (CVE-2026-107364,
 CVE-2026-112315 to CVE-2026-112323, CVE-2026-118380, CVE-2026-119079,
 CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200, fixed from
-`1.22.3-r0` on; `1.22.4-r0` is the version the repositories of the base serve),
-which the pinned `python:3.12.16-alpine3.24` digest still carries in `1.22.2-r1`, and
-`libcrypto3` and `libssl3` `3.5.10-r0`: the base carries `3.5.9-r0` with
-CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
-`3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
-and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r35` for amd64 and
-`1.37.0-r32` for arm64: the base carries `1.37.0-r31` with CVE-2026-140044, fixed in
-`1.37.0-r32`, and the repositories serve `1.37.0-r35`, the successor of `1.37.0-r34`
-(CVE-2026-38754, CVE-2026-38753), for x86_64 only, and `sqlite-libs` `3.54.1-r1` for amd64 and
-`3.54.1-r0` for arm64: the base carries `3.53.4-r0` with CVE-2026-119373,
-CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`. The repositories serve
-`3.54.1-r1` (CVE-2026-119586 in the sqlite3 shell, which the image does not carry)
-for x86_64 only. Both platforms take the newer versions once the repositories serve
-them for aarch64 too.
+`1.22.3-r0` on), which the pinned `python:3.12.16-alpine3.24` digest still carries in
+`1.22.2-r1`, `libcrypto3` and `libssl3` `3.5.10-r0` (the base carries `3.5.9-r0` with
+CVE-2026-124709, a denial of service in the QUIC server of OpenSSL, fixed from
+`3.5.9-r2` on), `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r35` (the base
+carries `1.37.0-r31` with CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and
+CVE-2026-124747) and `sqlite-libs` `3.54.1-r1` (the base carries `3.53.4-r0` with
+CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`;
+`3.54.1-r1` also fixes CVE-2026-119586). These are the versions the repositories of the
+base serve, for both platforms.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.
