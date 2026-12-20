@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from papaia_kit.audit import AuditEventError, validate_event
+
 from . import audit_delivery, common, executor, node_audit_outbox, realm_sync
 
 if TYPE_CHECKING:
@@ -133,8 +135,10 @@ def _refuse_constant(name: str) -> object:
 
 
 def _parse(line: str) -> dict | None:
-    """The row of one outbox line of a node, None when it is not one this log takes: an
-    audit row of the source papaia-ctl (the writer's prefix is the source papaia-audit
+    """The row of one outbox line of a node, None when it is not one this log takes: a row
+    papaia-audit accepts (the schema is checked here, as a refused row would be
+    quarantined and three of them in an hour hold the delivery of the controller's own
+    rows) of the source papaia-ctl (the writer's prefix is the source papaia-audit
     expects of this certificate)."""
     try:
         row = json.loads(line, parse_constant=_refuse_constant)
@@ -145,7 +149,13 @@ def _parse(line: str) -> dict | None:
     writer = row.get("writer")
     if not isinstance(writer, str) or writer.partition("/")[0] != SOURCE_WRITER_PREFIX:
         return None
-    return row if node_audit_outbox.row_seq(line.encode("utf-8")) is not None else None
+    if node_audit_outbox.row_seq(line.encode("utf-8")) is None:
+        return None
+    try:
+        validate_event(row)
+    except AuditEventError:
+        return None
+    return row
 
 
 # ── the steps ─────────────────────────────────────────────────────────────────
@@ -195,8 +205,8 @@ def _take_over(config_dir: Path, node: str, answer: dict, report: NodeReport) ->
         row = _parse(line)
         if row is None:
             report.notes.append(
-                "a row of its outbox is not an audit row of papaia-ctl: it and the rows after "
-                "it wait on the node"
+                "a row of its outbox is no valid audit row of papaia-ctl: it and the rows "
+                "after it wait on the node"
             )
             break
         fresh.append((row["source_seq"], row, sha))

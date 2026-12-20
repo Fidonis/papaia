@@ -884,9 +884,11 @@ seen from the node), so a repeated run takes no row twice. A run that stops betw
 appending rows and saving that record takes the rows of that batch again: a row may reach
 papaia-audit twice under two numbers, never not at all. Keep the folder with the backups of
 the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
-`papaia-ctl/` are taken, and papaia-audit checks each one against its schema as for any
-source; a node that is compromised can still write false rows of that kind, as it can
-issue false tokens when it runs Keycloak, which is why the row after a batch names the node.
+`papaia-ctl/` and that pass the schema of papaia-audit are taken (a refused row would be
+quarantined, and three of them in an hour hold the delivery of the controller's own rows);
+the others, and every row after them, wait on the node. A node that is compromised can still
+write false rows that pass, as it can issue false tokens when it runs Keycloak, which is
+why the row after a batch names the node.
 `doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that
 warning in the summary of the check `nodes`.
 

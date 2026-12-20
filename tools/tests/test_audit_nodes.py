@@ -20,7 +20,15 @@ import pytest
 from test_audit_delivery import Ingest
 from test_node_shell import remote_node
 
-from lib import audit_delivery, audit_nodes, cli, executor, node_shell, realm_sync
+from lib import (
+    audit_delivery,
+    audit_nodes,
+    audit_outbox,
+    cli,
+    executor,
+    node_shell,
+    realm_sync,
+)
 
 
 class Loopback:
@@ -288,8 +296,26 @@ def test_only_rows_of_papaia_ctl_are_taken(world):
     _result, reports = world.deliver()
 
     assert (reports[0].taken, reports[0].released) == (2, 2)
-    assert "is not an audit row of papaia-ctl" in reports[0].text()
+    assert "no valid audit row of papaia-ctl" in reports[0].text()
     assert [row["source_seq"] for row in _rows(world.node_outbox)] == [3, 4]
+
+
+def test_a_row_papaia_audit_would_refuse_is_not_taken(world):
+    """It would be quarantined, and three of them hold the controller's own delivery."""
+    _write(world.edge.config_dir, 1)
+    broken = json.loads(world.node_outbox.read_bytes().splitlines()[0])
+    broken.update(source_seq=2, event="no_such_event")
+    with world.node_outbox.open("ab") as fh:
+        fh.write(json.dumps(broken, sort_keys=True).encode() + b"\n")
+    realm_sync.seq_path(world.node_outbox).write_text("2\n")
+
+    result, reports = world.deliver()
+
+    assert result.error is None
+    assert (reports[0].taken, reports[0].released) == (1, 1)
+    assert "no valid audit row" in reports[0].text()
+    assert [row["source_seq"] for row in _rows(world.node_outbox)] == [2]
+    assert audit_outbox.quarantined(world.config, "papaia-ctl") == []
 
 
 def test_a_line_that_is_no_row_holds_the_rows_after_it(world):
