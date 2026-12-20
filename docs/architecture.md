@@ -1450,9 +1450,8 @@ the content changes, the add-on is removed included. On start, `agents-init.js` 
   overwritten on the next start.
 - **Ids:** Agent ids are stored with the `agent_` prefix, so links use
   `?agent_id=agent_<id>`. Add-on prompts are keyed by add-on and `command`.
-- **Known limitation:** A distributed installation does not ship the override or
-  the two directories to a node bundle, so add-on agents and prompts are not
-  provisioned there (Fidonis/papaia#368).
+- **Distributed installation:** The node that runs LibreChat gets the override and
+  both directories in its bundle, with its own paths, at the next `start`.
 
 ### Seam 4 — Ingress (optional)
 
