@@ -57,6 +57,11 @@ default from `PAPAIA_DEFAULT_MODEL`; a model the operator named stays. Without e
 `setup` leaves the variable alone, so an existing installation does not start a download
 on its own.
 
+The same applies to the reranker: `setup --local-ai` names the shipped
+`bge-reranker-v2-m3` (about 440 MB) in `PAPAIA_DEFAULT_RERANK_MODEL` (alias
+`papaia-rerank`, [RAG](./rag.md)) unless a reranker is named there already, the render adds
+its download line, and `--no-local-ai` drops it again; a reranker the operator named stays.
+
 ## One key per module
 
 A module that declares model needs in its manifest (`exposes[].models.needs`, contract

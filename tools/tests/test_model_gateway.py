@@ -363,6 +363,30 @@ def test_no_local_ai_drops_a_shipped_default_but_keeps_an_own_one():
     assert _local_ai(own, enable_local_ai=False)[""]["PAPAIA_DEFAULT_MODEL"] == "mine"
 
 
+def test_local_ai_names_the_shipped_reranker():
+    tree = _local_ai({"": {"COMPOSE_PROFILES": "litellm"}}, enable_local_ai=True)
+    assert tree[""]["PAPAIA_DEFAULT_RERANK_MODEL"] == model_gateway.RERANKER_DEFAULT
+    assert model_gateway.RERANKER_DEFAULT in model_gateway.LOCAL_RERANKERS
+    # Its download joins LocalAI's list like the chat model's.
+    listed = model_gateway.with_default_download("", tree[""])
+    assert model_gateway.LOCAL_RERANKERS[model_gateway.RERANKER_DEFAULT] in listed
+
+
+def test_a_chosen_reranker_stays_and_none_is_named_without_the_flag():
+    own = {"": {"COMPOSE_PROFILES": "litellm", "PAPAIA_DEFAULT_RERANK_MODEL": "mine"}}
+    assert _local_ai(own, enable_local_ai=True)[""]["PAPAIA_DEFAULT_RERANK_MODEL"] == "mine"
+    untouched = _local_ai({"": {"COMPOSE_PROFILES": "litellm,localai"}})
+    assert untouched[""].get("PAPAIA_DEFAULT_RERANK_MODEL", "") == ""
+
+
+def test_no_local_ai_drops_the_shipped_reranker_but_keeps_an_own_one():
+    shipped = {"": {"COMPOSE_PROFILES": "localai",
+                    "PAPAIA_DEFAULT_RERANK_MODEL": model_gateway.RERANKER_DEFAULT}}
+    assert _local_ai(shipped, enable_local_ai=False)[""]["PAPAIA_DEFAULT_RERANK_MODEL"] == ""
+    own = {"": {"COMPOSE_PROFILES": "localai", "PAPAIA_DEFAULT_RERANK_MODEL": "mine"}}
+    assert _local_ai(own, enable_local_ai=False)[""]["PAPAIA_DEFAULT_RERANK_MODEL"] == "mine"
+
+
 # ── what a module needs ─────────────────────────────────────────────────────
 
 

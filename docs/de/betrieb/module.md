@@ -650,7 +650,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Ausgang kommt.
 - **Reranking über das Gateway.** Mit `PAPAIA_DEFAULT_RERANK_MODEL=bge-reranker-v2-m3` (Wurzel-`.env`,
   mehrsprachig, lokal über LocalAI, Download etwa 440 MB) ordnet ein Reranker die Treffer der
-  Textsuche neu. Der Suchserver ruft `papaia-rerank` mit seinem Modulschlüssel und nennt die
+  Textsuche neu. `setup --local-ai` trägt ihn ein, solange die Variable leer ist;
+  `--no-local-ai` nimmt ihn wieder heraus, ein selbst gewählter Reranker bleibt. Der Suchserver ruft `papaia-rerank` mit seinem Modulschlüssel und nennt die
   Datenklasse der Sammlung; liegt sie über der Klasse der Reranker-Route, lehnt das Gateway
   ab (`class_exceeded`, Audit-Zeile), und die Suche antwortet in ihrer eigenen Reihenfolge.
   Ein gehosteter Reranker mit `public` sieht so nie interne oder vertrauliche Texte. Auch

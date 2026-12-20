@@ -195,7 +195,8 @@ personal collection) fetch `RERANK_CANDIDATES` hits (50) and let a reranker orde
 - **Route.** The alias `papaia-rerank` maps onto `PAPAIA_DEFAULT_RERANK_MODEL` of the root
   `.env`. The shipped model is `bge-reranker-v2-m3` (multilingual, about 440 MB, LocalAI's
   llama.cpp backend, `src/ai/localai/models/bge-reranker-v2-m3.yaml`); naming it adds its
-  download to LocalAI's list. Another reranker is an entry of the LiteLLM overlay with
+  download to LocalAI's list. `setup --local-ai` names it when the variable is empty, and
+  `--no-local-ai` drops it again; a reranker the operator named stays. Another reranker is an entry of the LiteLLM overlay with
   `model_info.mode: rerank`.
 - **Key.** The search server's module key holds every route of mode `rerank`, with the class
   of its embeddings; `/v1/rerank` is a route module keys may call. The generated
