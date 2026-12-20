@@ -929,7 +929,7 @@ The add-on's name plays no part, so an add-on that does not serve the audience n
 its certificate, and neither does any add-on while two active add-ons declare the audience
 (the catalog refuses that anyway) or while an enabled core profile serves it itself (the
 `rag` profile serves `mcp-qdrant`). The add-on mounts `infra/audit/clients/<source>/`
-read-only in its MCP service, attaches `papaia-audit` and keeps its own outbox. `addon
+read-only in its MCP service, reaches `papaia-audit` (preferably through [`networks.audit`](#an-audit-network-of-the-add-ons-own), else `networks.attach`) and keeps its own outbox. `addon
 remove` and `addon uninstall` take the certificate back when no other active add-on serves
 the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
 re-reads at once, so further rows of that certificate are refused, and the folder is
@@ -966,6 +966,48 @@ empty one Docker created for an earlier core) stops the step as for the profile 
 `audit cert <source>` rotates the certificate; the add-on takes the new one at its next
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
+
+### An audit network of the add-on's own
+
+`networks.attach: [papaia-audit]` puts `papaia-audit` on the add-on's `app_network`, where
+it can reach every service of the add-on. From add-on contract generation 29 an add-on can
+give it a network of its own instead:
+
+```yaml
+requires:
+  addon_api: 29
+networks:
+  app_network: "${PAPAIA_PROJECT:-papaia}-crm-net"
+  audit:
+    network: "${PAPAIA_PROJECT:-papaia}-crm-audit"
+    services: [crm-mcp]
+```
+
+The add-on's `docker-compose.yml` creates the network and puts the listed services on it,
+next to the networks they need otherwise:
+
+```yaml
+services:
+  crm-mcp:
+    networks: [app, audit]
+networks:
+  audit:
+    name: ${PAPAIA_PROJECT:-papaia}-crm-audit
+    internal: true
+```
+
+The core attaches `papaia-audit` to this network and no other service; the tool server
+reaches it there as `https://papaia-audit:8443`. `papaia-ctl addon check`, install, upgrade
+and every render refuse the declaration, also with `--force`, when:
+
+- `network` is not scoped to the add-on, or is another network of the add-on or of the core;
+- the compose file does not create the network with `internal: true`;
+- the compose file puts another service on it, or does not put a listed one there (a service
+  in the network namespace of a listed one counts as on it);
+- `networks.attach` names `papaia-audit` as well.
+
+In a distributed installation such an add-on runs on the node of `papaia-audit`, as one
+that attaches it does. A core below generation 29 reports the add-on incompatible.
 
 ## Host audit journal
 

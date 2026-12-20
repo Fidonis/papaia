@@ -2298,7 +2298,8 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
 def cmd_addon_networks(args: argparse.Namespace) -> int:
     """Print, one per line, every network of an active add-on that a core override joins
     and the add-on's own compose file creates: its app network, its front network, its
-    isolated networks (addon_api 16) and its egress network.
+    isolated networks (addon_api 16), its audit network (addon_api 29) and its egress
+    network.
 
     `papaia-ctl start` chooses the core's overrides before the add-ons are up and counts
     these networks as present, so the core joins all of them in the same start and the
@@ -2324,6 +2325,9 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
             print(gen_override.front_network_name(name, config_dir))
         for isolated in gen_override.isolated_network_names(manifest, config_dir, addon_path):
             print(isolated)
+        audit_net = gen_override.audit_network_name(manifest, config_dir, addon_path)
+        if audit_net is not None:
+            print(audit_net)
         try:
             declaration = egress.addon_egress(manifest, config_dir, addon_path)
         except egress.EgressError:
