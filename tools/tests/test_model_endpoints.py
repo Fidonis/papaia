@@ -388,7 +388,8 @@ def test_a_lower_layer_cannot_copy_the_overlays_route(repo_root, config_dir, nam
         render_core.render(config_dir, repo_root)
 
 
-def test_the_gateway_reads_the_trust_bundle_only_with_a_declared_host(config_dir):
+def test_the_gateway_reads_the_trust_bundle_only_with_a_declared_host(repo_root, config_dir):
+    _setup(repo_root, config_dir)
     assert cli_pki._trust_readers(config_dir) == cli_pki.TRUST_READERS
 
     _set_root(config_dir, **{hosted_model.TRUSTED_VAR: ENDPOINT})
