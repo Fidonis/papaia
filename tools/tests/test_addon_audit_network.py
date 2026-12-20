@@ -57,9 +57,9 @@ def _render(manifest: dict, config_dir: Path, addon_path: Path | None) -> dict:
 def _core(current: int = 29) -> compat.CoreTarget:
     target = compat.resolve_core_target(REPO)
     return compat.CoreTarget(
-        version=target.version,
-        services=target.services,
+        platform_version=target.platform_version,
         addon_api=(1, current),
+        services=target.services,
         networks=target.networks,
     )
 
@@ -120,6 +120,13 @@ def test_papaia_audit_cannot_stay_in_attach(tmp_path):
     ("compose", "fragment"),
     [
         (_compose(internal=False), "internal: true"),
+        (
+            {
+                "services": {"crm-mcp": {"image": "busybox"}},
+                "networks": {"default": {"name": AUDIT, "internal": True}},
+            },
+            "compose network `default`",
+        ),
         (
             _compose(services={"crm-mcp": {"image": "busybox", "networks": ["app"]}}),
             "does not put on the network",

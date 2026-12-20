@@ -1001,7 +1001,8 @@ reaches it there as `https://papaia-audit:8443`. `papaia-ctl addon check`, insta
 and every render refuse the declaration, also with `--force`, when:
 
 - `network` is not scoped to the add-on, or is another network of the add-on or of the core;
-- the compose file does not create the network with `internal: true`;
+- the compose file does not create the network with `internal: true`, or names it `default`
+  (every service without a `networks:` list would join it unseen);
 - the compose file puts another service on it, or does not put a listed one there (a service
   in the network namespace of a listed one counts as on it);
 - `networks.attach` names `papaia-audit` as well.

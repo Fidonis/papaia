@@ -289,6 +289,10 @@ ADDON_API_GENERATIONS = {
         " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
         " (docs/people.md)"
     ),
+    29: (
+        "`networks.audit`: an internal network of the add-on for its audit rows, which only"
+        " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -595,4 +599,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 33, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 34, _SURFACE_CHANGED

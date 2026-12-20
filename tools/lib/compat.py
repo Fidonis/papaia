@@ -586,6 +586,12 @@ def check_audit_network(entry: tuple[str, list[str]] | None, addon_path: Path) -
             "networks.audit: the add-on's docker-compose.yml must create the network"
             f" {network!r} (as its `name:`) with internal: true"
         )
+    if "default" in keys:
+        # Every service that names no network joins `default`, so the list could not be
+        # told from what the compose file really puts there.
+        raise ValueError(
+            "networks.audit: the audit network must not be the compose network `default`"
+        )
     joined, sharing = set(), []
     for service, body in services.items():
         body = body if isinstance(body, dict) else {}
