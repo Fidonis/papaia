@@ -1473,7 +1473,7 @@ def _copy_path(source: Path, dest: Path) -> None:
 
 
 def _ship_addon_chat_content(config_dir: Path, staging: Path, node_dir: str) -> None:
-    """The LibreChat agents and prompts of the add-ons, for the node of LibreChat: the
+    """What the add-ons bring for LibreChat, for the node of LibreChat: the
     override `render` wrote, with the paths of that node, and the directories it mounts.
     The controller's own are in place in its config directory."""
     shipped = render_core.librechat_addon_override_for(config_dir, node_dir)

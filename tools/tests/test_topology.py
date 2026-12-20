@@ -1223,17 +1223,19 @@ def test_a_topology_that_cannot_be_read_names_no_node():
     assert topology.off_keycloak_node(deployed, "crm") is None
 
 
+# What an add-on brings for LibreChat: its subdirectory -> (rendered directory, suffixes).
+CHAT_CONTENT = render_core.LIBRECHAT_ADDON_CONTENT
+CHAT_DIRS = [f"ai/librechat/{dirname}" for dirname, _ in CHAT_CONTENT.values()]
+
+
 def _chat_content_addon(inst: Installation, *, active: bool = True) -> None:
-    """An add-on with one LibreChat agent and one prompt, rendered as `start` does."""
+    """An add-on with one LibreChat file of each kind, rendered as `start` does."""
     content = inst.repo / "addons" / "notes" / "integration" / "ai" / "librechat"
-    (content / "agents").mkdir(parents=True, exist_ok=True)
-    (content / "agents" / "helper.yaml").write_text(
-        "id: agent_notes\nname: Notes\nprovider: Private-LLM\nmodel: m\n", encoding="utf-8"
-    )
-    (content / "prompts").mkdir(exist_ok=True)
-    (content / "prompts" / "summary.md").write_text(
-        "---\nname: Summary\ncommand: summary\n---\nSum up.\n", encoding="utf-8"
-    )
+    for kind, (_, suffixes) in CHAT_CONTENT.items():
+        (content / kind).mkdir(parents=True, exist_ok=True)
+        (content / kind / f"helper{suffixes[0]}").write_text(
+            "id: notes_helper\nname: Notes\nprovider: Private-LLM\nmodel: m\n", encoding="utf-8"
+        )
     manifest = deployment.load(inst.config)
     manifest["addons"] = [{"name": "notes", "path": "addons/notes", "active": active}]
     deployment.save(inst.config, manifest)
@@ -1248,29 +1250,31 @@ def _chat_mounts(bundle: Path) -> dict[str, str]:
     return {v["target"]: v["source"] for v in librechat["volumes"]}
 
 
-def test_the_node_of_librechat_gets_the_addon_agents_and_prompts(full: Installation):
+def _mounted_from(config_dir: object) -> dict[str, str]:
+    return {
+        f"/app/api/data/{dirname}": f"{config_dir}/ai/librechat/{dirname}"
+        for dirname, _ in CHAT_CONTENT.values()
+    }
+
+
+def test_the_node_of_librechat_gets_what_the_addons_bring_for_it(full: Installation):
     topo = two_nodes(librechat="edge", websearch="edge")
     _chat_content_addon(full)
     project(full, topo)
     edge = topology.bundle_dir(full.config, "edge")
     internal = topology.bundle_dir(full.config, "internal")
 
-    there = f"{topo.nodes['edge'].config_dir}/ai/librechat"
-    assert _chat_mounts(edge) == {
-        "/app/api/data/addon-agents": f"{there}/addon-agents",
-        "/app/api/data/addon-prompts": f"{there}/addon-prompts",
-    }
-    assert (edge / "ai/librechat/addon-agents/notes__helper.yaml").is_file()
-    assert (edge / "ai/librechat/addon-prompts/notes__summary.md").is_file()
+    assert _chat_mounts(edge) == _mounted_from(topo.nodes["edge"].config_dir)
+    for dirname, suffixes in CHAT_CONTENT.values():
+        assert (edge / "ai/librechat" / dirname / f"notes__helper{suffixes[0]}").is_file()
     assert not (internal / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
-    assert not (internal / "ai/librechat/addon-agents").exists()
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
 
     # The add-on gone, the next render takes its content off the node again.
     _chat_content_addon(full, active=False)
     project(full, topo)
     assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
-    assert not (edge / "ai/librechat/addon-agents").exists()
-    assert not (edge / "ai/librechat/addon-prompts").exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)
 
 
 def test_librechat_on_the_controller_mounts_the_addon_content_of_its_config_dir(
@@ -1282,10 +1286,7 @@ def test_librechat_on_the_controller_mounts_the_addon_content_of_its_config_dir(
     internal = topology.bundle_dir(full.config, "internal")
     edge = topology.bundle_dir(full.config, "edge")
 
-    assert _chat_mounts(internal) == {
-        "/app/api/data/addon-agents": f"{full.config}/ai/librechat/addon-agents",
-        "/app/api/data/addon-prompts": f"{full.config}/ai/librechat/addon-prompts",
-    }
-    assert not (internal / "ai/librechat/addon-agents").exists()
+    assert _chat_mounts(internal) == _mounted_from(full.config)
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
     assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
-    assert not (edge / "ai/librechat/addon-agents").exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)

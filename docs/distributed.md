@@ -342,7 +342,7 @@ runs a proxy. An add-on on a remote node travels
 in that node's bundle, and `start --addons`, `addon start` and `addon stop` run it there.
 `ADDON_API` and the manifest contract are unchanged.
 
-The LibreChat agents and prompts of an add-on travel in the bundle of the node that runs
+What an add-on brings for LibreChat travels in the bundle of the node that runs
 LibreChat, which need not be the add-on's node. `start` installs them there.
 
 ## Security notes
