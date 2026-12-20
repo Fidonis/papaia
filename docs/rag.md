@@ -128,6 +128,16 @@ later step can offer the search server only in model specs whose models all have
 or above the class of the collections, with one header per spec, instead of one header for the
 whole chat. That needs a key of its own for the chat and is not part of this release.
 
+## Search test and tuning in the manager
+
+The manager's search test, gold-set runs, tuning wizard and knowledge-map drafts call the
+search server with the signed-in person's token, exchanged by `papaia-manager` for the
+audience `mcp-qdrant`, so the person's grants apply as in the chat. While the profile is on,
+the realm sync sets that exchange right itself: the platform pairing
+`papaia-manager -> mcp-qdrant` (effect r) and the optional scope `aud-mcp-qdrant` of the
+manager's client (`lib/rag_manager_access.py`). Without it Keycloak refuses the exchange and
+those pages report that the manager could not sign in at the search server.
+
 ## Web search beside the RAG system
 
 The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),

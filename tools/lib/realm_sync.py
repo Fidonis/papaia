@@ -408,7 +408,9 @@ PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
 # may still name: the manager reads the signed-in account's own preferences at `prefs`
 # (lib/me_area.py). Only the pair is a platform pairing; a further effect of the same pair
 # (a write) stays an ordinary pairing that waits for a second person.
-PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs")})
+# The manager also searches the RAG search server with the signed-in person's token while
+# the profile rag is on (lib/rag_manager_access.py).
+PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant")})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -4947,6 +4949,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             me_area,
             people_account,
             people_members,
+            rag_manager_access,
         )
 
         modules = load_modules(config_dir, repo_root, root)
@@ -4965,7 +4968,8 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             | audit_report_account.core_audiences(tree),
             profile_audiences=core_profile_audiences(config_dir, repo_root, register),
             platform_pairings=audit_report_account.platform_pairings(tree)
-            + me_area.platform_pairings(tree),
+            + me_area.platform_pairings(tree)
+            + rag_manager_access.platform_pairings(tree),
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
@@ -5274,7 +5278,12 @@ def installation_plan(
     built, for the audiences an opt-in of the chat relay may name; without it they are
     read from a catalog built here (`_chat_relay_inputs`). RealmSyncError for a
     declaration or a pairings file the realm sync refuses."""
-    from . import audit_report_account, me_area, people_account  # they import this module
+    from . import (  # they import this module
+        audit_report_account,
+        me_area,
+        people_account,
+        rag_manager_access,
+    )
 
     root = tree.get("", {})
     register = load_register()
@@ -5300,7 +5309,8 @@ def installation_plan(
         | audit_report_account.core_audiences(tree),
         profile_audiences=core_profile_audiences(config_dir, repo_root, register),
         platform_pairings=audit_report_account.platform_pairings(tree)
-        + me_area.platform_pairings(tree),
+        + me_area.platform_pairings(tree)
+        + rag_manager_access.platform_pairings(tree),
         relay_eligible=relay_eligible,
         relay_jwks=relay_jwks,
         chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
