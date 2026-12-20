@@ -39,17 +39,17 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     model server papaia does not run counts as outside, so the notice is never missed."""
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
     try:
-        found = hosted_model.route(config_dir, names)
+        found = hosted_model.routes(config_dir, names)
     except hosted_model.HostedModelError as exc:
         print(f"Model source: cannot be determined ({exc})")
         return
-    if found is None:
+    if not found:
         print(
             "Model source: inside the installation (the models run in the stack or on this host)."
         )
         return
-    host, port = found
-    print(f"Model source: outside the installation ({host}:{port}).")
+    targets = ", ".join(f"{host}:{port}" for host, port in found)
+    print(f"Model source: outside the installation ({targets}).")
     print(f"  {MODEL_OUTSIDE_NOTICE}")
 
 

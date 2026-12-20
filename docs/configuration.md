@@ -402,6 +402,15 @@ Root `.env`, read by `papaia-ctl checks run` and `doctor alerting`
 | `ALERT_DISK_PERCENT` | The check `core/disk` fails when a measured path (configuration, backup target, Docker's data root) is at least this full: 50 to 99, default 90 |
 | `ALERT_CHECKS_DISABLED` | Checks that do not run, as `<add-on>/<id>` or `core/<id>`, separated by commas. Empty: every check runs |
 
+## Model endpoint variable
+
+Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)). Empty by default.
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+
 ## Hosted test model variable
 
 Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration

@@ -31,10 +31,11 @@ Model source: outside the installation (models.example.org:443).
   Inhalte der Anfragen verlassen Ihr Netz. Prüfen Sie Auftragsverarbeitung und Übermittlung.
 ```
 
-Every model server papaia does not run counts as outside, also one in the company network. In
-this release the only such route is the hosted test model of a test stack
-([hosted-test-model.md](hosted-test-model.md)); otherwise the summary reads `Model source:
-inside the installation`.
+Every model server papaia does not run counts as outside, also one in the company network. Such
+a route is either an inference host the operator declared
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) or the hosted test model of
+a test stack ([hosted-test-model.md](hosted-test-model.md)); otherwise the summary reads `Model
+source: inside the installation`.
 
 ## The direct route to the SQL source (K-14)
 

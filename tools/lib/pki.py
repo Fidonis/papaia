@@ -14,7 +14,8 @@ to its compose file. papaia-ctl issues them with the host's openssl into
 
 and keeps the one trust bundle of the installation, `<config>/certs/trust/ca-bundle.pem`:
 the platform CA plus the company roots the operator imported (`setup --ca-bundle`). A
-service that needs it mounts it read-only; no core compose file does so yet.
+service that needs it mounts it read-only; of the core only LiteLLM reads it, from its
+mount of `certs`, for a declared inference host (lib/hosted_model.py).
 
 Every run is idempotent: it issues what is missing, renews a leaf once two thirds of its
 lifetime have passed or its request or CA changed, and removes what is no longer asked
@@ -159,7 +160,7 @@ def pki_dir(config_dir: Path) -> Path:
 
 
 def trust_bundle_path(config_dir: Path) -> Path:
-    """The one place of the trust anchors (BE-04). Not mounted by a core service yet."""
+    """The one place of the trust anchors (BE-04)."""
     return config_dir / "certs" / "trust" / "ca-bundle.pem"
 
 
