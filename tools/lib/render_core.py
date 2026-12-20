@@ -32,7 +32,7 @@ import shutil
 import stat
 import sys
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 import yaml
@@ -1031,6 +1031,26 @@ def render_librechat_addon_content(config_dir: Path, repo_root: Path) -> list[st
     }
     common.atomic_write(override_path, _dump_override(override))
     return warnings
+
+
+def librechat_addon_override_for(
+    config_dir: Path, host_config_dir: str
+) -> tuple[str, list[str]] | None:
+    """The override of the add-ons' LibreChat content for a host whose config directory is
+    `host_config_dir`, and the content directories it mounts there, relative to a config
+    directory; None without add-on content (lib/topology.py)."""
+    path = config_dir / LIBRECHAT_ADDON_OVERRIDE
+    if not path.is_file():
+        return None
+    override = yaml.safe_load(path.read_text(encoding="utf-8"))
+    content: list[str] = []
+    for mount in override["services"]["librechat"]["volumes"]:
+        # The mount target names the directory: `source` is spelled as the render's
+        # --config-dir was, which need not be how this run spells it.
+        rel = f"ai/librechat/{PurePosixPath(mount['target']).name}"
+        mount["source"] = f"{host_config_dir}/{rel}"
+        content.append(rel)
+    return _dump_override(override), content
 
 
 def _parse_structured(suffix: str, text: str, label: str):

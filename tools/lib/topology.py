@@ -1472,6 +1472,20 @@ def _copy_path(source: Path, dest: Path) -> None:
         shutil.copy2(source, dest)
 
 
+def _ship_addon_chat_content(config_dir: Path, staging: Path, node_dir: str) -> None:
+    """What the add-ons bring for LibreChat, for the node of LibreChat: the
+    override `render` wrote, with the paths of that node, and the directories it mounts.
+    The controller's own are in place in its config directory."""
+    shipped = render_core.librechat_addon_override_for(config_dir, node_dir)
+    if shipped is None:
+        return
+    override, content = shipped
+    common.atomic_write(staging / render_core.LIBRECHAT_ADDON_OVERRIDE, override)
+    if node_dir != str(config_dir):
+        for rel in content:
+            _copy_path(config_dir / rel, staging / rel)
+
+
 @dataclass
 class NodeBundle:
     node: str
@@ -1591,6 +1605,8 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    if "librechat" in services:
+        _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
     # --- add-ons placed on this node ------------------------------------
     node_addons: list[dict] = []

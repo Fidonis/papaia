@@ -350,6 +350,9 @@ without `--node`. On another node the render leaves the server off the add-on's 
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)
 runs on the controller as well and reaches the bridge there directly.
 
+What an add-on brings for LibreChat travels in the bundle of the node that runs
+LibreChat, which need not be the add-on's node. `start` installs them there.
+
 ## Security notes
 
 - **The edge is the trust anchor of whatever runs there.** With Keycloak at the edge, a
