@@ -772,12 +772,17 @@ _model_keys_sync() {
             MODEL_KEY_CHANGED_CORE=*) core_changed+=" ${line#MODEL_KEY_CHANGED_CORE=}" ;;
         esac
     done <<< "$out"
-    # A core module (the workplace): its services are recreated so they read the new key.
+    # A core module (the workplace, the search server, the ingester): its services are
+    # recreated so they read the new key. The sync writes the key into the configuration
+    # bundle, and Compose reads the checkout copy the start materialised before `up`: copy
+    # the bundle again first, or the services come back with the old key (the master key
+    # of an installation up to 1.14, none on a first start).
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"
         _core_compose_args "$addons"
         # shellcheck disable=SC2086  # the service names are single words
-        if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
+        if ! py_cli materialize-core \
+            || ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 up -d --no-deps --force-recreate $core_changed; then
             error "Core service(s)${core_changed} not started again with the new model key."
             MODEL_KEYS_NOT_RESTARTED+="${core_changed}"
