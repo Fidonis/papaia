@@ -104,7 +104,7 @@ PERSONAL_NEEDS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
     ),
 }
 # From these releases on every embedding request of the module names the class of its
-# collection in `x-papaia-data-class` (search server 0.7.0, ingester 1.2.0). Its key then
+# collection in `x-papaia-data-class` (search server 0.7.0, ingester 1.4.0). Its key then
 # declares the top of the scale for every need: the gateway judges each request by the
 # class it names against the class of the route, so a collection above `internal` is
 # embedded on a route that takes its class. While the key declared `internal`, every

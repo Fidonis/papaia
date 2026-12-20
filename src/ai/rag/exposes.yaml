@@ -505,7 +505,7 @@ exposes:
         data_class_max: internal
         rights_check: server
         role_hint: "Collection administrators only"
-      # From qdrant-mcp-rbac 0.6.0 on; the pinned 0.5.3 does not offer it yet.
+      # From qdrant-mcp-rbac 0.7.0 on; 0.5.3 does not offer it.
       - name: set_collection_class
         version: 1
         title: {de: "Datenklasse festlegen", en: "Set data class"}

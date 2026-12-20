@@ -115,9 +115,9 @@ names its embedding model, and declare `internal` for each. The class guard ther
 every embedding: a route whose class is below `internal` (a hosted route the operator set to
 `public`) refuses it with `class_exceeded` and one audit row.
 
-Up to search server 0.6 and ingester 1.1 the images send no class per request, so every
+Up to search server 0.5 and ingester 1.1 the images send no class per request, so every
 request counts as `internal`, the default class of a collection. From search server 0.7.0
-and ingester 1.2.0 on they name the class of the collection in `x-papaia-data-class`; the
+and ingester 1.4.0 on they name the class of the collection in `x-papaia-data-class`; the
 keys then declare `professional_secret` for every embedding route, and the gateway judges
 each request by the collection it embeds for against the class of the route
 (Fidonis/papaia#864). A collection above `internal` is therefore embedded only on a route
@@ -248,7 +248,7 @@ Keep the web search in an installation whose collections are `public`, or set th
 
 ## Audit rows of the search server
 
-From qdrant-mcp-rbac 0.6.0 on the search server writes one `papaia.audit/1` row per access
+From qdrant-mcp-rbac 0.7.0 on the search server writes one `papaia.audit/1` row per access
 decision (reads it refuses, changes of grants and of the data class of a collection) as the
 audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it already:
 
@@ -257,7 +257,7 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
   `/run/papaia/audit` (`AUDIT_TLS_DIR`);
 - the outbox lies on the named volume `qdrant-mcp-audit` at `/var/lib/qdrant-mcp-rbac`
   (`AUDIT_OUTBOX_PATH`); `qdrant-ingest-init` hands it to 999:999, the user of the image,
-  before the server starts, so a volume made while 0.5.3 ran is writable for 0.6.0;
+  before the server starts, so a volume made while 0.5.3 ran is writable for 0.7.0;
 - `qdrant-mcp` joins `papaia-audit-ingest-net` to reach `papaia-audit:8443`
   (`AUDIT_INGEST_URL`), as `AUDIT_SOURCE=mcp-qdrant`.
 
@@ -271,7 +271,7 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class` of 0.6.0, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|

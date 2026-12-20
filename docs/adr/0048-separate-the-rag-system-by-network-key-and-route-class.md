@@ -27,7 +27,7 @@ the search server could not tell which collections the models of the chat may re
 
 Collections now carry a data class (`_collection_meta.data_class`, default `internal`, the
 scale of the kit), and the search server returns only collections whose class is at most the
-route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
+route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
 
 ## Decision
 
@@ -54,7 +54,7 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
    extraction network with the hardening of decision 1 and without connections of its own.
 7. **Audit rows of the search server.** The profile issues the audit certificate of the
    source `mcp-qdrant`, the audience it serves itself, and gives the search server an outbox
-   volume and the audit network; the search server writes rows from 0.6.0 on.
+   volume and the audit network; the search server writes rows from 0.7.0 on.
 8. **Personal collections.** The search server embeds the personal collections of 0.7.0 with
    the gateway's local embedding alias `papaia-embed` (`PERSONAL_EMBEDDING_MODEL`). The class
    its module key declares for that alias follows the pinned release: `internal` while the
@@ -235,7 +235,7 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   a collection and of a route.
 - An installation with a hosted route at `public` finds only `public` collections in the chat
   until the operator raises the header and accepts that every model of the chat reads them.
-- Decisions 3, 6 and 7 take effect with the pins of qdrant-mcp-rbac 0.6.0 and of the ingester
+- Decisions 3, 6 and 7 take effect with the pins of qdrant-mcp-rbac 0.7.0 and of the ingester
   that reads `QI_DOCLING_URL` (Fidonis/papaia#864); until then the settings are ignored.
 - With the pins of qdrant-mcp-rbac 0.7.0 and qdrant-ingest 1.4.0 the search server and the
   ingester have no route out of the host (decisions 19 and 20). A source added in the

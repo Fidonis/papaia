@@ -197,7 +197,7 @@ def test_from_0_7_0_the_personal_model_is_judged_personal(config_dir, monkeypatc
 
 
 def test_a_release_that_names_the_class_declares_the_top_of_the_scale(config_dir, monkeypatch):
-    # Search server 0.7.0 and ingester 1.2.0 name the class of the collection on every
+    # Search server 0.7.0 and ingester 1.4.0 name the class of the collection on every
     # embedding. A key that declared `internal` refused every request for a collection above
     # it, on any route; the class of the route alone decides now.
     _pinned_search(monkeypatch, (0, 7, 0), ingest=(1, 2, 0))
