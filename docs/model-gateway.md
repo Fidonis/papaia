@@ -123,6 +123,100 @@ knowledge map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
 amendment 1, gives each with its reason, and a test fails on a new one. papaia-work calls
 with a module key of its own.
 
+## An inference host of your own
+
+A model server outside the stack, for example a GPU host in the company network, is a
+production route once the operator declares it. The declaration is the root variable, a
+comma-separated list of at most eight `https://host[:port]` addresses:
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
+```
+
+and the route is an entry of the overlay:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: papaia-chat
+    litellm_params:
+      model: hosted_vllm/my-large-model
+      api_base: https://inference.example.lan:8443/v1
+      api_key: os.environ/INFERENCE_HOST_API_KEY
+    model_info:
+      papaia_max_class: professional_secret
+```
+
+The key goes into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as `INFERENCE_HOST_API_KEY=...`; a
+host without authentication takes `api_key: none`. `papaia-ctl start` applies both.
+
+The render keeps an entry that leaves the stack only when all of these hold:
+
+- it comes from the overlay; an entry of the repository, a profile or an add-on fragment
+  cannot use the declaration;
+- its provider sends to `api_base` and nowhere else (the prefixes are listed in
+  [hosted-test-model.md](hosted-test-model.md#production-installations-no-route-outside-the-stack))
+  and `litellm_params` names no other endpoint;
+- `api_base` is an `https` URL on a declared host and port;
+- `api_key` is `os.environ/INFERENCE_HOST_<NAME>` (upper case) or `none`. Without a key
+  LiteLLM would fall back to a provider variable, and no other secret of the gateway may go
+  to the host. LiteLLM resolves `os.environ/` in any value, so every other reference in
+  `litellm_params` (a header, for instance) must name such a variable too. Each one needs a
+  value in `ai/litellm/.env`; `environment_variables` of the configuration may not set it;
+- it does not set `ssl_verify`: the certificate of the host is always verified.
+
+A declared host is a full name or an IP address: no short name, no loopback or link-local
+address, no user, path or query. By declaring it the operator states that the host may
+receive what the route's class allows: the class is the one of the overlay
+([Data class of a route](#data-class-of-a-route)), up to `professional_secret`, for the
+entry's name and for an alias that `PAPAIA_DEFAULT_MODEL` and its siblings point at it. An
+entry without `model_info.papaia_max_class` gets `PAPAIA_MODEL_MAX_CLASS` like every other
+route, so set the class on the entry where that default is meant for local models.
+
+**The way out.** LiteLLM reaches a declared host only through `papaia-egress` (row K-20 of the
+[communication matrix](network.md)), which opens exactly the declared hosts and ports. An
+address written as a private IP address is opened as that one address; a name that resolves
+to a private address needs an [internal target](egress.md#internal-targets-operators) for
+`litellm`:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml
+- name: inference
+  ranges: [10.20.0.15/32]
+  addons: [litellm]
+```
+
+While a route leaves the stack, `HTTPS_PROXY` and `HTTP_PROXY` of LiteLLM point at
+`papaia-egress`. The model services of the stack, the native LocalAI and the identity
+provider (the hosts of `OIDC_ISSUER` and `OIDC_TOKEN_URL`) are still reached directly, and
+so is the delivery of the audit rows. Every other HTTP call of LiteLLM that honours these
+variables goes to the exit, which refuses any target that is not a declared host: a webhook
+configured in the overlay, but also an MCP server or another service of the stack registered
+in LiteLLM.
+
+**Certificates.** The gateway trusts the public roots. While a declared host is a route it
+also trusts the installation's trust bundle, which holds the platform CA and the company
+roots imported with `papaia-ctl setup --ca-bundle=FILE` ([pki.md](pki.md)); it has one trust
+store, so this holds for every TLS connection it opens with that store. It reads the bundle
+at its start: after a later import, restart LiteLLM.
+
+**Checking it.** `papaia-ctl doctor model_endpoints` opens a TLS connection from the gateway
+to every declared host a route uses and names one it cannot reach or whose certificate it
+does not trust. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
+`Model source: outside the installation`.
+
+**Limits.**
+
+- `https` only: `papaia-egress` carries nothing else.
+- Single-host installations only; a distributed installation refuses the route.
+- The content of the requests leaves the host. Processing agreement and transfer are the
+  operator's matter.
+- Removing the variable while the overlay still names the host stops the render; remove both.
+- A model registered in the LiteLLM Admin UI does not pass through the render, and the exit
+  is only as firm as LiteLLM honouring the proxy variables; see
+  [the limits of the render rule](hosted-test-model.md#limits).
+
 ## Data class of a route
 
 Each model name carries the highest data class its route may receive, one class of the kit scale
