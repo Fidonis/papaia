@@ -760,10 +760,10 @@ def test_the_smallest_pool_stays_usable_with_rag_off(tmp_path):
 
 def test_the_extraction_network_takes_the_next_free_block_with_rag_and_gives_it_back(tmp_path):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=true")
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19", "--enable-rag=true")
     run_cli(inst.repo, inst.config, "render")
     subnets = _core_subnets(inst.config)
-    every = list(ipaddress.ip_network("10.212.0.0/20").subnets(new_prefix=24))
+    every = list(ipaddress.ip_network("10.212.0.0/19").subnets(new_prefix=24))
     extract = subnets["papaia-rag-extract-net"]
     assert extract in every[len(subnet_pool.CORE_NETWORKS):]
     # The core networks keep the addresses that depend on the pool alone.

@@ -1,0 +1,181 @@
+"""The networks of the profile rag beyond its fragment (lib/rag_network.py, ADR 0048
+decisions 19, 20 and 22): no route out for Qdrant, the search server and its bridge, the
+ingester's only way to its sources through papaia-egress, and the registry on a network of
+its own with the ingester."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import egress, rag_network
+
+REPO = Path(__file__).resolve().parents[2]
+FRAGMENT = REPO / "src" / "ai" / "rag" / "docker-compose.yml"
+
+
+def _config(tmp_path: Path, profiles: str, **extra: str) -> Path:
+    config_dir = tmp_path / "cfg"
+    (config_dir / "security").mkdir(parents=True)
+    values = {"PAPAIA_PROJECT": "papaia", "COMPOSE_PROFILES": profiles,
+              "OIDC_TOKEN_URL": "https://keycloak:8443/realms/papaia/protocol/openid-connect/token",
+              **extra}
+    (config_dir / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    return config_dir
+
+
+def _catalog(config_dir: Path, doc: dict) -> None:
+    path = config_dir / rag_network.CATALOG_JOBS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(doc))
+
+
+def test_the_four_services_of_the_profile_leave_the_routed_core_network():
+    services = yaml.safe_load(FRAGMENT.read_text())["services"]
+    for name in ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest"):
+        networks = services[name]["networks"]
+        assert "papaia-net" not in networks, name
+        assert rag_network.NETWORK in networks, name
+    declared = yaml.safe_load(FRAGMENT.read_text())["networks"]
+    assert declared[rag_network.NETWORK]["internal"] is True
+
+
+def test_no_override_without_the_profile_on_this_host(tmp_path):
+    assert rag_network.override(_config(tmp_path, "keycloak,litellm")) is None
+
+
+def test_peers_join_only_while_their_profile_runs_here(tmp_path):
+    doc = rag_network.override(_config(tmp_path, "rag,keycloak,litellm,manager"), connect=False)
+    services = doc["services"]
+    for peer in ("keycloak", "litellm", "papaia-manager"):
+        assert rag_network.NETWORK in services[peer]["networks"]
+    for absent in ("librechat", "me-web", "nginx-proxy-manager", "link-gateway"):
+        assert absent not in services
+
+
+def test_the_ingester_leaves_through_the_proxy_on_a_network_of_its_own(tmp_path):
+    doc = rag_network.override(_config(tmp_path, "rag,egress"), connect=False)
+    ingester = doc["services"]["qdrant-ingest"]
+    net = "papaia-papaia-rag-egress"
+    assert doc["networks"][net] == {"name": net, "internal": True}
+    assert set(ingester["networks"]) == {rag_network.NETWORK, "papaia-rag-extract-net", net}
+    assert ingester["environment"]["HTTPS_PROXY"] == "http://egress-papaia-rag:3128"
+    assert "keycloak" in ingester["environment"]["NO_PROXY"].split(",")
+    proxy = doc["services"][egress.SERVICE]["networks"]
+    assert proxy[net] == {"aliases": ["egress-papaia-rag"]}
+
+
+def test_the_direct_route_is_the_operators_choice(tmp_path):
+    plain = rag_network.override(_config(tmp_path / "a", "rag"), connect=False)
+    assert "papaia-net" not in plain["services"]["qdrant-ingest"]["networks"]
+    direct = rag_network.override(
+        _config(tmp_path / "b", "rag", RAG_INGEST_DIRECT_ROUTE="true"), connect=False
+    )
+    assert "papaia-net" in direct["services"]["qdrant-ingest"]["networks"]
+    assert "qdrant-mcp" not in direct["services"]
+
+
+def test_an_external_identity_provider_keeps_the_two_servers_routed(tmp_path):
+    doc = rag_network.override(
+        _config(tmp_path, "rag", AUTH_PROVIDER="external_oidc"), connect=False
+    )
+    assert "papaia-net" in doc["services"]["qdrant-mcp"]["networks"]
+    assert "papaia-net" in doc["services"]["qdrant-ingest"]["networks"]
+
+
+def test_the_registry_meets_the_ingester_on_an_internal_network(tmp_path):
+    doc = rag_network.override(_config(tmp_path, "rag,connect"), connect=True)
+    net = "papaia-papaia-rag-connect"
+    assert doc["networks"][net] == {"name": net, "internal": True}
+    assert doc["services"]["connect"]["networks"] == {net: {}}
+    ingester = doc["services"]["qdrant-ingest"]
+    assert net in ingester["networks"]
+    env = ingester["environment"]
+    assert env["QI_CONNECT_URL"] == "https://connect:8080"
+    assert env["QI_CONNECT_TOKEN_URL"].startswith("https://keycloak:8443/")
+    assert env["QI_CONNECT_CLIENT_CERT"].endswith("/client.crt")
+    assert "papaia-connect-net" not in ingester["networks"]
+
+
+def test_the_allow_list_follows_the_catalog(tmp_path):
+    config_dir = _config(tmp_path, "rag", RAG_INGEST_EGRESS_ALLOW="files.example.org:8443")
+    _catalog(config_dir, {
+        "sources": [
+            {"name": "nc", "type": "webdav", "url": "https://cloud.example.com/remote.php/dav"},
+            {"name": "plain", "type": "webdav", "url": "http://old.example.com/dav"},
+            {"name": "nas", "type": "smb", "host": "nas.example.com", "share": "docs"},
+        ],
+        "jobs": [
+            {"id": "a", "source": {"ref": "nc"}},
+            {"id": "b", "source": {"type": "s3", "bucket": "docs", "region": "eu-central-1"}},
+            {"id": "c", "source": {"type": "sharepoint", "tenant_id": "t", "client_id": "c",
+                                   "certificate": "x", "site": "s"}},
+        ],
+    })
+    allow, blocked = rag_network.catalog_targets(config_dir)
+    hosts = {a["host"]: a["ports"] for a in allow}
+    assert hosts["cloud.example.com"] == [443]
+    assert hosts["files.example.org"] == [8443]
+    assert "docs.s3.eu-central-1.amazonaws.com" in hosts
+    assert "graph.microsoft.com" in hosts and "login.microsoftonline.com" in hosts
+    assert "old.example.com" not in hosts
+    assert any("plain (webdav)" in b and "https only" in b for b in blocked)
+    assert any("nas (smb)" in b for b in blocked)
+
+
+def test_a_service_name_is_never_on_the_allow_list(tmp_path):
+    config_dir = _config(tmp_path, "rag")
+    _catalog(config_dir, {"sources": [{"name": "x", "type": "webdav", "url": "https://qdrant/x"}]})
+    allow, blocked = rag_network.catalog_targets(config_dir)
+    assert allow == []
+    assert any("single label" in b for b in blocked)
+
+
+def test_the_proxy_source_carries_the_opened_ranges(tmp_path):
+    config_dir = _config(tmp_path, "rag")
+    (config_dir / egress.INTERNAL_TARGETS_FILE).write_text(
+        "- name: nextcloud-lan\n  ranges: [192.168.10.20/32]\n  addons: [papaia-rag]\n"
+    )
+    _catalog(config_dir, {"sources": [
+        {"name": "nc", "type": "webdav", "url": "https://192.168.10.20/remote.php/dav"}]})
+    source = rag_network.egress_source(config_dir)
+    assert source["name"] == "papaia-rag"
+    assert source["allow"] == [{"host": "192.168.10.20", "ports": [443]}]
+    assert source["internal"] == ["192.168.10.20/32"]
+
+
+def test_a_bad_operator_entry_stops_the_render(tmp_path):
+    config_dir = _config(tmp_path, "rag", RAG_INGEST_EGRESS_ALLOW="no-port")
+    with pytest.raises(rag_network.RagNetworkError):
+        rag_network.catalog_targets(config_dir)
+
+
+def test_the_ingester_secret_exists_before_its_container_starts(tmp_path, monkeypatch):
+    """The realm sync runs after the containers are up. Generated only there, the secret
+    reached the ingester at the next start; the override now writes it first."""
+    from lib import me_connect, rag_ingest_account
+
+    monkeypatch.setattr(me_connect, "rag_service_registered", lambda: True)
+    config_dir = _config(tmp_path, "rag,connect,keycloak")
+    for rel in (rag_network.PLATFORM_CA, rag_network.LOCAL_CA):
+        (config_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (config_dir / rel).write_text("-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n")
+    (config_dir / "ai" / "rag").mkdir(parents=True, exist_ok=True)
+    (config_dir / "ai" / "rag" / ".env").write_text("QDRANT_API_KEY=x\n")
+    assert rag_network.generate_override(config_dir) is not None
+    first = rag_ingest_account.secret(config_dir, create=False)
+    assert first
+    rag_network.generate_override(config_dir)
+    assert rag_ingest_account.secret(config_dir, create=False) == first
+    assert (config_dir / rag_network.TRUST_DIR / "ca.pem").read_text().count("BEGIN") == 2
+
+
+def test_a_client_certificate_for_profiles_that_are_off_is_no_request():
+    from lib import pki
+
+    block = {"services": [{"name": "qdrant-ingest", "client": {"with_profiles": ["connect"]}}]}
+    assert pki.parse_request(block, "rag", "rag/pki.yaml", profiles={"rag"}) == []
+    [request] = pki.parse_request(block, "rag", "rag/pki.yaml", profiles={"rag", "connect"})
+    assert request.client and not request.dns

@@ -793,6 +793,7 @@ def test_a_module_key_is_made_with_the_judged_routes_only(config_dir, tmp_path):
     assert row["allowed_routes"] == [
         "/v1/chat/completions", "/chat/completions",
         "/v1/embeddings", "/embeddings",
+        "/v1/rerank", "/rerank",
         "/v1/models", "/models",
     ]
     assert list(model_gateway.MODULE_ROUTES) == row["allowed_routes"]

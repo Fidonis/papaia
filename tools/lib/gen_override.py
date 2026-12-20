@@ -445,6 +445,16 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     registry = me_connect.generate_override(config_dir)
     if registry is not None:
         written.append(registry)
+    # The internal network of the profile rag, its peers and the ingester's way out
+    # through papaia-egress (lib/rag_network.py).
+    from . import rag_network  # it imports me_connect and egress, as this module does
+
+    try:
+        rag_net = rag_network.generate_override(config_dir)
+    except rag_network.RagNetworkError as exc:
+        raise ValueError(f"rag: {exc}") from None
+    if rag_net is not None:
+        written.append(rag_net)
     # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
     siem = audit.generate_siem_override(config_dir)
     if siem is not None:

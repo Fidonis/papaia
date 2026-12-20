@@ -71,12 +71,13 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
 # The networks of each service (Fidonis/papaia#861): the text extractors parse foreign
 # documents and sit on the internal extraction network alone, with the ingester and the
 # search server (the text of a person's own documents, ADR 0048 decision 13) as their only
-# peers; the services the chat, the manager and the edge reach stay on papaia-net.
+# peers. The other services have no route out either (ADR 0048 decision 19): they sit on the
+# internal papaia-rag-net, which the generated override joins to their callers.
 NETWORKS = {
-    "qdrant": ["papaia-net"],
-    "qdrant-mcp": ["papaia-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
-    "qdrant-mcp-tls": ["papaia-net"],
-    "qdrant-ingest": ["papaia-net", "papaia-rag-extract-net"],
+    "qdrant": ["papaia-rag-net"],
+    "qdrant-mcp": ["papaia-rag-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
+    "qdrant-mcp-tls": ["papaia-rag-net"],
+    "qdrant-ingest": ["papaia-rag-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-rag-extract-net"],
     "qdrant-ingest-docling": ["papaia-rag-extract-net"],
 }

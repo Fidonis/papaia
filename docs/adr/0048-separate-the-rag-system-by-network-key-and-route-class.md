@@ -158,6 +158,50 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
     only on the server's node and otherwise warns with the pairing, instead of naming a
     service the node does not run. A gateway route for add-ons would need a placement rule
     for add-on callers first.
+19. **Qdrant, the search server, its bridge and the ingester have no route out of the host.**
+    With the pins that read the internal signing keys (decision 9) they leave `papaia-net`
+    for `papaia-rag-net`, an internal network of the fragment. A generated override
+    (`docker-compose.rag-net.override.yml`, lib/rag_network.py) attaches exactly the peers
+    that call into the profile or that it calls, and only while their profile runs on the
+    host: Keycloak, LiteLLM, LibreChat, papaia-manager, me-web, the edge proxy and the link
+    gateway. `doctor rag` fails when one of the four services sits on a network with a
+    route, apart from what the operator chose (decision 20, direct port access).
+20. **The ingester reaches its sources through papaia-egress, and only those.** It gets an
+    internal network of its own with the proxy (alias `egress-papaia-rag`) and
+    `HTTPS_PROXY`; its allow list is rendered from the hosts the job catalog names, plus
+    `RAG_INGEST_EGRESS_ALLOW`. The render runs with `start` and with `papaia-ctl rag
+    egress`, which the operator runs after a source was added in the manager; the proxy
+    reads the new list within seconds. Internal addresses (a Nextcloud in the company LAN,
+    the common case) stay refused until the operator opens their range for the source
+    `papaia-rag` in `security/egress-internal-targets.yaml`, as for any add-on. The proxy
+    only tunnels, so sftp, smb, ftp, imap and plain-http sources cannot pass it: the
+    operator either moves them to https (WebDAV, S3) or sets `RAG_INGEST_DIRECT_ROUTE=true`,
+    which puts the ingester on `papaia-net` as well; `doctor rag` warns while it does and
+    names every catalog source that cannot pass the proxy while it does not. A narrow direct
+    route in the manner of the SQL uplink (host rules per source) is the later step.
+21. **Reranking goes through the gateway, judged by the class of the collection.** The
+    search server's module key holds every route of LiteLLM's mode `rerank` with the class
+    of its embeddings (`RERANK_NEEDS`), and `/v1/rerank` is a route a module key may call.
+    The alias `papaia-rerank` maps onto `PAPAIA_DEFAULT_RERANK_MODEL`; the shipped model is
+    `bge-reranker-v2-m3` (multilingual) on LocalAI's llama.cpp backend, reached with
+    LiteLLM's `hosted_vllm` provider so the route counts as local. `start` hands the search
+    server `RERANK_MODEL=papaia-rerank` only while that route exists. Each rerank request
+    names the class of the collection in `x-papaia-data-class`, so the class guard keeps
+    confidential texts off a reranker whose route is below their class (a hosted one at
+    `public`); a refused rerank leaves the search order as it is and is one audit row.
+    The shipped reranker runs on the host, but the core does not raise its route: ADR 0031
+    leaves every route class above `internal` to the operator (overlay or
+    `PAPAIA_MODEL_MAX_CLASS`). Until the operator raises `papaia-rerank` to `confidential`,
+    confidential collections are searched without reranking.
+    The kit names no `rerank` feature, so a reranker is not listed in the catalog.
+22. **The ingester meets the connection registry on a network of their own.** The registry's
+    network `papaia-connect-net` has a route out, so the ingester does not join it; instead
+    the override puts both on the internal `<project>-papaia-rag-connect`, mounts the
+    ingester's client certificate of the platform PKI (src/ai/rag/pki.yaml, issued while
+    `connect` is on) and a CA file with the platform CA and the local CA (the token endpoint
+    is the bundled Keycloak), and sets `QI_CONNECT_URL` and `QI_CONNECT_TOKEN_URL`. All of
+    it only while the naming register lists `svc-rag-ingest`, i.e. once the core vendors
+    the kit release with it, and only with the bundled identity provider.
 
 ## Consequences
 
@@ -167,9 +211,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.6.0).
   until the operator raises the header and accepts that every model of the chat reads them.
 - Decisions 3, 6 and 7 take effect with the pins of qdrant-mcp-rbac 0.6.0 and of the ingester
   that reads `QI_DOCLING_URL` (Fidonis/papaia#864); until then the settings are ignored.
-- The search server and the ingester still have a route out of the host; moving them onto an
-  internal network needs the releases that read the internal address of the issuer's signing
-  keys (decision 9) to be pinned.
+- With the pins of qdrant-mcp-rbac 0.7.0 and qdrant-ingest 1.4.0 the search server and the
+  ingester have no route out of the host (decisions 19 and 20). A source added in the
+  manager is reachable after `papaia-ctl rag egress` or the next `start`; a source in the
+  company LAN needs its range opened once; sftp, smb, ftp and imap sources need the
+  operator's direct route.
 - Decisions 8 and 9 take effect with the pin of qdrant-mcp-rbac 0.7.0 and of the ingester
   release after 1.1.3 (Fidonis/papaia#864). Until the operator raises the route of
   `papaia-embed` to `personal`, the gateway refuses the embeddings of personal documents.

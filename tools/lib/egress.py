@@ -510,6 +510,14 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == siem["name"] for s in sources):
             raise EgressError(f"the source name '{siem['name']}' belongs to papaia-audit")
         sources.append(siem)
+    # The RAG ingester to the hosts of its job catalog (lib/rag_network.py).
+    from . import rag_network
+
+    rag = rag_network.egress_source(config_dir)
+    if rag is not None:
+        if any(s["name"] == rag["name"] for s in sources):
+            raise EgressError(f"the source name '{rag['name']}' belongs to the RAG ingester")
+        sources.append(rag)
     # The federation's status sync: papaia-lifecycle to the host of the directory.
     from . import federation
 

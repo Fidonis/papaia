@@ -20,15 +20,20 @@
 #
 # Networks (docs/rag.md):
 #
-#   papaia-net               qdrant, qdrant-mcp, qdrant-mcp-tls, qdrant-ingest. LibreChat
-#                            reaches qdrant-mcp:8000 and qdrant-ingest:8300 by service name,
-#                            the modules qdrant-mcp-tls:8443 (catalog),
-#                            papaia-manager and the edge reach Qdrant, and the two
-#                            servers read the signing keys of the public issuer.
+#   papaia-rag-net           internal, no route out: qdrant, qdrant-mcp, qdrant-mcp-tls,
+#                            qdrant-ingest and their peers, which a generated override
+#                            (lib/rag_network.py) attaches while their profile runs on the
+#                            host: Keycloak (signing keys), LiteLLM (embeddings,
+#                            reranking), LibreChat, papaia-manager, me-web, the edge and
+#                            the link gateway.
 #   papaia-rag-extract-net   internal, no route out: the ingester, the search server
 #                            and the text extractors (Tika, and docling-serve with the
 #                            profile rag-docling). The extractors parse foreign
 #                            documents and see nothing but their two callers.
+#   <project>-papaia-rag-egress
+#                            internal, generated: the ingester and papaia-egress, the
+#                            ingester's only way to its remote sources (https, allow list
+#                            from the job catalog).
 #
 # None of them publishes a host port: the Qdrant dashboard is served by the edge
 # proxy; direct port access (no_proxy) publishes Qdrant and the ingester through
@@ -83,7 +88,8 @@ services:
       retries: 10
       start_period: 15s
     networks:
-      - papaia-net
+      # Internal: no route out of the host (docs/rag.md "Networks").
+      - papaia-rag-net
     labels:
       de.fidonis.module: papaia-rag
       de.fidonis.role:   vector-database
@@ -97,9 +103,10 @@ services:
   #  exactly the collections those roles grant. LibreChat forwards the signed-in
   #  user's token; no static Qdrant credential reaches the caller.
   #
-  #  Token validation reaches Keycloak at OIDC_ISSUER (public URL) through
-  #  extra_hosts. Port, path, audience and role names are fixed here because the
-  #  realm template and the LibreChat MCP fragment depend on them.
+  #  Token validation reads the signing keys at OIDC_JWKS_URL, Keycloak's
+  #  internal address on papaia-rag-net; `iss` is still the public OIDC_ISSUER.
+  #  Port, path, audience and role names are fixed here because the realm
+  #  template and the LibreChat MCP fragment depend on them.
   #
   #  The names of the metadata and ACL collections are the exception: one key
   #  each in ai/rag/.env, passed to this service and to qdrant-ingest, which has
@@ -131,6 +138,10 @@ services:
       # embedding alias. Read from qdrant-mcp-rbac 0.7.0 on; 0.5.3 ignores it. Its route must
       # take the class `personal` (docs/rag.md).
       PERSONAL_EMBEDDING_MODEL: papaia-embed
+      # Reranking of the text searches (RERANK_MODEL) through the gateway's /v1/rerank with
+      # the module key above: the generated override docker-compose.rag-net.override.yml
+      # sets papaia-rerank while the gateway has that route (PAPAIA_DEFAULT_RERANK_MODEL);
+      # without it the search server does not rerank (docs/rag.md "Reranking").
       RBAC_ADMIN_ROLE:        qdrant-admin
       RBAC_ACL_CACHE_TTL:     ${QDRANT_MCP_RBAC_ACL_CACHE_TTL:-60}
       RBAC_SERVICE_TOKEN_TTL: ${QDRANT_MCP_RBAC_SERVICE_TOKEN_TTL:-300}
@@ -204,7 +215,9 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      - papaia-net
+      # Internal: the chat, the gateway, the identity provider's signing keys and the
+      # other peers join it through overrides/docker-compose.rag-net.override.yml.
+      - papaia-rag-net
       # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.
       - papaia-audit-ingest-net
       # papaia-rag-extract-net: internal, no route out; only for Tika, which extracts the
@@ -244,7 +257,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks:
-      - papaia-net
+      - papaia-rag-net
     labels:
       de.fidonis.module: papaia-rag
       de.fidonis.role:   tls-bridge
@@ -373,7 +386,9 @@ services:
     # whenever the process can serve; a degraded container reports its reason in
     # the body instead of restart-looping.
     networks:
-      - papaia-net
+      # Internal. Its way out to the remote sources is papaia-egress on a network of its
+      # own, which overrides/docker-compose.rag-net.override.yml adds (lib/rag_network.py).
+      - papaia-rag-net
       # Its text extractors, which have no other network.
       - papaia-rag-extract-net
     security_opt: [no-new-privileges:true]
@@ -457,6 +472,11 @@ services:
     profiles: [rag-docling]
 
 networks:
+  # Qdrant, the search server, its TLS bridge, the ingester and their peers (generated
+  # override); no route out (internal).
+  papaia-rag-net:
+    driver: bridge
+    internal: true
   # The ingester and its text extractors; no route out (internal).
   papaia-rag-extract-net:
     driver: bridge

@@ -1016,6 +1016,23 @@ cmd_catalog_render() {
     py_cli catalog-render
 }
 
+# papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
+# catalog again (after a source was added or changed in papaia-manager); nothing restarts.
+cmd_rag_egress() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for rag egress: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli rag-egress
+}
+
 # papaia-ctl catalog ceiling list|request|approve|revoke: the operator's ceilings for the
 # data class of a catalog entry (lib/class_ceiling.py). A ceiling only lowers a declared
 # class; another host account than the one that requested it confirms it, and the next

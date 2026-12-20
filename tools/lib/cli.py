@@ -1095,6 +1095,27 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rag_egress(args: argparse.Namespace) -> int:
+    """`papaia-ctl rag egress`: the allow list of the RAG ingester at papaia-egress follows
+    its job catalog again (lib/rag_network.py). The proxy reads the new list within
+    seconds; nothing is restarted. Run it after a source was added or changed in
+    papaia-manager; `start` does the same."""
+    from . import egress, rag_network
+
+    config_dir = Path(args.config_dir)
+    try:
+        egress.render(config_dir, Path(args.repo_root))
+        allow, blocked = rag_network.catalog_targets(config_dir)
+    except (egress.EgressError, rag_network.RagNetworkError) as exc:
+        print(f"ERROR: egress: {exc}", file=sys.stderr)
+        return 3
+    hosts = ", ".join(f"{a['host']}:{'/'.join(map(str, a['ports']))}" for a in allow)
+    print(f"RAG ingester may reach: {hosts or 'nothing'}")
+    for reason in blocked:
+        print(f"WARNING: {reason}", file=sys.stderr)
+    return 0
+
+
 def cmd_settings_show(args: argparse.Namespace) -> int:
     """`papaia-ctl settings show`: contact point, brand and four-eyes rule in effect."""
     try:
@@ -5219,6 +5240,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_catalog_render = sub.add_parser("catalog-render")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
+
+    p_rag_egress = sub.add_parser("rag-egress")
+    p_rag_egress.set_defaults(func=cmd_rag_egress)
 
     p_settings_show = sub.add_parser("settings-show")
     p_settings_show.add_argument("--json", action="store_true")

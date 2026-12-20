@@ -284,6 +284,10 @@ def parse_request(
                 if value not in dns:
                     dns.append(value)
         if not dns and not client:
+            if server is None and isinstance(entry.get("client"), dict):
+                # A client certificate only, for profiles that are not all on: nothing to
+                # issue now (the ingester's certificate for the connection registry).
+                continue
             raise PkiError(f"{where} needs a server, a client certificate or both")
         found.append(ServiceRequest(module, name, uid, tuple(dns), client))
     return found

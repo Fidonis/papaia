@@ -4691,6 +4691,61 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
     return fails, warns, {"extractor_networks": seen}
 
 
+# Services of the profile rag that need no route out of the host (docs/rag.md "Networks").
+RAG_SEALED = ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest")
+
+
+def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): Qdrant, the search server, its bridge and the ingester
+    are on internal networks only, apart from what the operator chose (a direct route for
+    the ingester, direct port access), and the catalog names no source the ingester cannot
+    reach (lib/rag_network.py)."""
+    from . import direct_ports, rag_network
+
+    root = common.parse_env_file(ctx.files_dir / ".env")
+    direct = rag_network.direct_route(root)
+    ports = direct_ports.direct_mode(root) is not None
+    external = rag_network.external_issuer(root)
+    chosen = {"qdrant-ingest": direct or ports or external, "qdrant": ports,
+              "qdrant-mcp": external}
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, list[str]] = {}
+    for service in RAG_SEALED:
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        seen[service] = sorted(networks)
+        routed = [n for n, internal in sorted(networks.items()) if not internal]
+        if not routed:
+            continue
+        if chosen.get(service):
+            if service == "qdrant-ingest" and direct:
+                why = rag_network.DIRECT_KEY
+            elif ports and service in ("qdrant", "qdrant-ingest"):
+                why = "direct port access"
+            else:
+                why = "the external identity provider"
+            warns.append(f"{service} is on {', '.join(routed)}, which has a route out of the "
+                         f"host ({why})")
+        else:
+            fails.append(f"{service} is on {', '.join(routed)}, which is not internal: it can "
+                         "open connections out of the host (run 'papaia-ctl start' to recreate "
+                         "it)")
+    try:
+        _, blocked = rag_network.catalog_targets(ctx.files_dir)
+    except rag_network.RagNetworkError as exc:
+        blocked = [str(exc)]
+    if blocked and not direct:
+        warns.append("the ingester cannot reach these sources through papaia-egress: "
+                     + "; ".join(blocked) + f" (docs/rag.md, {rag_network.DIRECT_KEY})")
+    return fails, warns, {"rag_networks": seen, "rag_blocked_sources": blocked}
+
+
 def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     """(warnings, details): the search server and the ingester call the gateway with module
     keys of their own (ADR 0031 amendment 2), never with its master key."""
@@ -4763,6 +4818,10 @@ def check_rag(ctx: Context) -> CheckResult:
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
+    more_fails, route_warns, route_details = _rag_route_findings(ctx)
+    fails += more_fails
+    warns += route_warns
+    details.update(route_details)
     for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
         warns += more_warns
         details.update(more_details)
@@ -4772,7 +4831,8 @@ def check_rag(ctx: Context) -> CheckResult:
         return CheckResult(name, WARN, "; ".join(warns), details)
     return CheckResult(
         name, PASS,
-        "the text extractors have no route out of the host; the servers hold no master key",
+        "the services of the profile and its text extractors have no route out of the "
+        "host; the servers hold no master key",
         details,
     )
 

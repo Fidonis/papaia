@@ -72,6 +72,8 @@ PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
     "papaia-structured": ("chat", "json_schema", "json_object", "stream"),
     "papaia-embed": ("embeddings",),
 }
+# LiteLLM's `model_info.mode` of a reranking deployment (the `/rerank` route).
+RERANK_MODE = "rerank"
 # Where LiteLLM's configuration sends a request of one model to another.
 _FALLBACK_SECTIONS = ("router_settings", "litellm_settings")
 _FALLBACK_KEYS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
@@ -478,6 +480,8 @@ def _shipped_contexts(models_dir: Path) -> dict[str, int]:
 
 
 def _entry_features(alias: str, info: dict) -> list[str]:
+    if info.get("mode") == RERANK_MODE:
+        return []  # no feature of the kit's ModelAlias; the catalog does not list it
     if FEATURES_KEY in info:
         return _check_features(info[FEATURES_KEY], f"model '{alias}': model_info.{FEATURES_KEY}")
     if alias in PURPOSE_FEATURES:
@@ -494,6 +498,18 @@ def _entry_context(alias: str, entry: dict, info: dict, shipped: dict[str, int])
         # `<provider>/<name>`: the name LocalAI serves the shipped model under.
         return shipped.get(model.split("/", 1)[1], DEFAULT_CONTEXT)
     return DEFAULT_CONTEXT
+
+
+def rerank_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration that rerank, sorted: a name with at least
+    one deployment of LiteLLM's `model_info.mode: rerank` (a LocalAI model with
+    `reranking: true`, `papaia-rerank`, or an entry of the overlay)."""
+    found: set[str] = set()
+    for entry in _entries(config):
+        name = entry["model_name"]
+        if ALIAS_RE.fullmatch(name) and _info(entry).get("mode") == RERANK_MODE:
+            found.add(name)
+    return sorted(found)
 
 
 def embedding_aliases(config: object) -> list[str]:
@@ -523,6 +539,10 @@ def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
     shipped = _shipped_contexts((Path(repo_root) / _SHIPPED_MODELS).resolve())
     grouped: dict[str, list[dict]] = {}
     for entry in _entries(config):
+        # A reranker has no feature of the kit's ModelAlias: no module finds it in the
+        # catalog; the search server reaches it by the alias papaia-ctl hands it.
+        if _info(entry).get("mode") == RERANK_MODE:
+            continue
         if CATALOG_ALIAS_RE.fullmatch(entry["model_name"]):
             grouped.setdefault(entry["model_name"], []).append(entry)
     models = []

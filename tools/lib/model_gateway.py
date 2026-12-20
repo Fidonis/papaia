@@ -87,6 +87,9 @@ ROUTE_NEEDS: dict[str, tuple[str, str]] = {
     "papaia-rag-search": ("embeddings", "internal"),
     "papaia-rag-ingest": ("embeddings", "internal"),
 }
+# Core modules of ROUTE_NEEDS that also rerank: their keys hold every reranking route of
+# the gateway (lib/model_routes.py rerank_aliases), with the same class as their embeddings.
+RERANK_NEEDS = frozenset({"papaia-rag-search"})
 # The search server keeps a personal collection per person from qdrant-mcp-rbac 0.7.0 on,
 # embedded with one model (PERSONAL_EMBEDDING_MODEL) and with the class `personal` in
 # `x-papaia-data-class`. From that pinned release on its need of that model declares at
@@ -115,14 +118,18 @@ CLASS_HEADER_RELEASES: dict[str, tuple[str, tuple[int, int, int]]] = {
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
+# The reranking model of the search server (`papaia-rerank`); empty: no reranking.
+DEFAULT_RERANK_VAR = "PAPAIA_DEFAULT_RERANK_MODEL"
 
 # Alias -> the root variable that names the model it maps onto (M-01).
 ALIASES: dict[str, str] = {
     "papaia-chat": DEFAULT_MODEL_VAR,
     "papaia-structured": DEFAULT_MODEL_VAR,
     "papaia-embed": DEFAULT_EMBED_VAR,
+    "papaia-rerank": DEFAULT_RERANK_VAR,
 }
 EMBED_ALIAS = "papaia-embed"
+RERANK_ALIAS = "papaia-rerank"
 
 # The shipped default models (E-32) and where LocalAI downloads them. Each has a model
 # description in src/ai/localai/models/ whose `parameters.model` is the file name.
@@ -136,6 +143,14 @@ LOCAL_DEFAULTS: dict[str, str] = {
     "Qwen2.5-7B-Instruct-Q8_0.gguf",
     SMALL_DEFAULT: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/"
     "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+}
+
+# The shipped reranker (`PAPAIA_DEFAULT_RERANK_MODEL`, alias papaia-rerank): multilingual,
+# served by LocalAI's llama.cpp backend (src/ai/localai/models/bge-reranker-v2-m3.yaml).
+RERANKER_DEFAULT = "bge-reranker-v2-m3"
+LOCAL_RERANKERS: dict[str, str] = {
+    RERANKER_DEFAULT: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/"
+    "bge-reranker-v2-m3-Q4_K_M.gguf",
 }
 
 # (section, key, value) the rendered configuration must carry (M-06).
@@ -164,6 +179,8 @@ MODULE_ROUTES = (
     "/chat/completions",
     "/v1/embeddings",
     "/embeddings",
+    "/v1/rerank",
+    "/rerank",
     "/v1/models",
     "/models",
 )
@@ -258,18 +275,25 @@ class Unavailable(ModelGatewayError):
 
 
 def with_default_download(models_text: str, env: dict[str, str]) -> str:
-    """LocalAI's download list with the line of the shipped default model, when one is
-    named and its file is not on the list yet."""
-    url = LOCAL_DEFAULTS.get(env.get(DEFAULT_MODEL_VAR, "").strip())
-    if url is None:
-        return models_text
-    wanted = url.rsplit("/", 1)[-1]
-    for line in models_text.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and line.rsplit("/", 1)[-1] == wanted:
-            return models_text
-    text = models_text if not models_text or models_text.endswith("\n") else models_text + "\n"
-    return f"{text}\n# Default model ({DEFAULT_MODEL_VAR}), added by the render\n{url}\n"
+    """LocalAI's download list with the lines of the shipped default models (the chat
+    model and the reranker), when one is named and its file is not on the list yet."""
+    for variable, shipped in ((DEFAULT_MODEL_VAR, LOCAL_DEFAULTS),
+                              (DEFAULT_RERANK_VAR, LOCAL_RERANKERS)):
+        url = shipped.get(env.get(variable, "").strip())
+        if url is None:
+            continue
+        wanted = url.rsplit("/", 1)[-1]
+        listed = any(
+            line.strip() and not line.strip().startswith("#")
+            and line.strip().rsplit("/", 1)[-1] == wanted
+            for line in models_text.splitlines()
+        )
+        if listed:
+            continue
+        text = models_text if not models_text or models_text.endswith("\n") else (
+            models_text + "\n")
+        models_text = f"{text}\n# Default model ({variable}), added by the render\n{url}\n"
+    return models_text
 
 
 def _check_no_contents(config: dict) -> None:
@@ -1170,6 +1194,15 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
     except model_routes.ModelRoutesError as exc:
         raise ModelGatewayError(str(exc)) from None
     needs = [{"alias": alias, "features": [feature], "max_class": declared} for alias in aliases]
+    if module in RERANK_NEEDS:
+        # The reranker reads the texts of the hits, with the class of their collection in
+        # `x-papaia-data-class`; the kit names no feature for it.
+        try:
+            rerankers = model_routes.rerank_aliases(config)
+        except model_routes.ModelRoutesError as exc:
+            raise ModelGatewayError(str(exc)) from None
+        needs += [{"alias": alias, "max_class": declared} for alias in rerankers
+                  if alias not in aliases]
     personal = PERSONAL_NEEDS.get(module)
     if personal is not None and rag_images.at_least(Path(repo_root), personal[2], personal[3]):
         for need in needs:
@@ -1180,6 +1213,17 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
         for need in needs:
             need["max_class"] = top
     return {"exposes": [{"models": {"needs": needs}}]} if needs else {"exposes": []}
+
+
+def search_reranker(config_dir: Path) -> str:
+    """The reranker of the search server: `papaia-rerank` while the rendered gateway
+    configuration has that route, else empty, so the search server never calls a route its
+    key does not hold (the override of lib/rag_network.py sets it as `RERANK_MODEL`)."""
+    try:
+        aliases = model_routes.rerank_aliases(model_routes.load_rendered(Path(config_dir)))
+    except model_routes.ModelRoutesError:
+        return ""
+    return RERANK_ALIAS if RERANK_ALIAS in aliases else ""
 
 
 def master_key(config_dir: Path) -> str | None:

@@ -226,6 +226,12 @@ def _localai_models(
         }
         if model.get("embeddings") is True:
             entry["model_info"] = {"mode": "embedding"}
+        elif model.get("reranking") is True:
+            # LocalAI answers `/v1/rerank` in the request and answer shape of LiteLLM's
+            # `hosted_vllm` rerank (`{api_base}/rerank`), a provider whose only endpoint
+            # is api_base, so the route stays local (lib/hosted_model.py).
+            entry["litellm_params"]["model"] = f"hosted_vllm/{name}"
+            entry["model_info"] = {"mode": "rerank"}
         entries.append(entry)
     return sorted(entries, key=lambda e: e["model_name"])
 

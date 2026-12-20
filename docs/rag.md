@@ -12,40 +12,78 @@ that reads it.
 
 | Service | Networks | Route out of the host |
 |---|---|---|
-| `qdrant` | `papaia-net` | yes (it opens none: telemetry is off) |
-| `qdrant-mcp` | `papaia-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | yes, for the signing keys of the public issuer |
-| `qdrant-ingest` | `papaia-net`, `papaia-rag-extract-net` | yes, for the issuer and its remote sources |
+| `qdrant` | `papaia-rag-net` | no |
+| `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
+| `qdrant-mcp-tls` | `papaia-rag-net` | no |
+| `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
 | `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
-`papaia-rag-extract-net` is an internal network (`internal: true`): Docker gives it no route out
-of the host. The text extractors read foreign documents, so they share it only with their two
-callers, the ingester and the search server; they reach no other service of the stack and
-nothing outside. `papaia-ctl doctor rag` fails when an extractor runs on a network that is not
-internal. The search server joins it for the text of a person's own documents
-([below](#text-of-personal-documents)); docling-serve has no key, so the search server could
-reach it there too, but it calls Tika only.
+Every network above is internal (`internal: true`): Docker gives it no route out of the host
+(ADR 0048 decisions 19 and 20).
 
-The other services keep `papaia-net` for now:
+- **`papaia-rag-net`** holds Qdrant, the search server, its TLS bridge and the ingester. The
+  services that call into the profile, or that it calls, join it through the generated
+  override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
+  while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
+  still checked against the public issuer), LiteLLM (embeddings, reranking), LibreChat,
+  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. Nothing
+  else reaches the profile.
+- **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
+  only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
+  fails when an extractor runs on a network that is not internal.
+- **`<project>-papaia-rag-egress`**: the ingester and papaia-egress, nothing else. The
+  ingester's `HTTPS_PROXY` points to the proxy (`egress-papaia-rag:3128`); names inside the
+  stack are in `NO_PROXY`. See [the ingester's way out](#the-ingesters-way-out).
 
-- **The search server and the ingester** validate the tokens of the chat against the public
-  issuer (`OIDC_ISSUER`): the pinned releases read its discovery document and signing keys
-  from the public URL, which an internal network does not reach. The profile already hands
-  both the internal address of the signing keys, `OIDC_JWKS_URL` of the root `.env`
-  (`OIDC_JWKS_URL` for the search server, `QI_OIDC_JWKS_URL` for the ingester); the `iss`
-  of a token is still checked against the public issuer. The pinned qdrant-mcp-rbac 0.7.0
-  and qdrant-ingest 1.4.0 read it (Fidonis/papaia#864). With
-  an external identity provider (`AUTH_PROVIDER=external_oidc`) the override
-  `docker-compose.ssl-cert.override.yml` clears both, and the servers read the provider's
-  discovery document. Once the new releases are pinned, the two servers can move onto an
-  internal network with the gateway and the identity provider as their peers.
-- **The ingester** also fetches the documents of its remote sources (WebDAV, S3, SFTP and the
-  others). Its sources are kept in the catalog the manager writes, not in a manifest, so an
-  allow list for the single exit ([egress.md](egress.md)) would have to follow the catalog;
-  that is a later step.
-- **Qdrant** is reached by the edge (its dashboard), by papaia-manager, by the link gateway of a
-  distributed installation and, with direct port access, through a published port; Docker
-  publishes no port of a container that is on internal networks only.
+`doctor rag` fails when Qdrant, the search server, its bridge or the ingester sits on a
+network with a route, apart from what the operator chose below.
+
+**Direct port access** (`no_proxy`): published ports need a network with a route, so Qdrant
+and the ingester also join `papaia-net` then; `doctor rag` warns.
+
+**External identity provider** (`AUTH_PROVIDER=external_oidc`): the override
+`docker-compose.ssl-cert.override.yml` clears `OIDC_JWKS_URL`, and the two servers read the
+provider's discovery document and keys from the outside. They therefore also join
+`papaia-net` with such a provider; `doctor rag` warns. Qdrant and the bridge stay internal.
+
+## The ingester's way out
+
+The ingester alone reads remote sources. It reaches them through papaia-egress
+([egress.md](egress.md)) as the source `papaia-rag`:
+
+- **Allow list from the catalog.** `start` renders the hosts the job catalog
+  (`ai/rag/catalog/jobs.yaml`, edited in papaia-manager) names: the URL of a WebDAV or
+  http source, the endpoint of an S3 source (`<bucket>.s3.<region>.amazonaws.com`,
+  `s3.<region>.amazonaws.com` and `s3.amazonaws.com` without one), `<account>.blob.core.windows.net`,
+  Google's API hosts for Google Drive, `graph_url` and `login_url` for SharePoint and OneDrive,
+  plus `RAG_INGEST_EGRESS_ALLOW` of the root `.env` (`host:port,host:port`).
+- **After a new source.** A source added or changed in the manager is reachable once the
+  list is rendered again: `papaia-ctl rag egress` does that alone (the proxy reads the new
+  list within seconds, nothing restarts), `start` does it as well. Until then a run fails
+  with `Forbidden` at the source, and the proxy writes an audit row `not_allowed` with the
+  source `papaia-rag` and the host.
+- **Sources in the company network.** papaia-egress refuses every address that is not global
+  (RFC 1918 and the like) unless the operator opens its range. A Nextcloud in the LAN, the
+  common case, needs one entry in `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`:
+
+  ```yaml
+  - name: nextcloud-lan
+    ranges: [192.168.10.20/32]
+    addons: [papaia-rag]
+  ```
+
+  then `papaia-ctl rag egress`. Open the single address, not the whole LAN. A range inside
+  the subnet pool of the stack (`PAPAIA_SUBNET_POOL`) is refused.
+- **https only.** The proxy only tunnels (`CONNECT`). Sources over WebDAV, S3, Azure Blob,
+  Google Drive, SharePoint, OneDrive and http reach it over https; a plain-http URL cannot
+  pass it.
+- **sftp, smb, ftp and imap** speak no HTTP and cannot pass the proxy either. Either reach
+  the same files over https (WebDAV, S3), or set `RAG_INGEST_DIRECT_ROUTE=true` in the root
+  `.env` and run `start`: the ingester then also joins `papaia-net`, which has a route out
+  of the host. `doctor rag` warns while it does, and names every catalog source that cannot
+  pass the proxy while it does not. A run of such a source without the direct route fails
+  with a name-resolution or connection error.
 
 ## Model keys
 
@@ -127,6 +165,47 @@ any other and belongs in the change record of the installation.
 later step can offer the search server only in model specs whose models all have a route at
 or above the class of the collections, with one header per spec, instead of one header for the
 whole chat. That needs a key of its own for the chat and is not part of this release.
+
+## Reranking
+
+The text searches of the search server (`search_collection_by_text` and the search of the
+personal collection) fetch `RERANK_CANDIDATES` hits (50) and let a reranker order them
+(ADR 0048 decision 21):
+
+- **Route.** The alias `papaia-rerank` maps onto `PAPAIA_DEFAULT_RERANK_MODEL` of the root
+  `.env`. The shipped model is `bge-reranker-v2-m3` (multilingual, about 440 MB, LocalAI's
+  llama.cpp backend, `src/ai/localai/models/bge-reranker-v2-m3.yaml`); naming it adds its
+  download to LocalAI's list. Another reranker is an entry of the LiteLLM overlay with
+  `model_info.mode: rerank`.
+- **Key.** The search server's module key holds every route of mode `rerank`, with the class
+  of its embeddings; `/v1/rerank` is a route module keys may call. The generated
+  override `docker-compose.rag-net.override.yml` sets the search server's `RERANK_MODEL` to
+  `papaia-rerank` only while that route exists; without it the search server does not
+  rerank.
+- **Class.** Every rerank request names the class of its collection in
+  `x-papaia-data-class`. The class guard refuses texts above the class of the reranker's
+  route (`class_exceeded`, one audit row of the source `litellm`); the search answers in its
+  own order then. A hosted reranker at `public` never sees an internal or confidential
+  text. The shipped reranker runs on the host, yet its route starts at `internal` like every
+  route (ADR 0031: only the operator raises a class), so confidential collections are
+  searched without reranking until the operator raises it, for example in
+  `overlay/ai/litellm/config.yaml`:
+
+  ```yaml
+  model_list:
+    - model_name: papaia-rerank
+      litellm_params:
+        model: hosted_vllm/bge-reranker-v2-m3
+        api_base: http://localai:8080/v1
+        api_key: os.environ/LOCALAI_API_KEY
+      model_info:
+        mode: rerank
+        papaia_max_class: confidential
+  ```
+
+  or for every route with `PAPAIA_MODEL_MAX_CLASS`.
+- The kit names no feature `rerank`, so the catalog does not list a reranker; no other
+  module finds it there.
 
 ## Search test and tuning in the manager
 
@@ -321,11 +400,15 @@ never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
   replaces. Without one of the profiles or the register entry the client goes; the value stays.
 - **Registry.** Under the same condition the registry gets `svc-rag-ingest=rag` in
   `CONNECT_SERVICE_CLIENTS` and `rag` in `CONNECT_PERSON_TOKEN_SERVICES`.
-- **Not rendered yet:** the ingester's client certificate, its join of `papaia-connect-net`,
-  `QI_CONNECT_URL`, `QI_CONNECT_TOKEN_URL` and a CA file for both the registry and the token
-  endpoint. Until they are, keep source credentials in the ingester's own `secrets.yaml`.
+- **Wiring.** While the registry runs on the host as well, lib/rag_network.py puts the
+  ingester and the registry on the internal network `<project>-papaia-rag-connect` (the
+  ingester never joins `papaia-connect-net`, which has a route out), mounts the ingester's
+  client certificate of the platform PKI (src/ai/rag/pki.yaml, issued while `connect` is on)
+  and a CA file with the platform CA and the local CA (`ai/rag/connect-trust/ca.pem`), and
+  sets `QI_CONNECT_URL=https://connect:8080`, `QI_CONNECT_TOKEN_URL` (the bundled Keycloak)
+  and the paths. Only with the bundled identity provider.
 
-The register entry comes with the kit release that contains Fidonis/papaia-kit#120; the core
+The register entry comes with the kit release that contains Fidonis/papaia-kit#123; the core
 and papaia-connect must both vendor it.
 
 ## Text of personal documents
