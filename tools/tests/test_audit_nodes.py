@@ -300,6 +300,7 @@ def test_only_rows_of_papaia_ctl_are_taken(world):
     assert [row["source_seq"] for row in _rows(world.node_outbox)] == [3, 4]
 
 
+@pytest.mark.refused_audit_rows
 def test_a_row_papaia_audit_would_refuse_is_not_taken(world):
     """It would be quarantined, and three of them hold the controller's own delivery."""
     _write(world.edge.config_dir, 1)
