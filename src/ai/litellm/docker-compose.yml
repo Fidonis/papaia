@@ -114,7 +114,7 @@ services:
     logging: *papaia-logging
     # With the Debian release in the tag: the bill of materials lists one digest per tag, and
     # postgres:16.16 stays the digest an installed papaia-data 0.1.0 runs.
-    image: postgres:16.16-trixie@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+    image: postgres:16.16-trixie@sha256:46c592b0bb6e4fe0b4278f2263ce1fe1e82354d143ffb55469e17a07a0fe0a2f
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
