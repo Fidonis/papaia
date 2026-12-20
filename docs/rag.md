@@ -57,12 +57,16 @@ The ingester alone reads remote sources. It reaches them through papaia-egress
   http source, the endpoint of an S3 source (`<bucket>.s3.<region>.amazonaws.com`,
   `s3.<region>.amazonaws.com` and `s3.amazonaws.com` without one), `<account>.blob.core.windows.net`,
   Google's API hosts for Google Drive, `graph_url` and `login_url` for SharePoint and OneDrive,
-  plus `RAG_INGEST_EGRESS_ALLOW` of the root `.env` (`host:port,host:port`).
+  the host and port of an sftp (22), smb (445), ftp (21) or imap source (993, 143 with
+  STARTTLS), plus `RAG_INGEST_EGRESS_ALLOW` of the root `.env` (`host:port,host:port`, a range
+  as `host:first-last` with at most 64 ports).
 - **After a new source.** A source added or changed in the manager is reachable once the
   list is rendered again: `papaia-ctl rag egress` does that alone (the proxy reads the new
   list within seconds, nothing restarts), `start` does it as well. Until then a run fails
-  with `Forbidden` at the source, and the proxy writes an audit row `not_allowed` with the
-  source `papaia-rag` and the host.
+  with the error `egress_refused: not_allowed <host>:<port>: ...`, which papaia-manager shows
+  with the run together with this step, and the proxy writes an audit row `not_allowed` with
+  the source `papaia-rag` and the host. An internal address that is not opened fails with
+  `egress_refused: blocked_address` instead (next point).
 - **Sources in the company network.** papaia-egress refuses every address that is not global
   (RFC 1918 and the like) unless the operator opens its range. A Nextcloud in the LAN, the
   common case, needs one entry in `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`:
@@ -75,15 +79,31 @@ The ingester alone reads remote sources. It reaches them through papaia-egress
 
   then `papaia-ctl rag egress`. Open the single address, not the whole LAN. A range inside
   the subnet pool of the stack (`PAPAIA_SUBNET_POOL`) is refused.
-- **https only.** The proxy only tunnels (`CONNECT`). Sources over WebDAV, S3, Azure Blob,
-  Google Drive, SharePoint, OneDrive and http reach it over https; a plain-http URL cannot
-  pass it.
-- **sftp, smb, ftp and imap** speak no HTTP and cannot pass the proxy either. Either reach
-  the same files over https (WebDAV, S3), or set `RAG_INGEST_DIRECT_ROUTE=true` in the root
-  `.env` and run `start`: the ingester then also joins `papaia-net`, which has a route out
-  of the host. `doctor rag` warns while it does, and names every catalog source that cannot
-  pass the proxy while it does not. A run of such a source without the direct route fails
-  with a name-resolution or connection error.
+- **Tunnels only.** The proxy only tunnels (`CONNECT`), and a tunnel carries any TCP
+  protocol. Sources over WebDAV, S3, Azure Blob, Google Drive, SharePoint, OneDrive and http
+  reach it over https. **sftp, ftp, smb and imap** sources pass it too: the ingester (from
+  qdrant-ingest 1.4.0) dials the tunnel itself, with TLS of imap end to end inside it
+  ([ADR 0048](adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)
+  decision 23). A file server in the LAN, the usual place of an SMB share, needs its address
+  opened like the Nextcloud above:
+
+  ```yaml
+  - name: fileserver-lan
+    ranges: [192.168.10.30/32]
+    addons: [papaia-rag]
+  ```
+
+  Name the server by its full name (`fs01.firma.local`) or its address, not by a NetBIOS
+  name (`FS01`): a name of one label is a service name of the stack to the allow list and is
+  refused (`doctor rag` names it).
+- **ftp in passive mode** opens its data connections to ports the server announces. Set the
+  server's passive range to at most 64 ports and add it:
+  `RAG_INGEST_EGRESS_ALLOW=ftp.firma.local:50000-50031`. `doctor rag` names an ftp source
+  without such an entry.
+- **Plain http** cannot pass the proxy. Either reach the same files over https, or set
+  `RAG_INGEST_DIRECT_ROUTE=true` in the root `.env` and run `start`: the ingester then also
+  joins `papaia-net`, which has a route out of the host. `doctor rag` warns while it does,
+  and names every catalog source that cannot pass the proxy while it does not.
 
 ## Model keys
 

@@ -597,15 +597,20 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und Ingester.
 - **Quellen des Ingesters nur über papaia-egress.** Der Ingester erreicht seine Quellen allein
   über den Ausgang `papaia-egress` (Quelle `papaia-rag`). Erlaubt sind die Hosts, die der
-  Einlese-Katalog nennt, und `RAG_INGEST_EGRESS_ALLOW` (`host:port,…`) der Wurzel-`.env`.
+  Einlese-Katalog nennt (bei SFTP, SMB, FTP und IMAP Host und Port der Quelle: 22, 445, 21,
+  993 bzw. 143 mit STARTTLS), und `RAG_INGEST_EGRESS_ALLOW` (`host:port,…`, ein Bereich als
+  `host:erster-letzter` mit höchstens 64 Ports) der Wurzel-`.env`.
   Nach dem Anlegen oder Ändern einer Quelle im Manager einmal ausführen:
 
   ```bash
   papaia-ctl rag egress
   ```
 
-  (`start` tut es auch). Bis dahin schlägt ein Lauf mit `Forbidden` fehl, und der Ausgang
-  schreibt eine Audit-Zeile `not_allowed` mit Host und Port.
+  (`start` tut es auch). Bis dahin schlägt ein Lauf mit dem Fehler
+  `egress_refused: not_allowed <host>:<port>: …` fehl; papaia-manager zeigt ihn beim Lauf mit
+  diesem Schritt an, und der Ausgang schreibt eine Audit-Zeile `not_allowed` mit Host und Port.
+  Eine nicht freigegebene interne Adresse meldet `egress_refused: blocked_address` (nächster
+  Punkt).
 - **Quelle im Firmennetz (Regelfall: Nextcloud im LAN).** Interne Adressen (RFC 1918 usw.)
   lehnt der Ausgang ab, bis der Betreiber die Adresse freigibt. Eintrag in
   `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`, danach `papaia-ctl rag egress`:
@@ -618,10 +623,28 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 
   Nur die eine Adresse freigeben, nicht das ganze LAN. Bereiche im Adresspool des Stacks
   (`PAPAIA_SUBNET_POOL`) werden abgelehnt.
-- **Nur https.** Der Ausgang tunnelt nur (`CONNECT`). WebDAV, S3, Azure Blob, Google Drive,
-  SharePoint, OneDrive und http erreicht der Ingester über https. SFTP, SMB, FTP, IMAP und
-  reines http gehen nicht durch den Ausgang: entweder dieselben Dateien über https (WebDAV,
-  S3) anbinden oder `RAG_INGEST_DIRECT_ROUTE=true` in die Wurzel-`.env` setzen und `start`
+- **Nur Tunnel.** Der Ausgang tunnelt nur (`CONNECT`), und ein Tunnel trägt jedes
+  TCP-Protokoll. WebDAV, S3, Azure Blob, Google Drive, SharePoint, OneDrive und http erreicht
+  der Ingester über https. **SFTP, FTP, SMB und IMAP** gehen ebenfalls durch den Ausgang: der
+  Ingester (ab qdrant-ingest 1.4.0) baut den Tunnel selbst auf, bei IMAP mit TLS Ende zu Ende
+  im Tunnel (ADR 0048, Entscheidung 23). Ein Dateiserver im LAN braucht seine Adresse
+  freigegeben wie die Nextcloud oben:
+
+  ```yaml
+  - name: fileserver-lan
+    ranges: [192.168.10.30/32]
+    addons: [papaia-rag]
+  ```
+
+  Den Server mit vollem Namen (`fs01.firma.local`) oder Adresse eintragen, nicht mit
+  NetBIOS-Namen (`FS01`): ein Name aus einem Teil gilt der Erlaubnisliste als Dienstname des
+  Stacks und wird abgelehnt (`doctor rag` nennt ihn).
+- **FTP im Passivmodus** öffnet Datenverbindungen zu Ports, die der Server ansagt. Den
+  Passivbereich des Servers auf höchstens 64 Ports begrenzen und eintragen:
+  `RAG_INGEST_EGRESS_ALLOW=ftp.firma.local:50000-50031`. `doctor rag` nennt eine FTP-Quelle
+  ohne diesen Eintrag.
+- **Reines http** kommt nicht durch den Ausgang: entweder dieselben Dateien über https
+  anbinden oder `RAG_INGEST_DIRECT_ROUTE=true` in die Wurzel-`.env` setzen und `start`
   ausführen. Dann hat der Ingester einen eigenen Weg nach außen; `doctor rag` warnt, solange
   das gilt, und nennt ohne die Einstellung jede Quelle des Katalogs, die nicht durch den
   Ausgang kommt.

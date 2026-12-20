@@ -15,15 +15,17 @@ this host:
   network of its own, `<project>-papaia-rag-egress`, shared with papaia-egress only (alias
   `egress-papaia-rag`), and `HTTPS_PROXY` pointing there. The proxy lets it reach the hosts
   of its catalog (`egress_source`): the source hosts named in `ai/rag/catalog/jobs.yaml`
-  plus the operator's `RAG_INGEST_EGRESS_ALLOW`. The proxy only tunnels (`CONNECT`), so a
-  source is reached this way over https only. Internal addresses (a Nextcloud in the LAN)
-  are refused until the operator opens their range for the source `papaia-rag` in
+  plus the operator's `RAG_INGEST_EGRESS_ALLOW` (`host:port` or `host:first-last`). The
+  proxy only tunnels (`CONNECT`), and a tunnel carries any TCP protocol: https sources, and
+  from qdrant-ingest 1.4.0 also sftp, ftp, smb and imap sources, which the ingester dials
+  through the tunnel itself (ADR 0048 decision 23). An ftp server's passive data ports are
+  the operator's entry. Internal addresses (a Nextcloud or a file server in the LAN) are
+  refused until the operator opens their range for the source `papaia-rag` in
   `security/egress-internal-targets.yaml` (docs/egress.md).
-- **Direct route, by the operator's choice.** Sources that speak no HTTP (sftp, smb, ftp,
-  imap) and plain-http sources cannot pass a tunnel-only proxy. With
-  `RAG_INGEST_DIRECT_ROUTE=true` in the root `.env` the ingester also joins `papaia-net`,
-  which has a route out; `doctor rag` warns while it does. Without it such a source fails
-  its run with a connection error, and `doctor rag` names it.
+- **Direct route, by the operator's choice.** Plain-http sources cannot pass a tunnel-only
+  proxy. With `RAG_INGEST_DIRECT_ROUTE=true` in the root `.env` the ingester also joins
+  `papaia-net`, which has a route out; `doctor rag` warns while it does. Without it such a
+  source fails its run, and `doctor rag` names it.
 - **Direct port access.** Published ports need a network with a route, so with direct port
   access (`no_proxy`) Qdrant and the ingester also join `papaia-net`; `doctor rag` warns.
 - **External identity provider.** With `AUTH_PROVIDER=external_oidc` the two servers read the
@@ -81,10 +83,16 @@ NO_PROXY = (
     "qdrant-ingest-tika", "qdrant-ingest-docling", "connect", "papaia-audit",
 )
 
-# Source types and where they are reached: https through the proxy, or not at all.
-TUNNEL_TYPES = ("webdav", "s3", "http", "azureblob", "gdrive", "sharepoint", "onedrive")
-DIRECT_TYPES = ("sftp", "smb", "ftp", "imap")
+# Source types that speak no HTTP: the ingester opens their tunnel itself (sftp and ftp
+# through rclone's http_proxy, smb through a loopback relay, imap over a tunnelled socket;
+# Fidonis/qdrant-ingest docs/operations.md "Behind an egress proxy").
+TCP_TYPES = ("sftp", "smb", "ftp", "imap")
+_TCP_PORTS = {"sftp": 22, "smb": 445, "ftp": 21}
+_IMAP_PORTS = {"tls": 993, "starttls": 143}
 _DEFAULT_PORTS = {"https": 443, "http": 80}
+# At most this many ports in one operator range (an ftp server's passive ports), like the
+# port list of an add-on's egress declaration.
+MAX_RANGE = 64
 _GDRIVE_HOSTS = ("www.googleapis.com", "oauth2.googleapis.com")
 
 # The ingester's settings for the registry (Fidonis/qdrant-ingest#83).
@@ -162,8 +170,20 @@ def source_targets(source: dict) -> tuple[list[tuple[str, int]], list[str]]:
     """(hosts the proxy must let the source reach, reasons it cannot pass the proxy)."""
     kind = str(source.get("type") or "")
     label = str(source.get("name") or source.get("label") or kind)
-    if kind in DIRECT_TYPES:
-        return [], [f"{label} ({kind}) speaks no HTTP and cannot pass the proxy"]
+    if kind in TCP_TYPES:
+        host = str(source.get("host") or "").strip().lower()
+        if not host:
+            return [], []
+        port = source.get("port")
+        if kind == "imap" and port in (None, ""):
+            port = _IMAP_PORTS.get(str(source.get("security") or "tls"), 993)
+        elif kind == "smb" or port in (None, ""):
+            port = _TCP_PORTS[kind]
+        try:
+            number = int(port)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return [], [f"{label} ({kind}): port {port!r} is not a number"]
+        return [(host, number)], []
     if kind in ("webdav", "http"):
         target = _url_target(source.get("url"))
         if target is None:
@@ -207,15 +227,24 @@ def source_targets(source: dict) -> tuple[list[tuple[str, int]], list[str]]:
 
 
 def _operator_allow(env: dict[str, str]) -> list[tuple[str, int]]:
+    """`host:port` and `host:first-last` (at most MAX_RANGE ports) of RAG_INGEST_EGRESS_ALLOW."""
     found = []
     for raw in env.get(ALLOW_KEY, "").split(","):
         item = raw.strip()
         if not item:
             continue
-        host, _, port = item.rpartition(":")
-        if not host or not port.isdigit() or not 0 < int(port) < 65536:
-            raise RagNetworkError(f"{ALLOW_KEY}: {item!r} is not host:port")
-        found.append((host.lower(), int(port)))
+        host, _, ports = item.rpartition(":")
+        first, sep, last = ports.partition("-")
+        if not sep:
+            last = first
+        if (not host or not first.isdigit() or not last.isdigit()
+                or not 0 < int(first) <= int(last) < 65536):
+            raise RagNetworkError(f"{ALLOW_KEY}: {item!r} is not host:port or host:first-last")
+        if int(last) - int(first) >= MAX_RANGE:
+            raise RagNetworkError(
+                f"{ALLOW_KEY}: {item!r} spans more than {MAX_RANGE} ports; give the server "
+                "a smaller passive port range")
+        found += [(host.lower(), p) for p in range(int(first), int(last) + 1)]
     return found
 
 
@@ -224,11 +253,22 @@ def catalog_targets(config_dir: Path) -> tuple[list[dict], list[str]]:
     env = common.parse_env_file(config_dir / ".env")
     pairs: list[tuple[str, int]] = []
     blocked: list[str] = []
+    ftp_hosts: dict[str, tuple[str, int]] = {}
     for source in _sources(config_dir):
         hosts, reasons = source_targets(source)
         pairs += hosts
         blocked += reasons
-    pairs += _operator_allow(env)
+        if source.get("type") == "ftp" and hosts:
+            label = str(source.get("name") or source.get("label") or "ftp")
+            ftp_hosts[hosts[0][0]] = (label, hosts[0][1])
+    operator = _operator_allow(env)
+    pairs += operator
+    for host, (label, control) in sorted(ftp_hosts.items()):
+        # Passive mode opens a data connection to a port the server announces; without the
+        # server's passive range on the list the listing fails after the login.
+        if not any(h == host and port != control for h, port in operator):
+            blocked.append(f"{label} (ftp): add the passive data ports of {host} to "
+                           f"{ALLOW_KEY} ({host}:first-last)")
     ports: dict[str, list[int]] = {}
     for host, port in pairs:
         try:

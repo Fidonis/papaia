@@ -236,8 +236,10 @@ why.
 
 ## Limits
 
-- Only `CONNECT`. Plain-HTTP proxying and protocols that cannot be tunnelled through an HTTP
-  proxy (for example SMTP from Postfix) do not go through this service.
+- Only `CONNECT`. A tunnel carries any TCP protocol whose client can open it (the RAG
+  ingester does so for sftp, ftp, smb and imap, [rag.md](rag.md#the-ingesters-way-out));
+  plain-HTTP proxying and clients that cannot open a tunnel (for example SMTP from Postfix)
+  do not go through this service.
 - The allow lists come from the add-on manifests. The core sources are LiteLLM in a test
   stack with the hosted test model switched on ([hosted-test-model.md](hosted-test-model.md))
   and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog

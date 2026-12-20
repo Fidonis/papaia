@@ -1,5 +1,5 @@
 """The networks of the profile rag beyond its fragment (lib/rag_network.py, ADR 0048
-decisions 19, 20 and 22): no route out for Qdrant, the search server and its bridge, the
+decisions 19, 20, 22 and 23): no route out for Qdrant, the search server and its bridge, the
 ingester's only way to its sources through papaia-egress, and the registry on a network of
 its own with the ingester."""
 
@@ -122,7 +122,49 @@ def test_the_allow_list_follows_the_catalog(tmp_path):
     assert "graph.microsoft.com" in hosts and "login.microsoftonline.com" in hosts
     assert "old.example.com" not in hosts
     assert any("plain (webdav)" in b and "https only" in b for b in blocked)
-    assert any("nas (smb)" in b for b in blocked)
+    assert hosts["nas.example.com"] == [445]
+    assert not any("nas (smb)" in b for b in blocked)
+
+
+def test_sources_without_http_pass_the_tunnel_on_their_port(tmp_path):
+    """ADR 0048 decision 23: the ingester dials sftp, ftp, smb and imap through the tunnel
+    itself, so the proxy allows exactly their host and port."""
+    config_dir = _config(tmp_path, "rag",
+                         RAG_INGEST_EGRESS_ALLOW="ftp.example.com:50000-50009")
+    _catalog(config_dir, {
+        "sources": [
+            {"name": "nas", "type": "smb", "host": "NAS.example.com", "share": "docs"},
+            {"name": "files", "type": "sftp", "host": "sftp.example.com", "port": 2222},
+            {"name": "mail", "type": "imap", "host": "mail.example.com", "user": "u",
+             "pass": "${env:QI_SECRET_MAIL}"},
+            {"name": "mail2", "type": "imap", "host": "mail2.example.com", "user": "u",
+             "pass": "${env:QI_SECRET_MAIL}", "security": "starttls"},
+            {"name": "old", "type": "ftp", "host": "ftp.example.com"},
+            {"name": "legacy", "type": "ftp", "host": "legacy.example.com"},
+            {"name": "netbios", "type": "smb", "host": "fileserver", "share": "x"},
+        ],
+    })
+    allow, blocked = rag_network.catalog_targets(config_dir)
+    hosts = {a["host"]: a["ports"] for a in allow}
+    assert hosts["nas.example.com"] == [445]
+    assert hosts["sftp.example.com"] == [2222]
+    assert hosts["mail.example.com"] == [993]
+    assert hosts["mail2.example.com"] == [143]
+    assert hosts["ftp.example.com"] == [21, *range(50000, 50010)]
+    assert hosts["legacy.example.com"] == [21]
+    # Passive ftp needs the server's data ports; a NetBIOS name is a service name to Docker.
+    assert any("legacy (ftp)" in b and "passive" in b for b in blocked)
+    assert not any("old (ftp)" in b for b in blocked)
+    assert any("fileserver" in b and "single label" in b for b in blocked)
+
+
+def test_an_operator_range_is_bounded(tmp_path):
+    config_dir = _config(tmp_path, "rag", RAG_INGEST_EGRESS_ALLOW="ftp.example.com:50000-50100")
+    with pytest.raises(rag_network.RagNetworkError, match="more than 64 ports"):
+        rag_network.catalog_targets(config_dir)
+    config_dir = _config(tmp_path / "b", "rag", RAG_INGEST_EGRESS_ALLOW="ftp.example.com:9-8")
+    with pytest.raises(rag_network.RagNetworkError):
+        rag_network.catalog_targets(config_dir)
 
 
 def test_a_service_name_is_never_on_the_allow_list(tmp_path):
