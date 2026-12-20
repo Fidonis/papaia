@@ -1004,8 +1004,9 @@ and every render refuse the declaration, also with `--force`, when:
 - the compose file does not create the network with `internal: true`, or names it `default`
   (every service without a `networks:` list would join it unseen);
 - the compose file puts another service on it, or does not put a listed one there (a service
-  in the network namespace of a listed one counts as on it);
-- `networks.attach` names `papaia-audit` as well.
+  in the network namespace of a listed one, by service or by container, counts as on it);
+- the compose file uses `include` or `extends`, whose services cannot be checked;
+- `networks.attach` is not a list, or names `papaia-audit` as well.
 
 In a distributed installation such an add-on runs on the node of `papaia-audit`, as one
 that attaches it does. A core below generation 29 reports the add-on incompatible.

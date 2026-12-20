@@ -548,6 +548,10 @@ def audit_network(
     if twice:
         raise ValueError(f"{where}.services names {', '.join(twice)} twice")
     attach = networks.get("attach")
+    if attach and not isinstance(attach, list):
+        # The render reads any other shape as a list of names, so it could still name
+        # AUDIT_SERVICE.
+        raise ValueError(f"networks.attach must be a list when {where} is set")
     if isinstance(attach, list) and AUDIT_SERVICE in attach:
         raise ValueError(
             f"networks.attach must not name '{AUDIT_SERVICE}' when {where} is set: it"
@@ -574,6 +578,13 @@ def check_audit_network(entry: tuple[str, list[str]] | None, addon_path: Path) -
     services = doc.get("services") if isinstance(doc, dict) else None
     declared = declared if isinstance(declared, dict) else {}
     services = services if isinstance(services, dict) else {}
+    pulled = isinstance(doc, dict) and "include" in doc
+    if pulled or any(isinstance(body, dict) and "extends" in body for body in services.values()):
+        # Services of another file could join the network unseen.
+        raise ValueError(
+            "networks.audit: the add-on's docker-compose.yml must not use `include` or"
+            " `extends`: the services they pull in cannot be checked"
+        )
     keys = {
         key: config for key, config in declared.items()
         if isinstance(config, dict) and isinstance(config.get("name"), str)
@@ -592,15 +603,26 @@ def check_audit_network(entry: tuple[str, list[str]] | None, addon_path: Path) -
         raise ValueError(
             "networks.audit: the audit network must not be the compose network `default`"
         )
+    listed_containers = {
+        body["container_name"]
+        for service, body in services.items()
+        if service in listed
+        and isinstance(body, dict)
+        and isinstance(body.get("container_name"), str)
+    }
     joined, sharing = set(), []
     for service, body in services.items():
         body = body if isinstance(body, dict) else {}
         on = body.get("networks")
         if isinstance(on, (list, dict)) and any(key in on for key in keys):
             joined.add(service)
-        # A service in the network namespace of a listed one is on the network as well.
+        # A service in the network namespace of a listed one is on the network as well,
+        # named by its service or by its container.
         mode = body.get("network_mode")
-        if isinstance(mode, str) and mode.removeprefix("service:") in listed:
+        if isinstance(mode, str) and (
+            mode.removeprefix("service:") in listed
+            or (mode.startswith("container:") and mode[len("container:"):] in listed_containers)
+        ):
             sharing.append(str(service))
     missing = [service for service in listed if service not in joined]
     if missing:

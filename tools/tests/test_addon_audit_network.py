@@ -106,6 +106,19 @@ def test_a_malformed_entry_is_refused_by_check_and_render(tmp_path, audit, fragm
         _render(_manifest(audit), tmp_path / "config", addon)
 
 
+@pytest.mark.parametrize("attach", ["papaia-audit", {"papaia-audit": True}])
+def test_attach_must_be_a_list_with_an_audit_network(tmp_path, attach):
+    """The render reads a mapping as the list of its keys: papaia-audit would be on the
+    app network again."""
+    addon = _addon(tmp_path)
+    manifest = _manifest(attach=attach)
+    result = _evaluate(manifest, addon)
+    assert result.status == compat.STATUS_ERROR
+    assert "networks.attach must be a list" in result.reason
+    with pytest.raises(ValueError, match="attach must be a list"):
+        _render(manifest, tmp_path / "config", addon)
+
+
 def test_papaia_audit_cannot_stay_in_attach(tmp_path):
     addon = _addon(tmp_path)
     manifest = _manifest(attach=["librechat", "papaia-audit"])
@@ -148,6 +161,32 @@ def test_papaia_audit_cannot_stay_in_attach(tmp_path):
                 }
             ),
             "'side'",
+        ),
+        (
+            _compose(
+                services={
+                    "crm-mcp": {
+                        "image": "busybox",
+                        "container_name": "crm-mcp-1",
+                        "networks": ["audit"],
+                    },
+                    "side": {"image": "busybox", "network_mode": "container:crm-mcp-1"},
+                }
+            ),
+            "'side'",
+        ),
+        (
+            {**_compose(), "include": ["more.yml"]},
+            "`include` or `extends`",
+        ),
+        (
+            _compose(
+                services={
+                    "crm-mcp": {"image": "busybox", "networks": ["audit"]},
+                    "side": {"extends": {"file": "more.yml", "service": "side"}},
+                }
+            ),
+            "`include` or `extends`",
         ),
     ],
 )
