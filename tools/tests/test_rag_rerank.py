@@ -31,7 +31,7 @@ def _rerank(name: str = "papaia-rerank") -> dict:
 def _embed() -> dict:
     return {
         "model_name": "papaia-embed",
-        "litellm_params": {"model": "openai/bge-m3", "api_base": "http://localai:8080/v1"},
+        "litellm_params": {"model": "hosted_vllm/bge-m3", "api_base": "http://localai:8080/v1"},
         "model_info": {"mode": "embedding"},
     }
 
