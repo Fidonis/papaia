@@ -1832,7 +1832,8 @@ papaia-config/                                /srv/papaia-node/
 user `papaia`. The node's `authorized_keys` entry forces `papaia-ctl node-shell`, which
 accepts only an allowlist of verbs and checks every name against the node's bundle:
 `ping`, `version`, `status`, `doctor`, `compose-up|down|stop|restart|ps|pull|logs`,
-`bundle-put`, `checkout-put`, `image-load`, `hook`. Bundles and releases travel as archives
+`bundle-put`, `checkout-put`, `image-load`, `hook`, `audit-outbox-read` and
+`audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).
 

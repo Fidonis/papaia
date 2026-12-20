@@ -244,12 +244,9 @@ def acked_through(config_dir: Path) -> int | None:
     cannot be told (the first row is still being written)."""
     outbox = realm_sync.audit_path(Path(config_dir))
     try:
-        fd = os.open(outbox, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        data = b""
-    else:
-        with os.fdopen(fd, "rb") as fh:
-            data = fh.read(node_audit_outbox.ROW_MAX_BYTES + 2)
+        data = node_audit_outbox.read_head(outbox, node_audit_outbox.ROW_MAX_BYTES + 2) or b""
+    except node_audit_outbox.OutboxError:
+        return None
     if data:
         line, newline, _ = data.partition(b"\n")
         seq = node_audit_outbox.row_seq(line) if newline else None

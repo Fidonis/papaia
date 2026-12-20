@@ -71,15 +71,19 @@ def _open(path: Path, flags: int, mode: int = 0o600) -> int:
         raise OutboxError(f"{path} cannot be opened ({exc.strerror})") from None
 
 
-def _read(path: Path, limit: int) -> bytes | None:
+def read_head(path: Path, limit: int) -> bytes | None:
     """The first `limit` bytes of a regular file, None when there is none."""
     try:
         fd = _open(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OutboxError(f"{path} is not a file")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
         return fh.read(limit)
 
 
@@ -88,7 +92,7 @@ def read_rows(config_dir: Path) -> dict:
     start of the outbox, up to MAX_ROWS and MAX_READ_BYTES. A line that is no audit row, or
     one whose source_seq does not rise, ends the list (`corrupt`), as it holds the
     delivery on a host; `more` says that complete lines are left behind."""
-    data = _read(Path(config_dir) / OUTBOX, MAX_READ_BYTES + ROW_MAX_BYTES + 2)
+    data = read_head(Path(config_dir) / OUTBOX, MAX_READ_BYTES + ROW_MAX_BYTES + 2)
     rows: list[str] = []
     corrupt = more = False
     used, last = 0, 0
@@ -155,7 +159,7 @@ def drop_rows(config_dir: Path, count: int, digest: str) -> int:
     fd = _open(counter, os.O_RDWR | os.O_CREAT)
     try:
         _lock(fd, counter)
-        data = _read(outbox, MAX_OUTBOX_BYTES + 1)
+        data = read_head(outbox, MAX_OUTBOX_BYTES + 1)
         if data is None:
             raise RequestError("there is no outbox")
         if len(data) > MAX_OUTBOX_BYTES:

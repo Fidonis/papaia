@@ -845,14 +845,50 @@ papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warn
 wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
 delivering (the test suite does).
 
-Known limit, distributed installation: only the controller delivers, since only there
-`papaia-audit` runs and `start` issues the certificate of `papaia-ctl`. The steps `start`
-runs on another node write their rows into that node's own outbox
+### Rows of other nodes
+
+In a distributed installation only the controller delivers, since only there `papaia-audit`
+runs and `start` issues the certificate of `papaia-ctl`. The steps `start` runs on another
+node write their rows into that node's own outbox
 (`<node root>/config/audit/outbox/papaia-ctl.jsonl`): the realm sync on Keycloak's node,
-the proxy hosts on the node of Nginx Proxy Manager. Those rows are never delivered, and
-`doctor audit_outbox` on the controller does not see them. Issuing the certificate on that
-node would not change this, as the node reaches no `papaia-audit`. Keep the node's outbox
-with its backups; it holds `papaia.audit/1` rows in `source_seq` order of that node.
+the proxy hosts on the node of Nginx Proxy Manager. The controller takes those rows over,
+so they reach papaia-audit as rows of the source `papaia-ctl`:
+
+1. It reads the first rows of the node's outbox over the node channel (`audit-outbox-read`,
+   at most 500 rows and 4 MiB at a time). Nothing changes on the node.
+2. It appends each row it has not taken before to its own outbox. The row gets the next
+   `source_seq` of that outbox; its time, correlation id and writer stay as the node wrote
+   them. After a batch the controller writes one row of its own (writer
+   `papaia-ctl/audit-delivery`, operation `audit_delivery.node_rows`, object
+   `audit_node/<node>`, `detail.count`): the rows right before it came from that node. A
+   row that does not follow on the last one taken from the node, because rows are missing
+   or because the node was set up again and counts from 1, is preceded by one row with the
+   result `error` and the code `node_seq_gap` or `node_seq_reset`.
+3. It delivers its outbox as described above.
+4. It has the node remove the rows papaia-audit acknowledged (`audit-outbox-drop`: the
+   count and the SHA-256 of exactly those lines). Rows the node appended in the meantime
+   stay, and so does everything when the lines are no longer the ones that were read.
+
+`start` of a distributed installation does this after the nodes started, and so does
+`papaia-ctl audit deliver` (exit 1 while rows wait or a node does not answer); the delivery
+at the end of other commands does not. A row leaves the node only after papaia-audit
+acknowledged its copy, so an unreachable node or store keeps it. The numbering is the
+controller's, not one per node: papaia-audit counts `source_seq` per source and takes a
+number it already holds for a repeat, which it acknowledges without storing the row, so a
+node that is set up again under the same name would lose its first rows silently under a
+source of its own.
+
+The controller keeps what it has taken per node in `audit/outbox/nodes/<node>.json` (the
+SHA-256 of each line still on the node, the `source_seq` it got, and the last `source_seq`
+seen from the node), so a repeated run takes no row twice. A run that stops between
+appending rows and saving that record takes the rows of that batch again: a row may reach
+papaia-audit twice under two numbers, never not at all. Keep the folder with the backups of
+the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
+`papaia-ctl/` are taken, and papaia-audit checks each one against its schema as for any
+source; a node that is compromised can still write false rows of that kind, as it can
+issue false tokens when it runs Keycloak, which is why the row after a batch names the node.
+`doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that
+warning in the summary of the check `nodes`.
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
