@@ -57,10 +57,16 @@ names its embedding model, and declare `internal` for each. The class guard ther
 every embedding: a route whose class is below `internal` (a hosted route the operator set to
 `public`) refuses it with `class_exceeded` and one audit row.
 
-The pinned images send no class per request, so every request counts as `internal`, the
-default class of a collection. Once they name the class of the collection in
-`x-papaia-data-class`, the declared class rises to `professional_secret` and the gateway
-judges each request by the collection it embeds for (Fidonis/papaia#864).
+Up to search server 0.6 and ingester 1.1 the images send no class per request, so every
+request counts as `internal`, the default class of a collection. From search server 0.7.0
+and ingester 1.2.0 on they name the class of the collection in `x-papaia-data-class`; the
+keys then declare `professional_secret` for every embedding route, and the gateway judges
+each request by the collection it embeds for against the class of the route
+(Fidonis/papaia#864). A collection above `internal` is therefore embedded only on a route
+of at least its class: set `papaia_max_class` of a local embedding route in the overlay (see
+below) or `PAPAIA_MODEL_MAX_CLASS`. `start` and `doctor model_gateway_classes` keep
+judging the keys by `internal` (`personal` for the personal model), the class every
+installation sends.
 
 **Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
 collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set

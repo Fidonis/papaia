@@ -23,6 +23,9 @@ PERSONAL_EMBEDDING_MODEL = "papaia-embed"
 # The first release of the search server with personal collections, the class header on
 # every embedding and the administrator's export and erasure of one person.
 SEARCH_PERSONAL = (0, 7, 0)
+# The first release of the ingester that names the class of the target collection in
+# `x-papaia-data-class` on every embedding request.
+INGEST_CLASS_HEADER = (1, 2, 0)
 
 _TAG_RE = re.compile(r":v?(\d+)\.(\d+)\.(\d+)(?:@|\Z)")
 
