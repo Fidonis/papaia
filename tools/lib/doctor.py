@@ -80,6 +80,7 @@ from . import (
     gpu_detect,
     halt,
     host_size,
+    hosted_model,
     images,
     ingress,
     local_ca,
@@ -4467,6 +4468,81 @@ def check_model_ready(ctx: Context) -> CheckResult:
 
 
 
+# One TLS connection per declared inference host, made by the interpreter of LiteLLM's
+# container: through its proxy (papaia-egress) and with its trust store, with no path, key
+# or body of its own; redirects are not followed. One line of fixed words.
+_ENDPOINT_PROBE = (
+    "import json,sys,urllib.error,urllib.request\n"
+    "class N(urllib.request.HTTPRedirectHandler):\n"
+    "    def redirect_request(self,*a): return None\n"
+    "o=urllib.request.build_opener(N)\n"
+    "out=[]\n"
+    "for t in sys.argv[1:]:\n"
+    "    try:\n"
+    "        with o.open('https://'+t+'/',timeout=10): r='ok'\n"
+    "    except urllib.error.HTTPError: r='ok'\n"
+    "    except Exception as e:\n"
+    "        s=str(getattr(e,'reason',e))\n"
+    "        r=('exit' if 'Tunnel connection failed' in s\n"
+    "           else 'tls' if 'CERTIFICATE' in s else 'unreachable')\n"
+    "    out.append(r)\n"
+    "print(json.dumps(out))\n"
+)
+ENDPOINT_PROBE_TIMEOUT_SECONDS = 100.0  # at most 8 hosts of 10 s each
+_ENDPOINT_PROBLEMS = {
+    "exit": "papaia-egress refused it or cannot reach it",
+    "tls": "its certificate is not trusted",
+    "unreachable": "it does not answer",
+}
+
+
+def check_model_endpoints(ctx: Context) -> CheckResult:
+    """The declared inference hosts that a model route uses answer LiteLLM over TLS
+    (`doctor model_endpoints`, docs/model-gateway.md)."""
+    name = "model_endpoints"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
+        return CheckResult(name, SKIP, "no inference host declared")
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    try:
+        names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
+        found = hosted_model.declared_routes(ctx.files_dir, names)
+    except hosted_model.HostedModelError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    if not found:
+        return CheckResult(name, SKIP, "no model route uses a declared inference host")
+    targets = [f"[{h}]:{p}" if ":" in h else f"{h}:{p}" for h, p in found]
+    details: dict[str, Any] = {"endpoints": targets}
+    gateway = _gateway_container(ctx)
+    if gateway is None or gateway[0] is None or gateway[1] != "running":
+        return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
+                           details)
+    argv = ["docker", "exec", gateway[0], "python", "-I", "-c", _ENDPOINT_PROBE, *targets]
+    done = ctx.run(argv, ENDPOINT_PROBE_TIMEOUT_SECONDS)
+    try:
+        answer = json.loads(status.first_line(done.stdout)) if done.returncode == 0 else None
+    except ValueError:
+        answer = None
+    if (
+        not isinstance(answer, list)
+        or len(answer) != len(targets)
+        or any(a != "ok" and a not in _ENDPOINT_PROBLEMS for a in answer)
+    ):
+        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+    problems = [
+        f"{target}: {_ENDPOINT_PROBLEMS[a]}"
+        for target, a in zip(targets, answer, strict=True)
+        if a != "ok"
+    ]
+    if problems:
+        return CheckResult(name, FAIL, "; ".join(problems), details)
+    return CheckResult(
+        name, PASS, f"{', '.join(targets)} answer(s) through papaia-egress", details
+    )
+
+
 def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
     """The rendered gateway configuration keeps no request or response content
     (`doctor model_gateway_content`, security 1.14 no. 2a, PLT-67, RE-100): prompts out of
@@ -5231,6 +5307,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_ready", check_model_ready),
     ("model_gateway_content", check_model_gateway_content),
     ("model_gateway_classes", check_model_gateway_classes),
+    ("model_endpoints", check_model_endpoints),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),

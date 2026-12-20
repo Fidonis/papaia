@@ -9,8 +9,10 @@ refuses such a route.
 On every `setup`, `start` and `addon` operation `papaia-ctl` renders
 `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml` from the repository base, the profile and add-on
 fragments and the operator overlay. Without the test switch the render stops when any entry of
-`model_list`, from whichever layer, leaves the stack. An entry stays inside the stack only when
-all of these hold:
+`model_list`, from whichever layer, leaves the stack. The one exception is an overlay entry to
+an inference host the operator declared
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)). An entry stays inside the
+stack only when all of these hold:
 
 - its provider sends to `api_base` and nowhere else: `openai/`, `text-completion-openai/`,
   `hosted_vllm/`, `ollama/` or `ollama_chat/` (as the prefix of `model` or as
@@ -40,9 +42,10 @@ stack.
 The message names the model entries and the switch:
 
 ```
-ai/litellm/config.yaml: model(s) 'test-hosted-chat' route outside the stack. A hosted model is
-allowed only in the test stack (PAPAIA_TEST_EXTERNAL_MODEL=1 in $PAPAIA_CONFIG_DIR/.env); the
-shipped model stays local
+ai/litellm/config.yaml: model(s) 'test-hosted-chat' route outside the stack. An inference host
+of your own is a route when PAPAIA_MODEL_TRUSTED_ENDPOINTS in $PAPAIA_CONFIG_DIR/.env names its
+https://host[:port] and the overlay addresses it (docs/model-gateway.md); the shipped model
+stays local, and a hosted model is allowed only in the test stack (PAPAIA_TEST_EXTERNAL_MODEL=1)
 ```
 
 The render decides which entries are test backends; a `model_info.test_backend` written in a
