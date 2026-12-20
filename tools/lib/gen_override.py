@@ -512,8 +512,8 @@ def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
 def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None:
     """An isolated network (addon_api 16) or audit network (addon_api 29) belongs to one
     add-on: refuse the render when such a network of an active add-on is a network another
-    add-on (active or not) names. The scope prefix alone does not ensure it: `papaia-a-b-net` is scoped to both
-    `a` and `a-b`."""
+    add-on (active or not) names. The scope prefix alone does not ensure it: `papaia-a-b-net`
+    is scoped to both `a` and `a-b`."""
     claims: list[tuple[str, str, str]] = []
     for addon in deployed.get("addons") or []:
         if not addon.get("path"):

@@ -1306,8 +1306,8 @@ def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | Non
 
 def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     """The catalogue services whose containers an add-on's Seam-1 override attaches to its
-    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not have are left to the
-    compatibility check, which reports them."""
+    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
+    have are left to the compatibility check, which reports them."""
     networks = (manifest or {}).get("networks") or {}
     attach = networks.get("attach") or []
     attach = list(attach) if isinstance(attach, list) else []
