@@ -1073,6 +1073,14 @@ def build(
     if targets:
         try:
             layers = render_core._active_layers(config_dir)
+            if addon_paths:
+                # Stage 0: an add-on the upgrade moves is compared at its target, as its
+                # Compose file is, so that a changed fragment of its `integration/` counts.
+                layers = [
+                    {**layer, "path": str(addon_paths[layer["name"]])}
+                    if layer.get("name") in addon_paths else layer
+                    for layer in layers
+                ]
         except (render_core.RenderError, OSError, ValueError) as exc:
             report.notes.append(f"the active profiles cannot be read, the overlay files are "
                                 f"not compared: {exc}")

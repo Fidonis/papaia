@@ -584,6 +584,27 @@ def test_a_service_the_standard_lost_is_one_orphan_entry(home):
     assert "not in the standard of 1.15.0 any more" in plan.entries[0].title
 
 
+def test_an_add_on_the_upgrade_moves_is_compared_at_its_target_for_overlay_files_too(
+    home, tmp_path
+):
+    repo_root, config_dir = home
+    old, new = tmp_path / "demo-1", tmp_path / "demo-2"
+    for root, value in ((old, 1), (new, 2)):
+        folder = root / "integration" / "ai" / "litellm"
+        folder.mkdir(parents=True)
+        (folder / "config.yaml").write_text(
+            f"litellm_settings:\n  demo_flag: {value}\n", encoding="utf-8")
+    path = config_dir / "deployment.yaml"
+    doc = yaml.safe_load(path.read_text("utf-8")) or {}
+    doc["addons"] = [{"name": "demo", "path": str(old), "version": "1.0.0", "active": True}]
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    _write(config_dir, OVERLAY, "litellm_settings:\n  demo_flag: 2\n")
+    here = od.build(config_dir, repo_root, baseline=None)
+    assert _classes(here, OVERLAY) == {"litellm_settings.demo_flag": od.OVERRIDING}
+    moved = od.build(config_dir, repo_root, baseline=None, addon_paths={"demo": new})
+    assert _classes(moved, OVERLAY) == {"litellm_settings.demo_flag": od.REDUNDANT}
+
+
 # -- doctor -----------------------------------------------------------------------------------
 
 
