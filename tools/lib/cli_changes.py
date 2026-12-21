@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from . import change_manifest as cm
-from . import deployment, images, upgrade_stages
+from . import deployment, images, overlay_drift, overlay_upgrade, upgrade_stages
 
 
 def _active(config_dir: Path) -> set[str]:
@@ -33,12 +33,35 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+def _ask_archive(count: int, files: int) -> bool:
+    print(f"    {count} redundant key(s) in {files} file(s) do nothing: the standard has the "
+          "same values.")
+    try:
+        reply = input("    Archive them (the original is kept in overlay-archive/)? [y/N] ")
+    except EOFError:
+        return False
+    return reply.strip().lower() in ("y", "yes")
+
+
+def _ask_acks(entries: list[cm.Entry]) -> bool:
+    for entry in entries:
+        for line in cm.describe(entry):
+            print(line)
+    try:
+        reply = input(f"    Acknowledge these {len(entries)} unit(s), 'ack' for all: ")
+    except EOFError:
+        return False
+    return reply.strip().lower() == cm.ACK
+
+
 def cmd_change_walk(args: argparse.Namespace) -> int:
     """Stage 0 of `upgrade`: the entries of the change manifests between the installed and
-    the target version of the core and of every add-on moved with --addon-path. A dry run
-    lists them (and checks an answer file against them); otherwise every answer is given
-    here, before R0, and handed to --out for `change-record`. Exit 2 when an answer is
-    missing or invalid, or a manifest does not hold: nothing has been changed then."""
+    the target version of the core and of every add-on moved with --addon-path, and the
+    drift of the operator's overlay and override files from the target's standard (ADR 0039,
+    lib/overlay_upgrade.py). A dry run lists them (and checks an answer file against them);
+    otherwise every answer is given here, before R0, and handed to --out for
+    `change-record`. Exit 2 when an answer is missing or invalid, or a manifest does not
+    hold: nothing has been changed then."""
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     installed_root = Path(args.installed_root) if args.installed_root else repo_root
     try:
@@ -49,37 +72,52 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
                                           args.from_version, args.to_version, paths)
         ctx = cm.installation_context(config_dir, args.topology)
         entries = cm.collect(sources, ctx, cm.load_record(config_dir))
-        provided = cm.load_answers(Path(args.answers), known) if args.answers else None
-    except (cm.ManifestError, upgrade_stages.StageError, ValueError) as exc:
+        drift = overlay_upgrade.plan(config_dir, repo_root, args.to_version,
+                                     installed_root=installed_root, addon_paths=paths)
+        provided = cm.load_answers(Path(args.answers), known | drift.keys) \
+            if args.answers else None
+        archive = overlay_upgrade.archive_answer(provided)
+    except (cm.ManifestError, upgrade_stages.StageError, overlay_drift.DriftError,
+            ValueError) as exc:
         print(f"ERROR: change manifests: {exc}", file=sys.stderr)
         return 2
     targets = {s.component: s.target for s in sources}
+    walked = entries + drift.entries
     if args.json:
         stop = None
         try:
-            cm.walk(entries, ctx, provided, interactive=False, assume_yes=args.yes,
+            cm.walk(walked, ctx, provided, interactive=False, assume_yes=args.yes,
                     ask=lambda _e: None, say=lambda _t: None)
         except cm.ManifestError as exc:
             stop = str(exc)
+        # The listing keeps its format: the drift is in the text of a dry run, not here.
         print(json.dumps(cm.listing(entries, targets, stop), indent=2, sort_keys=True))
         if stop:
             print(f"The run would stop here: {stop}", file=sys.stderr)
             return 2
         return 0
-    if not entries:
+    if not walked and not drift.lines():
         print("Change manifests: nothing between the installed and the target version.")
         if args.out and not args.dry_run:
             cm.write_pending(Path(args.out), [], targets)
         return 0
-    print(f"Change manifests: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} "
-          "between the installed and the target version:")
+    if entries:
+        print(f"Change manifests: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} "
+              "between the installed and the target version:")
+    else:
+        print("Change manifests: nothing between the installed and the target version.")
+    for line in drift.lines():
+        print(line)
+    if drift.entries:
+        print(f"Drift: {len(drift.entries)} unit(s) need an acknowledgment "
+              "(key drift/<file>#<path>):")
     if args.dry_run:
-        for entry in entries:
+        for entry in walked:
             for line in cm.describe(entry):
                 print(line)
         try:
             # The answer file as the run would read it: -y and defaults, no terminal.
-            cm.walk(entries, ctx, provided, interactive=False, assume_yes=args.yes,
+            cm.walk(walked, ctx, provided, interactive=False, assume_yes=args.yes,
                     ask=lambda _e: None, say=_say)
         except cm.ManifestError as exc:
             print(f"The run would stop here: {exc}", file=sys.stderr)
@@ -88,22 +126,38 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
         return 0
     interactive = bool(args.interactive) and not args.yes and sys.stdin.isatty()
     if not interactive:
-        for entry in entries:
+        for entry in walked:
             for line in cm.describe(entry):
                 print(line)
+    answers = dict(provided or {})
+    if interactive and drift.entries:
+        # Asked once for the whole group: an installation with many overrides would
+        # otherwise answer a question per key. A key the answer file gave is left as it is.
+        open_units = [e for e in drift.entries if e.key not in answers]
+        if open_units and _ask_acks(open_units):
+            answers.update({e.key: cm.ACK for e in open_units})
     try:
-        decisions = cm.walk(entries, ctx, provided, interactive=interactive,
+        decisions = cm.walk(walked, ctx, answers, interactive=interactive,
                             assume_yes=args.yes, ask=_ask, say=_say)
     except cm.ManifestError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         print("Nothing has been changed. Answer with --answers=FILE (format "
               f"{cm.ANSWERS_FORMAT}, keys <component>/<entry id>) or on a terminal; -y "
-              "acknowledges info and known gaps.", file=sys.stderr)
+              "acknowledges info, known gaps and drift.", file=sys.stderr)
         return 2
+    if archive is None:
+        archive = overlay_upgrade.ARCHIVE_NO
+        if interactive and drift.redundant_count and _ask_archive(
+                drift.redundant_count, len(drift.redundant)):
+            archive = overlay_upgrade.ARCHIVE_REDUNDANT
+    manifest_decisions = [d for d in decisions if d.entry.component != overlay_upgrade.DRIFT]
     print("Answers (recorded once restore point R0 is taken):")
     for decision in decisions:
         print(f"    {decision.entry.key}: {decision.answer}")
-    open_actions = [d.entry for d in decisions if d.answer == cm.OPEN]
+    if archive == overlay_upgrade.ARCHIVE_REDUNDANT and drift.redundant_count:
+        print(f"    {overlay_upgrade.ARCHIVE_KEY}: {archive} "
+              f"({drift.redundant_count} key(s) in {len(drift.redundant)} file(s))")
+    open_actions = [d.entry for d in manifest_decisions if d.answer == cm.OPEN]
     if open_actions:
         print("Required actions: the upgrade waits for them once the stage with their new "
               "code is over (then 'papaia-ctl upgrade --resume'):")
@@ -111,7 +165,8 @@ def cmd_change_walk(args: argparse.Namespace) -> int:
             for line in cm.describe(entry):
                 print(line)
     if args.out:
-        cm.write_pending(Path(args.out), decisions, targets)
+        cm.write_pending(Path(args.out), manifest_decisions, targets,
+                         drift=overlay_upgrade.pending(drift, decisions, archive))
     return 0
 
 
@@ -124,9 +179,13 @@ def cmd_change_record(args: argparse.Namespace) -> int:
         pending = cm.read_pending(Path(args.pending_file))
         open_keys = cm.record(config_dir, pending, upgrade_id=args.upgrade_id,
                               correlation=correlation)
+        notes = overlay_upgrade.apply(config_dir, pending.get("drift"),
+                                      upgrade_id=args.upgrade_id, correlation=correlation)
     except (cm.ManifestError, images.ImageError, OSError) as exc:
         print(f"ERROR: change manifests: {exc}", file=sys.stderr)
         return 2
+    for note in notes:
+        print(f"Overlay drift: {note}")
     count = len(pending["decisions"])
     if count:
         print(f"Change manifests: {count} answer(s) recorded in {cm.RECORD_PATH}.")
