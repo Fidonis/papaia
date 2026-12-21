@@ -1306,12 +1306,16 @@ def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | Non
 
 def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     """The catalogue services whose containers an add-on's Seam-1 override attaches to its
-    network (`networks.attach`). Names the core does not have are left to the
-    compatibility check, which reports them."""
-    attach = ((manifest or {}).get("networks") or {}).get("attach") or []
+    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
+    have are left to the compatibility check, which reports them."""
+    networks = (manifest or {}).get("networks") or {}
+    attach = networks.get("attach") or []
+    attach = list(attach) if isinstance(attach, list) else []
+    if isinstance(networks.get("audit"), dict):
+        attach.append(compat.AUDIT_SERVICE)
     by_name = {s.name: s for s in compose_services(repo_root)}
     found: list[str] = []
-    for name in attach if isinstance(attach, list) else []:
+    for name in attach:
         service = by_name.get(str(name))
         if service is None:
             continue
