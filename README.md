@@ -2779,8 +2779,12 @@ files, 9 keys (5 overriding, 1 additive, 2 conflicting, 1 orphaned); 4 redundant
 archived`. `--json` prints the same as `papaia.overlay-drift/1`
 (`tools/schemas/overlay-drift.v1.json`): per file its class and per unit the path and class,
 never a value; a list item is named `[#xxxxxxxx]` (eight characters of the hash of its
-identity) and its position. The command reports and changes nothing; it exits 0 whenever it
-printed a report and 2 when the baseline file does not read.
+identity) and its position, except a Compose item that Compose itself keys by a name or an
+address (a port, the target of a volume or device, a secret, `cap_add`, `dns`, `extra_hosts`
+and the like), which is named by that key. A file that does not parse is listed as
+`not compared` with the reason, in the text and in `--json`; it is never counted as
+`redundant`. The command reports and changes nothing; it exits 0 whenever it printed a report
+and 2 when the baseline file does not read.
 
 **Putting a file aside.** `papaia-ctl overlay archive FILE [--redundant-only] [-y]` takes the
 file as `overlay drift` names it (`overlay/ai/litellm/config.yaml`,

@@ -51,8 +51,8 @@
           "file": { "description": "Relative to the configuration directory, with `/`.", "type": "string" },
           "kind": { "enum": ["overlay", "compose"] },
           "scope": { "description": "`core` or the add-on name for a Compose file, null for an overlay file or a file no registered add-on owns.", "type": ["string", "null"] },
-          "class": { "enum": ["redundant", "partly redundant", "overriding", "conflicting", "additive", "orphaned"] },
-          "error": { "description": "Why the file could not be compared; its units are then empty.", "type": ["string", "null"] },
+          "class": { "description": "`not compared` when `error` is set: a file that could not be read or parsed is neither redundant nor anything else.", "enum": ["redundant", "partly redundant", "overriding", "conflicting", "additive", "orphaned", "not compared"] },
+          "error": { "description": "Why the file could not be compared; its units are then empty and its class is `not compared`.", "type": ["string", "null"] },
           "units": {
             "type": "array",
             "items": {
@@ -60,7 +60,7 @@
               "additionalProperties": false,
               "required": ["path", "class", "item"],
               "properties": {
-                "path": { "description": "`*` is the whole file; `[#xxxxxxxx]` a list item, named by the first eight characters of the hash of its identity.", "type": "string" },
+                "path": { "description": "`*` is the whole file; `[#xxxxxxxx]` a list item, named by the first eight characters of the hash of its identity. A Compose item the file keys by a name or an address (a port, a volume or device target, a secret or config, `cap_add`, `dns`, `extra_hosts` and the like) is named by that key, which is never a credential.", "type": "string" },
                 "class": { "enum": ["redundant", "overriding", "conflicting", "additive", "orphaned"] },
                 "item": { "description": "1-based position of a list item in its list.", "type": ["integer", "null"] }
               }
