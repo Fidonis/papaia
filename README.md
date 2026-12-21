@@ -2734,6 +2734,47 @@ yourself is yours and is recognised by the missing first line. Name it
 `overrides/addons/docker-compose.<add-on>-<own-name>.override.yml` (add-on), with a name of your
 own that is neither an add-on's nor the name of a generated file.
 
+**How far your files are from the standard.** `papaia-ctl overlay drift [--json]` compares every
+overlay file and every Compose override you added with the **standard**: the same target
+without your layer. For a render target that is the text the render writes without
+`overlay/<target>` (the text `render-preview` shows as "current"); for Compose it is the base
+files of the project (`src/docker-compose.yml` with its `include:`, or the add-on's own
+`docker-compose.yml`) with the generated overrides merged over them. The standard is read from
+the files and never from `docker compose config`, so a value that holds `${...}` is compared
+as text: a literal `8080` against `${PORT:-8080}` counts as `overriding`, never as redundant.
+Left out: `.env` values, `overlay/platform/` (owned by `papaia-ctl settings`),
+`overlay/knowledge-map/`, edits in the checkout or in rendered targets, and every generated
+override. A generated file an earlier release wrote before the marker line existed is listed
+as "generated, not marked yet" until the next render marks it; it is never compared.
+
+Each file is cut into units: a mapping per key, a list item as the render identifies it, the
+entries of LiteLLM's `model_list` by `model_name`, a file the render replaces as a whole as one
+unit (`*`). In Compose, `environment` and `labels` count per variable (list and mapping form
+are the same), `command`, `entrypoint` and `healthcheck.test` as a whole, `volumes`, `devices`,
+`secrets` and `configs` by their target in the container, `ports` by host address, published
+port, target and protocol, `cap_add`, `dns` and the other sequences per item, and a service,
+network or volume the standard has not at all as one unit. A unit has one class:
+
+| Class | Meaning |
+|---|---|
+| `redundant` | The standard has the same value: the override does nothing. |
+| `overriding` | The standard has another value that has not changed since the baseline: a deliberate customisation. A `!reset` or `!override` tag counts here unless the standard already has the result. |
+| `conflicting` | The standard has another value and has changed it since the baseline. |
+| `additive` | The standard has no such key and never had one. |
+| `orphaned` | The standard had the key, its service or its target at the baseline and has not any more. |
+
+`conflicting` and `orphaned` need the baseline, `changes/drift-baseline.json`, which holds the
+sha256 of the standard's value at every path your files touch (never the value, which may be a
+secret). Without it `overlay drift` says so and reports neither class. A file is `redundant`
+when all its units are, `partly redundant` when some are, `conflicting` when any unit is and
+`orphaned` when every unit is. The report ends with the distance, for example `distance: 2
+files, 9 keys (5 overriding, 1 additive, 2 conflicting, 1 orphaned); 4 redundant keys can be
+archived`. `--json` prints the same as `papaia.overlay-drift/1`
+(`tools/schemas/overlay-drift.v1.json`): per file its class and per unit the path and class,
+never a value; a list item is named `[#xxxxxxxx]` (eight characters of the hash of its
+identity) and its position. The command reports and changes nothing; it exits 0 whenever it
+printed a report and 2 when the baseline file does not read.
+
 **Directory layout of `$PAPAIA_CONFIG_DIR`** — it mirrors `src/`:
 
 ```
