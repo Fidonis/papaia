@@ -1306,12 +1306,16 @@ def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | Non
 
 def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     """The catalogue services whose containers an add-on's Seam-1 override attaches to its
-    network (`networks.attach`). Names the core does not have are left to the
-    compatibility check, which reports them."""
-    attach = ((manifest or {}).get("networks") or {}).get("attach") or []
+    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
+    have are left to the compatibility check, which reports them."""
+    networks = (manifest or {}).get("networks") or {}
+    attach = networks.get("attach") or []
+    attach = list(attach) if isinstance(attach, list) else []
+    if isinstance(networks.get("audit"), dict):
+        attach.append(compat.AUDIT_SERVICE)
     by_name = {s.name: s for s in compose_services(repo_root)}
     found: list[str] = []
-    for name in attach if isinstance(attach, list) else []:
+    for name in attach:
         service = by_name.get(str(name))
         if service is None:
             continue
@@ -1472,6 +1476,20 @@ def _copy_path(source: Path, dest: Path) -> None:
         shutil.copy2(source, dest)
 
 
+def _ship_addon_chat_content(config_dir: Path, staging: Path, node_dir: str) -> None:
+    """What the add-ons bring for LibreChat, for the node of LibreChat: the
+    override `render` wrote, with the paths of that node, and the directories it mounts.
+    The controller's own are in place in its config directory."""
+    shipped = render_core.librechat_addon_override_for(config_dir, node_dir)
+    if shipped is None:
+        return
+    override, content = shipped
+    common.atomic_write(staging / render_core.LIBRECHAT_ADDON_OVERRIDE, override)
+    if node_dir != str(config_dir):
+        for rel in content:
+            _copy_path(config_dir / rel, staging / rel)
+
+
 @dataclass
 class NodeBundle:
     node: str
@@ -1591,6 +1609,8 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    if "librechat" in services:
+        _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
     # --- add-ons placed on this node ------------------------------------
     node_addons: list[dict] = []

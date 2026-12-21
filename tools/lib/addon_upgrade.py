@@ -269,9 +269,19 @@ def _keycloak(manifest: dict) -> tuple[list, dict]:
     return _as_list(cfg.get("clients")), cfg.get("client_mappers") or {}
 
 
+def _attached(manifest: dict) -> list:
+    """The core services the manifest puts on the add-on's networks: `networks.attach`,
+    and papaia-audit for `networks.audit`, so a move between the two is no removal."""
+    networks = manifest.get("networks") or {}
+    found = _as_list(networks.get("attach"))
+    if isinstance(networks.get("audit"), dict) and compat.AUDIT_SERVICE not in found:
+        found = [*found, compat.AUDIT_SERVICE]
+    return found
+
+
 def _manifest_delta(old: dict, new: dict) -> dict:
-    old_attach = _as_list((old.get("networks") or {}).get("attach"))
-    new_attach = _as_list((new.get("networks") or {}).get("attach"))
+    old_attach = _attached(old)
+    new_attach = _attached(new)
     old_clients, old_mappers = _keycloak(old)
     new_clients, new_mappers = _keycloak(new)
     return {
