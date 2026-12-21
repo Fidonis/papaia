@@ -129,6 +129,9 @@
 #                            the Compose overrides you added are from the standard:
 #                            redundant, overriding, conflicting, additive, orphaned;
 #                            changes nothing
+#   papaia-ctl overlay archive FILE [--redundant-only] [-y] [--config-dir=PATH] — put one of
+#                            those files aside under overlay-archive/ (moved, or written
+#                            without the keys that do nothing); never deletes; asks first
 #   papaia-ctl privacy-pack  [--lang=de] [--out=DIR] [--check] — the data protection package
 #                            docs/de/datenschutz/ from the storage declarations
 #   papaia-ctl privacy-pack  --installation --out=FILE --backup-retention=DAYS
@@ -304,7 +307,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,297p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,300p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

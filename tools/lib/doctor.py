@@ -86,8 +86,10 @@ from . import (
     me_area,
     model_gateway,
     module_health,
+    overlay_drift,
     pki,
     render_core,
+    security_profile,
     semver,
     setup_answers,
     smtp,
@@ -4865,6 +4867,77 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
                        {"open": [], "known_gaps": []})
 
 
+# ─── overlay_drift ───────────────────────────────────────────────────────
+
+# Keys named in the message of overlay_drift; the rest is in the details.
+_DRIFT_SHOWN = 4
+
+
+def _drift_names(pairs: list[tuple[str, str]]) -> str:
+    shown = ", ".join(f"{file}: {path}" for file, path in pairs[:_DRIFT_SHOWN])
+    more = len(pairs) - _DRIFT_SHOWN
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def check_overlay_drift(ctx: Context) -> CheckResult:
+    """How far the overlay and the Compose overrides you added are from the standard
+    (`doctor overlay_drift`, ADR 0039, lib/overlay_drift.py): `pass` with nothing redundant,
+    conflicting or orphaned (overriding and additive keys are customising, which is allowed);
+    `warn` for redundant keys, which do nothing, for a file that cannot be compared and for a
+    baseline that does not read; `warn` for a conflicting or orphaned key, which `fail`s
+    under security profile kritis (`security_profile.overlay_drift_fails`); `skip` without a
+    setup or without the core's Compose file."""
+    name = "overlay_drift"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if not (ctx.repo_root / "src" / "docker-compose.yml").is_file():
+        return CheckResult(name, SKIP, "no src/docker-compose.yml: there is no standard to "
+                                       "compare the overlay and override files with")
+    try:
+        report = overlay_drift.build(ctx.files_dir, ctx.repo_root)
+    except overlay_drift.DriftError as exc:
+        return CheckResult(
+            name, WARN,
+            f"{exc}; remove changes/drift-baseline.json to go on without a baseline, 'papaia-ctl "
+            "setup' writes a new one")
+    try:
+        profile = security_profile.load(common.parse_env_file(ctx.files_dir / ".env"))
+    except security_profile.ProfileError:
+        profile = security_profile.PROFILES[security_profile.DEFAULT]
+    hard = [(f.file, u.path) for f, u in
+            report.units_of(overlay_drift.CONFLICTING, overlay_drift.ORPHANED)]
+    redundant = [(f.file, u.path) for f, u in report.units_of(overlay_drift.REDUNDANT)]
+    broken = [f"{f.file}: {f.error}" for f in report.files if f.error]
+    details = {
+        "classes": report.counts(), "baseline": report.baseline is not None,
+        "security_profile": profile.name,
+        "conflicting_or_orphaned": [f"{file}#{path}" for file, path in hard],
+        "redundant": len(redundant), "not_compared": broken,
+    }
+    if not report.files:
+        return CheckResult(name, PASS, "no overlay file and no Compose override of your own",
+                           details)
+    parts: list[str] = []
+    status = PASS
+    if hard:
+        status = FAIL if profile.overlay_drift_fails else WARN
+        parts.append(f"{len(hard)} key(s) conflict with the standard or name what it lost: "
+                     f"{_drift_names(hard)} (see 'papaia-ctl overlay drift')")
+    if redundant:
+        status = _worst([status, WARN])
+        parts.append(f"{len(redundant)} redundant key(s) do nothing, the standard has the same "
+                     "value (put them aside with 'papaia-ctl overlay archive FILE "
+                     "--redundant-only')")
+    if broken:
+        status = _worst([status, WARN])
+        parts.append("not compared: " + "; ".join(broken[:_DRIFT_SHOWN]))
+    summary = report.summary()
+    if status == PASS:
+        return CheckResult(name, PASS, summary, details)
+    return CheckResult(name, status, "; ".join(parts) + f". {summary[0].upper()}{summary[1:]}",
+                       details)
+
+
 # ─── rendered_files ──────────────────────────────────────────────────────
 
 # Paths shown in the summary of rendered_files; all of them are in the details.
@@ -5100,6 +5173,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("people_members", check_people_members),
     ("rollback_window", check_rollback_window),
     ("upgrade_changes", check_upgrade_changes),
+    ("overlay_drift", check_overlay_drift),
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),

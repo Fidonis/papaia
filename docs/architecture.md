@@ -1791,7 +1791,9 @@ Before, papaia-assist's `PAPAIA_PKI_DIR=` blanked the PKI directory, so Compose 
     ├── certs/                           # GENERATED certificates only (local CA, Keycloak, edge CA, trust bundle); mounted into services
     ├── keys/                            # GENERATED keys of the local CA and of Keycloak (0700); only keycloak.key is mounted, into Keycloak
     ├── migrations/applied.json          # Which release migrations have run
-    ├── overrides/                       # GENERATED docker-compose.<name>.override.yml
+    ├── overrides/                       # GENERATED docker-compose.<name>.override.yml (marker line first)
+    ├── changes/                         # answers.json (upgrade answers), drift-baseline.json
+    ├── overlay-archive/                 # Files `overlay archive` put aside, per time (0700)
     └── overlay/                         # Customer overlay (hand-authored, survives re-render)
         └── ai/librechat/librechat.yaml
 ```
@@ -2152,6 +2154,38 @@ uses, in memory, and prints one JSON document: `{"ok": true, "target", "structur
 disk and `preview` the text with the draft, or `{"ok": false, "error", "line", "column"}`
 when the draft does not parse. Nothing is written. Only the file targets of the render list
 qualify. `papaia-manager` uses it for the effective-result view of its overlay editor.
+
+### Drift from the standard
+
+`papaia-ctl overlay drift [--json]` (lib/overlay_drift.py, ADR 0039) compares each overlay
+file and each Compose override the operator added with the **standard**: the same target
+without the operator's layer. A render target's standard is what the render writes without
+`overlay/<target>` (the "current" text above); a Compose project's is its base files with the
+generated overrides merged over them, read from the files so that stage 0 of an upgrade can
+compute it before the target's environment files exist. Generated overrides start with the
+marker line `# papaia-ctl: generated override, do not edit` and are never compared; every other
+file in `overrides/` and `overrides/addons/` is the operator's.
+
+Each file is cut into units (mapping keys, list items by the render's identity, Compose
+variables, ports by their identity, volumes by target) and each unit is `redundant`,
+`overriding`, `conflicting`, `additive` or `orphaned`. The last two need
+`changes/drift-baseline.json`, which `setup` and a completed upgrade write: the sha256 of the
+standard's value at every path an operator file touches, never the value.
+
+Three places use it:
+
+- `doctor overlay_drift` warns for redundant, conflicting and orphaned keys and fails for the
+  last two under the security profile `kritis` (a row of the table in
+  `tools/lib/security_profile.py` and [configuration.md](configuration.md)).
+- Stage 0 of `upgrade` (lib/overlay_upgrade.py) adds the conflicting and orphaned units as
+  `info` entries `drift/<file>#<path>` to the walk-through of the change manifests and offers
+  to archive the redundant ones (`drift/archive`); `change-record` archives after restore
+  point R0 and writes one audit row per acknowledgment. The baseline moves when the upgrade
+  completes.
+- `papaia-ctl overlay archive FILE [--redundant-only]` (lib/overlay_archive.py) moves a file,
+  or writes it without its redundant units, into
+  `$PAPAIA_CONFIG_DIR/overlay-archive/<timestamp>/<path>`. It deletes nothing, needs a yes and
+  writes one audit row (`overlay_archive`).
 
 ### Typical overlay use cases
 

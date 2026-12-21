@@ -1011,6 +1011,9 @@ those already answered in `$PAPAIA_CONFIG_DIR/changes/answers.json`.
   - `upgrade --finalize` refuses while an action is open.
   - `doctor upgrade_changes` fails while an action is open, and warns for every known gap
     of the installed versions with its check.
+- The same walk-through reports the drift of your overlay and override files from the
+  target's standard (`drift/<file>#<path>`, `drift/archive`; see *How far your files are
+  from the standard* under [Configuration & render lifecycle](#configuration--render-lifecycle)).
 - Stage 0 runs the installed release's code, so the walk-through acts in upgrades started
   from 1.13.0 or newer. The first manifests are `changes/1.12.0.yaml` and
   `changes/1.13.0.yaml`.
@@ -2482,6 +2485,7 @@ raw values behind its summary in `details`.
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
 | `upgrade_changes` | The change manifests of the installed versions (see *Change manifests* under [`upgrade`](#upgrade)): required actions an upgrade recorded as open and known gaps that apply. | `fail` for an open required action (until `upgrade --resume` or `upgrade --verify-changes` finds it done) and a manifest or `changes/answers.json` that cannot be read; `warn` for each known gap that applies, naming its check; `skip` without manifests and recorded answers |
+| `overlay_drift` | How far the overlay files and the Compose overrides you added are from the standard (see *How far your files are from the standard* under [Configuration & render lifecycle](#configuration--render-lifecycle)): redundant keys, keys the standard changed or lost, files that cannot be compared. | `pass` with nothing redundant, conflicting or orphaned; `warn` for redundant keys, for a file or baseline that cannot be read, and for conflicting or orphaned keys, which `fail` under security profile `kritis`; `skip` without a setup or without `src/docker-compose.yml` |
 | `rollback_window` | The rollback key of the last upgrade (see *Rollback key* under [`upgrade`](#upgrade)): how long `rollback` still works without the operator key, and the window (`PAPAIA_ROLLBACK_WINDOW_HOURS`). | `fail` for a key still there after its window or after its run ended, for a key file or folder others can read, a key without a recorded upgrade older than 168 h and a window outside 24–168 h; `warn` for a younger key without a recorded upgrade; `skip` without a rollback key |
 | `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `people_members` | Modules that list their persons at `papaia-people` (a declared service account with the audience `papaia-people`, [docs/people.md](docs/people.md#module-members)). | `warn` while the profile `people` is off or a module waits for `addon members allow`; `skip` without such a module |
@@ -2765,7 +2769,10 @@ network or volume the standard has not at all as one unit. A unit has one class:
 
 `conflicting` and `orphaned` need the baseline, `changes/drift-baseline.json`, which holds the
 sha256 of the standard's value at every path your files touch (never the value, which may be a
-secret). Without it `overlay drift` says so and reports neither class. A file is `redundant`
+secret). `setup` and every completed upgrade write it, against the release then installed, so
+"the standard changed" means: different from the last of them; a file it cannot compare keeps
+its entry. Without a baseline (an installation that has not run `setup` or an upgrade of this
+release yet) `overlay drift` says so and reports neither class. A file is `redundant`
 when all its units are, `partly redundant` when some are, `conflicting` when any unit is and
 `orphaned` when every unit is. The report ends with the distance, for example `distance: 2
 files, 9 keys (5 overriding, 1 additive, 2 conflicting, 1 orphaned); 4 redundant keys can be
@@ -2774,6 +2781,36 @@ archived`. `--json` prints the same as `papaia.overlay-drift/1`
 never a value; a list item is named `[#xxxxxxxx]` (eight characters of the hash of its
 identity) and its position. The command reports and changes nothing; it exits 0 whenever it
 printed a report and 2 when the baseline file does not read.
+
+**Putting a file aside.** `papaia-ctl overlay archive FILE [--redundant-only] [-y]` takes the
+file as `overlay drift` names it (`overlay/ai/litellm/config.yaml`,
+`overrides/docker-compose.<own-name>.override.yml`). Without the flag the file is moved; with
+`--redundant-only` it is written again without the keys that do nothing (its comments are not
+kept) and a file with nothing left is moved. Nothing is deleted: the original goes to
+`$PAPAIA_CONFIG_DIR/overlay-archive/<timestamp>/<path>` with the mode it had, in directories
+only its owner reads, and one row of the host's audit journal (event `overlay_archive`) says
+what and where. It asks for a yes on a terminal; without one it needs `-y`. A generated file is
+refused. The services that read the file are recreated at the next `setup` or `start`.
+
+**At an upgrade.** Stage 0 compares the files with the standard of the target release (the
+installed release's code against the target's tree, as the rest of stage 0) and adds to the
+walk-through of the change manifests: one `info` per `conflicting` or `orphaned` unit, key
+`drift/<file>#<path>`, which needs an `ack` like every info (`-y` gives it; on a terminal the
+whole group is acknowledged once); an acknowledgment changes nothing, it records that the
+operator saw that the release changed or dropped what the file overrides. The redundant keys
+are offered for archiving: only a yes on a terminal or `drift/archive: redundant` in the answer
+file archives them, never `-y` alone. The run archives once restore point R0 is taken; a file
+changed since stage 0 is left as it is. The dry run prints the distance and these entries;
+`--dry-run --json` is unchanged. Each acknowledgment gets one audit row (event
+`upgrade_change`, component `drift`); they are not part of `changes/answers.json`. The baseline
+moves to the target's standard when the upgrade completes, not before. Stage 0 runs the
+installed release's code, so an upgrade into the first release that has this check does not
+ask yet; the baseline that upgrade writes makes the next one do.
+
+`doctor overlay_drift` prints the summary. It passes when nothing is redundant, conflicting or
+orphaned (`overriding` and `additive` keys are customising and never warn), warns for redundant
+keys, for a file it cannot compare and for a baseline that does not read, and warns for
+`conflicting` and `orphaned` keys, which fail under the security profile `kritis`.
 
 **Directory layout of `$PAPAIA_CONFIG_DIR`** — it mirrors `src/`:
 
@@ -2791,6 +2828,8 @@ ${PAPAIA_CONFIG_DIR}/
 │                           #   tiles.yaml · jobs/ · audit.log
 ├── addons/<name>/.env      # per-add-on secrets
 ├── overlay/                # customer config overrides (highest merge layer)
+├── overlay-archive/        # files `overlay archive` put aside, one folder per time (0700)
+├── changes/                # answers.json (upgrade answers) · drift-baseline.json
 └── overrides/              # Compose overrides: generated ones start with a marker line
 ```
 

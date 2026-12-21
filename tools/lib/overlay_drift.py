@@ -40,7 +40,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Collection, Iterator
+import time
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -104,7 +105,12 @@ class _Loader(yaml.SafeLoader):
 
 
 def _construct_reset(loader: _Loader, node: yaml.Node) -> _Tagged:
-    # The node under `!reset` is empty (`!reset null`, `!reset []`): its value is not used.
+    # The node under `!reset` (`null`, `[]`, `{}`) has no meaning to Compose, which resets by
+    # the tag; only its shape is kept, so that a file written back reads as it did.
+    if isinstance(node, yaml.SequenceNode):
+        return _Tagged("reset", [])
+    if isinstance(node, yaml.MappingNode):
+        return _Tagged("reset", {})
     return _Tagged("reset")
 
 
@@ -778,6 +784,43 @@ def load_baseline(config_dir: Path) -> dict | None:
     return doc
 
 
+def write_baseline(config_dir: Path, repo_root: Path) -> Path:
+    """Write `changes/drift-baseline.json`: for every operator file the sha256 of the
+    standard's value at each of its units (null where the standard has none), taken against
+    the release at `repo_root`. Never a value: it may be a secret.
+
+    A file that cannot be compared now keeps what the baseline held for it; a file that is
+    gone drops out. Called at the end of `setup` and of a completed upgrade, so that "the
+    standard changed" means: different from the last of them."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    report = build(config_dir, repo_root, baseline=None)
+    try:
+        previous = load_baseline(config_dir)
+    except DriftError:
+        previous = None  # a baseline that does not read is replaced, not kept
+    before = (previous or {}).get("files") or {}
+    files: dict[str, dict] = {}
+    for drift in report.files:
+        if drift.error:
+            if drift.file in before:
+                files[drift.file] = before[drift.file]
+            continue
+        files[drift.file] = {"units": dict(sorted(drift.records.items()))}
+    try:
+        version = (repo_root / "VERSION").read_text("utf-8").strip()
+    except OSError:
+        version = None
+    doc = {
+        "format": BASELINE_FORMAT,
+        "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "version": version or None,
+        "files": dict(sorted(files.items())),
+    }
+    path = config_dir / BASELINE_PATH
+    common.atomic_write(path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+    return path
+
+
 def _held(baseline: dict | None, rel: str) -> dict[str, str | None] | None:
     if baseline is None:
         return None
@@ -967,11 +1010,16 @@ def _whole(
 
 
 def build(
-    config_dir: Path, repo_root: Path, *, baseline: dict | None | bool = True
+    config_dir: Path, repo_root: Path, *, baseline: dict | None | bool = True,
+    addon_root: Path | None = None, addon_paths: Mapping[str, Path] | None = None,
 ) -> Report:
     """The drift of every operator file of the installation at `config_dir` against the
     standard of the release at `repo_root`. `baseline` True reads the installation's;
-    a document or None (no baseline) stands in for it."""
+    a document or None (no baseline) stands in for it.
+
+    Stage 0 of an upgrade compares against the target's tree: `addon_root` is where an
+    add-on's relative path is resolved (the installed checkout, as its manifests are), and
+    `addon_paths` maps an add-on the upgrade moves to its directory of the target release."""
     config_dir, repo_root = Path(config_dir), Path(repo_root)
     held = load_baseline(config_dir) if baseline is True else (baseline or None)
     report = Report(baseline=held)
@@ -1018,6 +1066,8 @@ def build(
         try:
             core_std = _compose_standard(repo_root / "src" / "docker-compose.yml",
                                          generated_core, label="src")
+            if core_std is None:
+                problem = "the standard of the core project is not found (src/docker-compose.yml)"
         except DriftError as exc:
             problem = f"the standard of the core project cannot be read: {exc}"
         for path in operator_core:
@@ -1039,11 +1089,16 @@ def build(
             continue
         entry = registered[name]
         root = None
-        if entry.get("path"):
-            root = deployment.resolve_addon_path(entry, repo_root) / "docker-compose.yml"
+        if addon_paths and name in addon_paths:
+            root = Path(addon_paths[name]) / "docker-compose.yml"
+        elif entry.get("path"):
+            root = deployment.resolve_addon_path(entry, addon_root or repo_root) \
+                / "docker-compose.yml"
         std, problem = None, None
         try:
             std = _compose_standard(root, generated, label=name) if root else None
+            if std is None:
+                problem = f"the standard of the add-on {name} is not found ({root or 'no path'})"
         except DriftError as exc:
             problem = f"the standard of the add-on {name} cannot be read: {exc}"
         for path in operator:
