@@ -13,7 +13,7 @@ import json
 import pytest
 import yaml
 from stack_helpers import FakeDocker, healthy_addon, healthy_core, lifecycle_container
-from test_doctor import LIFECYCLE_OK, NOW, PROFILES, probes, result, set_env, stack  # noqa: F401
+from test_doctor import LIFECYCLE_OK, NOW, PROFILES, probes, result, set_env
 
 from lib import compat, doctor, revocations
 from lib.status import CommandResult
@@ -119,7 +119,8 @@ class MountDocker(FakeDocker):
         cmd = list(cmd)
         if cmd[:2] == ["docker", "inspect"] and any("{{json .Mounts}}" in c for c in cmd):
             self.calls.append(cmd)
-            names = cmd[4:]
+            # With a non-zero exit Docker names the containers it could read, not the others.
+            names = [n for n in cmd[4:] if self.inspect_code == 0 or n in self.mounts]
             lines = "".join(
                 f"/{n}\t{json.dumps(self.mounts.get(n, []))}\n" for n in names)
             return CommandResult(self.inspect_code, lines, "")
@@ -173,7 +174,8 @@ def test_an_add_on_that_writes_the_list_through_a_mount_the_gate_cannot_see_fail
     assert found.status == doctor.FAIL
     assert "paperless-paperless-1 can write the volume papaia-revocations" in found.summary
     assert found.details["revocation_mounts"][0]["status"] == "fail"
-    assert "last reconciliation" not in found.summary or found.summary.count(";") >= 0
+    # The health line stays with the finding.
+    assert found.details["last_reconcile_age_seconds"] == 1200
 
 
 def test_a_declared_service_that_was_never_recreated_warns(stack):
@@ -195,9 +197,11 @@ def test_a_core_service_that_writes_the_state_volume_fails(stack):
 
 
 def test_an_unreadable_inspect_warns_instead_of_passing(stack):
-    found, _ = _lifecycle(stack, {}, declare=None, inspect_code=1)
+    found, _ = _lifecycle(stack, {OWN: [_volume(LIST, rw=False)]}, declare=("paperless",),
+                          inspect_code=1)
     assert found.status == doctor.WARN
-    assert "could not be read" in found.summary
+    assert "the mounts of " in found.summary and "could not be read" in found.summary
+    assert OWN not in found.summary.split("could not be read")[0].split("the mounts of ")[-1]
 
 
 def test_the_check_still_skips_while_the_profile_is_off(stack):
@@ -239,14 +243,23 @@ def test_person_entries_are_the_tool_servers_and_interfaces_that_accept_persons(
     assert revocations.person_entries({}) == []
 
 
+@pytest.fixture(autouse=True)
+def _entries_are_not_the_subject(monkeypatch):
+    """The kit schema wants whole entries (operations, audience, titles); the warning looks at
+    `kind` and `identity` only."""
+    monkeypatch.setattr(compat.exposes, "check", lambda section, where: None)
+    monkeypatch.setattr(compat.exposes, "check_key_tools", lambda *args: None)
+
+
 def _warnings(manifest: dict) -> list[str]:
     result = compat.evaluate_addon("alpha", manifest, CORE)
-    return [w for w in result.warnings if "revocations" in w]
+    assert result.status != compat.STATUS_ERROR, result.reason
+    return [w for w in result.warnings if "declares no `revocations:`" in w]
 
 
 def test_an_add_on_with_a_person_entry_and_no_declaration_is_warned():
     (warning,) = _warnings(_manifest([_entry("alpha.mcp", "mcp", ["person"])]))
-    assert "alpha.mcp" in warning and "declares no `revocations:`" in warning
+    assert "alpha.mcp" in warning and "its server then checks tokens without" in warning
 
 
 def test_the_declaration_ends_the_warning():
