@@ -89,6 +89,7 @@ from . import (
     overlay_drift,
     pki,
     render_core,
+    revocations,
     security_profile,
     semver,
     setup_answers,
@@ -2440,12 +2441,85 @@ def _count_field(report: dict[str, Any], key: str, *, optional: bool = False) ->
 
 def check_lifecycle(ctx: Context) -> CheckResult:
     """papaia-lifecycle (`doctor lifecycle`): its reconciliation independent of events and
-    the revocation list, as the service's own health command reports them.
+    the revocation list, as the service's own health command reports them, and who can reach
+    the volumes of the list (lib/revocations.py, ADR 0043).
 
     `fail` when the last reconciliation is older than 2 h or never ran, a deactivated
-    account still holds a consent, the list is old or does not verify, or the service
-    does not run; `warn` for a gap revoke in the last 7 days and for accounts it could
-    not revoke (parked events, accounts outside the persons group)."""
+    account still holds a consent, the list is old or does not verify, the service does not
+    run, or a container other than papaia-lifecycle can write a volume of the list; `warn`
+    for a gap revoke in the last 7 days, for accounts it could not revoke (parked events,
+    accounts outside the persons group) and for a container that reads a volume of the list
+    without a claim to it or an add-on service that declares `revocations:` and runs without
+    the list."""
+    found = _lifecycle_health(ctx)
+    if found.status == SKIP:
+        return found
+    mounts = _revocation_mounts(ctx)
+    if not mounts:
+        return found
+    details = {**found.details, "revocation_mounts": [
+        {"status": m.status, "text": m.text} for m in mounts]}
+    texts = [m.text for m in mounts]
+    # The health line keeps its words; a pass has nothing to say beside the mounts.
+    summary = "; ".join([*([found.summary] if found.status != PASS else []), *texts])
+    return CheckResult(
+        found.name, _worst([found.status, *(m.status for m in mounts)]), summary, details)
+
+
+def _revocation_mounts(ctx: Context) -> list[revocations.MountFinding]:
+    """The mounts of every container of the core and the add-ons, from one `docker inspect`,
+    judged by `revocations.inspect_mounts`. A static look at the add-on's compose file (the
+    compatibility gate) cannot see a mount that Compose builds from a variable, `extends` or
+    `include`; the container shows it."""
+    report = ctx.status_report()
+    env = common.parse_env_file(ctx.config_dir / ".env")
+    roles: dict[str, dict[str, Any]] = {}
+    for module in report.core:
+        for container in module.containers:
+            if container.name:
+                roles[container.name] = {"service": container.service}
+    addons = {a.project: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
+    for module in report.addons:
+        owner = addons.get(module.compose_project)
+        try:
+            declared = set(revocations.declared_services(owner.manifest)) if owner else set()
+        except revocations.RevocationsError:
+            declared = set()  # `addon_compat` reports the declaration
+        for container in module.containers:
+            if container.name:
+                roles[container.name] = {
+                    "service": container.service,
+                    "addon": owner.name if owner else module.name,
+                    "declared": container.service in declared,
+                }
+    if not roles:
+        return []
+    done = ctx.run(
+        ["docker", "inspect", "--format", "{{.Name}}\t{{json .Mounts}}", *sorted(roles)],
+        DOCKER_PROBE_TIMEOUT_SECONDS,
+    )
+    findings: list[revocations.MountFinding] = []
+    seen: set[str] = set()
+    for line in done.stdout.splitlines():
+        container, _, raw = line.partition("\t")
+        container = container.strip().lstrip("/")
+        if container not in roles:
+            continue
+        try:
+            mounts = json.loads(raw)
+        except ValueError:
+            continue
+        seen.add(container)
+        findings.extend(revocations.inspect_mounts(container, mounts, env, **roles[container]))
+    # A container Docker names in no line, with an exit status that says it could not read it.
+    unread = sorted(set(roles) - seen) if done.returncode != 0 else []
+    if unread:
+        findings.append(revocations.MountFinding(
+            WARN, f"the mounts of {', '.join(unread)} could not be read"))
+    return findings
+
+
+def _lifecycle_health(ctx: Context) -> CheckResult:
     name = "lifecycle"
     if not ctx.configured:
         return _not_set_up(name)

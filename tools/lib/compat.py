@@ -1297,6 +1297,15 @@ def evaluate_addon(
         return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
 
     warnings: list[str] = []
+    # ADR 0043, 6: an entry that accepts persons is served by a server that runs the kit's check
+    # chain, whose revocation step has no list without the mount `revocations:` asks for.
+    persons = revocations.person_entries(manifest)
+    if persons and manifest.get(revocations.MANIFEST_KEY) is None:
+        warnings.append(
+            f"exposes: {', '.join(persons)} accept(s) persons, but the add-on declares no"
+            f" `{revocations.MANIFEST_KEY}:`; its server then checks tokens without the"
+            " revocation list of papaia-lifecycle (addon_api 27)"
+        )
     if isolated and addon_path is None:
         warnings.append(
             "networks.isolated: internal: true not checked without the add-on's directory"

@@ -10,12 +10,16 @@ mounts that volume read-only into them
 override is removed. Each write and removal of an override is one `papaia.audit/1` row.
 
 Only the core mounts the two volumes of the list: an add-on compose file that names one
-of them is refused by the compatibility gate (lib/compat.py).
+of them is refused by the compatibility gate (lib/compat.py). The gate reads the file as
+written; a mount that only appears when Compose resolves a variable, `extends` or `include`
+passes it. `doctor lifecycle` therefore also reads the mounts of the running containers
+(`inspect_mounts`).
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -34,6 +38,12 @@ DIR_VARIABLE = "PAPAIA_REVOCATIONS_DIR"
 OVERRIDE_TAG = "revocations"
 MAX_SERVICES = 8
 WRITER = "papaia-ctl/revocations"
+
+# The services that write the volumes: the service and the one-shot that makes its folders.
+WRITER_SERVICES = ("papaia-lifecycle", "papaia-lifecycle-init")
+# What `doctor` reports; the same words as lib/doctor.py.
+FAIL = "fail"
+WARN = "warn"
 
 _SERVICE_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\Z")
 # The volume of the add-ons under any project name, and no volume that only ends like it.
@@ -63,6 +73,23 @@ def declared_services(manifest: dict) -> list[str]:
             " add-on's compose file"
         )
     return list(declared)
+
+
+def person_entries(manifest: dict) -> list[str]:
+    """The ids of the entries of `exposes:` that accept persons and are a tool server (`mcp`)
+    or an interface (`rest`) of the add-on: the servers that check a person's token."""
+    section = manifest.get("exposes")
+    found = []
+    for entry in section if isinstance(section, list) else []:
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") in ("mcp", "rest")
+            and isinstance(entry.get("identity"), list)
+            and "person" in entry["identity"]
+            and isinstance(entry.get("id"), str)
+        ):
+            found.append(entry["id"])
+    return found
 
 
 def _compose(addon_path: Path) -> dict:
@@ -136,6 +163,93 @@ def compose_problems(addon_path: Path) -> list[str]:
 
 def volume_name(env: dict[str, str]) -> str:
     return f"{env.get('PAPAIA_PROJECT') or 'papaia'}-revocations"
+
+
+def state_volume_name(env: dict[str, str]) -> str:
+    """The volume the core modules read, as Compose names it in the project of the core."""
+    return f"{env.get('COMPOSE_PROJECT_NAME') or 'papaia'}_{CORE_VOLUME}"
+
+
+@dataclass(frozen=True)
+class MountFinding:
+    status: str  # FAIL | WARN
+    text: str
+
+
+_DOCKER_VOLUME_PATH_RE = re.compile(r"/volumes/([^/]+)/_data(?:/|\Z)")
+
+
+def mounted_volume(mount: object) -> str | None:
+    """The Docker volume a mount of `docker inspect` (`.Mounts`) stands for: a volume by its
+    name, a bind of the folder Docker keeps a volume in by the name in that path."""
+    if not isinstance(mount, dict):
+        return None
+    if mount.get("Type") == "volume":
+        name = mount.get("Name")
+    elif mount.get("Type") == "bind":
+        source = mount.get("Source")
+        found = _DOCKER_VOLUME_PATH_RE.search(source) if isinstance(source, str) else None
+        name = found.group(1) if found else None
+    else:
+        return None
+    return name if isinstance(name, str) else None
+
+
+def inspect_mounts(
+    container: str,
+    mounts: list,
+    env: dict[str, str],
+    *,
+    service: str,
+    addon: str | None = None,
+    declared: bool = False,
+) -> list[MountFinding]:
+    """What the mounts of one container say about the two volumes of the list.
+
+    `fail`: any container but `papaia-lifecycle` and its init that can write one of them.
+    `warn`: a container that reads a volume it has no claim to (a core service the add-on
+    volume, an add-on service the volume of the core modules or the add-on volume without
+    naming the service under `revocations:`), and a declared service that runs without the
+    list (the container is older than the override: `addon start` makes it again).
+
+    `service` is the compose service, `addon` the name of the add-on the container belongs
+    to (None for the core), `declared` whether that add-on names the service under
+    `revocations:`."""
+    if service in WRITER_SERVICES:
+        return []
+    for_addons, for_core = volume_name(env), state_volume_name(env)
+    found: list[MountFinding] = []
+    has_list = False
+    for mount in mounts if isinstance(mounts, list) else []:
+        volume = mounted_volume(mount)
+        if volume not in (for_addons, for_core):
+            continue
+        target = mount.get("Destination")
+        where = f" at {target}" if isinstance(target, str) else ""
+        if mount.get("RW") is not False:
+            found.append(MountFinding(
+                FAIL, f"{container} can write the volume {volume}{where}; only "
+                f"papaia-lifecycle may"))
+        elif volume == for_addons and addon is not None and declared:
+            has_list = has_list or target == CONTAINER_DIR
+        elif volume == for_addons and addon is not None:
+            found.append(MountFinding(
+                WARN, f"{container} ({addon}) reads the volume {volume}{where} without "
+                f"naming its service under `revocations:`"))
+        elif volume == for_addons:
+            found.append(MountFinding(
+                WARN, f"{container} reads the volume {volume}{where}, which is for the "
+                f"servers of add-ons"))
+        elif addon is not None:
+            found.append(MountFinding(
+                WARN, f"{container} ({addon}) reads the volume {volume}{where}, which holds "
+                f"the state of the core modules and the start gate's lease"))
+    if addon is not None and declared and not has_list and not any(
+            f.status == FAIL for f in found):
+        found.append(MountFinding(
+            WARN, f"{container} ({addon}) is declared under `revocations:` but runs without "
+            f"the list; 'papaia-ctl addon start {addon}' makes it again"))
+    return found
 
 
 def _lifecycle_on(env: dict[str, str]) -> bool:
