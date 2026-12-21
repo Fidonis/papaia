@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Fidonis/papaia/tools/schemas/overlay-drift.v1.json",
+  "title": "papaia.overlay-drift/1",
+  "description": "The output of `papaia-ctl overlay drift --json`: how far the overlay files and the Compose override files an operator added are from the standard (ADR 0039, section 3). Paths name a place in a file, never its value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "baseline", "summary", "files", "generated_unmarked", "notes"],
+  "properties": {
+    "format": { "const": "papaia.overlay-drift/1" },
+    "baseline": {
+      "description": "The baseline of changes/drift-baseline.json; without it no unit is conflicting or orphaned.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present"],
+      "properties": {
+        "present": { "type": "boolean" },
+        "written": { "type": ["string", "null"] },
+        "version": { "type": ["string", "null"] }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "keys", "classes", "text"],
+      "properties": {
+        "files": { "description": "Files with a unit that is not redundant.", "type": "integer", "minimum": 0 },
+        "keys": { "description": "Units that are not redundant: the distance to the standard.", "type": "integer", "minimum": 0 },
+        "classes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["overriding", "additive", "conflicting", "orphaned", "redundant"],
+          "properties": {
+            "overriding": { "type": "integer", "minimum": 0 },
+            "additive": { "type": "integer", "minimum": 0 },
+            "conflicting": { "type": "integer", "minimum": 0 },
+            "orphaned": { "type": "integer", "minimum": 0 },
+            "redundant": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "text": { "type": "string" }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "kind", "scope", "class", "error", "units"],
+        "properties": {
+          "file": { "description": "Relative to the configuration directory, with `/`.", "type": "string" },
+          "kind": { "enum": ["overlay", "compose"] },
+          "scope": { "description": "`core` or the add-on name for a Compose file, null for an overlay file or a file no registered add-on owns.", "type": ["string", "null"] },
+          "class": { "description": "`not compared` when `error` is set: a file that could not be read or parsed is neither redundant nor anything else.", "enum": ["redundant", "partly redundant", "overriding", "conflicting", "additive", "orphaned", "not compared"] },
+          "error": { "description": "Why the file could not be compared; its units are then empty and its class is `not compared`.", "type": ["string", "null"] },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "class", "item"],
+              "properties": {
+                "path": { "description": "`*` is the whole file; `[#xxxxxxxx]` a list item, named by the first eight characters of the hash of its identity. A Compose item the file keys by a name or an address (a port, a volume or device target, a secret or config, `cap_add`, `dns`, `extra_hosts` and the like) is named by that key, which is never a credential.", "type": "string" },
+                "class": { "enum": ["redundant", "overriding", "conflicting", "additive", "orphaned"] },
+                "item": { "description": "1-based position of a list item in its list.", "type": ["integer", "null"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "generated_unmarked": {
+      "description": "Files without the marker line that a generator of an earlier release wrote: they are not compared, and the next render marks them.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  }
+}
