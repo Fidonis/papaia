@@ -478,7 +478,7 @@ def test_the_answer_file_says_yes_to_the_archive(home, tmp_path):
 
 
 def test_on_a_terminal_the_group_is_acknowledged_once_and_the_archive_asked(
-        home, tmp_path, monkeypatch, capsys):
+        home, tmp_path, monkeypatch):
     _conflict(home)
     replies = iter(["ack", "y"])
     monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
@@ -487,7 +487,7 @@ def test_on_a_terminal_the_group_is_acknowledged_once_and_the_archive_asked(
     assert _walk(home, tmp_path, "--interactive", f"--out={out}") == 0
     drift = json.loads(out.read_text("utf-8"))["drift"]
     assert drift["archive"] == "redundant" and len(drift["acks"]) == 1
-    assert "Acknowledge these 1 unit(s)" not in capsys.readouterr().err
+    assert next(replies, None) is None  # one question for the group, one for the archive
 
 
 def test_a_run_without_a_terminal_and_without_an_answer_stops_at_the_acknowledgment(
