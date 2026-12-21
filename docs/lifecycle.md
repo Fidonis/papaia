@@ -690,9 +690,12 @@ container was made before the override; `papaia-ctl addon start <add-on>` makes 
 `doctor revocations_age` probes the servers of add-ons like the core modules: it asks every
 running entry of the catalog, and an add-on's entry is one of them.
 
-`papaia-ctl addon install`, `start` and `upgrade`, and `papaia-ctl addon check` warn for an add-on that has an entry of kind
-`mcp` or `rest` accepting persons (`identity: [person, ...]`) and declares no
-`revocations:`: the server behind it runs the check chain without the list.
+The compatibility check warns for an add-on that has an entry of kind `mcp` or `rest`
+accepting persons (`identity: [person, ...]`) and declares no `revocations:`: the server
+behind it runs the check chain without the list. It is a line under the add-on in the table
+of `papaia-ctl addon check`, which `papaia-ctl start` and `upgrade` run first, and on stderr
+of `addon install`, `addon start` and `addon upgrade`. It stays until the add-on names its
+services under `revocations:`.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
 `papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
