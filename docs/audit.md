@@ -886,6 +886,8 @@ papaia-audit twice under two numbers, never not at all. Keep the folder with the
 the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
 `papaia-ctl/` and that pass the schema of papaia-audit are taken (a refused row would be
 quarantined, and three of them in an hour hold the delivery of the controller's own rows).
+The rows that name a node (writer `papaia-ctl/audit-delivery`, operations `audit_delivery.*`)
+are the controller's alone: a copy in a node's outbox is not taken.
 Rows an earlier core wrote outside the schema ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)) are taken as well and quarantined
 unchanged, marked legacy, as on one host: nothing delivered a node's outbox before, so they
 may head it after an upgrade. Any other row that fails, and every row after it, waits on the
