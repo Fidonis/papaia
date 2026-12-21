@@ -60,6 +60,9 @@ CONFLICTING = "conflicting"
 ADDITIVE = "additive"
 ORPHANED = "orphaned"
 PARTLY_REDUNDANT = "partly redundant"
+# The class of a file that could not be read or parsed: it is not compared, so it is neither
+# redundant nor anything else.
+NOT_COMPARED = "not compared"
 CLASSES = (OVERRIDING, ADDITIVE, CONFLICTING, ORPHANED, REDUNDANT)
 
 # The unit of a file that is compared as a whole.
@@ -136,6 +139,13 @@ def _canon(value: Any) -> Any:
 def digest(value: Any) -> str:
     text = json.dumps(_canon(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two values are the same setting: as JSON holds them, so that `true` is not `1`
+    (Python's `True == 1` would call an override of `1` redundant where the standard says
+    `true`)."""
+    return digest(a) == digest(b)
 
 
 def _short(item: Any) -> str:
@@ -253,10 +263,35 @@ def flatten_overlay(doc: Any, *, target: str = "") -> Flat:
 # ─── Compose ─────────────────────────────────────────────────────────────
 
 
+def _split(text: str, sep: str, *, last_only: bool = False) -> list[str]:
+    """`text` cut at `sep`, except inside `${...}`: the source of a volume or the address of a
+    port may be `${DATA:-./data}`, whose colon is not a separator. With `last_only` only the
+    last separator cuts."""
+    cuts, depth, i = [], 0, 0
+    while i < len(text):
+        if text.startswith("${", i):
+            depth += 1
+            i += 2
+            continue
+        if text[i] == "}" and depth:
+            depth -= 1
+        elif text[i] == sep and not depth:
+            cuts.append(i)
+        i += 1
+    if last_only:
+        cuts = cuts[-1:]
+    parts, start = [], 0
+    for cut in cuts:
+        parts.append(text[start:cut])
+        start = cut + 1
+    parts.append(text[start:])
+    return parts
+
+
 def _volume(item: Any) -> tuple[str, Any] | None:
     """(target in the container, normalised value) of a `volumes:` item, either form."""
     if isinstance(item, str):
-        parts = item.split(":")
+        parts = _split(item, ":")
         if len(parts) == 1:
             source, target, mode = None, parts[0], ""
         else:
@@ -285,12 +320,12 @@ def _port(item: Any) -> str | None:
         target = str(item)
     elif isinstance(item, str):
         rest = item
-        if "/" in rest:
-            rest, protocol = rest.rsplit("/", 1)
+        if len(split := _split(rest, "/", last_only=True)) == 2:
+            rest, protocol = split
         if rest.startswith("["):
             end = rest.find("]")
             host, rest = rest[1:end], rest[end + 2:]
-        parts = rest.split(":")
+        parts = _split(rest, ":")
         target = parts[-1]
         if len(parts) >= 2:
             published = parts[-2]
@@ -317,7 +352,7 @@ def _keyed_items(key: str, items: list) -> Iterator[tuple[str, Any, int]]:
             ident, value = found if found else (None, None)
         elif key == "devices":
             if isinstance(item, str):
-                parts = item.split(":")
+                parts = _split(item, ":")
                 ident, value = (parts[1] if len(parts) > 1 else parts[0]), item
             elif isinstance(item, dict) and item.get("target"):
                 ident, value = str(item["target"]), _canon(item)
@@ -490,10 +525,10 @@ def _class_of(
     if leaf.tag == "reset":
         return OVERRIDING if std.has_below(path) else REDUNDANT
     if leaf.tag == "override":
-        same = mine is not None and mine.value == leaf.value["!override"]
+        same = mine is not None and _same(mine.value, leaf.value["!override"])
         return REDUNDANT if same else OVERRIDING
     if mine is not None:
-        if mine.value == leaf.value:
+        if _same(mine.value, leaf.value):
             return REDUNDANT
         if have and path in held and held[path] != digest(mine.value):
             return CONFLICTING
@@ -653,6 +688,12 @@ class FileDrift:
 
     def count(self, cls: str) -> int:
         return sum(1 for u in self.units if u.cls == cls)
+
+    def fail(self, message: str) -> FileDrift:
+        """The file cannot be compared: say why and class it as such. An empty list of units
+        would otherwise read as `redundant`, the class of a file whose keys all do nothing."""
+        self.error, self.units, self.cls = message, [], NOT_COMPARED
+        return self
 
 
 @dataclass
@@ -853,13 +894,14 @@ def _compose_drift(
 ) -> FileDrift:
     drift = FileDrift(rel, COMPOSE, scope)
     if problem:
-        drift.error = problem
-        return drift
+        return drift.fail(problem)
     try:
-        op = flatten_compose(_load_compose(_read(path), rel))
+        doc = _load_compose(_read(path), rel)
+        if not isinstance(doc, dict):
+            raise DriftError("the top level must be a mapping (key: value)")
+        op = flatten_compose(doc)
     except (DriftError, OSError) as exc:
-        drift.error = str(exc)
-        return drift
+        return drift.fail(str(exc))
     held = _held(baseline, rel)
     if std is None:
         std, drift.present = Flat(), False
@@ -942,8 +984,7 @@ def _overlay_drift(
             rel_target, repo_root, config_dir, layers, overlay_text=text)
         return _whole(drift, digest(text), digest(standard), effective == standard, held)
     except (render_core.RenderError, DriftError, OSError, ValueError) as exc:
-        drift.error = str(exc)
-        return drift
+        return drift.fail(str(exc))
 
 
 def _whole(

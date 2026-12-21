@@ -106,6 +106,13 @@ def test_a_scalar_over_a_mapping_and_a_mapping_over_a_scalar_override():
     assert _overlay_classes({"a": {"b": 1}}, {"a": 5})[0] == {"a.b": od.OVERRIDING}
 
 
+def test_true_and_one_are_not_the_same_setting():
+    # Python says True == 1 and 0 == False; a file that holds the other spelling is not a no-op.
+    assert _overlay_classes({"a": 1}, {"a": True})[0] == {"a": od.OVERRIDING}
+    assert _overlay_classes({"a": False}, {"a": 0})[0] == {"a": od.OVERRIDING}
+    assert _overlay_classes({"a": True}, {"a": True})[0] == {"a": od.REDUNDANT}
+
+
 def test_an_empty_container_is_redundant_where_the_standard_has_one_and_additive_otherwise():
     assert _overlay_classes({"a": {}}, {"a": {}})[0] == {"a": od.REDUNDANT}
     assert _overlay_classes({"a": []}, {})[0] == {"a": od.ADDITIVE}
@@ -217,6 +224,26 @@ def test_volumes_are_keyed_by_the_target_in_the_container():
         "services.app.volumes[/var/lib/x]": od.OVERRIDING,
         "services.app.volumes[/other]": od.ADDITIVE,
     }
+
+
+def test_a_colon_inside_an_interpolation_is_not_a_separator():
+    # Both shapes are in src/: the RAG document mount and the ports of the proxy.
+    std = _svc(
+        volumes=["${QI_LOCAL_MOUNT:-${PAPAIA_CONFIG_DIR}/ai/rag/documents}:/data/local:ro"],
+        ports=["${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}:${INGRESS_HTTP_EXT_PORT:-80}:80"],
+    )
+    op = _svc(
+        volumes=["/mine:/data/local"],
+        ports=["${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}:${INGRESS_HTTP_EXT_PORT:-80}:80"],
+    )
+    found, _ = _compose_classes(op, std)
+    assert found == {
+        "services.app.volumes[/data/local]": od.OVERRIDING,
+        "services.app.ports[${INGRESS_HOST_IP:-${HOST_IP:-0.0.0.0}}"
+        ":${INGRESS_HTTP_EXT_PORT:-80}:80/tcp]": od.REDUNDANT,
+    }
+    assert od._split("a:${B:-c:d}:e/udp", ":") == ["a", "${B:-c:d}", "e/udp"]
+    assert od._split("8080:80/udp", "/", last_only=True) == ["8080:80", "udp"]
 
 
 def test_command_entrypoint_and_healthcheck_test_are_replaced_whole():
@@ -572,6 +599,26 @@ def test_a_compose_file_that_does_not_parse_is_reported_not_raised(home):
     _write(config_dir, "overrides/docker-compose.mine.override.yml", "services: [unclosed\n")
     drift = _by_file(od.build(config_dir, repo_root))["overrides/docker-compose.mine.override.yml"]
     assert "invalid YAML" in drift.error and drift.units == []
+    assert drift.cls == od.NOT_COMPARED
+
+
+def test_a_file_that_cannot_be_compared_is_not_redundant(home):
+    """No units is what a file whose keys all do nothing looks like; a file that could not be
+    read must not be told from it, or a consumer would offer to put it aside."""
+    repo_root, config_dir = home
+    _write(config_dir, "overrides/docker-compose.broken.override.yml", "services: [unclosed\n")
+    _write(config_dir, "overrides/docker-compose.list.override.yml", "- a\n")
+    _write(config_dir, f"overlay/{LITELLM}", "- a\n")
+    report = od.build(config_dir, repo_root)
+    assert len(report.files) == 3
+    for drift in report.files:
+        assert drift.cls == od.NOT_COMPARED and drift.error and drift.units == []
+    assert "mapping" in _by_file(report)["overrides/docker-compose.list.override.yml"].error
+    assert sum("[not compared]" in line for line in report.lines()) == 3
+    document = report.to_json()
+    VALIDATOR.validate(document)
+    assert {f["class"] for f in document["files"]} == {od.NOT_COMPARED}
+    assert document["summary"]["classes"]["redundant"] == 0
 
 
 def test_the_baseline_makes_conflicting_and_orphaned_visible(home):
