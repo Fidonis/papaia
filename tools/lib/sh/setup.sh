@@ -464,6 +464,7 @@ cmd_setup() {
                 _ensure_keycloak_certs
                 _macos_local_tls_steps "$non_interactive"
             fi
+            if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
             success "setup complete (re-render only)."
             return 0
         fi
@@ -894,6 +895,7 @@ cmd_setup() {
     py_cli proxy-list --if-external || warn "The list of forwards could not be built (see above)."
     # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
     if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
+    if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     success "setup complete. Run 'papaia-ctl start' to bring up the stack."
 }
 
@@ -1100,6 +1102,7 @@ _prompt_topology() {
 # that still need enrolling. $1 = 1 for a non-interactive run.
 _setup_distributed() {
     local non_interactive="$1"
+    if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     py_cli topology-project >/dev/null
     info "Topology:"
     py_cli topology-show

@@ -48,6 +48,7 @@ from . import (
     cli_addon,
     cli_changes,
     cli_node,
+    cli_overlay,
     cli_pki,
     cli_setup_round,
     cluster,
@@ -4977,6 +4978,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_topology_project.set_defaults(func=cmd_topology_project)
 
     cli_node.add_parsers(sub)
+    cli_overlay.add_parsers(sub)
     pairing_approval.add_parsers(sub)
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)

@@ -125,6 +125,13 @@
 #                            (on|off; always on in security profile kritis)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
 #                            branding.logo, contact, contact.mail, contact.phone
+#   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
+#                            the Compose overrides you added are from the standard:
+#                            redundant, overriding, conflicting, additive, orphaned;
+#                            changes nothing
+#   papaia-ctl overlay archive FILE [--redundant-only] [-y] [--config-dir=PATH] — put one of
+#                            those files aside under overlay-archive/ (moved, or written
+#                            without the keys that do nothing); never deletes; asks first
 #   papaia-ctl privacy-pack  [--lang=de] [--out=DIR] [--check] — the data protection package
 #                            docs/de/datenschutz/ from the storage declarations
 #   papaia-ctl privacy-pack  --installation --out=FILE --backup-retention=DAYS
@@ -300,7 +307,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,293p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,300p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -345,6 +352,8 @@ source "$SH_LIB/halt.sh"
 source "$SH_LIB/checks.sh"
 # shellcheck source=lib/sh/settings.sh
 source "$SH_LIB/settings.sh"
+# shellcheck source=lib/sh/overlay.sh
+source "$SH_LIB/overlay.sh"
 # shellcheck source=lib/sh/audit.sh
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
@@ -473,6 +482,7 @@ case "$cmd" in
         esac
         ;;
     settings)      cmd_settings "$@" ;;
+    overlay)       cmd_overlay "$@" ;;
     privacy-pack)  cmd_privacy_pack "$@" ;;
     person)        cmd_person "$@" ;;
     service-account) cmd_service_account "$@" ;;
