@@ -1139,6 +1139,8 @@ _upgrade_module_stages() {
         return 0
     fi
     py_cli upgrade-stage finish || exit 3
+    # The standard the operator's overlay and override files are compared with from now on.
+    if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     success "upgrade complete: $from → $target; the write lock is off."
     if [ "$_UPGRADE_ADDONS_DOWN" -eq 1 ]; then
         warn "Not every add-on started on $target (see the start above): start them with"
