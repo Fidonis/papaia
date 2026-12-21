@@ -498,13 +498,19 @@ def test_an_unreachable_node_is_reported_not_invented(distributed, monkeypatch):
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def node_doctor(version: str, *, probes=(), time_offset: float = 0.0) -> dict:
+def node_doctor(
+    version: str, *, probes=(), time_offset: float = 0.0, checks: dict[str, str] | None = None
+) -> dict:
+    results = checks or {"disk_space": "pass"}
     return {
         "node": "x",
         "papaia_version": version,
         "time": datetime.now(timezone.utc).timestamp() + time_offset,
         "doctor": {
-            "checks": [{"name": "disk_space", "status": "pass", "summary": "ok", "details": {}}]
+            "checks": [
+                {"name": name, "status": status, "summary": "ok", "details": {}}
+                for name, status in results.items()
+            ]
         },
         "links": list(probes),
     }
@@ -605,6 +611,36 @@ def test_doctor_reports_version_skew_and_clock_deviation(distributed, monkeypatc
     assert nodes.status == "fail"
     assert "version skew" in nodes.summary
     assert "clock is +120s off" in nodes.summary or "clock is +1" in nodes.summary
+
+
+def test_doctor_names_the_checks_that_warn_on_a_node(distributed, monkeypatch):
+    version = topology.envtree.resolve_platform_version(distributed.repo)
+    report = doctor_report(
+        distributed,
+        monkeypatch,
+        node_doctor(version, checks={"disk_space": "pass", "audit_outbox": "warn"}),
+        node_doctor(version, checks={"memory": "warn", "audit_outbox": "warn", "tls": "fail"}),
+    )
+    nodes = check(report, "nodes")
+    assert nodes.status == "fail"
+    assert "internal: audit_outbox warning" in nodes.summary
+    assert "edge: tls failing" in nodes.summary
+    assert "edge: memory, audit_outbox warning" in nodes.summary
+    assert "clocks in step" not in nodes.summary
+    assert nodes.details["nodes"][0]["warning"] == ["audit_outbox"]
+
+
+def test_doctor_names_a_warning_of_a_node_that_is_otherwise_in_step(distributed, monkeypatch):
+    version = topology.envtree.resolve_platform_version(distributed.repo)
+    report = doctor_report(
+        distributed,
+        monkeypatch,
+        node_doctor(version),
+        node_doctor(version, checks={"audit_outbox": "warn"}),
+    )
+    nodes = check(report, "nodes")
+    assert nodes.status == "warn"
+    assert nodes.summary == "edge: audit_outbox warning"
 
 
 def test_doctor_names_the_firewall_rule_of_an_unreachable_link(distributed, monkeypatch):

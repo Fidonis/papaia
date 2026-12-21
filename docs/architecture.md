@@ -501,7 +501,8 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
 > (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
-> (18), `optional` in a `networks.join_addons` entry (22) or `events` (23) is
+> (18), `optional` in a `networks.join_addons` entry (22), `events` (23) or
+> `networks.audit` (29) is
 > `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
@@ -576,6 +577,7 @@ because the realm sync of an older core refuses the account.
 | 26 | Personal area of kind `me` over https: the core hands Mein Bereich the CA of the service a `personal_settings` declaration of contract 2 names through its `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for the `endpoint` of contract 1) | 0044 |
 | 27 | `revocations:`: the services of an add-on that run the kit's check chain; while the profile `lifecycle` is on the core mounts the signed revocation list read-only into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR` | 0043 |
 | 28 | A service account in `exposes[].service_accounts[]` may name the audience `papaia-people`, and `module_members.fields` the fields of a person it needs: after `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on ([`people.md`](people.md#module-members)) | — |
+| 29 | `networks.audit`: an internal network of the add-on for its audit rows, which only `papaia-audit` joins, next to the services the entry names ([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)) | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -750,6 +752,11 @@ A service of the add-on that only joins such a network shares it with the model 
 alone and has no route out of the host. Every other attachment, the ingress proxy and the
 egress attachment included, stays as without the key; without the key the override is
 byte-identical. Author's guide and refusals: [isolated-networks.md](isolated-networks.md).
+
+**Audit network (addon_api 29).** `networks.audit` names one more internal network of the
+add-on, which the override puts `papaia-audit` on and nothing else, so the audit store
+reaches the tool server without reaching the rest of the add-on
+([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)).
 
 ### Seam 2 — OIDC
 
@@ -1861,7 +1868,8 @@ papaia-config/                                /srv/papaia-node/
 user `papaia`. The node's `authorized_keys` entry forces `papaia-ctl node-shell`, which
 accepts only an allowlist of verbs and checks every name against the node's bundle:
 `ping`, `version`, `status`, `doctor`, `compose-up|down|stop|restart|ps|pull|logs`,
-`bundle-put`, `checkout-put`, `image-load`, `hook`. Bundles and releases travel as archives
+`bundle-put`, `checkout-put`, `image-load`, `hook`, `audit-outbox-read` and
+`audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).
 

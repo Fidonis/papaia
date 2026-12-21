@@ -58,7 +58,17 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import addon_core_env, backup, common, deployment, envtree, link, migrations, topology
+from . import (
+    addon_core_env,
+    backup,
+    common,
+    deployment,
+    envtree,
+    link,
+    migrations,
+    node_audit_outbox,
+    topology,
+)
 
 # One word of a command. No path separators, no shell metacharacters, no leading dash
 # except for the few `--name=value` options a verb declares.
@@ -952,6 +962,38 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
     )
 
 
+# --- audit outbox -------------------------------------------------------
+
+
+def verb_audit_outbox_read(ctx: Context, args: list[str]) -> int:
+    """The first rows of this node's audit outbox as JSON, for the controller to deliver
+    (docs/audit.md, "Rows of other nodes"). Nothing changes here."""
+    _no_args(args)
+    _remote_only(ctx, "audit-outbox-read")
+    try:
+        answer = node_audit_outbox.read_rows(ctx.config_dir)
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps(answer), flush=True)
+    return 0
+
+
+def verb_audit_outbox_drop(ctx: Context, args: list[str]) -> int:
+    """Remove the first rows of this node's audit outbox once papaia-audit acknowledged
+    them: `audit-outbox-drop <count> <sha256 of those lines>`."""
+    _remote_only(ctx, "audit-outbox-drop")
+    if len(args) != 2 or not args[0].isdigit():
+        raise Refused("audit-outbox-drop needs the number of rows and their SHA-256")
+    try:
+        left = node_audit_outbox.drop_rows(ctx.config_dir, int(args[0]), args[1])
+    except node_audit_outbox.RequestError as exc:
+        raise Refused(str(exc)) from None
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps({"dropped": int(args[0]), "left": left}), flush=True)
+    return 0
+
+
 # --- model gateway ------------------------------------------------------
 
 
@@ -1235,6 +1277,8 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "audit-outbox-read": verb_audit_outbox_read,
+    "audit-outbox-drop": verb_audit_outbox_drop,
     "model-admin": verb_model_admin,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,

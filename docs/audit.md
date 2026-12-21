@@ -852,14 +852,58 @@ papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warn
 wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
 delivering (the test suite does).
 
-Known limit, distributed installation: only the controller delivers, since only there
-`papaia-audit` runs and `start` issues the certificate of `papaia-ctl`. The steps `start`
-runs on another node write their rows into that node's own outbox
+### Rows of other nodes
+
+In a distributed installation only the controller delivers, since only there `papaia-audit`
+runs and `start` issues the certificate of `papaia-ctl`. The steps `start` runs on another
+node write their rows into that node's own outbox
 (`<node root>/config/audit/outbox/papaia-ctl.jsonl`): the realm sync on Keycloak's node,
-the proxy hosts on the node of Nginx Proxy Manager. Those rows are never delivered, and
-`doctor audit_outbox` on the controller does not see them. Issuing the certificate on that
-node would not change this, as the node reaches no `papaia-audit`. Keep the node's outbox
-with its backups; it holds `papaia.audit/1` rows in `source_seq` order of that node.
+the proxy hosts on the node of Nginx Proxy Manager. The controller takes those rows over,
+so they reach papaia-audit as rows of the source `papaia-ctl`:
+
+1. It reads the first rows of the node's outbox over the node channel (`audit-outbox-read`,
+   at most 500 rows and 4 MiB at a time). Nothing changes on the node.
+2. It appends each row it has not taken before to its own outbox. The row gets the next
+   `source_seq` of that outbox; its time, correlation id and writer stay as the node wrote
+   them. After a batch the controller writes one row of its own (writer
+   `papaia-ctl/audit-delivery`, operation `audit_delivery.node_rows`, object
+   `audit_node/<node>`, `detail.count`): the rows right before it came from that node. A
+   row that does not follow on the last one taken from the node, because rows are missing
+   or because the node was set up again and counts from 1, is preceded by one row with the
+   result `error` and the code `node_seq_gap` or `node_seq_reset`.
+3. It delivers its outbox as described above.
+4. It has the node remove the rows papaia-audit acknowledged (`audit-outbox-drop`: the
+   count and the SHA-256 of exactly those lines). Rows the node appended in the meantime
+   stay, and so does everything when the lines are no longer the ones that were read.
+
+`start` of a distributed installation does this after the nodes started, and so does
+`papaia-ctl audit deliver` (exit 1 while rows wait or a node does not answer); the delivery
+at the end of other commands does not. A row leaves the node only after papaia-audit
+acknowledged its copy, so an unreachable node or store keeps it. The numbering is the
+controller's, not one per node: papaia-audit counts `source_seq` per source and takes a
+number it already holds for a repeat, which it acknowledges without storing the row, so a
+node that is set up again under the same name would lose its first rows silently under a
+source of its own.
+
+The controller keeps what it has taken per node in `audit/outbox/nodes/<node>.json` (the
+SHA-256 of each line still on the node, the `source_seq` it got, and the last `source_seq`
+seen from the node), so a repeated run takes no row twice. A run that stops between
+appending rows and saving that record takes the rows of that batch again: a row may reach
+papaia-audit twice under two numbers, never not at all. Keep the folder with the backups of
+the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
+`papaia-ctl/` and that pass the schema of papaia-audit are taken (a refused row would be
+quarantined, and three of them in an hour hold the delivery of the controller's own rows).
+The rows that name a node (writer `papaia-ctl/audit-delivery`, operations `audit_delivery.*`)
+are the controller's alone: a copy in a node's outbox is not taken.
+Rows an earlier core wrote outside the schema ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)) are taken as well and quarantined
+unchanged, marked legacy, as on one host: nothing delivered a node's outbox before, so they
+may head it after an upgrade. Any other row that fails, and every row after it, waits on the
+node, which keeps warning in `doctor audit_outbox`: read the line in the node's outbox and
+remove or correct it there, leaving the counter file alone. A node that is compromised can still
+write false rows that pass, as it can issue false tokens when it runs Keycloak, which is
+why the row after a batch names the node.
+`doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that
+warning in the summary of the check `nodes`.
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
@@ -936,7 +980,7 @@ The add-on's name plays no part, so an add-on that does not serve the audience n
 its certificate, and neither does any add-on while two active add-ons declare the audience
 (the catalog refuses that anyway) or while an enabled core profile serves it itself (the
 `rag` profile serves `mcp-qdrant`). The add-on mounts `infra/audit/clients/<source>/`
-read-only in its MCP service, attaches `papaia-audit` and keeps its own outbox. `addon
+read-only in its MCP service, reaches `papaia-audit` (preferably through [`networks.audit`](#an-audit-network-of-the-add-ons-own), else `networks.attach`) and keeps its own outbox. `addon
 remove` and `addon uninstall` take the certificate back when no other active add-on serves
 the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
 re-reads at once, so further rows of that certificate are refused, and the folder is
@@ -973,6 +1017,50 @@ empty one Docker created for an earlier core) stops the step as for the profile 
 `audit cert <source>` rotates the certificate; the add-on takes the new one at its next
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
+
+### An audit network of the add-on's own
+
+`networks.attach: [papaia-audit]` puts `papaia-audit` on the add-on's `app_network`, where
+it can reach every service of the add-on. From add-on contract generation 29 an add-on can
+give it a network of its own instead:
+
+```yaml
+requires:
+  addon_api: 29
+networks:
+  app_network: "${PAPAIA_PROJECT:-papaia}-crm-net"
+  audit:
+    network: "${PAPAIA_PROJECT:-papaia}-crm-audit"
+    services: [crm-mcp]
+```
+
+The add-on's `docker-compose.yml` creates the network and puts the listed services on it,
+next to the networks they need otherwise:
+
+```yaml
+services:
+  crm-mcp:
+    networks: [app, audit]
+networks:
+  audit:
+    name: ${PAPAIA_PROJECT:-papaia}-crm-audit
+    internal: true
+```
+
+The core attaches `papaia-audit` to this network and no other service; the tool server
+reaches it there as `https://papaia-audit:8443`. `papaia-ctl addon check`, install, upgrade
+and every render refuse the declaration, also with `--force`, when:
+
+- `network` is not scoped to the add-on, or is another network of the add-on or of the core;
+- the compose file does not create the network with `internal: true`, or names it `default`
+  (every service without a `networks:` list would join it unseen);
+- the compose file puts another service on it, or does not put a listed one there (a service
+  in the network namespace of a listed one, by service or by container, counts as on it);
+- the compose file uses `include` or `extends`, whose services cannot be checked;
+- `networks.attach` is not a list, or names `papaia-audit` as well.
+
+In a distributed installation such an add-on runs on the node of `papaia-audit`, as one
+that attaches it does. A core below generation 29 reports the add-on incompatible.
 
 ## Host audit journal
 
