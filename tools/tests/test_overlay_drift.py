@@ -260,7 +260,7 @@ def test_networks_and_depends_on_compare_in_list_and_mapping_form():
     )
     assert found["services.app.networks.front"] == od.REDUNDANT
     assert found["services.app.depends_on.db.condition"] == od.REDUNDANT
-    assert found["services.app.networks.back.aliases[x]"] == od.ADDITIVE
+    assert found[f"services.app.networks.back.aliases[{od._short('x')}]"] == od.ADDITIVE
 
 
 def test_a_service_the_standard_lacks_is_one_unit_additive_or_orphaned():
