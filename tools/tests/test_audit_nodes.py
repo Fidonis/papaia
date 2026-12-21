@@ -300,6 +300,35 @@ def test_only_rows_of_papaia_ctl_are_taken(world):
     assert [row["source_seq"] for row in _rows(world.node_outbox)] == [3, 4]
 
 
+def test_a_node_cannot_write_the_rows_that_name_a_node(world):
+    """The row after a batch and the gap row are the controller's: a copy from a node
+    would say that rows came from another node."""
+    _write(world.edge.config_dir, 1)
+    line = world.node_outbox.read_bytes().splitlines()[0]
+    forged = json.loads(line)
+    forged.update(
+        source_seq=2,
+        writer=audit_delivery.DELIVERY_WRITER,
+        operation="audit_delivery.node_rows",
+        object_ref={"type": "audit_node", "id": "internal"},
+        detail={"count": 9},
+    )
+    other = json.loads(line)
+    other.update(source_seq=3, operation="audit_delivery.node_gap")
+    with world.node_outbox.open("ab") as fh:
+        for row in (forged, other):
+            fh.write(json.dumps(row, sort_keys=True).encode() + b"\n")
+
+    _result, reports = world.deliver()
+
+    assert (reports[0].taken, reports[0].released) == (1, 1)
+    assert "no valid audit row of papaia-ctl" in reports[0].text()
+    assert [row["source_seq"] for row in _rows(world.node_outbox)] == [2, 3]
+    operations = _operations(world)
+    assert operations.count("audit_delivery.node_rows") == 1
+    assert "audit_delivery.node_gap" not in operations
+
+
 @pytest.mark.refused_audit_rows
 def test_rows_an_earlier_core_wrote_do_not_hold_a_node(world):
     """Nothing delivered a node's outbox before: legacy rows head it on an upgraded

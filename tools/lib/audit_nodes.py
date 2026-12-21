@@ -64,6 +64,8 @@ READ_TIMEOUT_SECONDS = 60.0
 DROP_TIMEOUT_SECONDS = 60.0
 SOURCE_WRITER_PREFIX = "papaia-ctl"
 ROW_FORMAT = "papaia.audit/1"
+# The operations only the controller writes about what it took from a node.
+_DELIVERY_OPS = ("audit_delivery.",)
 
 
 class AuditNodesError(Exception):
@@ -156,6 +158,11 @@ def _parse(line: str) -> dict | None:
         return None
     writer = row.get("writer")
     if not isinstance(writer, str) or writer.partition("/")[0] != SOURCE_WRITER_PREFIX:
+        return None
+    operation = row.get("operation")
+    if writer == WRITER or (isinstance(operation, str) and operation.startswith(_DELIVERY_OPS)):
+        # The rows that name a node and the gaps of its counter are the controller's own:
+        # a node's copy would make a false statement about which rows came from where.
         return None
     if node_audit_outbox.row_seq(line.encode("utf-8")) is None:
         return None
