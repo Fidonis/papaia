@@ -54,6 +54,12 @@ def test_papaia_lifecycle_and_its_init_are_the_writers():
         assert _judged([_volume(LIST, rw=True), _volume(STATE, rw=True)], service=service) == []
 
 
+def test_an_add_on_service_with_the_name_of_the_writer_is_not_the_writer():
+    for service in revocations.WRITER_SERVICES:
+        (status, _), = _judged([_volume(LIST, rw=True)], service=service, addon="paperless")
+        assert status == "fail"
+
+
 def test_a_declared_service_with_the_list_read_only_passes():
     assert _judged([_volume(LIST, rw=False)], addon="paperless", declared=True) == []
 

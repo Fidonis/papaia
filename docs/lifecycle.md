@@ -695,7 +695,10 @@ accepting persons (`identity: [person, ...]`) and declares no `revocations:`: th
 behind it runs the check chain without the list. It is a line under the add-on in the table
 of `papaia-ctl addon check`, which `papaia-ctl start` and `upgrade` run first, and on stderr
 of `addon install`, `addon start` and `addon upgrade`. It stays until the add-on names its
-services under `revocations:`.
+services under `revocations:`. It is a warning only: nothing is refused and nothing waits for
+it. A setting does not clear it; it ends with the release of the add-on that declares the key
+(ask the maintainer of the add-on). Until then that server accepts the token of a deactivated
+person until the token expires.
 
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
 `papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a

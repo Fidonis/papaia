@@ -215,7 +215,8 @@ def inspect_mounts(
     `service` is the compose service, `addon` the name of the add-on the container belongs
     to (None for the core), `declared` whether that add-on names the service under
     `revocations:`."""
-    if service in WRITER_SERVICES:
+    # By name, and only in the core: an add-on service that is called like the writer is not it.
+    if addon is None and service in WRITER_SERVICES:
         return []
     for_addons, for_core = volume_name(env), state_volume_name(env)
     found: list[MountFinding] = []
