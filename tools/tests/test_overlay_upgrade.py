@@ -367,6 +367,20 @@ def test_a_journal_that_fails_after_the_rewrite_leaves_both_files_and_a_note(hom
     assert yaml.safe_load(path.read_text("utf-8")) == {"litellm_settings": {"mine": 1}}
 
 
+def test_the_upgrade_names_the_missing_row_of_an_archived_file(home, monkeypatch):
+    _, config_dir = home
+    _write(config_dir, OVERLAY, "litellm_settings:\n  turn_off_message_logging: true\n  mine: 1\n")
+    _journal_refuses(monkeypatch)
+    doc = {"target": "1.15.0", "acks": [], "archive": overlay_upgrade.ARCHIVE_REDUNDANT,
+           "files": {OVERLAY: {"paths": ["litellm_settings.turn_off_message_logging"],
+                               "sha256": overlay_archive.digest_of(config_dir, OVERLAY)}}}
+    messages = overlay_upgrade.apply(config_dir, doc, upgrade_id="u1", correlation=None)
+    assert len(messages) == 1
+    assert "1 redundant key(s) taken out; the original is in overlay-archive/" in messages[0]
+    assert "(the audit row was not written: Permission denied)" in messages[0]
+    assert "not archived" not in messages[0]
+
+
 # -- the command ------------------------------------------------------------------------------
 
 
