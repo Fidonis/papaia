@@ -82,5 +82,7 @@
 #      `papaia-people`, and `module_members.fields` the fields of a person it needs: after
 #      `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on
 #      (docs/people.md)
-current=28
+#   29  `networks.audit`: an internal network of the add-on for its audit rows, which only
+#      `papaia-audit` joins, next to the services the entry names (docs/audit.md)
+current=29
 min=1

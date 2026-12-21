@@ -4550,10 +4550,13 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_deliver(args: argparse.Namespace) -> int:
-    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). With
-    --wait=SECONDS a papaia-audit that is still starting is asked again (after `up`).
-    --quiet: say nothing and exit 0 whatever happened (`start`). Exit 1 when rows wait."""
-    from . import audit_delivery
+    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). In a
+    distributed installation the rows that wait in the outbox of another node are taken
+    over first and released on the node once papaia-audit acknowledged them
+    (lib/audit_nodes.py). With --wait=SECONDS a papaia-audit that is still starting is
+    asked again (after `up`). --quiet: say nothing and exit 0 whatever happened (`start`).
+    Exit 1 when rows wait."""
+    from . import audit_delivery, audit_nodes
 
     config_dir = Path(args.config_dir)
     if not audit_delivery.enabled(config_dir):
@@ -4562,15 +4565,25 @@ def cmd_audit_deliver(args: argparse.Namespace) -> int:
                   "certificate of the source papaia-ctl is missing ('papaia-ctl start' "
                   "issues it). The rows wait in the outbox.")  # fmt: skip
         return 0
-    result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    try:
+        found = cluster.load(config_dir, Path(args.repo_root))
+    except cluster.ClusterError:
+        found = None  # one host: the outbox of this host is the only one
+    reports: list = []
+    if found is None:
+        result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    else:
+        result, reports = audit_nodes.deliver_all(found, wait=max(0.0, args.wait))
     if args.quiet:
         return 0
     print(f"papaia-ctl: {result.acknowledged} audit rows delivered"
           + (f", {result.quarantined} quarantined" if result.quarantined else ""))
+    for report in reports:
+        print(report.text(), file=sys.stderr if report.error else sys.stdout)
     if result.error:
         print(f"ERROR: rows wait in the outbox: {result.error}", file=sys.stderr)
         return 1
-    return 0
+    return 1 if any(report.error for report in reports) else 0
 
 
 def cmd_audit_siem_skip(args: argparse.Namespace) -> int:

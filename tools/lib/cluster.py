@@ -670,8 +670,10 @@ def check_nodes(
         )
         details["nodes"].append(entry)
         statuses.append(worst if worst != doctor.SKIP else doctor.PASS)
-        if worst == doctor.FAIL:
+        if entry["failing"]:
             problems.append(f"{name}: {', '.join(entry['failing'])} failing")
+        if entry["warning"]:
+            problems.append(f"{name}: {', '.join(entry['warning'])} warning")
         if answer.get("papaia_version") != version:
             statuses.append(doctor.FAIL)
             problems.append(

@@ -121,6 +121,10 @@ def generate_override(
     # Generation 16: the add-on's isolated networks, validated again here so that no
     # path around the compatibility check puts more than LiteLLM on one of them.
     isolated = _isolated_networks(addon_manifest, config_dir, addon_path)
+    # Generation 29: its audit network, which papaia-audit joins and nothing else.
+    audit = _audit_network(addon_manifest, config_dir, addon_path)
+    if audit is not None:
+        isolated = [*isolated, (audit, [compat.AUDIT_SERVICE])]
     if name and (isolated or docked) and not (app_network and attach):
         empty: dict = {"services": {}, "networks": {}}
         return _write_override(
@@ -185,6 +189,47 @@ def _write_override(name: str, override: dict, config_dir: Path) -> Path:
         out_path, common.generated_override_text(override)
     )
     return out_path
+
+
+def audit_network_name(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> str | None:
+    """The name of the add-on's audit network (addon_api 29), resolved against the root
+    .env; None when it declares none or one the compatibility check refuses."""
+    try:
+        return _audit_network(addon_manifest, config_dir, addon_path)
+    except ValueError:
+        return None
+
+
+def _audit_network(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> str | None:
+    """The add-on's `networks.audit` network (addon_api 29), resolved against the root
+    .env, or None when it declares none. Raises ValueError for every declaration the
+    compatibility check refuses, and when the add-on's directory is unknown."""
+    entry = compat.audit_network(addon_manifest)
+    if entry is None:
+        return None
+    name = addon_manifest.get("name")
+    if addon_path is None:
+        raise ValueError(
+            f"add-on '{name}': networks.audit needs the add-on's directory to check its"
+            " compose file"
+        )
+    compat.check_audit_network(entry, addon_path)
+    network = resolve_app_network(entry[0], config_dir)
+    core = egress.core_networks(common.parse_env_file(config_dir / ".env"))
+    if network in core:
+        raise ValueError(
+            f"add-on '{name}': networks.audit.network {network!r} is {core[network]}"
+        )
+    app_network = (addon_manifest.get("networks") or {}).get("app_network")
+    if isinstance(app_network, str) and resolve_app_network(app_network, config_dir) == network:
+        raise ValueError(
+            f"add-on '{name}': networks.audit.network {network!r} is the add-on's app_network"
+        )
+    return network
 
 
 def isolated_network_names(
@@ -667,10 +712,10 @@ def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
 
 
 def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None:
-    """An isolated network (addon_api 16) belongs to one add-on: refuse the render when
-    the isolated network of an active add-on is a network another add-on (active or not)
-    names. The scope prefix alone does not ensure it: `papaia-a-b-net` is scoped to both
-    `a` and `a-b`."""
+    """An isolated network (addon_api 16) or audit network (addon_api 29) belongs to one
+    add-on: refuse the render when such a network of an active add-on is a network another
+    add-on (active or not) names. The scope prefix alone does not ensure it: `papaia-a-b-net`
+    is scoped to both `a` and `a-b`."""
     claims: list[tuple[str, str, str]] = []
     for addon in deployed.get("addons") or []:
         if not addon.get("path"):
@@ -683,13 +728,14 @@ def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None
                     manifest, str(addon.get("name")), config_dir
                 )
             )
+    closed = {"isolated network": "networks.isolated", "audit network": "networks.audit"}
     for network, owner, kind, active in claims:
-        if not active or kind != "isolated network":
+        if not active or kind not in closed:
             continue
         for other_network, other, other_kind, _ in claims:
             if other_network == network and other != owner:
                 raise ValueError(
-                    f"add-on '{owner}': networks.isolated: {network!r} is also the"
+                    f"add-on '{owner}': {closed[kind]}: {network!r} is also the"
                     f" {other_kind} of add-on '{other}'"
                 )
 

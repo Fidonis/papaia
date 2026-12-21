@@ -368,6 +368,10 @@ def claims_of(manifest: dict, fallback: str, config_dir: Path) -> list[tuple[str
             found.append(
                 (gen_override.resolve_app_network(raw, config_dir), name, "isolated network")
             )
+    audit = networks.get("audit")
+    if isinstance(audit, dict) and isinstance(audit.get("network"), str):
+        raw = audit["network"]
+        found.append((gen_override.resolve_app_network(raw, config_dir), name, "audit network"))
     return found
 
 

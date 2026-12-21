@@ -1441,6 +1441,10 @@ _start_distributed() {
     [ -n "$profiles" ] && extra+=(--profiles="$profiles")
     [ "$addons" -eq 1 ] && extra+=(--addons)
     py_cli cluster-start ${extra[@]+"${extra[@]}"} || exit $?
+    # The rows the steps above wrote on other nodes (the role sync, the proxy hosts) and
+    # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
+    # do not go now wait; `doctor audit_outbox` of the node warns.
+    py_cli audit-deliver --wait=60 --quiet || true
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in

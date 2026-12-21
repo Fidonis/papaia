@@ -175,7 +175,7 @@ _SURFACE_CHANGED = (
 # with the fields `module_members.fields` declares. A core below 28 refuses the realm sync over
 # such an account, so the add-on declares addon_api 28 and the gate refuses it there
 # (GENERATION_FEATURES).
-ADDON_API_WINDOW = (1, 28)
+ADDON_API_WINDOW = (1, 29)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -289,6 +289,10 @@ ADDON_API_GENERATIONS = {
         " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
         " (docs/people.md)"
     ),
+    29: (
+        "`networks.audit`: an internal network of the add-on for its audit rows, which only"
+        " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -315,6 +319,7 @@ GENERATION_FEATURES = {
     "revocations": 27,
     "exposes.service_accounts.audiences.papaia-people": 28,
     "module_members": 28,
+    "networks.audit": 29,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -490,6 +495,8 @@ MANIFEST_KEYS = [
     "revocations",
     # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
     "module_members",
+    # Since addon_api 29: the network for the audit rows of a tool server (docs/audit.md).
+    "networks.audit",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -598,4 +605,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 33, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 34, _SURFACE_CHANGED

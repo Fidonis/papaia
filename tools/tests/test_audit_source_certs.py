@@ -1231,6 +1231,19 @@ def test_the_distributed_start_writes_the_token_keys_after_the_nodes(tmp_path, a
 
 
 @pytest.mark.skipif(BASH is None, reason="bash is not available")
+def test_the_distributed_start_delivers_the_audit_rows_of_the_nodes_once_they_run(tmp_path):
+    """The rows the steps on another node wrote (lib/audit_nodes.py) go to papaia-audit in
+    `start` itself, after the nodes started and before the token keys are written."""
+    result = _run_start(tmp_path, "", mode="distributed")
+
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    delivery = calls.index("py_cli audit-deliver --wait=60 --quiet")
+    assert _index(calls, "py_cli cluster-start") < delivery
+    assert delivery < calls.index("py_cli audit-token-keys --when-audit")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
 def test_a_distributed_start_without_the_token_keys_ends_with_exit_3(tmp_path):
     result = _run_start(tmp_path, "", mode="distributed", fail_token_keys=True)
 

@@ -2571,6 +2571,19 @@ class AuditLog:
             "writer": self.writer,
             **fields,
         }
+        self._commit(row)
+
+    def append_row(self, row: dict) -> int:
+        """A finished row of another writer of this source (the rows of another node's
+        outbox, lib/audit_nodes.py): its `source_seq` is replaced by the next number of
+        this log and nothing else changes. Returns that number."""
+        if self._fd is None:
+            raise RealmSyncError("the audit log is closed")
+        self._commit({**row, "source_seq": self._seq + 1})
+        return self._seq
+
+    def _commit(self, row: dict) -> None:
+        """Append `row` (its source_seq is the next one), then store the counter."""
         fd = self._open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             os.fchmod(fh.fileno(), 0o600)
