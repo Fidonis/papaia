@@ -1240,9 +1240,11 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
-            # The tools a new chat starts with (installation setting chat.default_tools).
+            # What a new chat starts with (installation settings chat.default_tools and
+            # chat.default_mcp_servers, the servers only where the model's class allows).
             try:
                 merged = chat_tools.apply(merged, chat_tools.for_specs(config_dir))
+                merged = chat_tools.apply_servers(merged, config_dir, repo_root)
             except chat_tools.ChatToolsError as exc:
                 raise RenderError(str(exc)) from exc
         if rel_path == LITELLM_CONFIG:

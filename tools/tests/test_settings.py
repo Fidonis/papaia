@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lib import catalog, cli, doctor, schema_check, settings
 from lib import realm_sync as rs
@@ -538,7 +540,8 @@ def test_the_settings_commands_set_show_and_unset(tmp_path, capsys):
     capsys.readouterr()
     assert _cli(config_dir, "settings-show") == 0
     out = capsys.readouterr().out
-    assert "approvals.four_eyes  on" in out and "contact              not set" in out
+    assert re.search(r"^approvals\.four_eyes +on$", out, re.M)
+    assert re.search(r"^contact +not set$", out, re.M)
 
 
 def test_the_settings_commands_exit_1_on_a_refusal_and_2_on_bad_input(tmp_path, capsys):
@@ -661,8 +664,13 @@ def test_the_chat_tools_are_web_and_file_search_by_default(tmp_path):
 
     shown = settings.show(config_dir)
 
-    assert shown["chat"] == {"default_tools": ["webSearch", "fileSearch"], "default": True}
-    assert "chat.default_tools   webSearch,fileSearch (default)" in settings.format_table(shown)
+    assert shown["chat"] == {
+        "default_tools": ["webSearch", "fileSearch"], "default": True,
+        "default_mcp_servers": [], "servers_default": True, "available_mcp_servers": None,
+    }
+    table = settings.format_table(shown)
+    assert re.search(r"^chat\.default_tools +webSearch,fileSearch \(default\)$", table, re.M)
+    assert re.search(r"^chat\.default_mcp_servers +none \(default\)$", table, re.M)
 
 
 def test_setting_and_unsetting_the_chat_tools_is_stored_and_audited(tmp_path):
@@ -673,9 +681,8 @@ def test_setting_and_unsetting_the_chat_tools_is_stored_and_audited(tmp_path):
     outcome = _set(config_dir, "chat.default_tools", "fileSearch, artifacts,fileSearch")
 
     assert outcome == settings.Outcome(True, at_start=True)
-    assert settings.show(config_dir)["chat"] == {
-        "default_tools": ["fileSearch", "artifacts"], "default": False,
-    }
+    chat = settings.show(config_dir)["chat"]
+    assert (chat["default_tools"], chat["default"]) == (["fileSearch", "artifacts"], False)
     assert _set(config_dir, "chat.default_tools", "fileSearch,artifacts").changed is False
     assert _set(config_dir, "chat.default_tools", "none").changed is True
     assert settings.show(config_dir)["chat"]["default_tools"] == []
@@ -711,3 +718,45 @@ def test_the_settings_command_says_when_the_chat_tools_apply(tmp_path, capsys):
                 "--value", "fileSearch") == 0
 
     assert "after the next 'papaia-ctl start'" in capsys.readouterr().out
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# chat.default_mcp_servers
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _rendered_chat(config_dir, servers):
+    path = config_dir / "ai" / "librechat" / "librechat.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"mcpServers": {
+        name: {"title": name, "url": f"https://{name}.example/mcp"} for name in servers
+    }}), encoding="utf-8")
+
+
+def test_the_chat_servers_are_listed_and_chosen_beside_the_tools(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki", "mcp-paperless"])
+    _set(config_dir, "chat.default_tools", "fileSearch")
+
+    assert _set(config_dir, "chat.default_mcp_servers", "mcp-paperless").changed is True
+
+    chat = settings.show(config_dir, REPO)["chat"]
+    assert chat["default_tools"] == ["fileSearch"]
+    assert (chat["default_mcp_servers"], chat["servers_default"]) == (["mcp-paperless"], False)
+    assert [a["name"] for a in chat["available_mcp_servers"]] == ["mcp-paperless", "mcp-wiki"]
+    assert settings.unset(config_dir, REPO, "chat.default_mcp_servers").changed is True
+    assert settings.show(config_dir)["chat"]["default_tools"] == ["fileSearch"]
+    assert [r["operation"] for r in _settings_rows(config_dir)] == [
+        "settings.chat_tools_write", "settings.chat_mcp_servers_write",
+        "settings.chat_mcp_servers_delete",
+    ]
+
+
+def test_a_server_the_chat_does_not_define_is_refused(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki"])
+
+    with pytest.raises(settings.SettingsError, match="no MCP server mcp-gone"):
+        _set(config_dir, "chat.default_mcp_servers", "mcp-gone")
+
+    assert _settings_rows(config_dir) == []

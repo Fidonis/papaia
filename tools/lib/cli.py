@@ -1097,7 +1097,7 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
 def cmd_settings_show(args: argparse.Namespace) -> int:
     """`papaia-ctl settings show`: contact point, brand and four-eyes rule in effect."""
     try:
-        shown = settings.show(Path(args.config_dir))
+        shown = settings.show(Path(args.config_dir), Path(args.repo_root))
     except settings.SettingsError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3

@@ -28,8 +28,10 @@ already in effect is no change and writes nothing. A change of `approvals.four_e
 the event `four_eyes_changed` with the old and the new value, a refused change in profile
 `kritis` is stored with result `denied`; there, setting `on` rewrites a stored `off` (left
 from before the profile changed). An unknown security profile stops every command, since
-the rule depends on it. `chat.default_tools` (lib/chat_tools.py) is not published in the
-catalog: the next `start` renders it into librechat.yaml and recreates LibreChat. Read,
+the rule depends on it. `chat.default_tools` and `chat.default_mcp_servers`
+(lib/chat_tools.py) are not published in the catalog: the next `start` renders them into
+librechat.yaml and recreates LibreChat. A tool server must be one the rendered librechat.yaml
+defines; `show` lists those servers with the data class of what they return. Read,
 change and write run under a lock (`LOCK_FILE`). The rows
 name the setting, never its value (besides the four-eyes values). papaia-ctl acts as the
 host account (`sub` `host:<account>`); whoever may run it on the host may change the
@@ -62,9 +64,11 @@ CONTACT_KEYS = ("contact.name", "contact.mail", "contact.phone")
 LOGO_KEY = "branding.logo"
 FOUR_EYES_KEY = "approvals.four_eyes"
 CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
-KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, CHAT_TOOLS_KEY)
+CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
+CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
+KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS)
 UNSET_KEYS = (
-    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", CHAT_TOOLS_KEY
+    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS
 )
 
 # Limits of the Branding definition of platform-services.v1.
@@ -107,12 +111,18 @@ def _profile(config_dir: Path) -> str:
         raise SettingsError(f"{exc}; fix the root .env first") from None
 
 
-def show(config_dir: Path) -> dict:
-    """The settings in effect, as the catalog publishes them."""
+def show(config_dir: Path, repo_root: Path | None = None) -> dict:
+    """The settings in effect, as the catalog publishes them. With `repo_root` the chat's
+    tool servers are listed as well (`chat.available_mcp_servers`; None while LibreChat's
+    configuration was never rendered)."""
     try:
         branding = catalog.current_branding(config_dir)
         stored = catalog.stored_four_eyes(config_dir)
         tools = chat_tools.stored(config_dir)
+        servers = chat_tools.stored_servers(config_dir)
+        available = (
+            None if repo_root is None else chat_tools.available_servers(config_dir, repo_root)
+        )
     except (catalog.CatalogError, chat_tools.ChatToolsError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
@@ -128,6 +138,13 @@ def show(config_dir: Path) -> dict:
         "chat": {
             "default_tools": list(chat_tools.DEFAULT) if tools is None else tools,
             "default": tools is None,
+            "default_mcp_servers": servers or [],
+            "servers_default": servers is None,
+            "available_mcp_servers": None if available is None else [
+                {"name": a.name, "title": a.title, "data_class": a.data_class,
+                 "described": a.described}
+                for a in available
+            ],
         },
     }
 
@@ -148,6 +165,7 @@ def format_table(shown: dict) -> str:
         ("contact.phone", contact.get("phone", "not set")),
         (FOUR_EYES_KEY, four_eyes),
         (CHAT_TOOLS_KEY, _tools_text(shown["chat"])),
+        (CHAT_SERVERS_KEY, _servers_text(shown["chat"])),
     ]
     width = max(len(key) for key, _ in rows)
     return "\n".join(f"{key.ljust(width)}  {value}" for key, value in rows)
@@ -156,6 +174,11 @@ def format_table(shown: dict) -> str:
 def _tools_text(chat: dict) -> str:
     text = ",".join(chat["default_tools"]) or chat_tools.NONE
     return f"{text} (default)" if chat["default"] else text
+
+
+def _servers_text(chat: dict) -> str:
+    text = ",".join(chat["default_mcp_servers"]) or chat_tools.NONE
+    return f"{text} (default)" if chat["servers_default"] else text
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -343,24 +366,39 @@ def _tell_audit_store(config_dir: Path) -> None:
         audit_store.write_approvals(config_dir)
 
 
-def _store_chat_tools(config_dir: Path, tools: list[str] | None) -> bool:
-    """Write (a list) or remove (None) the chat tools; False when nothing changes."""
+_CHAT_OPERATIONS = {CHAT_TOOLS_KEY: "chat_tools", CHAT_SERVERS_KEY: "chat_mcp_servers"}
+
+
+def _store_chat(config_dir: Path, key: str, values: list[str] | None) -> bool:
+    """Write (a list) or remove (None) one chat setting; False when nothing changes."""
     try:
-        old = chat_tools.stored(config_dir)
+        old = (chat_tools.stored if key == CHAT_TOOLS_KEY else chat_tools.stored_servers)(
+            config_dir
+        )
+        data = chat_tools.updated(config_dir, key, values)
     except chat_tools.ChatToolsError as exc:
         raise SettingsError(f"{exc}; fix or remove the file first") from None
-    if old == tools:
+    if old == values:
         return False
     path = config_dir / chat_tools.OVERLAY
-    if tools is None:
-        change = rs.Change("setting", CHAT_TOOLS_KEY, f"{CHAT_TOOLS_KEY} removed",
-                           "chat_tools_delete", effect="delete")
-        _apply(config_dir, change, lambda: _remove(path))
+    operation = _CHAT_OPERATIONS[key]
+    if values is None:
+        change = rs.Change("setting", key, f"{key} removed", f"{operation}_delete",
+                           effect="delete")
     else:
-        change = rs.Change("setting", CHAT_TOOLS_KEY, f"{CHAT_TOOLS_KEY} written",
-                           "chat_tools_write")
-        _apply(config_dir, change, lambda: _write(path, chat_tools.dump(tools)))
+        change = rs.Change("setting", key, f"{key} written", f"{operation}_write")
+    _apply(config_dir, change,
+           (lambda: _remove(path)) if data is None else (lambda: _write(path, data)))
     return True
+
+
+def _chat_values(config_dir: Path, repo_root: Path, key: str, value: str) -> list[str]:
+    if key == CHAT_TOOLS_KEY:
+        return chat_tools.parse(value)
+    available = chat_tools.available_servers(config_dir, repo_root)
+    return chat_tools.parse_servers(
+        value, None if available is None else [a.name for a in available]
+    )
 
 
 def set_value(config_dir: Path, repo_root: Path, key: str, value: str) -> Outcome:
@@ -380,14 +418,14 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         change = rs.Change("setting", key, f"{key} written", "branding_write")
         _apply(config_dir, change, lambda: _write(path, data))
         return Outcome(True, _render(config_dir, repo_root))
-    if key == CHAT_TOOLS_KEY:
+    if key in CHAT_KEYS:
         if type(value) is not str:
             raise SettingsError(f"{key}: the value must be a text")
         try:
-            tools = chat_tools.parse(value)
+            values = _chat_values(config_dir, repo_root, key, value)
         except chat_tools.ChatToolsError as exc:
             raise SettingsError(str(exc)) from None
-        return Outcome(_store_chat_tools(config_dir, tools), at_start=True)
+        return Outcome(_store_chat(config_dir, key, values), at_start=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -426,8 +464,8 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
         raise SettingsError("contact.name cannot be unset alone; unset contact instead")
     if key not in UNSET_KEYS:
         raise SettingsError(f"unknown setting {key!r}; can be unset: {', '.join(UNSET_KEYS)}")
-    if key == CHAT_TOOLS_KEY:
-        return Outcome(_store_chat_tools(config_dir, None), at_start=True)
+    if key in CHAT_KEYS:
+        return Outcome(_store_chat(config_dir, key, None), at_start=True)
     if key == LOGO_KEY:
         path = config_dir / catalog.LOGO_OVERLAY
         if not (path.exists() or path.is_symlink()):
