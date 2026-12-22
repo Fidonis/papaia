@@ -344,7 +344,7 @@ def test_an_unreadable_installed_configuration_still_stops_the_upgrade(tmp_path,
     [finding] = findings
     assert "bge-m3 (collection docs)" in finding
     assert "Whether this was so before the upgrade is not known" in finding
-    assert "'papaia-ctl start' makes it known" in finding
+    assert "'papaia-ctl start' renders that file" in finding
 
 
 @pytest.mark.parametrize("setting", ["QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY"])
@@ -356,7 +356,10 @@ def test_a_service_on_the_master_key_still_stops_the_upgrade(tmp_path, setting):
     assert warnings == []
     [finding] = findings
     assert "still hold the gateway's master key" in finding
-    assert "'papaia-ctl start' makes it known" in finding
+    # `start` takes the master key away: the entries have to come before it.
+    assert finding.index("add the overlay entries first") < finding.index(
+        "then run 'papaia-ctl start'"
+    )
 
 
 def test_a_service_on_a_module_key_does_not_stop_the_upgrade(tmp_path):

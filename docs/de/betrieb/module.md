@@ -608,7 +608,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   den Fehler, bis die Route da ist. Ist der Stand vor dem Upgrade unbekannt (installierte
   Gateway-Konfiguration nicht lesbar, oder die RAG-Dienste halten noch den Hauptschlüssel),
   hält es ebenfalls an; `papaia-ctl start` klärt beides, danach das Upgrade wiederholen.
-  Solange Migrationen des Core fällig sind, warnt es nur.
+  Halten die Dienste noch den Hauptschlüssel, die Overlay-Einträge **vor** diesem `start`
+  anlegen: Er ersetzt den Schlüssel durch Modulschlüssel; ein Modell ohne Eintrag, das bisher
+  über den Hauptschlüssel lief, wird danach nicht mehr erreicht, und das wiederholte Upgrade
+  warnt nur noch. Solange Migrationen des Core fällig sind, warnt es nur.
   Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
   Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
   Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der

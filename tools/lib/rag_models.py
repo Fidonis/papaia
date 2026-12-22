@@ -212,16 +212,22 @@ def unread_message(reason: str) -> str:
 
 def installed_routes(config_dir: Path) -> tuple[list[str] | None, str]:
     """(embedding routes the RAG services have before the upgrade, "") or (None, why that is
-    not known). Known from the rendered gateway configuration of the installed release, and
-    only while the services hold module keys: the gateway's master key, which they held up
-    to 1.14, also reaches models that are in no configuration."""
+    not known and what settles it). Known from the rendered gateway configuration of the
+    installed release, and only while the services hold module keys: the gateway's master
+    key, which they held up to 1.14, also reaches models that are in no configuration.
+    `start` takes that key away, so the overlay entries have to come before it."""
     config_dir = Path(config_dir)
     if any(model_gateway.holds_master_key(config_dir, m) for m in model_gateway.ROUTE_NEEDS):
-        return None, "the RAG services still hold the gateway's master key"
+        return None, (
+            "the RAG services still hold the gateway's master key, so these collections may "
+            "work today. 'papaia-ctl start' replaces that key with module keys for the "
+            "embedding routes only: add the overlay entries first, then run "
+            "'papaia-ctl start' and repeat the upgrade"
+        )
     try:
         return model_routes.embedding_aliases(model_routes.load_rendered(config_dir)), ""
     except model_routes.ModelRoutesError as exc:
-        return None, str(exc)
+        return None, f"{exc}. 'papaia-ctl start' renders that file; repeat the upgrade after it"
 
 
 def search_container(config_dir: Path, run: Runner) -> str | None:
@@ -282,8 +288,7 @@ def upgrade_findings(
     if before is None:
         return [
             f"{unrouted_message(missing, target)}. Whether this was so before the upgrade "
-            f"is not known: {unknown}. 'papaia-ctl start' makes it known (it renders the "
-            "gateway configuration and replaces a master key); repeat the upgrade after it"
+            f"is not known: {unknown}"
         ], []
     lost = {m: names for m, names in missing.items() if m in before}
     old = {m: names for m, names in missing.items() if m not in before}

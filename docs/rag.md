@@ -119,9 +119,12 @@ What notices it:
   the model, its collections and the repair, and goes on; `doctor rag` keeps failing until the
   route exists. It also stops where the state before the upgrade is not known: the installed
   gateway configuration cannot be read, or the RAG services still hold the gateway's master
-  key; `papaia-ctl start` settles both, repeat the upgrade after it. While migrations of the
-  core are due it only warns, as it does for a refused render, since a migration may change
-  the overlay.
+  key; `papaia-ctl start` settles both, repeat the upgrade after it. With the master key,
+  add the overlay entries (below) **before** that `start`: it
+  replaces the key with module keys, so a model that worked through the master key and has no
+  entry is no longer reached, and the repeated upgrade only warns about it. While migrations
+  of the core are due it only warns, as it does for a refused render, since a migration may
+  change the overlay.
 - Both only warn when the search server does not run or cannot read Qdrant, so a stopped
   installation can still be upgraded; check the models by hand then. A distributed
   installation is not checked by `upgrade`.
