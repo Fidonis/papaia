@@ -2715,6 +2715,16 @@ a spec that names another server (for example one renamed in the overlay) stops 
 with the spec, the server and the servers that are defined. Rename the server in the spec
 too.
 
+Every model spec of the merged `ai/librechat/librechat.yaml` also gets the tools a new chat
+starts with, so nobody has to tick them in each chat: by default web search (`webSearch`, only
+while the `librechat-websearch` profile is on) and file search (`fileSearch`). A spec that sets
+one of these flags itself keeps its value, so `webSearch: false` in the overlay switches web
+search off for that spec. `LIBRECHAT_SPEC_TOOL_DEFAULTS` in the root `.env` chooses the tools for
+all specs: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and
+`artifacts`, or `none`; an unknown name stops the render. Without the setting the default
+applies. The flags only take effect for model specs: a file without `modelSpecs` stays as it is,
+and a chat with a model picked outside the specs starts without them.
+
 To see what a draft overlay would render to without writing anything, papaia-manager calls the
 core's `render-preview` command (`python3 -m lib.cli --repo-root R --config-dir C render-preview
 --target=<path> --overlay-file=<file>`). It prints one JSON document with the effective text of

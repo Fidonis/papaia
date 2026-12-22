@@ -1115,6 +1115,56 @@ def _deep_merge(base, overlay):
 _ON_DISK = object()
 
 
+# The tools LibreChat switches on in every new chat of a model spec, as the spec's own
+# flags. Without them a user has to tick each tool in each new chat, and a question
+# that needs one is answered without it. The root .env setting lists the tools; absent,
+# the default applies, so an installation gets it without a step.
+SPEC_TOOL_DEFAULTS_KEY = "LIBRECHAT_SPEC_TOOL_DEFAULTS"
+SPEC_TOOL_DEFAULTS = ("webSearch", "fileSearch")
+SPEC_TOOL_FLAGS = ("webSearch", "fileSearch", "executeCode", "memory", "artifacts")
+# A tool whose service is a profile of its own; the others are part of LibreChat itself
+# (file search runs on its RAG API, which the `librechat` profile brings up).
+SPEC_TOOL_PROFILES = {"webSearch": "librechat-websearch"}
+CHAT_PROFILE = "librechat"
+
+
+def _spec_tool_defaults(root_env: dict[str, str]) -> list[str]:
+    """The tool flags every model spec gets unless it sets them itself."""
+    raw = root_env.get(SPEC_TOOL_DEFAULTS_KEY)
+    if raw is None:
+        tools = list(SPEC_TOOL_DEFAULTS)
+    elif raw.strip().lower() == "none":
+        tools = []
+    else:
+        tools = [t.strip() for t in raw.split(",") if t.strip()]
+    unknown = [t for t in tools if t not in SPEC_TOOL_FLAGS]
+    if unknown:
+        raise RenderError(
+            f"{SPEC_TOOL_DEFAULTS_KEY}: unknown tool(s) {', '.join(unknown)} "
+            f"(known: {', '.join(SPEC_TOOL_FLAGS)}, or none)"
+        )
+    # A tool whose service is not switched on for the installation would fail in every
+    # chat it is preselected in.
+    profiles = common.cluster_profiles(root_env)
+    return [t for t in tools if SPEC_TOOL_PROFILES.get(t, CHAT_PROFILE) in profiles]
+
+
+def _with_spec_tool_defaults(merged: object, tools: list[str]) -> object:
+    """Every model spec with the default tools it does not set itself. A spec that sets a
+    flag keeps it, `false` included."""
+    if not tools or not isinstance(merged, dict):
+        return merged
+    specs = merged.get("modelSpecs")
+    items = specs.get("list") if isinstance(specs, dict) else None
+    if not isinstance(items, list):
+        return merged
+    for spec in items:
+        if isinstance(spec, dict):
+            for tool in tools:
+                spec.setdefault(tool, True)
+    return merged
+
+
 def _model_spec_problems(merged: object) -> list[str]:
     """The model specs of the merged librechat.yaml that bind an MCP server it does not
     define: every name in `modelSpecs.list[].mcpServers` must be a key of `mcpServers`.
@@ -1213,6 +1263,9 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
+            merged = _with_spec_tool_defaults(
+                merged, _spec_tool_defaults(common.parse_env_file(config_dir / ".env"))
+            )
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.
