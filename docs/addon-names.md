@@ -50,6 +50,9 @@ Compose file names them. A new version of the same add-on is confirmed again.
 - An add-on with a name of its own that serves a platform audience the register does not give
   it by name, such as `mcp-wiki` or `mcp-mssql`.
 - A role, service account or audience the platform register gives to someone else.
+- `papaia-manager` and `papaia-rag` are modules of the core: no add-on takes one of these
+  names, declares a role, service account or audience the register gives them, or exports
+  one of their clients. This holds for every add-on.
 
 ## Start
 

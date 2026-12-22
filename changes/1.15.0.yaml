@@ -43,7 +43,9 @@ entries:
       `-y` does not do it); such an add-on declares addon_api 30. An installed add-on with
       such a name keeps running until its next install or upgrade, which also refuses a name
       not formed from the module name (`mcp-<module>[-<surface>]`), as it refuses an add-on
-      with a name of its own that serves a platform audience. A Keycloak client an add-on
+      with a name of its own that serves a platform audience. No add-on is named
+      `papaia-manager` or `papaia-rag`, or declares a name the register gives these modules
+      of the core. A Keycloak client an add-on
       exports is one of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or the client
       of a platform audience it serves. An add-on of your own that exports another client is
       refused at its next install or upgrade, and the client sync leaves that client out:

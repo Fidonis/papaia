@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import addon_names, cli, cli_addon, client_bounds, envtree
+from lib import addon_azp, addon_names, cli, cli_addon, client_bounds, envtree
 from lib import keycloak_role_sync as kcs
 from lib import name_layers as nl
 from lib import realm_sync as rs
@@ -668,3 +668,101 @@ def test_an_add_on_of_a_local_catalog_is_installed_only_after_confirmation(world
     capsys.readouterr()
     assert _start(world) == 2
     assert "changed after it was fetched" in capsys.readouterr().err
+
+
+# ─── the modules of the core's own profiles ──────────────────────────────
+
+# What the naming register lists for the core profiles `manager` and `rag` once the platform
+# kit brings the two names. Neither is an add-on.
+PROFILE_NAMES = (
+    {"name": "papaia-manager-api", "kind": "audience", "owner": "papaia-manager"},
+    {"name": "svc-rag-ingest", "kind": "service-account", "owner": "papaia-rag"},
+)
+
+
+@pytest.fixture
+def listed(world: dict) -> dict:
+    """`world` with a platform register that lists the names of the two profiles."""
+    document = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    present = {(e["name"], e["kind"]) for e in document["entries"]}
+    document["entries"] += [
+        dict(e) for e in PROFILE_NAMES if (e["name"], e["kind"]) not in present
+    ]
+    path = world["repo"] / "tools" / "lib" / "names_register.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return world
+
+
+def _declaring(folder: Path, module: str, *, audience: str = "", account: str = "") -> Path:
+    """An add-on that declares nothing but one audience or one service account besides its
+    own tool server."""
+    probe = FIXTURES / "catalog" / "addon-probe"
+    text = (probe / "papaia-app.yaml").read_text(encoding="utf-8")
+    manifest = yaml.safe_load(text.replace("probe", module))
+    manifest.update(version="1.0.0", requires={"addon_api": [30]})
+    entry = manifest["exposes"][0]
+    del entry["roles"]
+    accounts = entry.pop("service_accounts")
+    if audience:
+        entry["audience"] = audience
+    if account:
+        entry["service_accounts"] = [
+            {**accounts[0], "id": account, "roles": [], "audiences": [entry["audience"]]}
+        ]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    compose = (probe / "docker-compose.yml").read_text(encoding="utf-8")
+    (folder / "docker-compose.yml").write_text(compose.replace("probe", module), encoding="utf-8")
+    return folder
+
+
+# `world` has the register of this release, `listed` the one with the two names.
+@pytest.mark.parametrize("fixture", ["world", "listed"])
+@pytest.mark.parametrize(
+    ("module", "over", "message"),
+    [
+        ("acme", {"audience": "papaia-manager-api"}, "papaia-manager"),
+        ("acme", {"account": "svc-rag-ingest"}, "papaia-rag"),
+        ("papaia-manager", {"audience": "papaia-manager-api"}, "a module of the core"),
+        ("papaia-rag", {"account": "svc-rag-ingest"}, "a module of the core"),
+    ],
+)
+def test_no_add_on_takes_a_name_of_a_core_profile(
+    request, capsys, fixture, module, over, message
+):
+    world = request.getfixturevalue(fixture)
+    path = _declaring(world["tmp"] / "taken", module, **over)
+    args = _args(world, name=module, path=str(path), dry_run=True)
+    assert cli_addon.cmd_addon_install(args) == 2
+    err = capsys.readouterr().err
+    assert fixture == "world" or message in err
+    assert _installed(world) == []
+
+
+def test_the_modules_of_the_core_profiles_are_reserved():
+    modules = {module for module, _ in addon_azp.CORE_PROFILES.values()}
+    assert {"papaia-manager", "papaia-rag"} <= modules
+    assert modules <= rs.CORE_OWNERS
+    assert {"papaia-manager", "papaia-rag"} <= nl.core_reserved(REAL_REPO)
+
+
+def test_the_manager_profile_still_serves_its_audience(listed):
+    register = rs.load_register(addon_names.register_path(listed["repo"]))
+    claim = rs.audience_claim_refusal
+    assert claim(register, "papaia-manager", "papaia-manager-api", frozenset()) is None
+    assert claim(register, "acme", "papaia-manager-api", frozenset())
+
+
+@pytest.mark.parametrize(
+    ("module", "client"),
+    [
+        ("acme", "papaia-manager-api"),
+        ("papaia-manager", "papaia-manager-api"),
+        ("papaia-manager", "papaia-manager-ui"),
+        ("papaia-rag", "papaia-rag"),
+        ("papaia", "papaia-manager-api"),
+    ],
+)
+def test_no_add_on_exports_a_client_of_a_core_profile(module, client):
+    assert client_bounds.client_refusal(client, module, client_bounds.bounds(REAL_REPO))

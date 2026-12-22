@@ -29,7 +29,9 @@ based on merged pull requests; this file mirrors the published releases.
   add-on with such a name keeps running; its next `install` or `upgrade` asks for the
   confirmation and refuses a name that is not formed from its module name
   (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`), and an
-  add-on with a name of its own that serves a platform audience such as `mcp-wiki`.
+  add-on with a name of its own that serves a platform audience such as `mcp-wiki`. No
+  add-on is named `papaia-manager` or `papaia-rag`, or declares a name the register gives
+  these modules of the core.
   `Fidonis/papaia-addons` attached as a catalog counts as the platform catalog only by its
   default branch, a branch or a tag, not by a commit hash. See `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The

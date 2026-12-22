@@ -169,6 +169,7 @@ def core_reserved(repo_root: Path) -> frozenset[str]:
         names.update(str(component) for component in matrix["components"])
     for serving in realm_sync.AUDIENCE_ADDONS.values():
         names.update(serving)
+    names.update(realm_sync.CORE_PROFILE_NAMES)
     for service, spec in topology.CATALOGUE.items():
         names.add(service)
         names.update(spec.profiles)

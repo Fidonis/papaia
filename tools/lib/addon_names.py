@@ -732,7 +732,11 @@ def _refusals(
         refusal = nl.tombstone_refusal(held, module, o.identity)
         if refusal:
             yield refusal
+    if module in rs.CORE_PROFILE_NAMES:
+        yield f"'{module}' is a module of the core; an add-on takes another name"
+    register = rs.load_register(register_path(repo_root))
     if not o.restricted:
+        yield from _core_profile_refusals(o, register)
         return
     # A version from before the contract generation cannot declare it.
     if o.own and not way_back and not _declares_generation(manifest):
@@ -746,7 +750,6 @@ def _refusals(
             f"'{module}' is a module of the platform; an add-on of an attached catalog takes "
             "another name"
         )
-    register = rs.load_register(register_path(repo_root))
     yield from _platform_name_refusals(o, installed, register)
     if o.layer == "catalog":
         for name, kind in o.own:
@@ -755,6 +758,26 @@ def _refusals(
                 yield f"the name register of its catalog gives {module} no {kind} '{name}'"
     if records is not None:
         yield from _layer_refusals(config_dir, repo_root, o, records, held)
+
+
+def _core_profile_refusals(o: Offer, register: rs.Register) -> Iterator[str]:
+    """Names the platform register gives a profile of the core and the add-on declares."""
+    lookup = {
+        "role": register.roles.get,
+        "service-account": register.service_accounts.get,
+        "audience": register.audience,
+    }
+    for name, kind in o.declared:
+        entry = lookup[kind](name)
+        if (
+            entry is not None
+            and entry.owner in rs.CORE_PROFILE_NAMES
+            and not entry.declared_by(o.module)
+        ):
+            yield (
+                f"{kind.replace('-', ' ')} '{name}' belongs to the core ({entry.owner}), "
+                f"not to {o.module}"
+            )
 
 
 def _platform_name_refusals(

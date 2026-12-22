@@ -67,6 +67,7 @@ def bounds(repo_root: Path, installed: Collection[str] = ()) -> Bounds:
         *realm_hardening.BUILTIN_CLIENTS,
         *realm_hardening.CORE_CLIENTS,
         *(client for client, _, _ in kcs.CORE_PROFILE_SIGN_IN.values()),
+        *rs.PROFILE_BEARER_CLIENTS,
         *(name for name, entry in register.clients.items() if entry.owner == "papaia"),
         "admin-permissions",  # Keycloak's client of the fine-grained admin permissions
     }
@@ -97,6 +98,8 @@ def client_refusal(client_id: object, module: str, known: Bounds) -> str | None:
     """Why the add-on `module` may not export the client `client_id`, or None."""
     if not isinstance(client_id, str) or not client_id:
         return "the export names no client"
+    if module in rs.CORE_PROFILE_NAMES:
+        return f"'{module}' is a module of the core, which keeps its own clients"
     if module in rs.AUDIENCE_ADDONS.get(client_id, ()):
         return None
     if client_id in known.core or client_id.startswith("svc-"):
