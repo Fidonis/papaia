@@ -22,7 +22,10 @@ based on merged pull requests; this file mirrors the published releases.
 - **An add-on with names of its own is installed only after a confirmation.** Roles, service
   accounts and audiences the platform register does not list, and add-ons of attached
   catalogs, are shown and confirmed at `addon install`, `upgrade` and `rollback`
-  (`--accept-names=<hash>`, never `-y`); such an add-on declares `addon_api` 30. See
+  (`--accept-names=<hash>`, never `-y`); such an add-on declares `addon_api` 30. An installed
+  add-on with such a name keeps running; its next `install` or `upgrade` asks for the
+  confirmation and refuses a name that is not formed from its module name
+  (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`). See
   `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The
   search server and the ingester embed with module keys that hold the embedding routes of the

@@ -70,8 +70,12 @@ def bounds(repo_root: Path, installed: Collection[str] = ()) -> Bounds:
         *(name for name, entry in register.clients.items() if entry.owner == "papaia"),
         "admin-permissions",  # Keycloak's client of the fine-grained admin permissions
     }
+    # Module names only: the register also reserves client names against namespaces, and
+    # `papaia-studio-gateway` is a client of papaia-studio, not a module.
     modules = (
-        name_layers.platform(names).modules
+        frozenset(register.declarers)
+        | name_layers.ROLE_MODULES
+        | {f"papaia-{m}" for m in name_layers.ROLE_MODULES}
         | name_layers.core_reserved(Path(repo_root))
         | frozenset(installed)
     )
@@ -98,9 +102,7 @@ def client_refusal(client_id: object, module: str, known: Bounds) -> str | None:
     if client_id in known.core or client_id.startswith("svc-"):
         return f"'{client_id}' is a client of the core or of Keycloak"
     entry = known.register.clients.get(client_id)
-    if entry is not None:
-        if entry.declared_by(module):
-            return None
+    if entry is not None and entry.owner != module:
         return f"'{client_id}' belongs to {entry.owner} in the naming register"
     if owning_module(client_id, known.modules | {module}) != module:
         return f"'{client_id}' is not a client of {module} ({module}[-...] or mcp-{module}[-...])"

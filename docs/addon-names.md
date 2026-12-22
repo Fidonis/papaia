@@ -31,6 +31,9 @@ papaia-ctl addon install acme --catalog=addons
 `--dry-run` shows what would be asked and changes nothing; `--dry-run --json` prints it for a
 program. `addon upgrade --dry-run --json` carries the same under `names`.
 
+An add-on that was installed before 1.15.0 with a name the platform register does not list
+keeps running; its next install or upgrade asks for the confirmation.
+
 The hash covers the source, the content, the names with what they grant and the images as the
 Compose file names them. A new version of the same add-on is confirmed again.
 

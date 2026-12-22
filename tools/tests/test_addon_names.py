@@ -15,6 +15,7 @@ import yaml
 from lib import addon_names, cli, cli_addon, client_bounds, envtree
 from lib import keycloak_role_sync as kcs
 from lib import name_layers as nl
+from lib import realm_sync as rs
 
 from tests.test_catalog_state import catalog
 
@@ -512,6 +513,8 @@ def test_an_add_on_of_a_local_catalog_is_installed_only_after_confirmation(world
     record = _records(world).provenance["acme"]
     assert record.identity.startswith("local:")
     assert {(r.name, r.kind) for r in _records(world).register.of("acme")} == OWN
+    # What the realm sync, the pairings and the chat read (test_names_layers_merge.py).
+    assert OWN <= set(rs.load_register(config_dir=world["config"]).installed)
     assert _start(world) == 0
     (world["acme"] / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
     capsys.readouterr()
