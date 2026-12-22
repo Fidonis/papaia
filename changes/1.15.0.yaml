@@ -47,7 +47,11 @@ entries:
       exports is one of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or the client
       of a platform audience it serves. An add-on of your own that exports another client is
       refused at its next install or upgrade, and the client sync leaves that client out:
-      rename the client before the upgrade. The add-ons of the platform meet the rule.
+      rename the client before the upgrade. An installed add-on with a name of its own, or
+      from an attached catalog, also has a client left out of the sync unless its export sets
+      `fullScopeAllowed: false` and brings no service account, authorization services, token
+      exchange or further mappers and scopes (docs/addon-names.md): correct the export before
+      the upgrade. The add-ons of the platform meet the rules.
       Fidonis/papaia-addons attached as a catalog counts as the platform catalog only by
       its default branch, a branch or a tag; with a commit hash it is a catalog like any
       other, whose add-ons named like platform modules are refused. Installed add-ons are

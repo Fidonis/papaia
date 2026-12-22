@@ -58,9 +58,10 @@ refused by `addon start` and `start`; `addon install` with the same directory sh
 add-on again. `.env` files and the directories the Compose file mounts writable inside the
 add-on are not part of the content.
 
-Of a confirmed add-on whose files changed, the realm sync and the client sync read no
-manifest: they plan its confirmed names only, leave its service accounts and clients as they
-are and say so.
+Of a confirmed add-on whose files changed, the realm sync and the client sync take no role,
+service account, audience or client from the manifest: they plan its confirmed names only,
+leave its service accounts, clients and token scopes as they are and say so. The chat opt-in
+list, the pairing catalogue and the audience allowlists still follow the current manifest.
 
 ## Client exports
 

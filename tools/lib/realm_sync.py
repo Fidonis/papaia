@@ -1281,9 +1281,10 @@ class Module:
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
     # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
-    # read, so only its confirmed names are planned; the two below are the service accounts
-    # and audiences recorded at the confirmation, which the sync leaves as they are.
+    # read, so only its confirmed names are planned; the three below are the roles, service
+    # accounts and audiences recorded at the confirmation, which the sync leaves as they are.
     changed: str | None = None
+    recorded_roles: tuple[str, ...] = ()
     recorded_accounts: tuple[str, ...] = ()
     recorded_audiences: tuple[str, ...] = ()
 
@@ -1331,6 +1332,7 @@ def load_modules(
                     {k: kcs._compose_value(v) for k, v in env.items()},
                     folder=config_dir / "addons" / name,
                     changed=why,
+                    recorded_roles=() if record is None else record.roles,
                     recorded_accounts=() if record is None else record.service_accounts,
                     recorded_audiences=() if record is None else record.audiences,
                 )
@@ -1684,6 +1686,9 @@ class Plan:
     held_declared: frozenset[tuple[str, str]] = frozenset()
     held_audiences: frozenset[str] = frozenset()
     held_scopes: frozenset[str] = frozenset()
+    # Roles of changed add-ons: a token scope that has one keeps it. Who may see the add-on
+    # is in the manifest that is not read, so it is no reason to take a role away.
+    held_token_roles: frozenset[str] = frozenset()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -2616,6 +2621,15 @@ def build_plan(
         ),
         held_audiences=held_audiences,
         held_scopes=frozenset(register.exchange_scope(a) for a in held_audiences),
+        held_token_roles=frozenset(
+            name
+            for module in declared_modules
+            if module.changed
+            for name in (
+                *(r.name for r in register.installed_of(module.name) if r.kind == "role"),
+                *module.recorded_roles,
+            )
+        ),
     )
 
 
@@ -4808,7 +4822,7 @@ class _Reconciler(_Actions):
         wanted = self._token_scope(spec)
         have = {r["name"]: r for r in mappings.get("realmMappings") or []}
         missing = sorted(wanted - set(have))
-        extra = sorted(set(have) - wanted)
+        extra = sorted(set(have) - wanted - self.plan.held_token_roles)
         if missing:
             reps = (
                 [self.call("GET", f"/roles/{urllib.parse.quote(n)}") for n in missing]

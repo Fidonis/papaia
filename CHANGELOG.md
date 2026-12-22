@@ -18,7 +18,10 @@ based on merged pull requests; this file mirrors the published releases.
   `integration.keycloak.clients` is named `<module>[-...]` or `mcp-<module>[-...]`, or is the
   client of a platform audience the add-on serves. An add-on of your own with another client
   is refused at its next `addon install` or `upgrade`, and the client sync leaves that client
-  out; rename it before the upgrade. The add-ons of the platform meet the rule.
+  out; rename it before the upgrade. From an installed add-on with a name of its own, or
+  from an attached catalog, the sync also leaves a client out unless its export sets
+  `fullScopeAllowed: false` and brings no service account, authorization services, token
+  exchange or further mappers and scopes. The add-ons of the platform meet the rules.
 - **An add-on with names of its own is installed only after a confirmation.** Roles, service
   accounts and audiences the platform register does not list, and add-ons of attached
   catalogs, are shown and confirmed at `addon install`, `upgrade` and `rollback`

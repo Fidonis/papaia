@@ -113,8 +113,7 @@ An upgrade or a rollback never moves an add-on from one strong identity to anoth
 `platform` and a weak identity may change, with a confirmation. A catalog cannot claim a
 namespace that overlaps the module name of an installed add-on of another source, so an
 add-on does not move in place to a catalog that claims its names: it is uninstalled and its
-name released (`papaia-ctl addon forget`) before that catalog is attached. Otherwise whoever
-publishes a catalog could take over the names of what is already installed.
+name released (`papaia-ctl addon forget`) before that catalog is attached.
 
 An add-on in an older copy of a catalog keeps what that copy was accepted with: whether it
 was the platform catalog and its name register, as far as the catalog still claims those

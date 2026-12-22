@@ -442,6 +442,27 @@ def test_an_add_on_that_drifted_keeps_its_realm_objects_and_gets_nothing_new(
     assert run(realm, plan) == []
 
 
+def _changed() -> rs.Module:
+    """acme as `load_modules` hands it over once its files are not what was confirmed."""
+    return rs.Module(
+        "acme", [], {}, changed="it was changed after it was confirmed",
+        recorded_accounts=(ACCOUNT,), recorded_audiences=(AUDIENCE,),
+    )  # fmt: skip
+
+
+@needs_kit
+@pytest.mark.parametrize("paired", [True, False], ids=["paired", "unpaired"])
+def test_a_changed_add_on_keeps_its_realm_objects(register, paired, run, synced):
+    pairings = _gateway(register) if paired else []
+    realm = synced(rs.build_plan(register, [_studio(), _acme()], pairings))
+
+    # One without a name in the register, so not an installed one, changes nothing either.
+    other = rs.Module("bravo", [], {}, changed="it was changed after it was confirmed")
+    plan = rs.build_plan(register, [_studio(), _changed(), other], pairings)
+
+    assert run(realm, plan) == []
+
+
 @needs_kit
 def test_a_drifted_add_on_leaves_the_others_to_the_sync(register, run, synced):
     realm = synced(rs.build_plan(register, [_acme()], []))
