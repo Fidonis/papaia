@@ -9,6 +9,7 @@ and the shared compatibility-gate helpers.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -2111,6 +2112,11 @@ def cmd_addon_dependents(args: argparse.Namespace) -> int:
     deployed = deployment.load(config_dir)
     if not deployed:
         return 0
+    # An add-on that is uninstalled already is not taken away a second time: what is left of
+    # it in the realm can always be removed. `addon-leftover` reports a broken state file.
+    with contextlib.suppress(*addon_forget.STATE_ERRORS):
+        if addon_forget.is_leftover(config_dir, args.name):
+            return 0
     for other in dependent_addons(args.name, deployed, repo_root, optional=True):
         print(
             f"NOTICE: addon '{other}' uses '{args.name}' optionally; it keeps running"

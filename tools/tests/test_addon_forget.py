@@ -7,6 +7,7 @@ uninstall journal are the real ones in a temporary configuration directory.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import shutil
@@ -23,7 +24,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 from lib import addon_forget as af  # noqa: E402
-from lib import name_layers, realm_sync, uninstall_journal  # noqa: E402
+from lib import cli_addon, name_layers, realm_sync, uninstall_journal  # noqa: E402
 
 SH = TOOLS / "lib" / "sh"
 BASH = shutil.which("bash")
@@ -530,6 +531,59 @@ def test_a_client_that_is_not_the_modules_own_stays(
 
     assert world.realm.client_ids() == [client_id]
     assert af.pending_clients(world.config) == {}
+
+
+_REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    ("module", "client_id"),
+    [
+        # The exports of the first-party add-ons, checked against the shipped realm template.
+        ("espocrm", "espocrm"),
+        ("mediawiki", "mediawiki"),
+        ("n8n", "n8n"),
+        ("paperless", "paperless"),
+        ("qdrant-ingest", "qdrant-ingest-ui"),
+        ("papaia-studio", "papaia-studio-gateway"),
+    ],
+)
+def test_a_first_party_export_client_goes_with_its_addon(
+    world: World, module: str, client_id: str
+) -> None:
+    world.install(module, _exposes())
+    needed = af.others(world.config, _REPO, module)
+
+    assert af.split_clients(world.config, _REPO, module, [client_id], needed) == ([client_id], {})
+
+
+def test_a_client_of_the_realm_template_stays_with_the_addon_that_exports_it(
+    world: World,
+) -> None:
+    world.install("qdrant-ingest", _exposes())
+    needed = af.others(world.config, _REPO, "qdrant-ingest")
+
+    gone, kept = af.split_clients(
+        world.config, _REPO, "qdrant-ingest", ["mcp-qdrant-ingest"], needed
+    )
+
+    assert gone == [] and kept == {"mcp-qdrant-ingest": "a client of the platform"}
+
+
+def test_an_uninstalled_addon_is_not_taken_away_again(world: World) -> None:
+    world.install("base", _exposes())
+    world.install("user", _exposes())
+    (world.tmp / "addons" / "user" / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "user", "requires": {"addons": ["base"]}}), encoding="utf-8"
+    )
+    args = argparse.Namespace(
+        config_dir=str(world.config), repo_root=str(world.repo), name="base", force=False
+    )
+    assert cli_addon.cmd_addon_dependents(args) == 2
+
+    world.uninstall("base")  # with --force
+
+    assert cli_addon.cmd_addon_dependents(args) == 0
 
 
 def test_a_client_another_addon_brings_stays(world: World) -> None:

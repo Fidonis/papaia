@@ -734,7 +734,9 @@ def review(
         if gone:
             print(f"Clients of '{module}' that leave the realm with it: {', '.join(gone)}")
         for client_id, reason in sorted(kept.items()):
-            _warn(f"the client '{client_id}' stays: {reason}")
+            # An audience is the realm sync's: it may still remove the client.
+            state = "is not removed here" if client_id in names.audiences else "stays"
+            _warn(f"the client '{client_id}' {state}: {reason}")
         for client_id in by_hand:
             _warn(
                 f"the client '{client_id}' was imported by hand; delete it in Keycloak if "
