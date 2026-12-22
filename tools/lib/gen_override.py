@@ -111,11 +111,26 @@ def generate_override(
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
         attach.append(INGRESS_PROXY)
     # A paired server with a network of its own (PAIRED_SERVER_NETWORKS) joins only that
-    # one, unless the manifest attaches it to the app network as well.
+    # one, unless the manifest attaches it to the app network as well. While the add-on's
+    # compose file creates no such network, that server is left out: the network would
+    # never exist, and the whole override, with every other join, would stay out of `up`.
+    networks_of_own = paired_server_networks(str(name), config_dir, addon_path)
+    lacking = [
+        service for service in paired
+        if (name, service) in PAIRED_SERVER_NETWORKS
+        and service not in networks_of_own and service not in attach
+    ]
+    for service in lacking:
+        print(
+            f"WARNING: add-on '{name}' creates no network"
+            f" {resolve_app_network(PAIRED_SERVER_NETWORKS[(name, service)], config_dir)};"
+            f" {service} does not join it. Upgrade the add-on to a release that has it.",
+            file=sys.stderr,
+        )
+    paired = [service for service in paired if service not in lacking]
     own = {
-        service: resolve_app_network(PAIRED_SERVER_NETWORKS[(name, service)], config_dir)
-        for service in paired
-        if (name, service) in PAIRED_SERVER_NETWORKS and service not in attach
+        service: network for service, network in networks_of_own.items()
+        if service in paired and service not in attach
     }
     attach.extend(service for service in paired if service not in attach)
     # Generation 16: the add-on's isolated networks, validated again here so that no
@@ -572,6 +587,32 @@ PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
 PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
     ("papaia-flow", "qdrant-mcp-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
 }
+
+
+def paired_server_networks(
+    name: str, config_dir: Path, addon_path: Path | None
+) -> dict[str, str]:
+    """{core service: network} of PAIRED_SERVER_NETWORKS for add-on `name`, as far as its
+    compose file creates the network under that name."""
+    wanted = {
+        service: resolve_app_network(network, config_dir)
+        for (addon, service), network in PAIRED_SERVER_NETWORKS.items()
+        if addon == name
+    }
+    if not wanted or addon_path is None:
+        return {}
+    try:
+        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    declared = doc.get("networks") if isinstance(doc, dict) else None
+    created = {
+        resolve_app_network(body["name"], config_dir)
+        for body in (declared.values() if isinstance(declared, dict) else ())
+        if isinstance(body, dict) and isinstance(body.get("name"), str)
+        and not body.get("external")
+    }
+    return {service: network for service, network in wanted.items() if network in created}
 
 
 def _paired_core_servers(

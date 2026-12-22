@@ -1109,6 +1109,13 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                 aliases, classes = module_aliases(manifest), module_need_classes(manifest)
             else:
                 aliases, classes = [], {}
+            if profile in profiles and module in ROUTE_NEEDS and not aliases:
+                logger.warning(
+                    "%s gets no model key and cannot embed: the gateway configuration lists "
+                    "no embedding route (a model added in LiteLLM's Admin UI is not on the "
+                    "key, an overlay entry counts only with model_info.mode: embedding; "
+                    "docs/rag.md#model-keys)", module,
+                )
             if not aliases and _current_key(config_dir, module) is None:
                 if dropped:
                     changed.append(module)

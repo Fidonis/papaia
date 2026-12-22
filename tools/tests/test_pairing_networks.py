@@ -246,6 +246,13 @@ def test_the_command_prints_the_services(tmp_path, capsys):
 
 FLOW = {"name": "papaia-flow", "networks": {"app_network": "papaia-papaia-flow-net"}}
 FLOW_ENGINE = ("flow-engine", "mcp-qdrant", ["r"], "confirmed")
+FLOW_LINK = "papaia-papaia-flow-p-link"
+FLOW_COMPOSE = {
+    "services": {"flow-api": {"image": "x"}, "flow-ingress": {"image": "x"}},
+    "networks": {
+        "flow-p-link": {"name": "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link", "internal": True}
+    },
+}
 
 
 def _install_flow(tmp_path: Path, profiles: str = "rag") -> tuple[Path, Path]:
@@ -253,9 +260,7 @@ def _install_flow(tmp_path: Path, profiles: str = "rag") -> tuple[Path, Path]:
     folder = tmp_path / "addons" / "papaia-flow"
     folder.mkdir(parents=True)
     (folder / "papaia-app.yaml").write_text(yaml.safe_dump(FLOW), encoding="utf-8")
-    (folder / "docker-compose.yml").write_text(
-        yaml.safe_dump({"services": {"flow-api": {"image": "x"}}}), encoding="utf-8"
-    )
+    (folder / "docker-compose.yml").write_text(yaml.safe_dump(FLOW_COMPOSE), encoding="utf-8")
     deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
     deployed["addons"].append({"name": "papaia-flow", "path": str(folder), "active": True})
     (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
@@ -381,3 +386,41 @@ def test_the_manager_stays_on_flows_app_network_beside_the_bridge(tmp_path, monk
         "papaia-manager": {"networks": ["papaia-papaia-flow-net"]},
     }
     assert set(override["networks"]) == {"papaia-papaia-flow-net", "papaia-papaia-flow-p-link"}
+
+
+def test_a_flow_without_the_link_network_keeps_its_other_joins(tmp_path, monkeypatch, capsys):
+    # An add-on release that has not named the network: a join of a network nothing creates
+    # would leave the whole override out of `up`.
+    from tests.test_manager_api import AUDIENCE, _registered_snapshot
+
+    _registered_snapshot(tmp_path, monkeypatch)
+    config_dir, repo_root = _install_flow(tmp_path, "rag,manager")
+    (tmp_path / "addons" / "papaia-flow" / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"flow-api": {"image": "x"}}}), encoding="utf-8"
+    )
+    _pair(
+        config_dir,
+        FLOW_ENGINE,
+        ("flow-engine", AUDIENCE, ["w"], "confirmed",
+         {"requested_by": "host:anna", "confirmed_by": "host:bert"}),
+    )
+
+    _render(config_dir, repo_root)
+
+    override = _override(config_dir, "papaia-flow")
+    assert override["services"] == {"papaia-manager": {"networks": ["papaia-papaia-flow-net"]}}
+    assert set(override["networks"]) == {"papaia-papaia-flow-net"}
+    assert f"creates no network {FLOW_LINK}" in capsys.readouterr().err
+
+
+def test_the_start_counts_flows_link_network_before_flow_runs(tmp_path, capsys):
+    # `start` chooses the core's overrides before the add-ons are up: a network it does not
+    # count as coming leaves the whole override of the add-on out of that `up`.
+    config_dir, repo_root = _install_flow(tmp_path)
+
+    rc = cli.main(
+        ["--repo-root", str(repo_root), "--config-dir", str(config_dir), "addon-networks"]
+    )
+
+    assert rc == 0
+    assert FLOW_LINK in capsys.readouterr().out.split()

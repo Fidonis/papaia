@@ -2297,8 +2297,9 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
 def cmd_addon_networks(args: argparse.Namespace) -> int:
     """Print, one per line, every network of an active add-on that a core override joins
     and the add-on's own compose file creates: its app network, its front network, its
-    isolated networks (addon_api 16), its audit network (addon_api 29) and its egress
-    network.
+    isolated networks (addon_api 16), its audit network (addon_api 29), its egress
+    network, the network of a paired core server (gen_override.PAIRED_SERVER_NETWORKS)
+    and the ones a core event sender docks onto.
 
     `papaia-ctl start` chooses the core's overrides before the add-ons are up and counts
     these networks as present, so the core joins all of them in the same start and the
@@ -2311,6 +2312,7 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     deployed = deployment.load(config_dir)
+    docked = gen_override.core_event_dockings(config_dir, repo_root)
     for addon in deployment.active_addons(deployed):
         addon_path = deployment.resolve_addon_path(addon, repo_root)
         manifest, _ = deployment.load_addon_manifest(addon_path)
@@ -2320,6 +2322,10 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
         if net:
             print(gen_override.resolve_app_network(net, config_dir))
         name = str(addon.get("name") or "")
+        for network in gen_override.paired_server_networks(name, config_dir, addon_path).values():
+            print(network)
+        for _, network in docked.get(name, ()):
+            print(network)
         if gen_override.has_front_network(name, addon_path):
             print(gen_override.front_network_name(name, config_dir))
         for isolated in gen_override.isolated_network_names(manifest, config_dir, addon_path):

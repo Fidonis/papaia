@@ -4845,8 +4845,24 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
 
 def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     """(warnings, details): the search server and the ingester call the gateway with module
-    keys of their own (ADR 0031 amendment 2), never with its master key."""
+    keys of their own (ADR 0031 amendment 2), never with its master key. Without an
+    embedding route in the gateway configuration they get no key."""
+    from . import model_routes
+
     warns: list[str] = []
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if model_routes.gateway_on(ctx.files_dir) and path.is_file():
+        try:
+            routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+        except model_routes.ModelRoutesError:
+            routes = None  # doctor model_gateway_classes names the fault
+        if routes == []:
+            warns.append(
+                "the gateway configuration lists no embedding route, so the search server "
+                "and the ingester get no module key and cannot embed; a model added in "
+                "LiteLLM's Admin UI is not on their keys, and an overlay entry counts only "
+                "with model_info.mode: embedding (docs/rag.md#model-keys)"
+            )
     held: list[str] = []
     for module in RAG_KEY_MODULES:
         if model_gateway.holds_master_key(ctx.files_dir, module):

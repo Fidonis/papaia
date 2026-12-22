@@ -210,6 +210,10 @@ def _doctor_config(tmp_path: Path, profiles: str, librechat: dict, gateway: dict
     config.mkdir()
     (config / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
     (config / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+    # An installation with `rag` routes an embedding model; `doctor rag` warns without one.
+    embed = {"model_name": "papaia-embed",
+             "model_info": {"mode": "embedding", "papaia_max_class": "professional_secret"}}
+    gateway = {**gateway, "model_list": [*gateway["model_list"], embed]}
     for rel, doc in ((render_core.LIBRECHAT_CONFIG, librechat),
                      ("ai/litellm/config.yaml", gateway)):
         (config / rel).parent.mkdir(parents=True, exist_ok=True)

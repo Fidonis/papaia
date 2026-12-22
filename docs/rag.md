@@ -57,6 +57,23 @@ names its embedding model, and declare `internal` for each. The class guard ther
 every embedding: a route whose class is below `internal` (a hosted route the operator set to
 `public`) refuses it with `class_exceeded` and one audit row.
 
+**Routes of the configuration only.** A route is what the gateway configuration lists: the
+shipped aliases, the models of LocalAI and the entries of
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`. A model added in LiteLLM's Admin UI is
+not one, and an overlay entry is an embedding route only with `model_info.mode: embedding`
+(or `embeddings` in `model_info.papaia_features`). Without an embedding route no key is made,
+`QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY` stay empty and nothing is embedded or
+searched; `papaia-ctl start` and `papaia-ctl doctor rag` say so.
+
+> **Upgrading:** an installation whose embedding model was added in LiteLLM's Admin UI embedded
+> with the gateway's master key. Add that model to the overlay under the same name, with
+> `model_info.mode: embedding`, before the upgrade. A model server outside the stack must be
+> reachable over `https` and declared
+> ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)).
+> An embedding model already in the overlay needs `model_info.mode: embedding` too.
+> `start` and `doctor rag` notice only the lack of any embedding route: check every
+> embedding model the collections name.
+
 Up to search server 0.6 and ingester 1.1 the images send no class per request, so every
 request counts as `internal`, the default class of a collection. From search server 0.7.0
 and ingester 1.2.0 on they name the class of the collection in `x-papaia-data-class`; the

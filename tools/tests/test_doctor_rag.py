@@ -138,6 +138,23 @@ def test_module_keys_pass(tmp_path, containers):
     assert result.details["master_key_held_by"] == []
 
 
+@pytest.mark.parametrize(
+    ("models", "status"),
+    [
+        ([{"model_name": "papaia-chat"}], doctor.WARN),
+        ([{"model_name": "papaia-embed"}], doctor.PASS),
+    ],
+)
+def test_a_gateway_without_an_embedding_route_is_a_warning(tmp_path, containers, models, status):
+    config = _config(tmp_path)
+    rendered = config / "ai" / "litellm" / "config.yaml"
+    rendered.parent.mkdir(parents=True)
+    rendered.write_text(json.dumps({"model_list": models}), encoding="utf-8")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == status, result.summary
+    assert ("no embedding route" in result.summary) is (status == doctor.WARN)
+
+
 # ── rag_encryption ─────────────────────────────────────────────────────────
 
 
