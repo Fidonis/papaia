@@ -62,6 +62,7 @@ files = [
   "test_person_core.py",
   "test_setup_refused_first_run.py",
   "test_multi_proxy.py",
+  "test_rag_tls_bridge.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that

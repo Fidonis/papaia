@@ -23,7 +23,7 @@ PROJECT = "papaia"
 
 LOCALAI = {"localai-models", "localai-data"}
 WEB_SEARCH = {"searxng_config", "searxng_data"}
-RAG = {"qdrant-storage", "qdrant-ingest-cache", "qdrant-ingest-state"}
+RAG = {"qdrant-storage", "qdrant-mcp-audit", "qdrant-ingest-cache", "qdrant-ingest-state"}
 MAIL = {"smtp-relay-queue"}
 VOICE = {"speaches-hf-cache", "chatterbox-hf-cache"}
 KNOWLEDGE_MAP = {"knowledge-map-telemetry"}
@@ -163,6 +163,7 @@ def test_info_lists_the_real_volume_names_and_whether_they_exist(real_repo, conf
     assert {v["name"]: v["exists"] for v in document["volumes"]} == {
         f"{PROJECT}_qdrant-ingest-cache": False,
         f"{PROJECT}_qdrant-ingest-state": False,
+        f"{PROJECT}_qdrant-mcp-audit": False,
         f"{PROJECT}_qdrant-storage": True,
     }
     assert document["settings_need_data"] is True

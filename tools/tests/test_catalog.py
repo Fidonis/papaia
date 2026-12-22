@@ -432,7 +432,10 @@ def test_render_matches_the_golden_catalog(tmp_path, monkeypatch, case, profiles
     config_dir = _install(tmp_path, profiles, addons)
     assert catalog.render(config_dir, REPO, now=NOW) is True
     rendered = _services(config_dir)
-    golden = json.loads((GOLDEN / f"{case}.services.json").read_text())
+    path = GOLDEN / f"{case}.services.json"
+    if os.environ.get("PAPAIA_UPDATE_GOLDEN") == "1":
+        path.write_text(json.dumps(rendered, indent=2, ensure_ascii=False) + "\n")
+    golden = json.loads(path.read_text())
     assert rendered == golden
     schema_check.validate(rendered, _schema("platform-services.v1.schema.json"))
     for entry in rendered["services"]:

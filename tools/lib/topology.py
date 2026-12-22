@@ -202,7 +202,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
         ServiceSpec(
             "rag",
             "RAG system",
-            ("rag",),
+            ("rag", "rag-docling"),
             ("ai/rag",),
             start_group=2,
             public_url=("", "QDRANT_PUBLIC_URL"),

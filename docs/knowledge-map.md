@@ -92,6 +92,20 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   schema is in `docs/architecture.md` §6.2).
 - **Core modules** — `<module>/knowledge.yaml` (e.g. `src/ai/rag/knowledge.yaml`),
   collected while their profile is active.
+- **Collections of the RAG system** — while the profile `rag` is active, every collection
+  that the ingest catalog names (`ai/rag/catalog/jobs.yaml`, written by papaia-manager)
+  becomes an entry `rag.<collection>` beside `rag.qdrant`: its access path names the
+  collection (`via: rag`, `collection`), and its freshness names the jobs that refresh it and
+  their schedules. The grants and the data class of a collection are kept in Qdrant, which
+  the render does not read: an entry is therefore visible to `qdrant-admin` only and
+  suggests `internal`, until the operator names its roles in `overrides.yaml` and its class
+  in `governance.yaml`. A collection removed from the catalog leaves the map on the next
+  render; a collection whose id would collide with another entry gets none and a render
+  warning. An operator declaration in `sources.yaml` with the same id (papaia-manager saves a
+  drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
+  queries, not covered) win, and `access`, `required_roles` and `governance_proposal` stay
+  as the render derives them; a module or add-on declaration with the same id wins with a
+  warning.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents

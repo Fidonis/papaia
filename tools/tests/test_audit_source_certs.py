@@ -436,15 +436,17 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
 
     _ensure(config, sorted(KNOWN))
 
+    # mcp-qdrant: the audience the profile rag serves itself (PROFILE_SOURCES).
     assert sorted(p.name for p in _clients(config).iterdir()) == [
         "litellm",
+        "mcp-qdrant",
         "papaia-connect",
         "papaia-ctl",
         "papaia-manager",
         "papaia-me",
     ]
     assert sorted(audit.load_sources(config)) == [
-        "litellm", "papaia-connect", "papaia-ctl", "papaia-manager", "papaia-me",
+        "litellm", "mcp-qdrant", "papaia-connect", "papaia-ctl", "papaia-manager", "papaia-me",
     ]
 
 

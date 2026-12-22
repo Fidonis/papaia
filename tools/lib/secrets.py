@@ -10,6 +10,9 @@ from __future__ import annotations
 from . import common, keycloak_role_sync
 from .envtree import EnvTree
 
+# The model gateway's master key (ADR 0031, amendment 1): where it lives, named once.
+GATEWAY_MASTER_KEY = ("ai/litellm", "LITELLM_MASTER_KEY")
+
 # (dir, key) -> [(dir, key), ...] -- secrets that must hold the *same* value
 # across more than one service's .env file. Generating/forcing only the
 # canonical (first) entry and fanning the value out to its aliases avoids
@@ -21,11 +24,11 @@ SECRET_ALIASES: dict[tuple[str, str], list[tuple[str, str]]] = {
     ("infra/keycloak", "KC_OAUTH2_PROXY_CLIENT_SECRET"): [("", "OAUTH2_PROXY_CLIENT_SECRET")],
     ("infra/keycloak", "KC_LOCALAI_CLIENT_SECRET"): [("ai/localai", "LOCALAI_OIDC_CLIENT_SECRET")],
     ("infra/keycloak", "KC_MANAGER_CLIENT_SECRET"): [("manager", "MANAGER_OIDC_CLIENT_SECRET")],
-    ("ai/litellm", "LITELLM_MASTER_KEY"): [
+    # The search server and the ingester of the profile rag have module keys of their own
+    # (lib/model_gateway.py CORE_MODULES, ADR 0031 amendment 2).
+    GATEWAY_MASTER_KEY: [
         ("ai/librechat", "LITELLM_API_KEY"),
         ("ai/jinaai", "LITELLM_API_KEY"),
-        ("ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY"),
-        ("ai/rag", "QI_EMBEDDING_API_KEY"),
         ("ai/knowledge-map", "KM_EMBEDDING_API_KEY"),
     ],
     ("ai/jinaai", "JINAAI_RERANKER_API_KEY"): [("ai/librechat", "JINA_API_KEY")],

@@ -877,6 +877,19 @@ def _roles_arg(value: str | None) -> list[str] | None:
     return [r.strip() for r in value.split(",")] if value.strip() else []
 
 
+def refresh_catalog(config_dir: Path, repo_root: Path) -> None:
+    """Render the platform catalog again after a pairing changed, so `azp` of its entries
+    follows the pairings (Fidonis/papaia#880). Not as root: the catalog's writer and its
+    audit rows do not hand what they create to the owner of the configuration directory,
+    so the second person's `sudo` leaves it to the next `start` or `realm sync`."""
+    if os.geteuid() == 0:
+        print("The catalog's approved callers (azp) follow with the next 'papaia-ctl start' "
+              "or 'papaia-ctl realm sync'.")
+        return
+    if rs.refresh_catalog(config_dir, repo_root):
+        print("The platform catalog names the approved callers (azp) anew.")
+
+
 def cmd_approve(args: argparse.Namespace) -> int:
     register = rs.load_register()
     try:
@@ -892,6 +905,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
     else:
         print(f"confirmed: {args.client} -> {args.audience}; the next realm sync applies it "
               "(until then the servers release what the last one did).")
+    refresh_catalog(Path(args.config_dir), Path(args.repo_root))
     return 0
 
 
@@ -904,6 +918,7 @@ def cmd_revoke(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     print(f"revoked: {args.client} -> {args.audience}; the next realm sync removes it.")
+    refresh_catalog(Path(args.config_dir), Path(args.repo_root))
     return 0
 
 

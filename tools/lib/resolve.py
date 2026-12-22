@@ -58,6 +58,8 @@ class SetupArgs:
     localai_runtime: str | None = None
     enable_manager: bool | None = None  # None = sticky / no change
     enable_rag: bool | None = None  # None = sticky / no change
+    # The layout extractor docling-serve of the profile rag (rag-docling); None = sticky.
+    enable_rag_docling: bool | None = None
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
@@ -1418,6 +1420,34 @@ def resolve_rag(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_rag:
         _refuse_conflicting_rag_addons(args.config_dir)
     return _toggle_profile(tree, "rag", args.enable_rag)
+
+
+# The optional layout extractor of the profile rag (src/ai/rag/docker-compose.yml) and
+# the address the ingester reads it from, in ai/rag/.env (its env_file).
+RAG_DOCLING_PROFILE = "rag-docling"
+RAG_DOCLING_URL = ("ai/rag", "QI_DOCLING_URL", "http://qdrant-ingest-docling:5001")
+
+
+def resolve_rag_docling(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the profile `rag-docling` (docling-serve beside Tika, docs/rag.md) and
+    the ingester's QI_DOCLING_URL with it. Sticky when `enable_rag_docling` is None; it
+    needs the profile rag and goes when rag is switched off."""
+    profiles = [p for p in tree.setdefault("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
+    enabled = args.enable_rag_docling
+    if enabled is None:
+        if RAG_DOCLING_PROFILE not in profiles or "rag" in profiles:
+            return tree
+        enabled = False
+    if enabled and "rag" not in profiles:
+        raise SetupError("--rag-docling needs the RAG system: add --rag.")
+    tree = _toggle_profile(tree, RAG_DOCLING_PROFILE, enabled)
+    directory, key, url = RAG_DOCLING_URL
+    rag_env = tree.setdefault(directory, {})
+    if enabled:
+        rag_env[key] = url
+    else:
+        rag_env.pop(key, None)
+    return tree
 
 
 def resolve_voice(tree: EnvTree, args: SetupArgs) -> EnvTree:

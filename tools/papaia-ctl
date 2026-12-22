@@ -22,7 +22,7 @@
 #                       [--localai-variant=cpu|nvidia-cuda-12|nvidia-cuda-13|intel|hipblas|vulkan|auto]
 #                       [--localai-runtime=container|native]
 #                       [--manager|--no-manager] [--manager-host=URL]
-#                       [--rag|--no-rag] [--qdrant-host=URL]
+#                       [--rag|--no-rag] [--rag-docling|--no-rag-docling] [--qdrant-host=URL]
 #                       [--voice|--no-voice] [--voice-variant=cpu|nvidia|hipblas|auto]
 #                       [--knowledge-map|--no-knowledge-map] [--ca-bundle=FILE]
 #                       [--me-account-url=URL] [--connect|--no-connect]

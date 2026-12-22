@@ -128,6 +128,16 @@ Vollmachten und Nutzungen im Verbindungsregister, und sie kann dort eine Vollmac
 Dafür erhält `me-web` ein Client-Zertifikat der Plattform-PKI, tritt dem Netz des Registers
 bei, und das Register nimmt `papaia-me` als Personen-Client an. Ein selbst gesetzter Wert von
 `CONNECT_PERSON_CLIENTS` bleibt erhalten. Ist eines der beiden Profile aus, entfällt all das.
+Mit Profil `manager` nimmt das Register ebenso `papaia-manager` als Personen-Client an; mit
+Profil `rag` zusätzlich `svc-rag-ingest=rag` als Dienst-Client und `rag` in
+`CONNECT_PERSON_TOKEN_SERVICES`, aber erst, wenn das Namensregister des Kerns
+`svc-rag-ingest` als Dienstkonto von `papaia-rag` führt (Fidonis/papaia#879; ab dem
+Kit-Release mit Fidonis/papaia-kit#120). Dann legt der Realm-Abgleich auch das Konto
+`svc-rag-ingest` an: nur Client-Credentials, Zielgruppe allein `papaia-connect`, keine Rolle.
+Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgleich einmal
+erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register sind
+noch nicht verdrahtet; Zugangsdaten der Quellen bleiben bis dahin im `secrets.yaml` des
+Ingesters.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
@@ -568,3 +578,125 @@ ersetzt deshalb jeden Modulschlüssel einmal.
 
 Eine geänderte Klasse (oder Konfiguration) gilt am laufenden Gateway erst nach dessen
 Neustart, zum Beispiel mit `docker compose restart litellm` im Projekt der Installation.
+
+## RAG-System: Netze, Schlüssel und Datenklassen
+
+Das Profil `rag` trennt seine Dienste so (Einzelheiten in [docs/rag.md](../../rag.md),
+Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)):
+
+- **Textextraktion ohne Weg nach außen.** Tika und, mit `setup --rag-docling`, docling-serve
+  liegen allein mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie
+  erreichen keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag`
+  meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
+- **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
+  hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
+  je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
+  weder Extraktion noch ein neues Netz. Das wirkt erst mit der Version des Suchservers, die
+  Dateien annimmt (Fidonis/papaia#864); 0.5.3 ignoriert beide Einstellungen.
+- **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
+  Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
+  Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert
+  in `ai/rag/.env` und startet beide Dienste neu; `doctor rag` warnt, solange noch der
+  Hauptschlüssel eingetragen ist. Die Schlüssel umfassen nur Embedding-Routen der
+  Gateway-Konfiguration (Aliase, LocalAI-Modelle, Overlay). **Vor dem Upgrade prüfen:** Ein
+  Embedding-Modell, das nur in der Admin-Oberfläche von LiteLLM angelegt ist, steht auf keinem
+  Schlüssel; dann wird nichts mehr eingebettet oder gesucht. Das Modell unter demselben Namen
+  mit `model_info.mode: embedding` in `overlay/ai/litellm/config.yaml` eintragen; ein
+  Modellserver außerhalb des Stacks muss per `https` erreichbar und deklariert sein
+  (`PAPAIA_MODEL_TRUSTED_ENDPOINTS`, siehe `docs/model-gateway.md`). Auch ein Eintrag, der
+  schon unter eigenem Namen im Overlay steht, zählt nur mit `model_info.mode: embedding`. `start` und `doctor rag`
+  melden nur den Fall ganz ohne Embedding-Route; deshalb jedes Embedding-Modell prüfen, das die
+  Sammlungen nennen.
+- **Routenklasse des Chats.** Der Chat gibt dem Suchserver im Kopf `X-Papaia-Route-Class` die
+  niedrigste Klasse aller Modellrouten mit. Eine gehostete Route mit `public` senkt die Klasse
+  für den ganzen Chat: Er findet dann nur noch Sammlungen der Klasse `public`. Der Betreiber
+  kann den Kopf im Overlay `overlay/ai/librechat/librechat.yaml` setzen; liegt der Wert über
+  der berechneten Klasse, warnen Render und `doctor rag`, denn dann lesen alle Modelle des
+  Chats Sammlungen bis zu dieser Klasse.
+- **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
+  einer Routenklasse über `public`, warnt `doctor rag`.
+- **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
+  Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
+  gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route
+  von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der Betreiber hebt sie im
+  Overlay (`model_info.papaia_max_class: personal`), nur wenn das Modell in der Installation
+  bleibt.
+- **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
+  der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
+  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
+  ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
+  nennt. Ein eigener Eintrag des Betreibers mit derselben Kennung (der Manager speichert dort
+  einen Entwurf) behält seine Texte; Zugriffsweg, Rollen und Vorschlag bleiben aktuell.
+- **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
+  die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
+  andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
+- **Kopplung für Abläufe.** Für die nächste Stückliste vorgeschlagen: `flow-engine` ->
+  `mcp-qdrant` mit `r`, damit ein Ablauf als die delegierende Person in einer Sammlung sucht.
+- **Freigegebene Aufrufer im Katalog.** Jeder Katalogeintrag mit einer Zielgruppe nennt in
+  `azp` die Clients der bestätigten Kopplungen mit dieser Zielgruppe, deren beide Seiten
+  installiert sind; eine selbst freigegebene schreibende Kopplung nur, solange
+  `approvals.four_eyes` aus ist. Ein Manifest kann das Feld nicht setzen. `pairing approve`,
+  `pairing revoke` und der Realm-Abgleich schreiben den Katalog neu, ein Modul sieht die
+  Änderung also ohne Add-on-Befehl. Mit `sudo` (zweites Konto) folgt der Katalog beim
+  nächsten `papaia-ctl start`. Flow fordert Lauf-Token nur für Einträge an, deren `azp`
+  `flow-engine` nennt (Fidonis/papaia#880).
+- **Wirkungen je Client am Suchserver.** Der Suchserver erhält dieselben Kopplungen als Datei
+  `security/addon-azp/mcp-qdrant/azp-allowlist.json` (Ordner schreibgeschützt eingehängt,
+  Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
+  `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
+  Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
+  nur. Das wirkt erst mit der Version des Suchservers, die Fidonis/qdrant-mcp-rbac#127
+  enthält; 0.5.3 ignoriert Datei und Einstellungen, bis dahin kann ein Token von
+  `flow-engine` im Rahmen der Rechte der Person auch schreiben.
+- **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
+  CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
+  `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
+  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
+  `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
+  Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
+  dem internen Netz `papaia-flow-modules` bei, in dem Flows Empfänger `flow-link-in`
+  lauscht (Override des Kerns für `papaia-flow`); App- und Ausgangsnetz von Flow bleiben
+  ihm verschlossen.
+- **TLS-Brücke vor dem Suchserver.** Flow schickt das Token der Person nur über TLS, der
+  Suchserver hat aber keinen TLS-Port. Der Dienst `qdrant-mcp-tls` (HAProxy, dasselbe
+  Abbild wie das Link-Gateway) beendet TLS mit einem Zertifikat der Plattform-PKI und reicht
+  die Bytes an `qdrant-mcp:8000` weiter; er liest keine Anfrage und hält kein Token. Der
+  Katalogeintrag `qdrant.collections` nennt `https://qdrant-mcp-tls:8443/mcp`, der Chat ruft
+  den Suchserver weiter direkt auf. Mein Bereich vertraut der CA der Brücke über
+  `personal-settings/module-ca/qdrant.collections.pem`. Die Brücke tritt dem Netz
+  `${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link` bei, auf dem Flows `provider-link` die Token
+  sendet, nicht dem App-Netz von Flow, solange die Kopplung `flow-engine` -> `mcp-qdrant`
+  gilt (Fidonis/papaia-flow#69). Nach `papaia-ctl pki renew`
+  die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
+- **Dokumente von anderen Modulen.** Mit dem Profil `manager` nennt der Katalog den Eintrag
+  `rag.uploads` des Managers (Zielgruppe `papaia-manager-api`): ein anderes Modul, etwa ein
+  Ablauf in Flow, legt ein Dokument in den Ordner eines Einlesejobs und stößt ihn an
+  (Fidonis/papaia#881). Der Manager prüft jedes Token gegen
+  `security/manager-api/azp-allowlist.json`; der Kern schreibt die Liste vor dem ersten
+  Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
+  `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
+  Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
+  Gilt eine Kopplung, tritt `papaia-manager` dem Netz des Add-ons bei. Zusätzlich gibt eine
+  Verwalterin den Client je Job im Manager frei. Die Adresse ist `http`; wer Token nur über
+  TLS sendet, braucht dafür noch eine TLS-Adresse. Startet ein Befehl im Manager den
+  Realm-Abgleich, tritt der Manager dem Netz erst beim nächsten `papaia-ctl start` bei.
+- **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
+  ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets noch nicht, der
+  Arbeitsplatz zeigt sie noch nicht an (Fidonis/papaia-work#34), und keine Operation der
+  Suche antwortet in der Form, die ein Widget liest (Fidonis/qdrant-mcp-rbac#109).
+- **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
+  Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
+- **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
+  Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
+  dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.
+
+Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.7.0: die
+Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
+Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
+(`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch
+Sammlungsverwalter (`export_personal_data`, `erase_personal_data`).
+
+Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
+`mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten
+(Fidonis/papaia#864). Bis dahin ignorieren die eingesetzten Versionen die Einstellungen;
+`--rag-docling` bleibt bis dahin besser aus.
