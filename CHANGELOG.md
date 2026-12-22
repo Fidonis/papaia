@@ -19,7 +19,9 @@ based on merged pull requests; this file mirrors the published releases.
   gateway configuration only, no longer with the gateway's master key. A collection that
   embeds with any other model is no longer searched or filled; its vectors stay as they are.
   `papaia-ctl doctor rag` now fails and names such models and their collections, and from
-  1.15 on `papaia-ctl upgrade` stops before it changes anything. The upgrade from 1.14 runs
+  1.15 on `papaia-ctl upgrade` stops before it changes anything when the upgrade itself would
+  take away the embedding route of a collection's model, or when the state before it is not
+  known; a model that had no route before is a warning only. The upgrade from 1.14 runs
   the checks of 1.14 and only shows the note. Before it, give an overlay entry that serves
   embeddings under a name of its own `model_info.mode: embedding`. A model of the Admin UI on
   a server outside the stack goes into `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
@@ -28,6 +30,16 @@ based on merged pull requests; this file mirrors the published releases.
   an entry; then run `papaia-ctl start` and `papaia-ctl doctor rag`. See `docs/rag.md`,
   "Embedding models at the upgrade", for an example
   ([#915](https://github.com/Fidonis/papaia/issues/915)).
+- **New chats of a model spec start with web search and file search.** Every model spec of the
+  rendered `librechat.yaml` (own specs in the overlay, specs of add-ons) now preselects both,
+  unless the spec sets `webSearch` or `fileSearch` itself. Web search is preselected only while
+  the `librechat-websearch` profile is on, and not by default in security profile `kritis`,
+  since the queries a model builds from a chat leave the installation. To switch the
+  preselection off, run `papaia-ctl settings set chat.default_tools none` (or `fileSearch` for
+  file search only), then `papaia-ctl start`. Users can still tick or untick a tool in a chat.
+  The shipped `librechat.yaml` has no model specs: without specs of your own or of an add-on
+  nothing changes. From this release on, `start` recreates LibreChat whenever its rendered
+  `librechat.yaml` changed ([#904](https://github.com/Fidonis/papaia/issues/904)).
 
 ## [1.14.0] - 2026-12-17
 

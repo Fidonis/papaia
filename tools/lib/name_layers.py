@@ -29,7 +29,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -256,6 +256,16 @@ def may_hold(account_module: str, role: str, role_owner: str | None) -> bool:
 # ─── strict parsing ──────────────────────────────────────────────────────
 
 
+def _printable(text: str) -> str:
+    """`text`, which quotes a foreign file, with what a terminal would act on escaped."""
+    return "".join(
+        c
+        if c == "\n" or unicodedata.category(c) not in _HIDDEN
+        else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )
+
+
 class _StrictLoader(yaml.SafeLoader):
     """No aliases and no repeated keys: every reader sees one file the same way."""
 
@@ -289,8 +299,10 @@ def parse_yaml(raw: bytes) -> object:
             loader.dispose()
     except InvalidRegister:
         raise
-    except (yaml.YAMLError, RecursionError, ValueError) as exc:
-        raise InvalidRegister(f"catalog register: not readable: {exc}") from None
+    # A tagged value makes the constructors raise whatever the conversion raises
+    # (KeyError, IndexError, AttributeError, TypeError), not only YAMLError.
+    except Exception as exc:
+        raise InvalidRegister(f"catalog register: not readable: {_printable(str(exc))}") from None
 
 
 def parse_json(raw: bytes, where: str) -> object:
@@ -304,7 +316,7 @@ def parse_json(raw: bytes, where: str) -> object:
     except InvalidRegister:
         raise
     except (RecursionError, ValueError) as exc:
-        raise InvalidRegister(f"{where}: not readable: {exc}") from None
+        raise InvalidRegister(f"{where}: not readable: {_printable(str(exc))}") from None
 
 
 def _text(value: object, where: str, limit: int = 200) -> str:
@@ -319,7 +331,7 @@ def _fields(data: object, required: set[str], where: str, optional: set[str] = f
     if not isinstance(data, Mapping):
         raise InvalidRegister(f"{where}: a mapping")
     if unknown := sorted(str(k) for k in set(data) - required - optional):
-        raise InvalidRegister(f"{where}: unknown field {', '.join(unknown)}")
+        raise InvalidRegister(f"{where}: unknown field {', '.join(map(repr, unknown))}")
     if missing := sorted(required - set(data)):
         raise InvalidRegister(f"{where}: missing field {', '.join(missing)}")
     return data
@@ -335,6 +347,15 @@ def _module(value: object, where: str) -> str:
     if not isinstance(value, str) or len(value) > 64 or not MODULE_NAME.fullmatch(value):
         raise InvalidRegister(f"{where}: {value!r} is not a module name")
     return value
+
+
+def _addon_name(value: object, where: str) -> str:
+    """The name an installed add-on is recorded under. It need not be a module name of the
+    naming rule (`acme_tools` can be installed), but it is never a path."""
+    name = _text(value, where, MAX_NAME_LENGTH)
+    if name.startswith(".") or "/" in name or "\\" in name:
+        raise InvalidRegister(f"{where}: {name!r} is not an add-on name")
+    return name
 
 
 def _matching(value: object, pattern: re.Pattern, where: str) -> str:
@@ -380,7 +401,9 @@ def load_catalog_register(
     data: object, known: Platform, reserved: Iterable[str] = ()
 ) -> CatalogRegister:
     """The register in `data` (parsed `names.yaml`). Every owner, declaring module and name
-    lies in the register's own namespaces; anything else refuses the register as a whole."""
+    lies in the register's own namespaces; anything else refuses the register as a whole.
+    `reserved`: what `namespace_failure` describes; the default reserves nothing beyond the
+    platform register, so a command passes at least `core_reserved`."""
     top = _fields(
         data,
         {"format", "publisher", "contact", "serial", "namespaces", "entries"},
@@ -504,7 +527,9 @@ class InstallationRegister:
 
     def document(self) -> dict:
         rows = sorted(self.entries, key=lambda e: (e.owner, e.kind, e.name))
-        return {"format": INSTALLATION_FORMAT, "entries": [asdict(e) for e in rows]}
+        document = {"format": INSTALLATION_FORMAT, "entries": [asdict(e) for e in rows]}
+        load_installation_register(document, platform())  # never write what cannot be read
+        return document
 
 
 _INSTALLED = set(InstalledName.__dataclass_fields__)
@@ -514,7 +539,8 @@ def load_installation_register(
     data: object, known: Platform, reserved: Iterable[str] = ()
 ) -> InstallationRegister:
     """The register in `data` (parsed `names-installation.json`). Every entry is checked on
-    its own and the entries against each other; one namespace belongs to one catalog."""
+    its own and the entries against each other; one namespace belongs to one catalog.
+    `reserved`: names the core holds (`core_reserved`), never from installation data."""
     top = _fields(data, {"format", "entries"}, "installation register")
     if top["format"] != INSTALLATION_FORMAT:
         raise InvalidRegister(f"installation register: format is not {INSTALLATION_FORMAT}")
@@ -595,8 +621,9 @@ def _identity(value: object, where: str) -> str:
 
 @dataclass(frozen=True)
 class Tombstone:
-    """A module name an uninstalled add-on still holds. A lifted record stays, so that a
-    restore of an older state does not bring the hold back."""
+    """A module name an uninstalled add-on still holds. A lifted record stays as the trace
+    of `forget`; a restore of a state that held the name holds it again
+    (`merge_tombstones`)."""
 
     identity: str
     changed_at: int
@@ -614,7 +641,7 @@ def load_tombstones(data: object) -> dict[str, Tombstone]:
         raise InvalidRegister(f"tombstones: not a {TOMBSTONES_FORMAT} document")
     records = {}
     for module, row in top["modules"].items():
-        where = f"tombstones: {_module(module, 'tombstones')}"
+        where = f"tombstones: {_addon_name(module, 'tombstones')}"
         row = _fields(row, set(Tombstone.__dataclass_fields__), where)
         if not isinstance(row["lifted"], bool):
             raise InvalidRegister(f"{where}: lifted: true or false")
@@ -628,7 +655,9 @@ def load_tombstones(data: object) -> dict[str, Tombstone]:
 
 
 def tombstones_document(records: Mapping[str, Tombstone]) -> dict:
-    return {"format": TOMBSTONES_FORMAT, "modules": _with_lists(records)}
+    document = {"format": TOMBSTONES_FORMAT, "modules": _with_lists(records)}
+    load_tombstones(document)  # never write what cannot be read
+    return document
 
 
 def _with_lists(records: Mapping[str, Tombstone] | Mapping[str, Provenance]) -> dict:
@@ -641,14 +670,23 @@ def _with_lists(records: Mapping[str, Tombstone] | Mapping[str, Provenance]) -> 
 def merge_tombstones(
     current: Mapping[str, Tombstone], restored: Mapping[str, Tombstone]
 ) -> dict[str, Tombstone]:
-    """Per module the record changed last; at the same time the one that still holds."""
+    """The records after a restore; `restored` are those of the restore point. The realm
+    comes back with that point, so a name it held is held again, also when it was released
+    since: by the identity of the restored record, with what both records list. Otherwise
+    the record changed last wins, and at the same time `current`."""
     merged = dict(restored)
     for module, record in current.items():
         other = merged.get(module)
-        if other is None or (record.changed_at, not record.lifted) >= (
-            other.changed_at,
-            not other.lifted,
-        ):
+        if other is None:
+            merged[module] = record
+        elif not other.lifted:
+            both = {
+                key: tuple(dict.fromkeys(getattr(other, key) + getattr(record, key)))
+                for key in _NAME_LISTS
+            }
+            latest = max(other.changed_at, record.changed_at)
+            merged[module] = replace(other, changed_at=latest, **both)
+        elif record.changed_at >= other.changed_at:
             merged[module] = record
     return merged
 
@@ -706,7 +744,7 @@ def load_provenance(data: object) -> dict[str, Provenance]:
         raise InvalidRegister(f"provenance: not a {PROVENANCE_FORMAT} document")
     records = {}
     for module, row in top["modules"].items():
-        where = f"provenance: {_text(module, 'provenance', 64)}"
+        where = f"provenance: {_addon_name(module, 'provenance')}"
         row = _fields(row, set(Provenance.__dataclass_fields__), where)
         if row["confirmation"] is not None:
             _matching(row["confirmation"], _DIGEST, where)
@@ -714,7 +752,8 @@ def load_provenance(data: object) -> dict[str, Provenance]:
             _identity(row["identity"], where),
             _text(row["ref"], where, 512),
             _matching(row["content"], _CONTENT, where),
-            _text(row["version"], where, 64),
+            # "" for a manifest that names no version.
+            "" if row["version"] == "" else _text(row["version"], where, 64),
             *(_names(row[key], where) for key in _NAME_LISTS),
             confirmation=row["confirmation"],
         )
@@ -722,7 +761,9 @@ def load_provenance(data: object) -> dict[str, Provenance]:
 
 
 def provenance_document(records: Mapping[str, Provenance]) -> dict:
-    return {"format": PROVENANCE_FORMAT, "modules": _with_lists(records)}
+    document = {"format": PROVENANCE_FORMAT, "modules": _with_lists(records)}
+    load_provenance(document)  # never write what cannot be read
+    return document
 
 
 # ─── state files ─────────────────────────────────────────────────────────

@@ -623,7 +623,7 @@ def _fixed_core_names() -> frozenset[str]:
         for p in (
             render_core.LOCALAI_MODELS_OVERRIDE, render_core.MANAGER_JOURNAL_OVERRIDE,
             render_core.LITELLM_CONFIG_OVERRIDE, render_core.DOCKER_GATE_OVERRIDE,
-            render_core.LIBRECHAT_ADDON_OVERRIDE,
+            render_core.LIBRECHAT_ADDON_OVERRIDE, render_core.LIBRECHAT_CONFIG_OVERRIDE,
         )
     )
     return frozenset(names)
