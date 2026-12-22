@@ -618,6 +618,10 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "connect": ("papaia-connect",),
     "litellm": ("litellm",),
     "manager": ("papaia-manager",),
+    # The search server of the profile rag delivers as the source of the audience it serves
+    # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience
+    # (lib/cli_addon.py, addon_source_owners), so the core issues its certificate.
+    "rag": ("mcp-qdrant",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -632,6 +636,8 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-work": 999,
     "papaia-connect": 10001,
     "litellm": 0,
+    # qdrant-mcp (the image's USER 999:999).
+    "mcp-qdrant": 999,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
 # (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env

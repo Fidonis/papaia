@@ -242,7 +242,9 @@ def _restart_for_new_keys(
                 " 'papaia-ctl start --addons'"
             )
             continue
-        restart.setdefault(node, []).append(target)
+        # The two modules of rag share one profile: start it once.
+        if target not in restart.setdefault(node, []):
+            restart[node].append(target)
     if not restart:
         return problems
     topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)

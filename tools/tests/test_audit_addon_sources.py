@@ -58,8 +58,14 @@ def test_the_add_on_sources_are_the_modules_and_never_a_core_source():
     assert audit.ADDON_SOURCES == audit.MODULE_SOURCES + audit.AUDIENCE_SOURCES
     assert len(set(audit.SOURCES)) == len(audit.SOURCES)
     profiles = {s for sources in audit.PROFILE_SOURCES.values() for s in sources}
+    # An audience a core profile serves itself (its exposes.yaml) is issued by that profile:
+    # the search server of rag delivers as mcp-qdrant.
+    served = {"mcp-qdrant"}
+    assert audit.PROFILE_SOURCES["rag"] == ("mcp-qdrant",)
     for source in audit.ADDON_SOURCES:
         assert source in audit.SOURCES
+        if source in served:
+            continue
         assert source not in profiles and source not in audit.SOURCE_READERS
         # papaia-audit takes it as a source name.
         assert core.SOURCE_RE.fullmatch(source)

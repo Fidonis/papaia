@@ -48,7 +48,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, model_routes
+from . import common, images, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,54 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         "work", "src/infra/work", "infra/work", "WORK_LITELLM_API_KEY",
         ("papaia-work-bff", "work-web"),
     ),
+    # The search server and the ingester of the profile rag embed with keys of their own
+    # (Fidonis/papaia#859, ADR 0031 amendment 2); their needs follow the gateway's
+    # embedding routes (ROUTE_NEEDS), not their exposes.yaml.
+    "papaia-rag-search": (
+        "rag", "src/ai/rag", "ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY", ("qdrant-mcp",),
+    ),
+    "papaia-rag-ingest": (
+        "rag", "src/ai/rag", "ai/rag", "QI_EMBEDDING_API_KEY", ("qdrant-ingest",),
+    ),
+}
+# Core modules whose model needs follow the rendered gateway configuration: module ->
+# (the feature of the routes it needs, the class it declares for each). The RAG servers
+# embed with the model each collection names, which can be any embedding route of the
+# gateway, so their keys hold every route that serves embeddings. They declare `internal`,
+# the default class of a collection: the pinned images name no class per request, so the
+# gateway judges each of their requests at the declared class, and a declaration above the
+# default route class would refuse every embedding of a fresh installation. The class
+# rises once the images name the class of each collection in `x-papaia-data-class`
+# (Fidonis/papaia#864, CLASS_HEADER_RELEASES).
+ROUTE_NEEDS: dict[str, tuple[str, str]] = {
+    "papaia-rag-search": ("embeddings", "internal"),
+    "papaia-rag-ingest": ("embeddings", "internal"),
+}
+# The search server keeps a personal collection per person from qdrant-mcp-rbac 0.7.0 on,
+# embedded with one model (PERSONAL_EMBEDDING_MODEL) and with the class `personal` in
+# `x-papaia-data-class`. From that pinned release on its need of that model declares at
+# least `personal`, so `start` and `doctor model_gateway_classes` name a route below it,
+# which would refuse those requests with `class_exceeded`. Before it the need stays at
+# ROUTE_NEEDS: the pinned release sends no header, and its requests would be judged at the
+# declared class (ADR 0048 decision 8).
+PERSONAL_NEEDS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
+    "papaia-rag-search": (
+        rag_images.PERSONAL_EMBEDDING_MODEL, "personal", rag_images.SEARCH_SERVICE,
+        rag_images.SEARCH_PERSONAL,
+    ),
+}
+# From these releases on every embedding request of the module names the class of its
+# collection in `x-papaia-data-class` (search server 0.7.0, ingester 1.2.0). Its key then
+# declares the top of the scale for every need: the gateway judges each request by the
+# class it names against the class of the route, so a collection above `internal` is
+# embedded on a route that takes its class. While the key declared `internal`, every
+# request for such a collection was refused with `class_exceeded`, on any route. The class
+# a module is judged by in the warnings of `start` and `doctor` stays the one above
+# (ROUTE_NEEDS, PERSONAL_NEEDS): the class every installation sends, not the highest a
+# collection may hold.
+CLASS_HEADER_RELEASES: dict[str, tuple[str, tuple[int, int, int]]] = {
+    "papaia-rag-search": (rag_images.SEARCH_SERVICE, rag_images.SEARCH_PERSONAL),
+    "papaia-rag-ingest": (rag_images.INGEST_SERVICE, rag_images.INGEST_CLASS_HEADER),
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
@@ -1049,14 +1097,28 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
         if outcome in ("created", "replaced", "revoked"):
             changed.append(name)
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
-    for module, (profile, directory, *_rest) in CORE_MODULES.items():
+    for module, (profile, *_rest) in CORE_MODULES.items():
         try:
+            # A value the core did not make for the module (the master key an older release
+            # gave it, a value a setup generated) is no key of the module: it leaves the
+            # `.env` before the key is made, and is never revoked in its name.
+            # Its services still hold the value until they are started again.
+            dropped = drop_foreign_key(config_dir, module) and profile in profiles
             if profile in profiles:
-                manifest = core_manifest(Path(repo_root), directory)
+                manifest = core_manifest_for(config_dir, Path(repo_root), module)
                 aliases, classes = module_aliases(manifest), module_need_classes(manifest)
             else:
                 aliases, classes = [], {}
+            if profile in profiles and module in ROUTE_NEEDS and not aliases:
+                logger.warning(
+                    "%s gets no model key and cannot embed: the gateway configuration lists "
+                    "no embedding route (a model added in LiteLLM's Admin UI is not on the "
+                    "key, an overlay entry counts only with model_info.mode: embedding; "
+                    "docs/rag.md#model-keys)", module,
+                )
             if not aliases and _current_key(config_dir, module) is None:
+                if dropped:
+                    changed.append(module)
                 continue
             outcome = ensure_module_key(config_dir, repo_root, module, aliases, admin,
                                         correlation=correlation, need_classes=classes)
@@ -1068,7 +1130,7 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             continue
         if outcome == "unavailable":
             raise Unavailable("LiteLLM stopped answering")
-        if outcome in ("created", "replaced", "revoked"):
+        if dropped or outcome in ("created", "replaced", "revoked"):
             changed.append(module)
     return changed, failed
 
@@ -1086,16 +1148,91 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
+def names_request_class(repo_root: Path, module: str) -> bool:
+    """Whether the pinned release of a module of ROUTE_NEEDS names the class of each request
+    (CLASS_HEADER_RELEASES)."""
+    release = CLASS_HEADER_RELEASES.get(module)
+    return release is not None and rag_images.at_least(Path(repo_root), *release)
+
+
+def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
+                      judged: bool = False) -> dict:
+    """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
+    module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
+    offers the feature, with the declared class. Without a rendered configuration such a
+    module needs nothing yet. A module that names the class of each request declares the
+    top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it is judged by in
+    the warnings instead."""
+    if module not in ROUTE_NEEDS:
+        return core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    feature, declared = ROUTE_NEEDS[module]
+    path = Path(config_dir) / model_routes.LITELLM_CONFIG
+    if not path.is_file():
+        return {"exposes": []}
+    try:
+        config = model_routes.load_rendered(Path(config_dir))
+        if feature != "embeddings":
+            raise ModelGatewayError(f"{module}: no routes are listed for the feature {feature}")
+        aliases = model_routes.embedding_aliases(config)
+    except model_routes.ModelRoutesError as exc:
+        raise ModelGatewayError(str(exc)) from None
+    needs = [{"alias": alias, "features": [feature], "max_class": declared} for alias in aliases]
+    personal = PERSONAL_NEEDS.get(module)
+    if personal is not None and rag_images.at_least(Path(repo_root), personal[2], personal[3]):
+        for need in needs:
+            if need["alias"] == personal[0]:
+                need["max_class"] = model_routes.highest((need["max_class"], personal[1]))
+    if not judged and names_request_class(Path(repo_root), module):
+        top = model_routes.scale()[-1]
+        for need in needs:
+            need["max_class"] = top
+    return {"exposes": [{"models": {"needs": needs}}]} if needs else {"exposes": []}
+
+
+def master_key(config_dir: Path) -> str | None:
+    """The gateway's master key from its `.env`, or None when it is not set."""
+    from . import secrets  # it imports keycloak_role_sync, which needs this module loaded
+
+    directory, name = secrets.GATEWAY_MASTER_KEY
+    value = common.parse_env_file(Path(config_dir) / directory / ".env").get(name, "").strip()
+    return None if value in _PLACEHOLDERS else value
+
+
+def holds_master_key(config_dir: Path, module: str) -> bool:
+    """Whether the key setting of a core module holds the gateway's master key."""
+    current = _current_key(config_dir, module)
+    master = master_key(config_dir)
+    return current is not None and master is not None and current == master
+
+
+def drop_foreign_key(config_dir: Path, module: str) -> bool:
+    """Take a value out of a core module's key setting that is no key the gateway made: the
+    master key, or anything that does not have the form of a virtual key (`sk-`). Returns
+    whether it was taken out."""
+    current = _current_key(config_dir, module)
+    if current is None:
+        return False
+    if current.startswith("sk-") and not holds_master_key(config_dir, module):
+        return False
+    _write_key(config_dir, module, None)
+    return True
+
+
 def active_core_modules(config_dir: Path) -> list[str]:
     """The core modules whose profile is on in the root `.env` (CORE_MODULES), sorted."""
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
     return sorted(m for m, (profile, *_rest) in CORE_MODULES.items() if profile in profiles)
 
 
-def core_module_needs(repo_root: Path, module: str) -> tuple[list[str], dict[str, str]]:
-    """The aliases and the declared classes of a core module's model needs. Raises
-    ModelGatewayError when its exposes.yaml cannot be read or declares a malformed need."""
-    manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+def core_module_needs(repo_root: Path, module: str, config_dir: Path | None = None
+                      ) -> tuple[list[str], dict[str, str]]:
+    """The aliases and the declared classes of a core module's model needs (core_manifest_for;
+    a module of ROUTE_NEEDS needs the configuration directory). Raises ModelGatewayError
+    when its exposes.yaml cannot be read or declares a malformed need."""
+    if config_dir is None:
+        manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+    else:
+        manifest = core_manifest_for(config_dir, Path(repo_root), module)
     return module_aliases(manifest), module_need_classes(manifest)
 
 
@@ -1142,9 +1279,12 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
     the declared class: a route below it refuses those requests before a tool result or a
     conversation raises them. Without such settings the declared class applies, as for an
     add-on. Raises ModelGatewayError like core_module_needs and core_request_classes."""
-    aliases, declared = core_module_needs(repo_root, module)
+    aliases, declared = core_module_needs(repo_root, module, config_dir)
     settings = core_request_classes(config_dir, module)
     if not settings:
+        if module in ROUTE_NEEDS:
+            manifest = core_manifest_for(config_dir, Path(repo_root), module, judged=True)
+            return aliases, module_need_classes(manifest), settings
         return aliases, declared, settings
     named = model_routes.highest(settings.values())
     judged = {alias: model_routes.lowest((cls, named)) for alias, cls in declared.items()}

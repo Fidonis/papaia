@@ -79,6 +79,7 @@ from . import (
     librechat_history,
     localai_native,
     migrations,
+    model_routes,
     module_actions,
     module_offer,
     modules,
@@ -95,6 +96,7 @@ from . import (
     prerelease_anchor,
     privacy_pack,
     proxies,
+    rag_models,
     realm_sync,
     recover_snapshot,
     render_core,
@@ -471,6 +473,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         localai_runtime=args.localai_runtime or None,
         enable_manager=common.tristate(args.enable_manager),
         enable_rag=common.tristate(args.enable_rag),
+        enable_rag_docling=common.tristate(args.enable_rag_docling),
         enable_voice=common.tristate(args.enable_voice),
         enable_knowledge_map=common.tristate(args.enable_knowledge_map),
         enable_me=common.tristate(args.enable_me),
@@ -525,6 +528,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_manager(tree, setup_args)
         tree = resolve.resolve_rag_hosts(tree, setup_args)
         tree = resolve.resolve_rag(tree, setup_args)
+        tree = resolve.resolve_rag_docling(tree, setup_args)
         tree = resolve.resolve_voice(tree, setup_args)
         tree = resolve.resolve_voice_variant(tree, setup_args)
         tree = resolve.resolve_knowledge_map(tree, setup_args)
@@ -3876,7 +3880,9 @@ def upgrade_preflight_findings(
     migration may change the overlay first. Stage 1 writes R0 unless a retry keeps it: it
     needs a backup recipient, a confirmed backup target and room for twice the last point.
     An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
-    here unless the operator acknowledged it (lib/external_proxy.py)."""
+    here unless the operator acknowledged it (lib/external_proxy.py). A RAG collection
+    whose embedding model is no embedding route of the target's gateway configuration
+    stops it too (lib/rag_models.py)."""
     findings: list[str] = []
     warnings: list[str] = []
     try:
@@ -3897,18 +3903,29 @@ def upgrade_preflight_findings(
     except (render_core.RenderError, OSError, ValueError) as exc:
         findings.append(f"the active profiles cannot be read: {exc}")
         layers = None
+    litellm_text: str | None = None
     if layers is not None:
         for rel_path in render_core.BASE_RENDER_TARGETS:
             if not (repo_root / "src" / rel_path).is_file():
                 continue
             try:
-                render_core._effective_text(rel_path, repo_root, config_dir, layers)
+                text = render_core._effective_text(rel_path, repo_root, config_dir, layers)
             except (render_core.RenderError, OSError, ValueError) as exc:
                 message = (
                     f"the configuration {rel_path} of the target release would be refused: "
                     f"{exc}"
                 )
                 (warnings if migrations_due else findings).append(message)
+                continue
+            if rel_path == model_routes.LITELLM_CONFIG:
+                litellm_text = text
+    # The RAG collections whose embedding model the target's module keys would not hold
+    # (Fidonis/papaia#915). Like a refused render, only a warning while migrations are due:
+    # a migration may change the overlay before the render. This runs from the release after
+    # the one that brings the check: the preflight is the installed code.
+    rag_findings, rag_warnings = rag_models.upgrade_findings(config_dir, litellm_text)
+    (warnings if migrations_due else findings).extend(rag_findings)
+    warnings.extend(rag_warnings)
     if not kept_restore_point:
         try:
             backup_crypt.require_recipients(config_dir)
@@ -4925,6 +4942,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--localai-runtime", choices=list(localai_native.RUNTIMES), default=None)
     p_setup.add_argument("--enable-manager", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-rag", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-rag-docling", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)

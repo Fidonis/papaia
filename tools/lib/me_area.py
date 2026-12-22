@@ -24,7 +24,10 @@ While the profile is on:
   the certificates of an add-on that starts for the first time, so `pki-issue` runs it
   again once it has issued (lib/cli_pki.py, Fidonis/papaia#746): the copy follows every
   issue, renewal and new CA of `setup`, `start`, `addon start`, `addon upgrade`, `addon
-  rollback` and `pki renew`.
+  rollback` and `pki renew`. The same folder holds `<entry>.pem` for a catalog entry of a
+  core profile that Me calls over https under every security profile (`CORE_ENTRY_CAS`,
+  today `qdrant.collections` behind the TLS bridge `qdrant-mcp-tls` of the profile `rag`):
+  the `ca.crt` of that service, while its profile is on.
   `me-web` reads a module's CA once, when it first calls the module, and keeps it while
   it runs. So these commands restart a running `me-web` on one host when `module-ca/`
   changed after it started (`reload_due`, `_me_web_reload_module_ca` in
@@ -105,6 +108,14 @@ ALLOWLIST_VERSION = 1
 # The effect letters of a pairing as the kit's allow-list names them (security 1.4:
 # r read, w write, d delete, x a call of the module interface, checked by the server).
 EFFECT_NAMES = {"r": "read", "w": "write", "d": "delete", "x": "check"}
+
+# Catalog entries of core profiles that Mein Bereich calls over https under every security
+# profile: entry id -> (profile, service of the platform PKI). Me trusts `<entry>.pem` of
+# `module-ca/` for that entry alone; under `standard` it trusts no platform CA otherwise.
+# The search server's TLS bridge (docs/rag.md, ADR 0048 decision 14).
+CORE_ENTRY_CAS: dict[str, tuple[str, str]] = {
+    "qdrant.collections": ("rag", "qdrant-mcp-tls"),
+}
 
 MAX_REGISTRY_BYTES = 1 << 20
 MAX_CA_BYTES = 64 * 1024
@@ -536,6 +547,11 @@ def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]
                 "Mein Bereich has no CA to trust for it",
                 name, service,
             )
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for entry, (profile, service) in sorted(CORE_ENTRY_CAS.items()):
+        ca = _module_ca(config_dir, "core", service) if profile in profiles else None
+        if ca is not None:
+            cas[f"{entry}.pem"] = ca
     modules.sort(key=lambda m: m["module"])
     return {"registry": REGISTRY_FORMAT, "modules": modules}, cas
 

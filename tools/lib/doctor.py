@@ -14,7 +14,8 @@ STARTTLS and a login -- no mail is sent) and `postqueue -p` in the mail relay's 
 `iptables -S` of the SQL uplink's chain and of `DOCKER-USER`, `docker network inspect`,
 `GET /healthz` and `GET /metrics` of the catalog's modules from a short-lived probe
 container on each module's network (lib/module_health.py), the `selftest` of a SQL Server
-source, plus everything `status` reads. Inside a container,
+source, the embedding models of the RAG collections read inside the search server's
+container (lib/rag_models.py), plus everything `status` reads. Inside a container,
 where the host's driver tools and `timedatectl` are out of reach, the NVIDIA GPU
 is read with a `docker exec` of `nvidia-smi` into the LocalAI container and the
 clock with `adjtimex(2)`, which only reads.
@@ -52,6 +53,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import yaml
 
 from . import (
     addon_core_env,
@@ -3077,7 +3080,18 @@ def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str,
                     f" {pool} not checked"], details
     fails = [subnet_pool.outside_message(pool, n) for n in found["outside"]]
     fails += [subnet_pool.foreign_message(pool, n) for n in found["foreign"]]
-    return fails, [], details
+    warns: list[str] = []
+    room = subnet_pool.free_blocks(ctx.config_dir, ctx.repo_root)
+    if room is not None:
+        left, total = room
+        details["free_blocks"] = left
+        if left == 0:
+            warns.append(
+                f"{subnet_pool.POOL_KEY} {pool} has no block left of its {total}: a new add-on,"
+                " an exit or the profile rag (papaia-rag-extract-net) would make 'setup' and"
+                f" 'start' refuse; enlarge it before switching one on ({subnet_pool.POOL_DOCS})"
+            )
+    return fails, warns, details
 
 
 def check_network(ctx: Context) -> CheckResult:
@@ -4763,6 +4777,278 @@ def check_model_gateway_classes(ctx: Context) -> CheckResult:
     return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 
+# ─── rag ─────────────────────────────────────────────────────────────────
+
+RAG_PROFILE = "rag"
+# The services of the profile rag that parse foreign documents. They sit on internal
+# networks only, with the ingester as their one peer (docs/rag.md).
+RAG_EXTRACTORS = ("qdrant-ingest-tika", "qdrant-ingest-docling")
+# The core modules of the profile rag that call the model gateway (lib/model_gateway.py).
+RAG_KEY_MODULES = ("papaia-rag-search", "papaia-rag-ingest")
+
+
+def _container_networks(ctx: Context, container: str) -> tuple[dict[str, bool] | None, str]:
+    """(network -> internal flag, reason) for the networks of `container`; None with the
+    reason when they cannot be read."""
+    listed = ctx.run(
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+        DOCKER_PROBE_TIMEOUT_SECONDS,
+    )
+    if listed.returncode != 0:
+        return None, status.first_line(listed.stderr) or f"exit {listed.returncode}"
+    try:
+        attached = json.loads(listed.stdout or "{}")
+    except ValueError:
+        return None, "unreadable answer"
+    if not isinstance(attached, dict):
+        return None, "unreadable answer"
+    found: dict[str, bool] = {}
+    for name in sorted(n for n in attached if isinstance(n, str)):
+        inspected = ctx.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", name],
+            DOCKER_PROBE_TIMEOUT_SECONDS,
+        )
+        try:
+            data = json.loads(inspected.stdout or "{}") if inspected.returncode == 0 else None
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if not isinstance(data, dict):
+            return None, f"docker network inspect {name} failed"
+        found[name] = data.get("Internal") is True
+    return found, ""
+
+
+def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every running text extractor of the profile rag is on
+    internal networks only, so it has no route out of the host."""
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, list[str]] = {}
+    for service in RAG_EXTRACTORS:
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        seen[service] = sorted(networks)
+        routed = [n for n, internal in sorted(networks.items()) if not internal]
+        if routed:
+            fails.append(
+                f"{service} is on {', '.join(routed)}, which is not internal: it can open "
+                "connections out of the host (run 'papaia-ctl start' to recreate it)"
+            )
+    return fails, warns, {"extractor_networks": seen}
+
+
+def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the search server and the ingester call the gateway with module
+    keys of their own (ADR 0031 amendment 2), never with its master key. Without an
+    embedding route in the gateway configuration they get no key."""
+    from . import model_routes
+
+    warns: list[str] = []
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if model_routes.gateway_on(ctx.files_dir) and path.is_file():
+        try:
+            routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+        except model_routes.ModelRoutesError:
+            routes = None  # doctor model_gateway_classes names the fault
+        if routes == []:
+            warns.append(
+                "the gateway configuration lists no embedding route, so the search server "
+                "and the ingester get no module key and cannot embed; a model added in "
+                "LiteLLM's Admin UI is not on their keys, and an overlay entry counts only "
+                "with model_info.mode: embedding (docs/rag.md#model-keys)"
+            )
+    held: list[str] = []
+    for module in RAG_KEY_MODULES:
+        if model_gateway.holds_master_key(ctx.files_dir, module):
+            setting = model_gateway.CORE_MODULES[module][3]
+            held.append(module)
+            warns.append(
+                f"{setting} in ai/rag/.env still holds the gateway's master key, so the class "
+                "guard does not judge its embeddings; 'papaia-ctl start' replaces it with the "
+                f"module key of {module}"
+            )
+    return warns, {"master_key_held_by": held}
+
+
+def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every RAG collection embeds with a model that is an
+    embedding route of the rendered gateway configuration, the only models the module keys
+    of the search server and the ingester hold (lib/rag_models.py, Fidonis/papaia#915).
+    Read inside the search server's container; a search server this host does not run is
+    not looked at, one that is stopped or cannot read Qdrant is a warning."""
+    from . import model_routes, rag_models
+
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if not model_routes.gateway_on(ctx.files_dir) or not path.is_file():
+        return [], [], {}
+    try:
+        routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+    except model_routes.ModelRoutesError:
+        return [], [], {}  # doctor model_gateway_classes names the fault
+    found = _core_container(ctx, rag_models.SEARCH_SERVICE)
+    if found is None:
+        return [], [], {}
+    container, state = found
+    if container is None or state != "running":
+        reason = f"{rag_models.SEARCH_SERVICE} is {state or 'not created'}"
+        return [], [rag_models.unread_message(reason)], {}
+    models, reason = rag_models.read_collection_models(container, ctx.run)
+    if models is None:
+        return [], [rag_models.unread_message(reason)], {}
+    missing = rag_models.unrouted(models, routes)
+    details: dict[str, Any] = {
+        "collection_models": {rag_models.shown(c): rag_models.shown(m)
+                              for c, m in sorted(models.items())},
+        "unrouted_embedding_models": {rag_models.shown(m): [rag_models.shown(c) for c in cs]
+                                      for m, cs in missing.items()},
+    }
+    if missing:
+        return [rag_models.unrouted_message(missing, "the gateway configuration")], [], details
+    return [], [], details
+
+
+def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the route class the chat hands to the search server
+    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
+    chat's models, and while the chat's web tools run beside a class above `public`."""
+    from . import model_routes, rag_chat
+
+    path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
+    try:
+        librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return [], {}
+    if rag_chat.server_entry(librechat) is None:
+        return [], {}
+    gateway = None
+    if model_routes.gateway_on(ctx.files_dir):
+        try:
+            gateway = model_routes.load_rendered(ctx.files_dir)
+        except model_routes.ModelRoutesError:
+            gateway = None
+    computed = rag_chat.chat_route_class(librechat, gateway)
+    rendered = rag_chat.rendered_class(librechat)
+    web = rag_chat.web_tools(librechat, ctx.installation_profiles)
+    warns: list[str] = []
+    if rendered is None:
+        warns.append(
+            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
+            "search server takes its default route class; run 'papaia-ctl start' to render it"
+        )
+    elif rag_chat.raised_by_overlay(rendered, computed):
+        warns.append(
+            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
+            "the lowest route class of the chat's models: collections up to "
+            f"{rendered} reach every model the chat offers"
+        )
+    shown = rendered or computed
+    if web and model_routes.rank(shown) > model_routes.rank("public"):
+        warns.append(
+            f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
+            "a conversation can combine both (docs/rag.md)"
+        )
+    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+                   "chat_web_tools": web}
+
+
+def check_rag(ctx: Context) -> CheckResult:
+    """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
+    of the host, its servers call the gateway with keys of their own, and every collection
+    embeds with a model those keys hold."""
+    name = "rag"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    fails, warns, details = _rag_extractor_findings(ctx)
+    collection_fails, collection_warns, collection_details = _rag_collection_findings(ctx)
+    fails += collection_fails
+    warns += collection_warns
+    details.update(collection_details)
+    for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
+        warns += more_warns
+        details.update(more_details)
+    if fails:
+        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+    if warns:
+        return CheckResult(name, WARN, "; ".join(warns), details)
+    summary = "the text extractors have no route out of the host; the servers hold no master key"
+    if "collection_models" in details:
+        summary += "; every collection embeds with an embedding route of the gateway"
+    return CheckResult(name, PASS, summary, details)
+
+
+def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:
+    """(encrypted, how, details) of the file system under Docker's data root, where the
+    named volumes of the profile rag lie: True on dm-crypt/LUKS or an encrypted ZFS dataset,
+    False when neither is found, None with the reason when it cannot be told."""
+    info = ctx.run(["docker", "info", "--format", "{{.DockerRootDir}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    root = (info.stdout or "").strip() if info.returncode == 0 else ""
+    if not root.startswith("/"):
+        return None, "Docker's data root could not be read", {}
+    found = ctx.run(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "--target", root],
+                    DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    fields = (found.stdout or "").split() if found.returncode == 0 else []
+    if len(fields) < 2:
+        return None, f"the file system of {root} could not be read", {"data_root": root}
+    source, fstype = fields[0].split("[", 1)[0], fields[1]
+    details = {"data_root": root, "device": source, "fstype": fstype}
+    if fstype == "zfs":
+        zfs = ctx.run(["zfs", "get", "-H", "-o", "value", "encryption", source],
+                      DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+        value = (zfs.stdout or "").strip() if zfs.returncode == 0 else ""
+        if not value:
+            return None, f"the encryption of the ZFS dataset {source} could not be read", details
+        details["zfs_encryption"] = value
+        return value not in ("off", "-"), f"ZFS dataset {source} ({value})", details
+    if not source.startswith("/dev/"):
+        return None, f"{root} lies on {source} ({fstype}), which is no block device", details
+    chain = ctx.run(["lsblk", "-n", "-s", "-o", "TYPE", source], DOCKER_PROBE_TIMEOUT_SECONDS)
+    if chain.returncode != 0:
+        return None, f"the devices below {source} could not be read", details
+    types = [line.strip() for line in (chain.stdout or "").splitlines() if line.strip()]
+    details["device_types"] = types
+    return "crypt" in types, f"{source} ({fstype})", details
+
+
+def check_rag_encryption(ctx: Context) -> CheckResult:
+    """The volumes of the profile rag (`doctor rag_encryption`, docs/rag.md): the vectors,
+    the texts in their payload and the ingester's state lie under Docker's data root, which
+    should be encrypted at rest (dm-crypt/LUKS or an encrypted ZFS dataset). A warning
+    only: papaia cannot encrypt the host's disks itself."""
+    name = "rag_encryption"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    if not sys.platform.startswith("linux"):
+        return CheckResult(name, SKIP, "checked on Linux hosts only")
+    encrypted, how, details = _data_root_encryption(ctx)
+    if encrypted is None:
+        return CheckResult(name, SKIP, f"not determined: {how}", details)
+    if not encrypted:
+        return CheckResult(
+            name, WARN,
+            f"the volumes of the rag profile lie on {how}, which is not encrypted at rest; "
+            "put Docker's data root on dm-crypt/LUKS or an encrypted ZFS dataset (docs/rag.md)",
+            details,
+        )
+    return CheckResult(name, PASS, f"the volumes of the rag profile lie on {how}, encrypted",
+                       details)
+
+
 # ─── halt ────────────────────────────────────────────────────────────────
 
 
@@ -5255,6 +5541,8 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("ctl_runtime", check_ctl_runtime),
     ("rendered_files", check_rendered_files),
     ("env_files", check_env_files),
+    ("rag", check_rag),
+    ("rag_encryption", check_rag_encryption),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

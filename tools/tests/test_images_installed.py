@@ -141,7 +141,15 @@ def test_start_with_a_mirror_on_a_single_host_lists_no_link_gateway(full: Instal
     _set_env(full, PAPAIA_IMAGE_MIRROR=MIRROR)
     listed = _compose_images(full.repo, _overrides(full.config))
     gateway = _gateway_image(full.repo)
-    assert not any(gateway in ref for ref in listed)
+    # The TLS bridge of the search server (profile rag) runs the same pinned image, so the
+    # image may be listed; the gateway's service itself never is.
+    others = {
+        ref for service, ref in images.project_services(full.repo).items()
+        if service != link.GATEWAY_SERVICE
+    }
+    assert link.GATEWAY_SERVICE not in images.project_services(full.repo)
+    if gateway not in others:
+        assert not any(gateway in ref for ref in listed)
     assert listed and all(ref.startswith(MIRROR) for ref in listed)
 
 

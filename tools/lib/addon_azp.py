@@ -29,11 +29,24 @@ Who writes it:
 - the render (`setup`, `start`, `addon install`, `addon start`), before `up`: the folder
   of every audience of an active add-on (0755; Compose must not create it as root) and,
   while there is none yet, an empty list, so the server starts and refuses every token
-  until the realm sync has written the pairings. With an external identity provider no
-  realm sync runs and the list stays empty: the pairings are the provider's business
-  there.
+  until the realm sync has written the pairings.
 - the realm sync, after the realm is in line: a pairing is released once its scope is
   assigned and withdrawn on the same run it is revoked.
+- with an external identity provider, where no realm is synced, the same step of
+  `realm sync` (`realm_sync.sync_external_allowlist`, run by `setup`, `start` and the
+  add-on commands): the list follows the confirmed pairings whose sides are both
+  installed, as the list of prefs does and as `azp` of the catalog names them
+  (Fidonis/papaia#880). Whether the provider lets the client exchange for the audience
+  stays the operator's step; the list is the second lock behind it.
+
+The search server of the core profile `rag` (qdrant-mcp-rbac, audience `mcp-qdrant`)
+reads its list the same way, as the file of its client effects (`RBAC_CLIENT_EFFECTS_FILE`,
+Fidonis/qdrant-mcp-rbac#127): a calling client may use only the effects its pairing
+releases (ADR 0048 decision 11).
+
+The manager (profile `manager`, audience `papaia-manager-api`, Fidonis/papaia#881) reads
+its list from a folder of its own, `security/manager-api/` (OWN_FOLDERS), through its mount
+of the configuration directory; everything else about the list is the same.
 
 Both remove the list of an audience that no active add-on declares any longer (the
 add-on was switched off or uninstalled), and its folder once that is empty. Every write
@@ -50,7 +63,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, deployment, me_area
+from . import common, deployment, kit_names, me_area
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/addon-azp"
@@ -60,22 +73,40 @@ ALLOWLIST_VERSION = 1
 # An audience as the naming register spells it; it is also the name of its folder.
 _AUDIENCE_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 _AUDIENCE_MAX = 64
-# Core profiles whose servers check tokens with the kit's chain like an add-on's, and so
-# read their lists from the same place: profile -> (module, directory of its exposes.yaml).
-# The workplace's module API for Mein Bereich (audience papaia-work-me) is the one; the
-# preference store and the connection registry keep lists of their own (lib/me_area.py,
-# the registry's database).
-CORE_PROFILES: dict[str, tuple[str, str]] = {"work": ("papaia-work", "src/infra/work")}
+# Core profiles whose servers read their lists from the same place: profile -> (module,
+# directory of its exposes.yaml). The workplace's module API for Mein Bereich (audience
+# papaia-work-me) checks tokens with the kit's chain like an add-on's; the search server
+# of `rag` (audience mcp-qdrant) reads the list as its client effects (Fidonis/papaia#880).
+# The preference store and the connection registry keep lists of their own
+# (lib/me_area.py, the registry's database).
+CORE_PROFILES: dict[str, tuple[str, str]] = {
+    "work": ("papaia-work", "src/infra/work"),
+    "rag": ("papaia-rag", "src/ai/rag"),
+    # papaia-manager's service routes (audience papaia-manager-api, Fidonis/papaia#881).
+    "manager": ("papaia-manager", "src/manager"),
+}
+# Audiences whose server reads its list from a folder of its own instead of
+# `security/addon-azp/<audience>/`: papaia-manager mounts the whole configuration
+# directory and reads `security/manager-api/azp-allowlist.json` (Fidonis/papaia-manager#332).
+OWN_FOLDERS: dict[str, str] = {"papaia-manager-api": "security/manager-api"}
 STALE = "no active add-on declares the audience"
+
+
+def _folder_ref(audience: str) -> str:
+    return OWN_FOLDERS.get(audience) or f"{ALLOWLIST_ROOT}/{audience}"
 
 
 def ref(audience: str) -> str:
     """The list of `audience`, relative to the configuration directory."""
-    return f"{ALLOWLIST_ROOT}/{audience}/{ALLOWLIST_FILE}"
+    return f"{_folder_ref(audience)}/{ALLOWLIST_FILE}"
 
 
 def allowlist_path(config_dir: Path, audience: str) -> Path:
-    return config_dir / ALLOWLIST_ROOT / audience / ALLOWLIST_FILE
+    return config_dir / ref(audience)
+
+
+def _dir(config_dir: Path, audience: str) -> Path:
+    return config_dir / _folder_ref(audience)
 
 
 def _is_audience(value: object) -> bool:
@@ -137,8 +168,13 @@ def released(
     plan: rs.Plan, pairings: list[rs.Pairing] | tuple[rs.Pairing, ...], audience: str
 ) -> dict[str, list[str]]:
     """The clients released for `audience` with their effects: the confirmed pairings
-    with it that the plan assigns."""
-    scope = rs.exchange_scope(audience)
+    with it that the plan assigns. An audience the naming register does not list yet
+    (`papaia-manager-api` before the kit release with Fidonis/papaia-kit#120) has no
+    exchange scope, so no pairing with it is assigned and nobody is released."""
+    try:
+        scope = rs.exchange_scope(audience)
+    except kit_names.UnknownAudience:
+        return {}
     clients: dict[str, list[str]] = {}
     for pairing in pairings:
         if pairing.audience != audience or not pairing.confirmed:
@@ -191,11 +227,9 @@ def _stale(root_fd: int | None, keep: set[str]) -> list[str]:
     return found
 
 
-def _remove(
-    config_dir: Path, root_fd: int, audience: str, *, apply: bool, audit
-) -> list[rs.Change]:
+def _remove(config_dir: Path, audience: str, *, apply: bool, audit) -> list[rs.Change]:
     """Remove the list of `audience` (one audit row) and its folder once it is empty."""
-    dfd = me_area._folder(config_dir / ALLOWLIST_ROOT / audience, create=False)
+    dfd = me_area._folder(_dir(config_dir, audience), create=False)
     if dfd is None:
         return []
     changes = []
@@ -210,10 +244,17 @@ def _remove(
         os.close(dfd)
     if apply:
         try:
-            os.rmdir(audience, dir_fd=root_fd)
+            os.rmdir(_dir(config_dir, audience))
         except OSError:
             pass  # something else lies in it: the folder stays, the list is gone
     return changes
+
+
+def _gone(root_fd: int | None, declared: dict[str, str]) -> list[str]:
+    """The audiences whose list is to go: stale folders under the root, and the own
+    folders (OWN_FOLDERS) of audiences no active module declares any longer."""
+    stale = _stale(root_fd, set(declared))
+    return stale + [a for a in OWN_FOLDERS if a not in declared and a not in stale]
 
 
 def render(config_dir: Path, repo_root: Path) -> bool:
@@ -221,8 +262,12 @@ def render(config_dir: Path, repo_root: Path) -> bool:
     of an active add-on; no list for an audience no active add-on declares. True when a
     list was written or removed."""
     declared = audiences(config_dir, repo_root)
-    root_fd = me_area._folder(config_dir / ALLOWLIST_ROOT, create=bool(declared))
-    if root_fd is None:
+    root_fd = me_area._folder(
+        config_dir / ALLOWLIST_ROOT, create=any(a not in OWN_FOLDERS for a in declared)
+    )
+    if root_fd is None and not declared and not any(
+        _dir(config_dir, a).exists() for a in OWN_FOLDERS
+    ):
         return False
     changed = False
     try:
@@ -230,7 +275,7 @@ def render(config_dir: Path, repo_root: Path) -> bool:
             rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER
         ) as audit:
             for audience in declared:
-                dfd = me_area._folder(config_dir / ALLOWLIST_ROOT / audience, create=True)
+                dfd = me_area._folder(_dir(config_dir, audience), create=True)
                 assert dfd is not None  # created above
                 try:
                     if me_area._read(dfd, ALLOWLIST_FILE) is not None:
@@ -242,11 +287,12 @@ def render(config_dir: Path, repo_root: Path) -> bool:
                     changed = True
                 finally:
                     os.close(dfd)
-            for audience in _stale(root_fd, set(declared)):
-                if _remove(config_dir, root_fd, audience, apply=True, audit=audit):
+            for audience in _gone(root_fd, declared):
+                if _remove(config_dir, audience, apply=True, audit=audit):
                     changed = True
     finally:
-        os.close(root_fd)
+        if root_fd is not None:
+            os.close(root_fd)
     return changed
 
 
@@ -262,13 +308,16 @@ def sync_allowlists(
     """Compare every list with the plan; with `apply`, rewrite it, and remove the lists of
     audiences no active add-on declares. Returns the deviations."""
     declared = audiences(config_dir, repo_root)
-    root_fd = me_area._folder(config_dir / ALLOWLIST_ROOT, create=apply and bool(declared))
+    root_fd = me_area._folder(
+        config_dir / ALLOWLIST_ROOT,
+        create=apply and any(a not in OWN_FOLDERS for a in declared),
+    )
     changes: list[rs.Change] = []
     try:
         for audience in declared:
             clients = released(plan, pairings, audience)
             target = me_area._json(allowlist(audience, clients))
-            dfd = me_area._folder(config_dir / ALLOWLIST_ROOT / audience, create=apply)
+            dfd = me_area._folder(_dir(config_dir, audience), create=apply)
             try:
                 if me_area._read(dfd, ALLOWLIST_FILE) == target:
                     continue
@@ -281,8 +330,8 @@ def sync_allowlists(
             finally:
                 if dfd is not None:
                     os.close(dfd)
-        for audience in _stale(root_fd, set(declared)):
-            changes += _remove(config_dir, root_fd, audience, apply=apply, audit=audit)
+        for audience in _gone(root_fd, declared):
+            changes += _remove(config_dir, audience, apply=apply, audit=audit)
     finally:
         if root_fd is not None:
             os.close(root_fd)

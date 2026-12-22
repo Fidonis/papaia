@@ -788,7 +788,9 @@ _addon_attach_core() {
 # last render (me-web for `papaia-me -> mcp-paperless`) joins the add-on's network, one
 # whose pairing was revoked leaves it, and one recreated without the override files gets
 # its networks back. A core service that does not run stays off. Never fatal: the message
-# names `papaia-ctl start`, which does the same.
+# names `papaia-ctl start`, which does the same. Run from inside a container (papaia-manager
+# runs the command), papaia-manager itself is left as it is: recreating it would end the
+# command that runs; it joins the add-on's network at the next `papaia-ctl start`.
 _core_rejoin_addon_networks() {
     local mode
     mode="$(_topology_mode)" || return 0
@@ -807,6 +809,10 @@ _core_rejoin_addon_networks() {
     while IFS= read -r service; do
         service="${service//$'\r'/}"
         [ -z "$service" ] && continue
+        if [ "$service" = "papaia-manager" ] && _ctl_runtime_in_container; then
+            info "papaia-manager joins the networks of its pairings at the next 'papaia-ctl start'"
+            continue
+        fi
         # Naming a service to `up` would start it even with its profile off.
         if [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
                 --quiet "$service" 2>/dev/null)" ]; then

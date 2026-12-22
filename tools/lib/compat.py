@@ -343,6 +343,9 @@ NEVER_ATTACHABLE = frozenset(
         # The chat relay holds the chat token for one call: the chat alone calls it, and
         # the core alone decides which add-on networks it joins (ADR 0029).
         "papaia-chat-relay",
+        # The layout extractor of the RAG system reads foreign documents on an internal
+        # network with the ingester as its one peer (docs/rag.md).
+        "qdrant-ingest-docling",
     }
 )
 

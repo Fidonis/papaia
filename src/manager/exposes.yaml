@@ -1,0 +1,60 @@
+# Catalog declaration of the core profile `manager` (schema exposes.v1).
+#
+# papaia-manager runs as a core profile, so it has no add-on manifest. This file is a copy
+# of the manager's own `catalog/exposes.yaml` (Fidonis/papaia-manager#332): the operations
+# the manager offers to other modules, called with a service token or a person's delegated
+# token for the audience `papaia-manager-api`. `papaia-ctl catalog render` reads it while
+# the profile is active. The realm sync pairs callers with the audience once the naming
+# register lists it, and writes the manager's azp allow list
+# (`security/manager-api/azp-allowlist.json`, lib/addon_azp.py). `address.service` names
+# the service of this profile's docker-compose.yml.
+exposes:
+  - id: rag.uploads
+    kind: rest
+    title: {de: "Dokumente für die Dokumentensuche", en: "Documents for the document search"}
+    description:
+      de: "Legt ein Dokument in den Ordner eines freigegebenen Einlesejobs und stößt dessen nächsten Lauf an."
+      en: "Puts a document into the folder of an approved ingest job and starts its next run."
+    address: {service: papaia-manager, port: 8000, scheme: http}
+    audience: papaia-manager-api
+    identity: [person, service]
+    operations:
+      - name: put_document
+        version: 1
+        title: {de: "Dokument ablegen", en: "Put a document"}
+        description:
+          de: "Ein Dokument (base64) mit Sammlung und Ordner; nur für Clients, die für den Job freigegeben sind. Gleicher Name ersetzt das Dokument."
+          en: "One document (base64) with collection and folder; only for clients approved for the job. The same name replaces the document."
+        via: rest
+        method: POST
+        path: /api/v1/service/rag/uploads/documents
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, name, content_base64]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            folder: {type: string, maxLength: 1024}
+            name: {type: string, minLength: 1, maxLength: 255}
+            content_base64: {type: string, minLength: 1, contentEncoding: base64}
+        output_schema:
+          type: object
+          required: [collection, job_id, path, bytes, replaced, run]
+          properties:
+            collection: {type: string}
+            job_id: {type: string}
+            path: {type: string}
+            bytes: {type: integer, minimum: 1}
+            replaced: {type: boolean}
+            run:
+              type: object
+              required: [state]
+              properties:
+                state: {enum: [started, queued]}
+                run_id: {type: [string, "null"]}
+        data_class_max: confidential
+        resource: {type: collection, id_field: collection}
+        rights_check: server
+        timeout: 120s

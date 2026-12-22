@@ -399,7 +399,13 @@ ATTACHABLE_SERVICES = {
     "qdrant-ingest": ["rag"],
     "qdrant-ingest-init": ["rag"],
     "qdrant-ingest-tika": ["rag"],
+    # The optional layout extractor (profile rag-docling); no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). Additive.
+    "qdrant-ingest-docling": ["rag-docling"],
     "qdrant-mcp": ["rag"],
+    # The TLS bridge in front of the search server (ADR 0048 decision 14); the core joins
+    # it to the network of an add-on whose client is paired with mcp-qdrant. Additive.
+    "qdrant-mcp-tls": ["rag"],
     "searxng": ["librechat-websearch"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
@@ -504,8 +510,8 @@ SECRET_ALIASES = {
     ("ai/litellm", "LITELLM_MASTER_KEY"): [
         ("ai/librechat", "LITELLM_API_KEY"),
         ("ai/jinaai", "LITELLM_API_KEY"),
-        ("ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY"),
-        ("ai/rag", "QI_EMBEDDING_API_KEY"),
+        # The two settings of ai/rag hold module keys since ADR 0031 amendment 2; the
+        # module is core-only, so no add-on read them.
         ("ai/knowledge-map", "KM_EMBEDDING_API_KEY"),
     ],
     ("ai/jinaai", "JINAAI_RERANKER_API_KEY"): [("ai/librechat", "JINA_API_KEY")],

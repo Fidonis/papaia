@@ -78,6 +78,16 @@ CORE_NETWORKS = (
     "papaia-connect-db-net",
     "papaia-work-db-net",
 )
+# Networks of a core fragment that exist only while their profile is on: Compose creates
+# them only for a service it starts, so they take a block of the pool, the next free one
+# after the core networks, only then and give it back when the profile goes. An upgrade
+# that adds one never makes a pool too small for an installation without that profile.
+PROFILE_NETWORKS: dict[str, str] = {
+    # The extraction network of the RAG system (docs/rag.md).
+    "papaia-rag-extract-net": "rag",
+}
+# Where the docs explain the pool and how to enlarge it.
+POOL_DOCS = "docs/network.md#address-range-of-the-networks"
 
 _INSPECT_FORMAT = (
     "{{.Name}}\t{{index .Labels \"" + PROJECT_LABEL + "\"}}\t"
@@ -374,9 +384,13 @@ def plan(
         used.add(every[index])
 
     wanted: list[tuple[str, str, str]] = []  # (id, owner, key)
+    profiles = common.cluster_profiles(env)
     for key in core_keys(config_dir, repo_root):
-        if key not in CORE_NETWORKS:
-            wanted.append((f"core:{key}", "core", key))
+        if key in CORE_NETWORKS:
+            continue
+        if key in PROFILE_NETWORKS and PROFILE_NETWORKS[key] not in profiles:
+            continue  # its profile is off: Compose does not create it
+        wanted.append((f"core:{key}", "core", key))
     installed = set()
     for addon in _addons(deployed):
         name = addon["name"]
@@ -411,8 +425,9 @@ def plan(
             if net is None:
                 raise SubnetPoolError(
                     f"{POOL_KEY} {pool} is too small: it holds {len(every)} blocks of /{block},"
-                    f" the installation needs {needed} networks (a larger pool, or smaller"
-                    f" blocks with {BLOCK_KEY})"
+                    f" the installation needs {needed} networks; enlarge {POOL_KEY} (setup"
+                    f" --subnet-pool=CIDR) or use smaller blocks with {BLOCK_KEY}"
+                    f" (setup --subnet-block=N), see {POOL_DOCS}"
                 )
             kept[ident] = str(net)
             used.add(net)
@@ -649,6 +664,20 @@ def findings(
         exempt(config_dir, repo_root, env),
     )
     return {"pool": pool, "outside": outside, "foreign": foreign, "unavailable": False}
+
+
+def free_blocks(config_dir: Path, repo_root: Path) -> tuple[int, int] | None:
+    """(blocks left after every network of the installation, blocks of the pool), or None
+    without a pool. SubnetPoolError when the pool is already too small."""
+    env = common.parse_env_file(config_dir / ".env")
+    found = settings(env)
+    if found is None:
+        return None
+    pool, block = found
+    placed, _kept = plan(config_dir, repo_root, pool, block, env)
+    taken = sum(len(networks) for networks in placed.values())
+    total = len(blocks(pool, block))
+    return total - taken, total
 
 
 def start_problems(

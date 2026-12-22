@@ -44,6 +44,10 @@ BUMPED = {
         "docker.io/apache/tika:4.2.0-1"
         "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
     ),
+    ("ai/rag", "qdrant-ingest-docling"): (
+        "quay.io/docling-project/docling-serve-cpu:v1.40.0"
+        "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
+    ),
     ("services/firecrawl", "firecrawl"): (
         "ghcr.io/firecrawl/firecrawl:2.11.972"
         "@sha256:fd488d66802e5ff7d0fcdc7e13dee868e0caf433c023bcb7e2a7b3cd242f2ad7"

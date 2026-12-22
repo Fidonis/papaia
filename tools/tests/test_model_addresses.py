@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 
-from lib import common, secrets
+from lib import common, model_gateway, secrets
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
@@ -68,7 +68,9 @@ def _environment(where: str, name: str) -> dict[str, str]:
 
 
 def _gateway_keys() -> set[tuple[str, str]]:
-    keys = {("ai/litellm", "LITELLM_MASTER_KEY"), ("infra/work", "WORK_LITELLM_API_KEY")}
+    keys = {("ai/litellm", "LITELLM_MASTER_KEY")}
+    # The module keys of the core modules (the workplace, the RAG servers).
+    keys |= {(node, var) for _profile, _dir, node, var, _svc in model_gateway.CORE_MODULES.values()}
     return keys | set(secrets.SECRET_ALIASES[("ai/litellm", "LITELLM_MASTER_KEY")])
 
 

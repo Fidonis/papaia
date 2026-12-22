@@ -986,6 +986,24 @@ wiring (client certificate of `me-web`, `papaia-connect-net`, `papaia-me` in
 `CONNECT_PERSON_CLIENTS`) exists only while both profiles are on
 (`tools/lib/me_connect.py`).
 
+Mein Bereich keeps a person's own documents in the search server (profiles `me` and `rag`,
+qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): the pairing `papaia-me` -> `mcp-qdrant` holds
+exactly the effects `r` (list, search and export the person's documents), `w` (add one) and
+`d` (delete one), fixed in `realm_sync.PAIRING_EFFECTS` like the registry's pair, because the
+search server does not limit the operations of a client either. It writes, so it waits for a
+second host account while `approvals.four_eyes` is on, and it takes effect once a bill of
+materials ships it. Me reaches `qdrant-mcp` on `papaia-net`.
+
+The ingester of the profile `rag` reads the source credentials it owns at the registry as
+the service account `svc-rag-ingest` (Fidonis/papaia#879, papaia-connect#27). The same
+override adds `papaia-manager` to `CONNECT_PERSON_CLIENTS` while the profile `manager` is on,
+for the administrators who manage the accounts a service owns, and adds `svc-rag-ingest=rag`
+to `CONNECT_SERVICE_CLIENTS` and `rag` to `CONNECT_PERSON_TOKEN_SERVICES` once the core's
+naming register lists `svc-rag-ingest` as a service account of `papaia-rag`; the registry
+refuses to start with a service client the register does not list. Still missing: the
+register entry (papaia-kit), the realm client with its credentials, a client certificate of
+the ingester, and the pairing `papaia-manager` -> `papaia-connect` in the bill of materials.
+
 The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
 `papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
 with `papaia-audit`, set by the realm sync (`me_area.platform_pairings`; the manager's client
@@ -1147,8 +1165,14 @@ $PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
 - Every write and every removal is one `papaia.audit/1` row without the list's content
   (operation `addon_azp_allowlist.write` or `addon_azp_allowlist.delete`; writer
   `papaia-ctl/addon-azp` from the render, `papaia-ctl/realm-sync` from the realm sync).
-- With an external identity provider no realm sync runs and the lists stay empty: the
-  pairings are the provider's business there.
+- With an external identity provider no realm is synced; the same step of `realm sync`
+  (run by `setup`, `start` and the add-on commands) writes the lists from the confirmed
+  pairings whose two sides are both installed, as for the list of prefs and as `azp` of
+  the catalog names them. Whether the provider lets the client exchange for the audience
+  stays the operator's step; the list is the second lock behind it (ADR 0048 decision 11).
+- The core profiles `work` (audience `papaia-work-me`) and `rag` (audience `mcp-qdrant`,
+  the client effects of the search server, `RBAC_CLIENT_EFFECTS_FILE`) read their lists
+  from the same place.
 
 The add-on mounts the **folder** of each audience it serves read-only, never the file: the
 list is replaced by rename, and a file mount would keep showing the old one. A server
@@ -1506,7 +1530,13 @@ read-only; the core is their only writer.
   add-on's own https `<NAME>_PUBLIC_URL` from its `.env`, such as Paperless'
   `PAPERLESS_PUBLIC_URL`; an entry whose interface has none of them is left out with a
   warning, and the render goes on) and a
-  `content_hash` (sha256 over the RFC 8785 form of the entry). Branding comes from
+  `content_hash` (sha256 over the RFC 8785 form of the entry). `azp` of an entry with an
+  `audience` names its approved callers: the clients of the pairings with that audience
+  that the realm sync counts and assigns (confirmed, a self-approved write pairing only
+  while `approvals.four_eyes` is off, both sides installed; also with an external
+  identity provider), sorted, at most 100, never from a manifest and absent without such a
+  pairing. `pairing approve`, `pairing revoke` and the realm sync render the catalog again
+  (ADR 0048 decision 11). Branding comes from
   the overlay file `platform/branding.yaml` (`name`, `suffix`, `contact`; logo
   `platform/brand-logo`, a PNG, JPEG or WebP image that each module serves under
   `/_kit/brand/logo`); without a `name` there the catalog carries the product name

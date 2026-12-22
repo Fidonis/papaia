@@ -94,7 +94,8 @@ py_cli() {
         keycloak-role-sync) [ -z "${FAIL_ROLES:-}" ] || return 1 ;;
         model-keys-sync)
             local key
-            for key in ${KEYS_CHANGED:-}; do echo "MODEL_KEY_CHANGED=$key"; done ;;
+            for key in ${KEYS_CHANGED:-}; do echo "MODEL_KEY_CHANGED=$key"; done
+            [ -z "${CORE_KEYS_CHANGED:-}" ] || echo "MODEL_KEY_CHANGED_CORE=$CORE_KEYS_CHANGED" ;;
     esac
     return 0
 }
@@ -111,7 +112,8 @@ def _start(tmp_path: Path, args: str = "", **env_vars: str) -> subprocess.Comple
     env = {k: v for k, v in os.environ.items()
            if k not in ("ADDONS", "FAIL_UP", "FAIL_PREPARE", "FAIL_ROLES", "COMPOSE_PROFILES",
                         "ADDON_NETS", "NETS", "FAIL_UP_ONCE", "FAIL_PREPARE_ONCE",
-                        "KEYS_CHANGED", "UP_CREATES", "FAIL_CORE_UP_AGAIN")}
+                        "KEYS_CHANGED", "UP_CREATES", "FAIL_CORE_UP_AGAIN",
+                        "CORE_KEYS_CHANGED")}
     env.update(env_vars)
     assert BASH is not None
     return subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=30,
@@ -307,6 +309,23 @@ def test_a_running_add_on_with_a_new_key_does_not_bring_the_core_up_again(tmp_pa
 
     assert result.returncode == 0, result.stderr
     assert len(_core_ups(result)) == 1
+
+
+@needs_bash
+def test_a_core_service_with_a_new_key_is_recreated_from_the_bundle_copied_again(tmp_path):
+    # The sync writes the key into the bundle; Compose reads the checkout copy. Without
+    # copying it again the search server and the ingester came back with the master key.
+    result = _start(tmp_path, CORE_KEYS_CHANGED="qdrant-mcp qdrant-ingest")
+
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    copies = [i for i, line in enumerate(calls) if line == "py_cli materialize-core"]
+    ups = [i for i, line in enumerate(calls) if line.startswith("docker-up-args")]
+    # Once before the core's `up`, once more between it and the recreate.
+    assert len(copies) == 2 and len(ups) == 2
+    assert copies[0] < ups[0] < copies[1] < ups[1]
+    assert "--force-recreate" in calls[ups[1]]
+    assert calls[ups[1]].endswith("qdrant-mcp qdrant-ingest")
 
 
 # ── a distributed installation ────────────────────────────────────────────
