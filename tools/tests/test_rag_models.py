@@ -2,13 +2,15 @@
 
 - the script runs inside the search server's container: it pages through the meta
   collection with Qdrant's api-key from the environment and prints names only;
-- `upgrade` stops in its preflight for a model that is no embedding route of the target's
-  configuration, and only warns when the models cannot be read;
+- `upgrade` stops in its preflight for a model the installed configuration serves as an
+  embedding route and the target's does not, warns for one that had no route before and when
+  the models cannot be read;
 - the overlay example of docs/rag.md renders to an embedding route.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -261,17 +263,109 @@ def _config(tmp_path: Path, profiles: str = "rag,litellm") -> Path:
     return config
 
 
-def test_a_collection_on_a_model_the_target_does_not_route_stops_the_upgrade(tmp_path):
+BGE = {"model_name": "bge-m3", "model_info": {"mode": "embedding"}}
+
+
+def _installed(config: Path, *entries: dict) -> Path:
+    """The rendered gateway configuration of the installed release: papaia-embed and
+    `entries`."""
+    path = config / model_routes.LITELLM_CONFIG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    models = [{"model_name": "papaia-embed"}, *entries]
+    path.write_text(yaml.safe_dump({"model_list": models}), encoding="utf-8")
+    return config
+
+
+def _rag_keys(config: Path, setting: str, value: str) -> None:
+    for rel, line in (
+        ("ai/litellm/.env", "LITELLM_MASTER_KEY=sk-synthetic-master"),
+        ("ai/rag/.env", f"{setting}={value}"),
+    ):
+        (config / rel).parent.mkdir(parents=True, exist_ok=True)
+        (config / rel).write_text(line + "\n", encoding="utf-8")
+
+
+def test_a_route_the_target_would_take_away_stops_the_upgrade(tmp_path):
+    config = _installed(_config(tmp_path), BGE)
     docker = Docker({"collections": [["docs", "bge-m3"], ["wiki", "papaia-embed"]]})
-    findings, warnings = rag_models.upgrade_findings(_config(tmp_path), ROUTES, run=docker)
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
     assert warnings == []
     [finding] = findings
     assert "no embedding route of the target release's gateway configuration" in finding
     assert "bge-m3 (collection docs)" in finding
     assert "wiki" not in finding
+    assert "not known" not in finding
     ps = docker.calls[0]
     assert "label=com.docker.compose.project=papaia" in ps
     assert "label=com.docker.compose.service=qdrant-mcp" in ps
+
+
+@pytest.mark.parametrize("entries", [(), ({"model_name": "bge-m3"},)],
+                         ids=["not listed", "no embedding mode"])  # fmt: skip
+def test_a_model_without_a_route_before_the_upgrade_only_warns(tmp_path, entries):
+    config = _installed(_config(tmp_path), *entries)
+    docker = Docker({"collections": [["docs", "bge-m3"]]})
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
+    assert findings == []
+    [warning] = warnings
+    assert "no embedding route before this upgrade either: bge-m3 (collection docs)" in warning
+    assert "overlay/ai/litellm/config.yaml" in warning
+    assert "model_info.mode: embedding" in warning
+    assert rag_models.DOC in warning
+
+
+def test_each_model_is_judged_on_its_own(tmp_path):
+    config = _installed(_config(tmp_path), BGE)
+    docker = Docker({"collections": [["docs", "bge-m3"], ["mail", "nomic"]]})
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
+    [finding], [warning] = findings, warnings
+    assert "bge-m3 (collection docs)" in finding
+    assert "nomic" not in finding
+    assert "nomic (collection mail)" in warning
+    assert "bge-m3" not in warning
+    assert "This does not stop the upgrade" in warning
+
+
+@pytest.mark.parametrize("text", [
+    None,
+    "model_list: [",
+    "- just a list\n",
+    "model_list:\n- model_name: bge-m3\n  model_info: broken\n",
+], ids=["missing", "not yaml", "not a mapping", "malformed entry"])  # fmt: skip
+def test_an_unreadable_installed_configuration_still_stops_the_upgrade(tmp_path, text):
+    config = _config(tmp_path)
+    if text is not None:
+        path = config / model_routes.LITELLM_CONFIG
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    docker = Docker({"collections": [["docs", "bge-m3"]]})
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
+    assert warnings == []
+    [finding] = findings
+    assert "bge-m3 (collection docs)" in finding
+    assert "Whether this was so before the upgrade is not known" in finding
+    assert "'papaia-ctl start' makes it known" in finding
+
+
+@pytest.mark.parametrize("setting", ["QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY"])
+def test_a_service_on_the_master_key_still_stops_the_upgrade(tmp_path, setting):
+    config = _installed(_config(tmp_path))
+    _rag_keys(config, setting, "sk-synthetic-master")
+    docker = Docker({"collections": [["docs", "bge-m3"]]})
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
+    assert warnings == []
+    [finding] = findings
+    assert "still hold the gateway's master key" in finding
+    assert "'papaia-ctl start' makes it known" in finding
+
+
+def test_a_service_on_a_module_key_does_not_stop_the_upgrade(tmp_path):
+    config = _installed(_config(tmp_path))
+    _rag_keys(config, "QI_EMBEDDING_API_KEY", "sk-synthetic-module")
+    docker = Docker({"collections": [["docs", "bge-m3"]]})
+    findings, warnings = rag_models.upgrade_findings(config, ROUTES, run=docker)
+    assert findings == []
+    assert "bge-m3" in warnings[0]
 
 
 def test_collections_on_routes_pass(tmp_path):
@@ -330,8 +424,9 @@ def test_a_distributed_installation_is_not_checked(tmp_path, monkeypatch):
 
 @pytest.fixture
 def preflight(monkeypatch, tmp_path):
-    """The preflight with every other check passing and the gateway rendering ROUTES."""
-    config = _config(tmp_path)
+    """The preflight with every other check passing, the installed gateway configuration
+    serving bge-m3 and the target's rendering ROUTES without it."""
+    config = _installed(_config(tmp_path), BGE)
     (tmp_path / "src" / "ai" / "litellm").mkdir(parents=True)
     (tmp_path / "src" / "ai" / "litellm" / "config.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(render_core, "BASE_RENDER_TARGETS", [model_routes.LITELLM_CONFIG])
@@ -364,6 +459,26 @@ def test_the_preflight_only_warns_while_migrations_are_due(preflight):
     )
     assert findings == []
     assert "bge-m3" in warnings[0]
+
+
+@pytest.mark.parametrize(("entries", "status"), [((BGE,), 3), ((), 0)],
+                         ids=["route taken away", "no route before"])  # fmt: skip
+def test_the_preflight_command_stops_only_for_a_route_it_would_take_away(
+    preflight, capsys, entries, status
+):
+    config, target = preflight
+    _installed(config, *entries)
+    args = argparse.Namespace(
+        config_dir=str(config),
+        repo_root=str(target),
+        kept_restore_point=False,
+        migrations_due=False,
+        external_proxy_checked=False,
+    )
+    assert cli.cmd_upgrade_preflight(args) == status
+    err = capsys.readouterr().err
+    assert err.startswith("ERROR: " if status else "WARNING: ")
+    assert "bge-m3" in err
 
 
 def test_the_preflight_does_not_judge_a_refused_gateway_configuration(preflight, monkeypatch):

@@ -601,8 +601,15 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Gateway-Konfiguration (Aliase, LocalAI-Modelle, Overlay). Ein Embedding-Modell, das nur in
   der Admin-Oberfläche von LiteLLM angelegt ist, steht auf keinem Schlüssel; die Sammlungen
   dieses Modells werden dann weder durchsucht noch befüllt. `doctor rag` meldet dafür einen
-  Fehler und nennt Modell und Sammlungen; `papaia-ctl upgrade` hält ab 1.15 vor jeder Änderung
-  an. Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
+  Fehler und nennt Modell und Sammlungen. `papaia-ctl upgrade` hält ab 1.15 nur dann vor jeder
+  Änderung an, wenn erst das Upgrade die Route wegnähme: Die installierte Gateway-Konfiguration
+  führt das Modell als Embedding-Route, die des Ziels nicht. Hatte das Modell schon vorher keine
+  Route, warnt es mit Modell, Sammlungen und Reparaturweg und läuft weiter; `doctor rag` meldet
+  den Fehler, bis die Route da ist. Ist der Stand vor dem Upgrade unbekannt (installierte
+  Gateway-Konfiguration nicht lesbar, oder die RAG-Dienste halten noch den Hauptschlüssel),
+  hält es ebenfalls an; `papaia-ctl start` klärt beides, danach das Upgrade wiederholen.
+  Solange Migrationen des Core fällig sind, warnt es nur.
+  Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
   Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
   Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der
   Admin-Oberfläche auf einem Server außerhalb des Stacks kommt erst nach dem Upgrade ins

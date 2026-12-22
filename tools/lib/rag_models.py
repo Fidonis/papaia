@@ -9,9 +9,12 @@ collection whose model is no such route can no longer be searched or filled: a m
 in LiteLLM's Admin UI, or an overlay entry without `model_info.mode: embedding`
 (Fidonis/papaia#915).
 
-`upgrade` stops in its preflight and `doctor rag` fails for such a collection. The preflight
-is the code of the installed release run against the target's tree, so the upgrade from 1.14
-does not make this check; the change manifest of 1.15.0 says what to do. The models
+`doctor rag` fails for such a collection. The preflight of `upgrade` stops for it when the
+upgrade itself would take the route away: the installed gateway configuration serves the model
+and the target's does not. A collection whose model had no route before is a warning only, the
+upgrade changes nothing for it. The preflight is the code of the installed release run against
+the target's tree, so the upgrade from 1.14 does not make this check; the change manifest of
+1.15.0 says what to do. The models
 are read inside the running search server's container with its interpreter: Qdrant's
 api-key stays in that container's environment and is never part of a command line, an
 output or a log. Only the collection and model names come back.
@@ -25,7 +28,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, model_routes, rag_images, status, topology
+from . import common, model_gateway, model_routes, rag_images, status, topology
 
 SEARCH_SERVICE = rag_images.SEARCH_SERVICE
 RAG_PROFILE = "rag"
@@ -176,6 +179,25 @@ def unrouted_message(missing: dict[str, list[str]], where: str) -> str:
     )
 
 
+def already_unrouted_message(missing: dict[str, list[str]]) -> str:
+    """The upgrade's warning for `missing` (unrouted()): models the installed gateway
+    configuration routes no embeddings to either."""
+    models = "; ".join(
+        f"{shown(model)} ({_collections(names)})" for model, names in missing.items()
+    )
+    many = len(missing) > 1
+    return (
+        f"the RAG collections embed with {'models' if many else 'a model'} that "
+        f"{'were' if many else 'was'} no embedding route before this upgrade either: "
+        f"{models}. This does not stop the upgrade; these collections stay unsearchable and "
+        "unfilled until the route exists. To repair, add each model to "
+        "$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml "
+        "under the same name with model_info.mode: embedding (a model server outside the "
+        "stack over https only), then run 'papaia-ctl start' and 'papaia-ctl doctor rag' "
+        f"({DOC})"
+    )
+
+
 def unread_message(reason: str) -> str:
     """The warning when the models of the collections cannot be read."""
     return (
@@ -186,6 +208,20 @@ def unread_message(reason: str) -> str:
 
 
 # ── upgrade ────────────────────────────────────────────────────────────────
+
+
+def installed_routes(config_dir: Path) -> tuple[list[str] | None, str]:
+    """(embedding routes the RAG services have before the upgrade, "") or (None, why that is
+    not known). Known from the rendered gateway configuration of the installed release, and
+    only while the services hold module keys: the gateway's master key, which they held up
+    to 1.14, also reaches models that are in no configuration."""
+    config_dir = Path(config_dir)
+    if any(model_gateway.holds_master_key(config_dir, m) for m in model_gateway.ROUTE_NEEDS):
+        return None, "the RAG services still hold the gateway's master key"
+    try:
+        return model_routes.embedding_aliases(model_routes.load_rendered(config_dir)), ""
+    except model_routes.ModelRoutesError as exc:
+        return None, str(exc)
 
 
 def search_container(config_dir: Path, run: Runner) -> str | None:
@@ -209,7 +245,9 @@ def upgrade_findings(
 ) -> tuple[list[str], list[str]]:
     """(findings, warnings) of the upgrade's preflight: every collection's model is an
     embedding route of the target release's gateway configuration, `litellm_text` (the dry
-    render of `ai/litellm/config.yaml`, None when it was refused or is not rendered).
+    render of `ai/litellm/config.yaml`, None when it was refused or is not rendered). A model
+    without such a route is a finding when the installed configuration routes it or when that
+    is not known (installed_routes), and a warning when it had no route before either.
 
     Skipped without the profiles rag and litellm and when the render was refused (that
     refusal is a finding of its own). A distributed installation and a search server that
@@ -239,4 +277,16 @@ def upgrade_findings(
     missing = unrouted(models, routes)
     if not missing:
         return [], []
-    return [unrouted_message(missing, "the target release's gateway configuration")], []
+    target = "the target release's gateway configuration"
+    before, unknown = installed_routes(Path(config_dir))
+    if before is None:
+        return [
+            f"{unrouted_message(missing, target)}. Whether this was so before the upgrade "
+            f"is not known: {unknown}. 'papaia-ctl start' makes it known (it renders the "
+            "gateway configuration and replaces a master key); repeat the upgrade after it"
+        ], []
+    lost = {m: names for m, names in missing.items() if m in before}
+    old = {m: names for m, names in missing.items() if m not in before}
+    findings = [unrouted_message(lost, target)] if lost else []
+    warnings = [already_unrouted_message(old)] if old else []
+    return findings, warnings

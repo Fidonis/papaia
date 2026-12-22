@@ -113,8 +113,15 @@ What notices it:
   embedding route of the rendered gateway configuration. The message names the models and
   their collections.
 - `papaia-ctl upgrade` from 1.15 on makes the same check against the target release's
-  configuration before it changes anything, and stops. While migrations of the core are due
-  it only warns, as it does for a refused render, since a migration may change the overlay.
+  configuration before it changes anything. It stops only for a model the upgrade itself would
+  take the route from: the installed gateway configuration serves it as an embedding route and
+  the target's does not. For a model that had no route before the upgrade either it warns with
+  the model, its collections and the repair, and goes on; `doctor rag` keeps failing until the
+  route exists. It also stops where the state before the upgrade is not known: the installed
+  gateway configuration cannot be read, or the RAG services still hold the gateway's master
+  key; `papaia-ctl start` settles both, repeat the upgrade after it. While migrations of the
+  core are due it only warns, as it does for a refused render, since a migration may change
+  the overlay.
 - Both only warn when the search server does not run or cannot read Qdrant, so a stopped
   installation can still be upgraded; check the models by hand then. A distributed
   installation is not checked by `upgrade`.
