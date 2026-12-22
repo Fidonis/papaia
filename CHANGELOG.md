@@ -28,6 +28,16 @@ based on merged pull requests; this file mirrors the published releases.
   an entry; then run `papaia-ctl start` and `papaia-ctl doctor rag`. See `docs/rag.md`,
   "Embedding models at the upgrade", for an example
   ([#915](https://github.com/Fidonis/papaia/issues/915)).
+- **New chats of a model spec start with web search and file search.** Every model spec of the
+  rendered `librechat.yaml` (own specs in the overlay, specs of add-ons) now preselects both,
+  unless the spec sets `webSearch` or `fileSearch` itself. Web search is preselected only while
+  the `librechat-websearch` profile is on, and not by default in security profile `kritis`,
+  since the queries a model builds from a chat leave the installation. To switch the
+  preselection off, run `papaia-ctl settings set chat.default_tools none` (or `fileSearch` for
+  file search only), then `papaia-ctl start`. Users can still tick or untick a tool in a chat.
+  The shipped `librechat.yaml` has no model specs: without specs of your own or of an add-on
+  nothing changes. From this release on, `start` recreates LibreChat whenever its rendered
+  `librechat.yaml` changed ([#904](https://github.com/Fidonis/papaia/issues/904)).
 
 ## [1.14.0] - 2026-12-17
 
