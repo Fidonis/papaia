@@ -618,6 +618,9 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
         if not name or (names is not None and name not in names):
             continue
         addon_path = deployment.resolve_addon_path(addon, repo_root)
+        if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
+            print(f"  clients of add-on {name} skipped: {found[0]}", file=sys.stderr)
+            continue
         manifest, _ = deployment.load_addon_manifest(addon_path)
         entries = managed_clients(manifest or {})
         if not entries:

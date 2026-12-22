@@ -367,9 +367,9 @@ def offer(
     identity = nl.install_identity(
         own_names=bool(own),
         catalog=None if origin is None else origin.state.identity,
-        platform_catalog=origin is not None and origin.state.platform,
+        platform_catalog=origin is not None and origin.platform,
     )
-    foreign = origin is not None and not origin.state.platform
+    foreign = origin is not None and not origin.platform
     version = addon_upgrade.manifest_version(manifest) or ""
     catalog_register = None
     if origin is None:
@@ -387,10 +387,10 @@ def offer(
         handle = origin.state.handle
         content = _catalog_content(config_dir, addon_path, module, origin)
         source = f"catalog '{handle}' ({origin.state.source})"
-        ref, catalog_content = origin.state.ref or origin.state.content, origin.state.content
+        ref, catalog_content = origin.ref or origin.content, origin.content
         if own or foreign:
             try:
-                catalog_register = origin.state.register()
+                catalog_register = origin.register()
             except nl.InvalidRegister as exc:
                 raise NamesError(f"the names of catalog '{handle}': {exc}") from None
     roles, accounts, audiences = _details(manifest, register)
@@ -595,7 +595,7 @@ def installed_identity(
     return nl.install_identity(
         own_names=own,
         catalog=None if origin is None else origin.state.identity,
-        platform_catalog=origin is not None and origin.state.platform,
+        platform_catalog=origin is not None and origin.platform,
     )
 
 
@@ -934,18 +934,24 @@ def restricted(config_dir: Path, module: str, addon_path: Path, manifest: Mappin
         origin = origin_of(config_dir, addon_path)
     except NamesError:
         return True
-    return origin is not None and not origin.state.platform
+    return origin is not None and not origin.platform
 
 
-def start_refusal(
-    config_dir: Path, module: str, addon_path: Path, manifest: Mapping
-) -> str | None:
-    """Why a confirmed add-on is not started: what lies there is not what was confirmed."""
+_CHANGED = "it was changed after it was confirmed"
+
+
+def unverified(
+    config_dir: Path, module: str, addon_path: Path, manifest: Mapping | None = None
+) -> tuple[str, nl.Provenance | None] | None:
+    """(why, record) where what lies at `addon_path` is not what was confirmed for `module`,
+    or that cannot be told; None otherwise, also for an add-on that needed no confirmation."""
     try:
         recorded = read_records(config_dir).provenance.get(module)
     except NamesError as exc:
+        if manifest is None:
+            manifest = deployment.load_addon_manifest(addon_path)[0] or {}
         if restricted(config_dir, module, addon_path, manifest):
-            return f"addon '{module}': what was confirmed cannot be read: {exc}"
+            return f"what was confirmed cannot be read: {exc}", None
         _warn(f"the record of add-on names cannot be used: {exc}")
         return None
     if recorded is None or recorded.confirmation is None:
@@ -957,9 +963,19 @@ def start_refusal(
         else:
             content = _catalog_content(config_dir, addon_path, module, origin)
     except NamesError as exc:
-        return f"addon '{module}': {exc}"
-    if content == recorded.content:
+        return str(exc), recorded
+    return None if content == recorded.content else (_CHANGED, recorded)
+
+
+def start_refusal(
+    config_dir: Path, module: str, addon_path: Path, manifest: Mapping
+) -> str | None:
+    """Why a confirmed add-on is not started: what lies there is not what was confirmed."""
+    found = unverified(config_dir, module, addon_path, manifest)
+    if found is None:
         return None
+    if found[0] != _CHANGED:
+        return f"addon '{module}': {found[0]}"
     return (
         f"addon '{module}' was changed after it was confirmed, so it is not started. "
         f"'papaia-ctl addon install {module} --path={addon_path}' shows it again to confirm."

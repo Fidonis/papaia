@@ -520,6 +520,44 @@ def test_the_client_sync_leaves_out_a_client_the_add_on_may_not_export(world, ca
     assert "other.json" in capsys.readouterr().err
 
 
+def _loaded(world: dict) -> tuple[rs.Register, list[rs.Module]]:
+    register = rs.load_register(config_dir=world["config"])
+    modules = rs.load_modules(
+        world["config"], world["repo"], None, register.installed_modules()
+    )
+    return register, modules
+
+
+def test_the_sync_does_not_read_a_changed_manifest(world, capsys):
+    """Same names, other details: the realm is planned from the confirmed names alone, the
+    service account stays, and the client exports are not applied."""
+    client = {"keycloak": {"clients": ["client.json"],
+                           "client_secrets": {"client.json": {"secret_env": "ACME_TOKEN"}}}}
+    _acme(world["acme"], integration=client)
+    (world["acme"] / "client.json").write_text(
+        json.dumps({"clientId": "acme-web", "fullScopeAllowed": False}), encoding="utf-8"
+    )
+    assert _install(world, capsys) == 0
+    _, [module] = _loaded(world)
+    assert module.changed is None and module.exposes
+    assert [c["clientId"] for c in kcs.addon_clients(world["config"], world["repo"])] == [
+        "acme-web"
+    ]
+
+    _acme(world["acme"], integration=client, client_keys=[{"client": "mcp-acme"}])
+    register, modules = _loaded(world)
+    [module] = modules
+    assert module.changed and module.exposes == [] and module.client_keys is None
+    plan = rs.build_plan(register, modules, [])
+    assert plan.warnings[0].startswith("add-on acme differs")
+    assert "svc-acme-sync" in plan.held_accounts
+    assert ("svc-acme-sync", rs._owner_value("acme")) in plan.held_declared
+    assert "svc-acme-sync" not in plan.clients
+    capsys.readouterr()
+    assert kcs.addon_clients(world["config"], world["repo"]) == []
+    assert "changed after it was confirmed" in capsys.readouterr().err
+
+
 def _ctl(world: dict, capsys, *args: str) -> tuple[int, str]:
     capsys.readouterr()
     code = cli.main(
