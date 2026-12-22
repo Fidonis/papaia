@@ -7,7 +7,10 @@ The sync runs against the in-memory Admin API (tests/realm_fake.py).
 
 from __future__ import annotations
 
+import argparse
 import os
+import shutil
+import signal
 import stat
 import sys
 from dataclasses import replace
@@ -17,9 +20,11 @@ import pytest
 import yaml
 from install_helpers import Installation
 
-from lib import audit, cli_addon, common, render_core
+from lib import audit, cli_addon, common, envtree, render_core
 from lib import name_layers as nl
+from lib import pairing_approval as pa
 from lib import realm_sync as rs
+from tests import test_chat_optin as chat
 from tests.realm_fake import FakeRealm
 from tests.test_name_layers import CATALOG, COMMIT, DIGEST, installation
 from tests.test_realm_sync import _pairings, _studio
@@ -564,6 +569,111 @@ def test_a_certificate_of_names_that_are_gone_is_taken_back(config_dir, manifest
     assert AUDIENCE not in audit.load_sources(config_dir)
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_an_add_on_with_names_of_its_own_is_no_source_of_a_platform_audience(
+    config_dir, manifests, damaged
+):
+    path = _write_register(config_dir, *_rows())
+    if damaged:
+        _break_not_json(path)
+    claim = {"exposes": [{"audience": "mcp-wiki"}, {"audience": AUDIENCE}]}
+    manifests["acme"] = claim
+
+    assert "mcp-wiki" not in cli_addon.addon_source_owners(config_dir, config_dir)
+
+    manifests["wiki"] = {"exposes": [{"audience": "mcp-wiki"}]}
+    assert cli_addon.addon_source_owners(config_dir, config_dir)["mcp-wiki"] == "wiki"
+
+
+# ─── chat and pairings ───────────────────────────────────────────────────
+
+
+def _acme_tool_server(tmp_path: Path) -> Path:
+    """The probe fixture as the add-on `acme`: a tool server with names of its own."""
+    addon = tmp_path / "addons" / "acme"
+    shutil.copytree(chat.FIXTURES / "addon-probe", addon)
+    manifest_path = addon / "papaia-app.yaml"
+    text = manifest_path.read_text(encoding="utf-8")
+    for old, new in (
+        ("name: probe\n", "name: acme\n"),
+        ("id: probe.echo", "id: acme.echo"),
+        ("mcp-probe", "mcp-acme"),
+        ("svc-probe-sync", "svc-acme-sync"),
+        ("probe-user", "acme-user"),
+    ):
+        text = text.replace(old, new)
+    manifest = yaml.safe_load(text)
+    manifest["networks"] = {"app_network": "${PAPAIA_PROJECT:-papaia}-acme-net"}
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    return addon
+
+
+@needs_kit
+def test_chat_opt_in_and_pairing_work_for_the_audience_of_an_installed_add_on(tmp_path):
+    inst = chat._installation(tmp_path)
+    register_path = _write_register(
+        inst.config,
+        _row("acme-user", "role"),
+        _row(ACCOUNT, "service-account"),
+        _row(AUDIENCE, "audience"),
+    )
+    verb = {"config_dir": str(inst.config), "repo_root": str(inst.repo), "name": "acme"}
+    install = argparse.Namespace(
+        **verb, path=str(_acme_tool_server(tmp_path)), version=None, force=False, node=None
+    )
+    assert cli_addon.cmd_addon_install(install) == 0
+    env = inst.config / "addons" / "acme" / ".env"
+    env.write_text(env.read_text(encoding="utf-8").replace("CHANGE_ME", "test-value"), "utf-8")
+    running = argparse.Namespace(**verb, all=False, state="running")
+    assert cli_addon.cmd_addon_state(running) == 0
+
+    assert chat._allow(inst, chat.ANNA, addon="acme", approve=AUDIENCE) == "allowed"
+    outcome = pa.approve(
+        inst.config, rs.reading_register(inst.config), "papaia-studio-gateway", AUDIENCE,
+        ["r"], person=chat.ANNA,
+    )  # fmt: skip
+    assert outcome == "confirmed"
+    chat._render(inst)
+
+    assert chat._chat_entries(inst)[AUDIENCE]["url"].endswith(f"/servers/{AUDIENCE}/mcp")
+    assert chat._listed(inst)[AUDIENCE].scope == f"aud-{AUDIENCE}"
+    tree = envtree.load_config_dir_tree(inst.config, inst.repo)
+    plan, _ = rs.installation_plan(tree, inst.config, inst.repo, person_policies=False)
+    assert plan.exchange_scopes[f"aud-{AUDIENCE}"] == AUDIENCE
+    assert f"aud-{AUDIENCE}" in plan.clients[chat.RELAY].optional_scopes
+    assert not plan.warnings
+
+    # A damaged register stops no render: the add-on leaves the chat, the pairings stay.
+    _break_not_json(register_path)
+    chat._render(inst)
+
+    assert AUDIENCE not in chat._chat_entries(inst)
+    assert chat._listed(inst) is None
+    recorded = rs.load_pairings(
+        rs.pairings_path(inst.config), rs.reading_register(inst.config)
+    )
+    assert {p.client for p in recorded if p.audience == AUDIENCE} == {
+        chat.RELAY, "papaia-studio-gateway",
+    }  # fmt: skip
+
+
+def test_a_fifo_in_place_of_the_register_blocks_no_command(config_dir):
+    nl.ensure_shared_folder(config_dir)
+    os.mkfifo(nl.installation_register_path(config_dir), 0o600)
+
+    def blocked(*_):
+        raise TimeoutError("still waiting for a writer")
+
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.alarm(20)
+    try:
+        with pytest.raises(rs.RealmSyncError, match="not a regular file"):
+            rs.load_register(config_dir=config_dir)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 # ─── papaia-connect ──────────────────────────────────────────────────────
 
 
@@ -595,6 +705,23 @@ def test_the_render_creates_the_folder_of_the_register_before_compose_would(tmp_
     folder.symlink_to(tmp_path)
     with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
         render_core.render(installation.config, installation.repo)
+
+
+def test_a_folder_of_another_account_is_used_as_it_is(config_dir, monkeypatch):
+    """Compose makes a missing folder as root; changing the mode of it is refused then."""
+    folder = config_dir / "security" / "names"
+    folder.mkdir(parents=True)
+    folder.chmod(0o755)
+
+    def refused(*_):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "fchmod", refused)
+    render_core.ensure_names_folder(config_dir)
+
+    folder.chmod(0o700)  # not readable for the service that mounts it
+    with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
+        render_core.ensure_names_folder(config_dir)
 
 
 # ─── what the layers never give ──────────────────────────────────────────
@@ -748,3 +875,61 @@ def test_a_root_run_below_group_folders_still_makes_the_folder_for_connect(
 
     folder = nl.installation_register_path(config_dir).parent
     assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+
+
+@pytest.fixture
+def chowns(monkeypatch) -> list[tuple[str, int, int]]:
+    """papaia-ctl run through `sudo`, simulated as in test_pairing_approval_root.py: the
+    effective uid is 0 and `fchown` is recorded instead of called."""
+    given: list[tuple[str, int, int]] = []
+
+    def fchown(fd: int, uid: int, gid: int) -> None:
+        given.append((Path(os.readlink(f"/proc/self/fd/{fd}")).name, uid, gid))
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", fchown)
+    return given
+
+
+def test_the_folder_for_connect_hands_what_a_root_run_creates_to_the_owner(config_dir, chowns):
+    config_dir.chmod(0o775)
+    owner = config_dir.stat()
+
+    render_core.ensure_names_folder(config_dir)
+
+    security = config_dir / "security"
+    assert stat.S_IMODE(security.stat().st_mode) == 0o700
+    assert stat.S_IMODE((security / "names").stat().st_mode) == 0o755
+    assert chowns == [
+        ("security", owner.st_uid, owner.st_gid),
+        ("names", owner.st_uid, owner.st_gid),
+    ]
+
+
+def test_a_root_run_follows_no_link_in_place_of_security(config_dir, tmp_path, chowns):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (config_dir / "security").symlink_to(elsewhere)
+    config_dir.chmod(0o775)
+
+    with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
+        render_core.ensure_names_folder(config_dir)
+
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o700
+    assert not list(elsewhere.iterdir())
+    assert chowns == []
+
+
+def test_a_root_run_through_a_linked_configuration_directory_behaves_as_before(
+    config_dir, tmp_path, chowns
+):
+    _write_provenance(
+        config_dir, roles=("paperless-user",), service_accounts=(), audiences=("mcp-paperless",)
+    )
+    linked = tmp_path / "linked"
+    linked.symlink_to(config_dir)
+
+    assert _view(rs.load_register(config_dir=linked)) == _view(rs.load_register())
+    render_core.ensure_names_folder(linked)
+
+    assert stat.S_IMODE((config_dir / "security" / "names").stat().st_mode) == 0o755

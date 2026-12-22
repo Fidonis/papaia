@@ -600,15 +600,25 @@ def _audience_servers(
     """MCP source -> who serves its audience: the add-ons of `manifests` whose `exposes`
     declares it, and `core profile <name>` for an enabled core profile that does. The
     audience of an installed add-on is served by the add-on the installation register gives
-    it, whatever its manifest says now, and by no other."""
+    it, whatever its manifest says now, and by no other. An add-on with names of its own
+    serves no platform audience the register does not give it by name; while the register
+    cannot be used, that is one whose manifest names an audience outside the platform's."""
     servers: dict[str, set[str]] = {}
     register = realm_sync.reading_register(config_dir)
     installed = {
         row.name: row.owner for row in register.installed.values() if row.kind == "audience"
     }
     platform_sources = set(audit.AUDIENCE_SOURCES)
+    own_names = register.installed_modules()
     for name, manifest in manifests:
-        for audience in _served_audiences(manifest) & platform_sources:
+        declared = _served_audiences(manifest)
+        if register.degraded and declared - register.audiences:
+            continue
+        for audience in declared & platform_sources:
+            if name in own_names and realm_sync.audience_claim_refusal(
+                register, name, audience, register.owners
+            ):
+                continue
             servers.setdefault(audience, set()).add(name)
         for audience, owner in installed.items():
             if owner == name:

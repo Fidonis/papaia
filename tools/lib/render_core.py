@@ -311,9 +311,8 @@ def unreadable_paths(config_dir: Path) -> list[str]:
 def ensure_names_folder(config_dir: Path) -> None:
     """The folder of the installation register, which papaia-connect mounts: made before
     Compose would create it as root. A link in its place would mount whatever it points
-    to. Where a root run does not trust the folders above it (writable by the group, as
-    `setup` leaves them under umask 002), it is made like every other folder of the render
-    and handed to the owner of the configuration directory."""
+    to. Where a root run takes no state file (a linked or group-writable configuration
+    directory), the folder is made by `_open_names_folder`."""
     from . import config_owner  # POSIX only
 
     folder = name_layers.installation_register_path(config_dir).parent
@@ -325,11 +324,32 @@ def ensure_names_folder(config_dir: Path) -> None:
         if not config_owner.refused_for_root(config_dir, "security"):
             raise RenderError(f"names of installed add-ons: {exc}") from exc
         try:
-            folder.mkdir(parents=True, exist_ok=True)
-            folder.chmod(0o755)
-        except OSError as failed:
+            _open_names_folder(Path(config_dir), folder)
+        except (OSError, config_owner.OwnerError) as failed:
             raise RenderError(f"names of installed add-ons: {failed}") from failed
-        config_owner.give_back(config_dir, ("security/names",))
+
+
+def _open_names_folder(config_dir: Path, folder: Path) -> None:
+    """The folder of the installation register for a root run where the group may write:
+    every folder is opened below its parent, never through a link, a missing one is handed
+    to the owner of the configuration directory (lib/config_owner.py), and only the folder
+    of the register is made readable for the service that mounts it."""
+    from . import config_owner  # POSIX only
+
+    # The configuration directory is the one the command was given, linked or not.
+    path = config_dir.resolve()
+    fd = os.open(path, config_owner.DIR_FLAGS)
+    try:
+        owner = config_owner.owner_of(os.fstat(fd))
+        for part in folder.relative_to(config_dir).parts:
+            path = path / part
+            below = config_owner.open_folder(fd, part, owner, path, create=True)
+            os.close(fd)
+            fd = below
+            config_owner.check_folder(fd, (0, owner[0]), path, private=False)
+        os.fchmod(fd, 0o755)
+    finally:
+        os.close(fd)
 
 
 def render(config_dir: Path, repo_root: Path) -> None:

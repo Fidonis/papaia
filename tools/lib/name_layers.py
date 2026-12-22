@@ -860,8 +860,10 @@ def read_state(config_dir: Path, path: Path) -> bytes | None:
         return None
     folder = found[0]
     try:
+        # Without O_NONBLOCK a FIFO in place of the file would block the command for good.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+            fd = os.open(path.name, flags, dir_fd=folder)
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -916,7 +918,10 @@ def ensure_shared_folder(config_dir: Path) -> None:
     path = installation_register_path(config_dir)
     folder, _ = _open_folder(config_dir, path, create=True)
     try:
-        os.fchmod(folder, 0o755)
+        # Only where the mode differs: Compose makes a missing folder 0755 as root, and
+        # changing the mode of another account's folder is refused even to the same one.
+        if stat.S_IMODE(os.fstat(folder).st_mode) != 0o755:
+            os.fchmod(folder, 0o755)
     except OSError as exc:
         raise StateError(f"{path.parent} cannot be made readable: {exc}") from None
     finally:

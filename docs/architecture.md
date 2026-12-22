@@ -856,7 +856,9 @@ add-on brings outside the platform register: roles, service accounts and audienc
 the allow lists, the pairing and chat commands, the platform catalog and the audit source
 certificates. An installed audience gets a bearer-only client without token exchange, and
 a service account of such an add-on gets roles of its own module and `prefs-read` and
-audiences of its own namespace only; the rest is left out and named in the output.
+audiences of its own namespace only; the rest is left out and named in the output. It serves
+no platform audience the register does not give it by name, neither in the realm nor as the
+source of an audit certificate.
 
 - The register is missing and nothing records a confirmation: the platform register alone
   counts.
@@ -864,9 +866,10 @@ audiences of its own namespace only; the rest is left out and named in the outpu
   the rules, or is missing although `security/addon-provenance.json` records confirmed
   names: the sync refuses and changes nothing (exit 2). Commands that only read warn, name
   the file and know no installed name until it is restored.
-- A run as root (`sudo`) also refuses a register below a configuration directory or
-  `security/` that group or others may write, which is how `setup` leaves them under
-  `umask 002` (`chmod go-w` on both). Without a register such a run behaves as before.
+- A run as root (`sudo`) also refuses a register where the configuration directory is a
+  link, or where group or others may write it or `security/`, which is how `setup` leaves
+  them under `umask 002` (`chmod go-w` on both). Without a register such a run behaves as
+  before.
 - The manifest of an add-on no longer declares exactly its confirmed names: the sync plans
   that add-on from its confirmed names, leaves its service accounts and the policies of its
   audiences as they are, creates nothing from the new declarations and warns. Installing or
