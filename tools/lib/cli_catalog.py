@@ -146,7 +146,10 @@ def _confirmed(args: argparse.Namespace, proposal: cs.Proposal, command: str) ->
             return None
         problem = "the hash given with --accept is not the one of what would be accepted now"
     elif not args.json and sys.stdin.isatty():
-        answer = input("Accept these names and this content? Type 'yes': ")
+        try:
+            answer = input("Accept these names and this content? Type 'yes': ")
+        except EOFError:
+            answer = ""
         if answer.strip() == "yes":
             return None
         print("Not confirmed; nothing was changed.", file=sys.stderr)
@@ -302,7 +305,9 @@ def _row(config_dir: Path, handle: str) -> dict:
         state = cs.load(config_dir, handle)
         if state is None:
             return {"catalog": handle, "error": "no state"}
-        register = state.register()
+        # What was accepted, not checked again: a newer platform register may hold one of
+        # its names by now, and the catalog is still listed and can be detached.
+        names = state.names or {}
         return {
             "catalog": handle,
             "identity": state.identity,
@@ -313,7 +318,7 @@ def _row(config_dir: Path, handle: str) -> dict:
             "key": state.fingerprint,
             "content": state.content,
             "path": str(cs.content_root(config_dir, handle, state.content)),
-            "publisher": None if register is None else register.publisher,
+            "publisher": names.get("publisher"),
             "serial": state.serial,
             "namespaces": sorted(state.namespaces),
             "installed": sorted(cs.installed_from(config_dir, handle, state.identity)),

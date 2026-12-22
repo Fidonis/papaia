@@ -3,9 +3,9 @@
 A catalog is foreign input. Nothing here runs anything of it: a Git catalog is fetched
 into a temporary repository with hooks, submodules and attribute filters off, its tree is
 checked before a file is written, and every file is compared with its blob. A directory is
-walked without following links. Either way the result is a list of regular files and of
-links that stay inside the catalog, within fixed limits; `write_tree` puts that list into
-a folder, following no link on the way.
+walked and read without following a link in any part of a path. Either way the result is a
+list of regular files and of links that stay inside the catalog, within fixed limits;
+`write_tree` puts that list into a folder, following no link on the way.
 
 Credentials come from the host: its credential helpers and SSH configuration, or a token
 in a variable of the environment (`--token-env`), which reaches `git` through its
@@ -306,6 +306,8 @@ def git_argv(repository: Path, *args: str) -> list[str]:
         "protocol.allow=never",
         *(f"protocol.{protocol}.allow=always" for protocol in PROTOCOLS),
         "transfer.fsckObjects=true",
+        # Takes precedence over the line above; a setting of the host must not switch it off.
+        "fetch.fsckObjects=true",
         "transfer.unpackLimit=1",
         "fetch.unpackLimit=1",
         "submodule.recurse=false",
@@ -456,9 +458,15 @@ def _shipped(name: str) -> bool:
     return not lowered.startswith(".env") or lowered == ".env.example"
 
 
-def _read_file(path: Path, limit: int) -> bytes:
+def _read_file(path: Path, limit: int, folder: int | None = None) -> bytes:
+    """The bytes of a regular file; with the descriptor `folder`, of the file of that name
+    in it."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(
+            path if folder is None else path.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=folder,
+        )
     except OSError as exc:
         raise CatalogSourceError(f"{path} cannot be read: {exc}") from None
     with os.fdopen(fd, "rb") as handle:
@@ -470,30 +478,62 @@ def _read_file(path: Path, limit: int) -> bytes:
     return data
 
 
+@contextlib.contextmanager
+def _directory(path: Path) -> Iterator[int]:
+    """A descriptor of the directory `path`, absolute and resolved, following no link in
+    any part of it: a folder that is swapped for a link while the catalog is read must not
+    lead to files outside it."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    # The folders on the way only need to be passed through, not listed.
+    through = flags | getattr(os, "O_PATH", os.O_RDONLY)
+    fd = None
+    try:
+        fd = os.open(path.anchor, through)
+        for number, part in enumerate(path.parts[1:], 2):
+            last = number == len(path.parts)
+            below = os.open(part, flags | os.O_RDONLY if last else through, dir_fd=fd)
+            os.close(fd)
+            fd = below
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        raise CatalogSourceError(f"{path} cannot be read (a link is refused): {exc}") from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _local_tree(root: Path) -> tuple[list[Entry], Callable[[Entry], bytes]]:
-    """The files and links below `root`, links not followed."""
+    """The files and links below the resolved directory `root`, links not followed."""
     entries: list[Entry] = []
     limits = _Limits()
     targets: dict[str, str] = {}
     pending = [("", 0)]
     while pending:
         prefix, depth = pending.pop()
-        folder = root / prefix
-        try:
-            with os.scandir(folder) as scan:
-                found = sorted(scan, key=lambda e: e.name)
-        except OSError as exc:
-            raise CatalogSourceError(f"{folder} cannot be read: {exc}") from None
-        for item in found:
-            if not _shipped(item.name):
-                continue
-            path = prefix + _name(item.name)
-            info = item.stat(follow_symlinks=False)
+        with _directory(root / prefix) as folder:
+            try:
+                names = sorted(os.listdir(folder))
+                found = [
+                    (name, os.stat(name, dir_fd=folder, follow_symlinks=False))
+                    for name in names
+                    if _shipped(name)
+                ]
+                links = {
+                    name: os.readlink(name, dir_fd=folder)
+                    for name, info in found
+                    if stat.S_ISLNK(info.st_mode)
+                }
+            except OSError as exc:
+                raise CatalogSourceError(f"{root / prefix} cannot be read: {exc}") from None
+        for name, info in found:
+            path = prefix + _name(name)
             if stat.S_ISDIR(info.st_mode):
                 limits.directory(path, depth + 1)
                 pending.append((f"{path}/", depth + 1))
             elif stat.S_ISLNK(info.st_mode):
-                targets[path] = os.readlink(item.path)
+                targets[path] = links[name]
                 limits.file(path, len(os.fsencode(targets[path])), True)
                 entries.append(Entry(path, LINK, ""))
             elif stat.S_ISREG(info.st_mode):
@@ -506,7 +546,9 @@ def _local_tree(root: Path) -> tuple[list[Entry], Callable[[Entry], bytes]]:
     def read(entry: Entry) -> bytes:
         if entry.mode == LINK:
             return os.fsencode(targets[entry.path])
-        return _read_file(root / entry.path, MAX_FILE_BYTES)
+        path = root / entry.path
+        with _directory(path.parent) as folder:
+            return _read_file(path, MAX_FILE_BYTES, folder)
 
     return entries, read
 

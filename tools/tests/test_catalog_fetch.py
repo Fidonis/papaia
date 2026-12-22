@@ -156,6 +156,7 @@ def test_git_runs_without_hooks_and_over_https_and_ssh_only(tmp_path):
         "protocol.https.allow=always",
         "protocol.ssh.allow=always",
         "transfer.fsckObjects=true",
+        "fetch.fsckObjects=true",
         "submodule.recurse=false",
     } <= settings
     assert not any(s.startswith("protocol.file") or s.startswith("protocol.ext") for s in settings)
@@ -398,6 +399,20 @@ def test_a_directory_with_something_else_is_refused(tmp_path, kind):
         (folder / "a\x1bb").write_text("x")
     with pytest.raises(cf.CatalogSourceError):
         local(tmp_path, folder)
+
+
+def test_a_folder_swapped_for_a_link_while_it_is_read_is_not_followed(tmp_path):
+    folder, outside = tmp_path / "catalog", tmp_path / "outside"
+    (folder / "acme").mkdir(parents=True)
+    outside.mkdir()
+    (folder / "acme" / "a").write_text("shipped\n")
+    (outside / "a").write_text("private\n")
+    entries, read = cf._local_tree(folder)
+    assert read(entries[0]) == b"shipped\n"
+    (folder / "acme").rename(tmp_path / "gone")
+    os.symlink(outside, folder / "acme")
+    with pytest.raises(cf.CatalogSourceError):
+        read(entries[0])
 
 
 def test_a_copy_follows_no_link_that_lies_in_the_target(tmp_path):

@@ -6,11 +6,13 @@ repositories reached through a `url.insteadOf` rewrite of an https address.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import os
 import shutil
 import stat
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -319,6 +321,23 @@ def test_a_namespace_the_core_takes_later_stops_the_refresh(
     code, document = installation.refresh("acme")
     assert code == 1 and "acme" in document["error"]
     assert installation.state("acme").serial == 1
+    assert installation.run("catalog-detach", "acme")[0] == 0
+
+
+def test_a_namespace_the_platform_takes_later_blocks_no_other_command(
+    installation, tmp_path, monkeypatch
+):
+    source = catalog(tmp_path / "acme", register())
+    installation.attached(source)
+    known = nl.platform()
+    grown = dataclasses.replace(known, modules=known.modules | {"acme"})
+    monkeypatch.setattr(nl, "platform", lambda *_: grown)
+    catalog(source, register(serial=2))
+    assert installation.refresh("acme")[0] == 1
+    code, document = installation.document("catalog-list")
+    row = document["catalogs"][0]
+    assert (code, row.get("publisher"), row.get("namespaces")) == (0, "Acme", ["acme"]), row
+    installation.attached(catalog(tmp_path / "zeta", register("zeta")))
     assert installation.run("catalog-detach", "acme")[0] == 0
 
 
@@ -769,6 +788,76 @@ def test_the_platform_catalog_is_recognised_by_its_address(url):
     assert not cs.CatalogState(
         "x", state.identity, url, True, None, None, None, "a" * 40, None, DIGEST
     ).platform
+
+
+@pytest.mark.parametrize(
+    "ref, platform",
+    [
+        (None, True), ("main", True), ("v1.7.0", True), ("releases/1.8.0", True),
+        ("refs/tags/v1.7.0", True), ("a" * 40, False), ("A" * 40, False), ("b" * 64, False),
+        ("pull/7/head", False), ("refs/pull/7/head", False), ("refs//pull/7/head", False),
+    ],
+)  # fmt: skip
+def test_only_a_ref_of_its_publisher_is_the_platform_catalog(ref, platform):
+    url = "https://github.com/Fidonis/papaia-addons"
+    state = cs.CatalogState(
+        "x", nl.catalog_identity(url, None), url, False, ref, None, None, "a" * 40, None, DIGEST
+    )
+    assert state.platform is platform
+
+
+# ─── a directory that changes under the core ─────────────────────────────
+
+
+def test_a_directory_catalog_that_became_a_link_is_not_read(installation, tmp_path):
+    source = catalog(tmp_path / "acme")
+    installation.attached(source)
+    keys = installation.config / "security" / "service-accounts"
+    keys.mkdir(parents=True)
+    (keys / "private.pem").write_text("private key\n")
+    source.rename(tmp_path / "moved")
+    os.symlink(installation.config / "security", source)
+    before = installation.snapshot()
+    code, document = installation.refresh("acme")
+    assert (code, document["status"]) == (1, "refused"), document
+    assert installation.snapshot() == before
+
+
+def test_a_directory_catalog_that_holds_the_configuration_by_now_is_not_read(
+    installation, tmp_path
+):
+    source = catalog(tmp_path / "acme")
+    installation.attached(source)
+    installation.config = installation.config.rename(source / "config")
+    before = installation.snapshot()
+    code, document = installation.refresh("acme")
+    assert (code, document["status"]) == (1, "refused"), document
+    assert installation.snapshot() == before
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads everything")
+def test_an_unreadable_state_folder_is_not_taken_for_no_catalog(installation, tmp_path):
+    installation.attached(catalog(tmp_path / "acme", register()))
+    folder = installation.config / "security" / "catalogs"
+    folder.chmod(0)
+    try:
+        with pytest.raises(cs.CatalogError, match="cannot be read"):
+            cs.confirmed_namespaces(installation.config)
+    finally:
+        folder.chmod(0o700)
+
+
+def test_the_end_of_input_at_the_question_confirms_nothing(installation, tmp_path, monkeypatch):
+    source = catalog(tmp_path / "acme", register())
+
+    def closed(_prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("sys.stdin", types.SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", closed)
+    code, _out, err = installation.run("catalog-add", str(source))
+    assert code == 1 and "Not confirmed" in err
+    assert installation.state("acme") is None
 
 
 # ─── the shell front end ─────────────────────────────────────────────────
