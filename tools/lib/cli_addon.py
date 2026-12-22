@@ -1043,7 +1043,8 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         interactive=_interactive(),
     )  # fmt: skip
     writer = held.enter_context(addon_names.writing(
-        config_dir, required=names.offer.restricted or confirmation is not None
+        config_dir, required=names.offer.restricted or confirmation is not None,
+        offer=names.offer,
     ))  # fmt: skip
     try:
         # Installed again: its realm clients and proxy hosts are kept from now on.
@@ -1847,7 +1848,8 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
         interactive=False,
     )  # fmt: skip
     writer = held.enter_context(addon_names.writing(
-        config_dir, required=names.offer.restricted or confirmation is not None
+        config_dir, required=names.offer.restricted or confirmation is not None,
+        offer=names.offer,
     ))  # fmt: skip
     kept = addon_names.snapshot(names.records, name)
 
@@ -2066,7 +2068,8 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
             command=f"papaia-ctl addon rollback {args.name}", interactive=False,
         )  # fmt: skip
         writer = held.enter_context(addon_names.writing(
-            config_dir, required=names.offer.restricted or confirmation is not None
+            config_dir, required=names.offer.restricted or confirmation is not None,
+            offer=names.offer,
         ))  # fmt: skip
 
     env_before = _bundle_env_text(config_dir, args.name)

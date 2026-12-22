@@ -486,8 +486,12 @@ papaia-ctl addon install acme --catalog=addons --accept-names=sha256:...
   `--accept-names=<addon>=<hash>`. `-y` bestätigt keine Namen.
 - Gezeigt werden Quelle, Inhalts-Hash, Rollen (auch, welche `papaia-admin` erhält),
   Dienstkonten, Audiences mit den Wirkungen ihrer Werkzeuge und die Images.
-- Ein Add-on wechselt nicht auf eine andere Quelle. Nach der Bestätigung geänderte Dateien
-  starten nicht; `addon install` zeigt das Add-on erneut.
+- Ein Add-on wechselt nicht von einem Katalog auf eine andere Quelle. Nach der Bestätigung
+  geänderte Dateien starten nicht; `addon install` zeigt das Add-on erneut, und der
+  Realm-Sync liest das geänderte Manifest nicht.
+- `Fidonis/papaia-addons` gilt nur über Standardzweig, Branch oder Tag als Plattform-Katalog.
+  Mit einem Commit-Hash eingebunden ist er ein Katalog wie jeder andere: Seine Add-ons, die
+  wie Plattformmodule heißen, werden abgelehnt.
 - Für alle Add-ons gilt: Ein exportierter Keycloak-Client gehört zum eigenen Modul
   (`<modul>[-...]`, `mcp-<modul>[-...]`) oder zu einer Plattform-Audience, die das Add-on
   bedient. Andere Exporte werden abgelehnt.

@@ -536,11 +536,28 @@ class Writer:
             raise NamesError(str(exc)) from None
 
 
+def _register_unwritable(config_dir: Path) -> str | None:
+    """Why the installation register cannot be written, with what repairs it."""
+    folder = nl.installation_register_path(config_dir).parent
+    if folder.is_dir() and not os.access(folder, os.W_OK | os.X_OK):
+        return (
+            f"{folder} is not writable for this account (Docker creates a missing bind mount "
+            f"source as root); run: sudo chown -R {os.getuid()}:{os.getgid()} {folder}"
+        )
+    try:
+        nl.ensure_shared_folder(config_dir)  # for a root run: no folder the group may write
+    except nl.StateError as exc:
+        return str(exc)
+    return None
+
+
 @contextlib.contextmanager
-def writing(config_dir: Path, *, required: bool) -> Iterator[Writer]:
+def writing(
+    config_dir: Path, *, required: bool, offer: Offer | None = None
+) -> Iterator[Writer]:
     """The lock of the state files. Where they or the audit log cannot be had, an add-on that
     needs a record (`required`) is refused, before any change, and any other goes on without
-    one. A lock another command holds refuses both."""
+    one. A lock another command holds refuses both. `offer`: what is about to be recorded."""
     from . import audit_outbox
 
     config_dir = Path(config_dir)
@@ -558,7 +575,13 @@ def writing(config_dir: Path, *, required: bool) -> Iterator[Writer]:
             _warn(f"the names of add-ons are not recorded: {exc}")
             writer.ready = False
         if required:
-            read_records(config_dir)  # what would refuse the write refuses before any change
+            # What would refuse the write refuses before any change.
+            records = read_records(config_dir)
+            if offer is not None and (
+                offer.own or any(r.owner == offer.module for r in records.register.entries)
+            ):
+                if problem := _register_unwritable(config_dir):
+                    raise NamesError(problem)
         yield writer
 
 

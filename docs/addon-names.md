@@ -41,7 +41,9 @@ Compose file names them. A new version of the same add-on is confirmed again.
 
 - A move to another source: an add-on installed from a catalog does not upgrade from another
   catalog or from a directory. Uninstall it and release its name with `papaia-ctl addon
-  forget`.
+  forget`. An add-on installed from a directory may move to a catalog, with a confirmation;
+  a catalog whose namespaces take in the module name of an installed add-on cannot be
+  attached.
 - From a catalog other than the platform catalog: an add-on named like a module of the
   platform.
 - A name held for an uninstalled add-on of another source.
@@ -53,6 +55,10 @@ A confirmed add-on starts only while its files are what was confirmed. Changed f
 refused by `addon start` and `start`; `addon install` with the same directory shows the
 add-on again. `.env` files and the directories the Compose file mounts writable inside the
 add-on are not part of the content.
+
+Of a confirmed add-on whose files changed, the realm sync and the client sync read no
+manifest: they plan its confirmed names only, leave its service accounts and clients as they
+are and say so.
 
 ## Client exports
 
@@ -88,6 +94,10 @@ Both are written by `papaia-ctl` only, with a row in the audit log per write. Th
 1.15.0 records the installed add-ons; it asks for no confirmation. From 1.15.0 on, `papaia-ctl
 upgrade` stops in its checks when the register or the compatibility matrix of the new release
 takes a name an installed add-on holds.
+
+Docker creates a missing bind mount source as root. Where `security/names/` was made that
+way, an add-on with names of its own is refused before any change until the folder belongs to
+the account that runs `papaia-ctl` again; the message names the `chown`.
 
 A run as root does not write into a configuration folder that group or others can write to.
 An add-on that needs a confirmation is then refused until `chmod go-w` has been applied to

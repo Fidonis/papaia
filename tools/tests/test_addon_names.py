@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -344,6 +345,56 @@ def test_a_held_lock_refuses_the_installation(world, capsys):
     assert _installed(world) == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into every folder")
+def test_a_register_folder_of_another_account_is_named_before_any_change(world, capsys):
+    accepted = _hash(world, capsys)
+    folder = nl.installation_register_path(world["config"]).parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o555)  # as Docker leaves a missing bind mount source: not ours to write
+    try:
+        assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    finally:
+        folder.chmod(0o755)
+    err = capsys.readouterr().err
+    assert f"{folder} is not writable for this account" in err and "sudo chown" in err
+    assert _installed(world) == []
+    assert not nl.provenance_path(world["config"]).exists()
+
+
+@pytest.fixture
+def sudo(world, monkeypatch):
+    """A root run below folders the group may write, as `setup` leaves them under umask 002;
+    the changes of owner a real one makes are left out."""
+
+    def simulate() -> None:
+        for folder in (world["config"], world["config"] / "security"):
+            folder.mkdir(exist_ok=True)
+            folder.chmod(0o775)
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        monkeypatch.setattr(os, "fchown", lambda *_: None)
+        monkeypatch.setattr(os, "chown", lambda *_, **__: None)
+
+    return simulate
+
+
+def test_a_root_run_below_group_folders_says_how_to_repair_them(world, capsys, sudo):
+    accepted = _hash(world, capsys)
+    sudo()
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    assert "chmod go-w" in capsys.readouterr().err
+    assert not nl.installation_register_path(world["config"]).exists()
+
+
+def test_a_root_run_below_group_folders_still_installs_a_platform_add_on(
+    world, sudo, monkeypatch
+):
+    sudo()
+    # The render checks the owner of keys a simulated root does not own; not at issue here.
+    monkeypatch.setattr(cli_addon, "_render_integration", lambda *_: None)
+    assert _paperless(world) == 0
+    assert "paperless" in _installed(world)
+
+
 # ─── upgrade and rollback ────────────────────────────────────────────────
 
 
@@ -374,6 +425,32 @@ def _confirmed_upgrade(world: dict, capsys) -> None:
     assert names.read_text(encoding="utf-8") == accepted
     assert _apply(world) == 4
     assert _apply(world, accept_names=accepted) == 0
+
+
+def test_a_directory_add_on_moves_to_a_catalog_that_claims_nothing_of_it(world, capsys):
+    """The weak identity of a directory may change, with a new confirmation."""
+    assert _install(world, capsys) == 0
+    assert _records(world).provenance["acme"].identity == "path"
+    source = catalog(world["tmp"] / "source")
+    _acme(source / "acme", "1.1.0")
+    code, out = _ctl(world, capsys, "catalog-add", str(source), "--json")
+    assert code == 4, out
+    accept = f"--accept={json.loads(out)['confirmation']}"
+    assert _ctl(world, capsys, "catalog-add", str(source), accept, "--json")[0] == 0
+    world["v2"] = addon_names.catalog_addon_path(world["config"], "source", "acme")
+    _confirmed_upgrade(world, capsys)
+    assert _records(world).provenance["acme"].identity.startswith("local:")
+
+
+def test_a_held_lock_refuses_the_upgrade(world, capsys):
+    first = _upgraded(world, capsys)
+    capsys.readouterr()
+    assert _plan(world, json=True) == 0
+    accepted = json.loads(capsys.readouterr().out)["names"]["hash"]
+    with nl.lock(world["config"]):
+        assert _apply(world, accept_names=accepted) == 2
+    assert "another papaia-ctl command" in capsys.readouterr().err
+    assert _records(world).provenance["acme"].content == first
 
 
 def test_a_new_version_is_confirmed_again(world, capsys):

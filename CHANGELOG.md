@@ -25,8 +25,9 @@ based on merged pull requests; this file mirrors the published releases.
   (`--accept-names=<hash>`, never `-y`); such an add-on declares `addon_api` 30. An installed
   add-on with such a name keeps running; its next `install` or `upgrade` asks for the
   confirmation and refuses a name that is not formed from its module name
-  (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`). See
-  `docs/addon-names.md`.
+  (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`).
+  `Fidonis/papaia-addons` attached as a catalog counts as the platform catalog only by its
+  default branch, a branch or a tag, not by a commit hash. See `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The
   search server and the ingester embed with module keys that hold the embedding routes of the
   gateway configuration only, no longer with the gateway's master key. A collection that
