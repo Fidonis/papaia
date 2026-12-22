@@ -1,0 +1,939 @@
+"""What `addon uninstall` and `addon forget` do about the names of an add-on (ADR 0049).
+
+Uninstall keeps the module name held for the identity it was installed from (a tombstone,
+lib/name_layers.py). The realm roles of the module are listed with their assignments and
+deleted after confirmation; its clients, service accounts and exchange scopes are removed by
+the realm sync (lib/uninstall_journal.py). `forget` releases the name once the realm holds
+nothing of the module any more.
+
+Deleting a role removes every assignment of it and cannot be undone. A role is therefore
+deleted only when all of this holds: the core marked it (`papaia.managed`), it was created
+for this module (`papaia.owner`), it is no platform role, the platform register does not
+give it to another module, and no other installed add-on or core profile declares or refers
+to it. What others need is read from every entry of deployment.yaml, switched off ones
+included; if one of them cannot be read, no role is deleted.
+
+Files are read where papaia-ctl runs. Keycloak is asked by the admin step
+`addon-roles-step`, which runs in the one-shot container where the host cannot reach the
+admin API (lib/keycloak_admin_path.py). That container mounts the active add-ons only, so the
+step gets what it needs to know on standard input and answers with one JSON line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.parse
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from . import (
+    addon_azp,
+    catalog,
+    common,
+    deployment,
+    envtree,
+    keycloak_admin_path,
+    name_layers,
+    realm_sync,
+    uninstall_journal,
+)
+from . import keycloak_role_sync as kcs
+
+STEP = "addon-roles-step"
+FORMAT = "papaia.addon-roles/1"
+# Exit statuses of `addon-uninstall-review` and `addon-forget`, read by lib/sh/addon.sh.
+DONE = 0
+REFUSED = 2
+CONFIRM = 10
+UNLISTED = 11
+
+WRITER = "papaia-ctl/addon"
+# How many users of a role are named; up to USER_LIMIT are counted.
+USER_SAMPLE = 10
+USER_LIMIT = 1000
+
+# papaia-connect takes service accounts of installed add-ons from the release that closes
+# Fidonis/papaia-connect#28. That release has to offer the removal of their bindings and keys,
+# which `forget` then has to call before it releases the name. None while no release that
+# takes them is pinned.
+CONNECT_ADDON_ACCOUNTS: tuple[int, int, int] | None = None
+_CONNECT_COMPOSE = Path("src") / "infra" / "connect" / "docker-compose.yml"
+_CONNECT_IMAGE = re.compile(r"papaia-connect:(\d+)\.(\d+)\.(\d+)")
+
+# What a state file that cannot be used raises.
+STATE_ERRORS = (name_layers.StateError, name_layers.InvalidRegister, OSError)
+
+
+class Unavailable(Exception):
+    """Keycloak cannot be asked; the message says why."""
+
+
+# ─── names ───────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Names:
+    roles: frozenset[str] = frozenset()
+    service_accounts: frozenset[str] = frozenset()
+    audiences: frozenset[str] = frozenset()
+
+    def __or__(self, other: Names) -> Names:
+        return Names(
+            self.roles | other.roles,
+            self.service_accounts | other.service_accounts,
+            self.audiences | other.audiences,
+        )
+
+    def __bool__(self) -> bool:
+        return bool(self.roles or self.service_accounts or self.audiences)
+
+
+def _recordable(values: object) -> frozenset[str]:
+    """The entries of `values` that can stand in a state file."""
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(
+        v
+        for v in values
+        if isinstance(v, str)
+        and len(v) <= name_layers.MAX_NAME_LENGTH
+        and name_layers.MODULE_NAME.fullmatch(v)
+    )
+
+
+def _field(entries: object, key: str) -> list:
+    if not isinstance(entries, list):
+        return []
+    return [e.get(key) for e in entries if isinstance(e, dict)]
+
+
+def declared(exposes: object) -> Names:
+    """The roles, service accounts and audiences an `exposes` list declares."""
+    entries = [e for e in exposes if isinstance(e, dict)] if isinstance(exposes, list) else []
+    return Names(
+        _recordable([n for e in entries for n in _field(e.get("roles"), "name")]),
+        _recordable([n for e in entries for n in _field(e.get("service_accounts"), "id")]),
+        _recordable([e.get("audience") for e in entries]),
+    )
+
+
+def referred(exposes: object) -> frozenset[str]:
+    """The roles an `exposes` list refers to without declaring them: `visible_for_roles`
+    and the roles of its service accounts."""
+    found: set[str] = set()
+    for entry in exposes if isinstance(exposes, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        found |= _recordable(entry.get("visible_for_roles"))
+        for account in entry.get("service_accounts") or []:
+            if isinstance(account, dict):
+                found |= _recordable(account.get("roles"))
+    return frozenset(found)
+
+
+# ─── state files ─────────────────────────────────────────────────────────
+
+
+def _document(config_dir: Path, path: Path) -> object | None:
+    raw = name_layers.read_state(config_dir, path)
+    return None if raw is None else name_layers.parse_json(raw, path.name)
+
+
+def tombstones(config_dir: Path) -> dict[str, name_layers.Tombstone]:
+    doc = _document(config_dir, name_layers.tombstones_path(config_dir))
+    return {} if doc is None else name_layers.load_tombstones(doc)
+
+
+def provenance(config_dir: Path) -> dict[str, name_layers.Provenance]:
+    doc = _document(config_dir, name_layers.provenance_path(config_dir))
+    return {} if doc is None else name_layers.load_provenance(doc)
+
+
+def installation(config_dir: Path, repo_root: Path) -> name_layers.InstallationRegister:
+    doc = _document(config_dir, name_layers.installation_register_path(config_dir))
+    if doc is None:
+        return name_layers.InstallationRegister()
+    return name_layers.load_installation_register(
+        doc, name_layers.platform(), name_layers.core_reserved(repo_root)
+    )
+
+
+def _write_tombstones(config_dir: Path, records: dict[str, name_layers.Tombstone]) -> str:
+    """The caller holds `name_layers.lock`."""
+    document = name_layers.tombstones_document(records)
+    name_layers.load_tombstones(document)  # never write what no command could read again
+    return name_layers.write_state(config_dir, name_layers.tombstones_path(config_dir), document)
+
+
+def _later(previous: name_layers.Tombstone | None) -> int:
+    """`changed_at` of a record that replaces `previous`: the newer record wins a merge."""
+    return max(int(time.time()), previous.changed_at + 1 if previous else 1)
+
+
+# ─── what belongs to whom ────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Others:
+    """What other installed modules declare or refer to: name -> the module that does."""
+
+    roles: dict[str, str]
+    service_accounts: dict[str, str]
+    audiences: dict[str, str]
+    # Why the picture is incomplete; with any of these no role is deleted.
+    unreadable: tuple[str, ...] = ()
+
+
+def _installed_entries(config_dir: Path) -> dict[str, dict]:
+    deployed = deployment.load(config_dir) or {}
+    return {
+        str(entry.get("name")): entry
+        for entry in deployed.get("addons") or []
+        if isinstance(entry, dict) and entry.get("name")
+    }
+
+
+def manifest_of(entry: dict, repo_root: Path) -> tuple[dict | None, str | None]:
+    if not isinstance(entry.get("path"), str):
+        return None, "no checkout path in deployment.yaml"
+    manifest, reason = deployment.load_addon_manifest(
+        deployment.resolve_addon_path(entry, repo_root)
+    )
+    return (manifest if isinstance(manifest, dict) else None), reason
+
+
+def others(config_dir: Path, repo_root: Path, module: str) -> Others:
+    """Every other entry of deployment.yaml, switched off ones included, the active core
+    profiles and what the core recorded for installed add-ons."""
+    roles: dict[str, str] = {}
+    accounts: dict[str, str] = {}
+    audiences: dict[str, str] = {}
+    unreadable: list[str] = []
+
+    def add(owner: str, names: Names, references: frozenset[str] = frozenset()) -> None:
+        for name in names.roles | references:
+            roles.setdefault(name, owner)
+        for name in names.service_accounts:
+            accounts.setdefault(name, owner)
+        for name in names.audiences:
+            audiences.setdefault(name, owner)
+
+    entries = _installed_entries(config_dir)
+    entries.pop(module, None)
+    for name, entry in sorted(entries.items()):
+        manifest, reason = manifest_of(entry, repo_root)
+        if manifest is None:
+            unreadable.append(f"add-on {name}: {reason}")
+            continue
+        add(name, declared(manifest.get("exposes")), referred(manifest.get("exposes")))
+
+    directories = dict(catalog.CORE_PROFILES)
+    directories |= {p: d for p, (_, d) in realm_sync.CORE_PROFILE_MODULES.items()}
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for profile, directory in sorted(directories.items()):
+        path = repo_root / directory / "exposes.yaml"
+        if profile not in active or not path.is_file():
+            continue
+        try:
+            exposes = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("exposes")
+        except (OSError, yaml.YAMLError, AttributeError) as exc:
+            unreadable.append(f"core profile {profile}: {exc}")
+            continue
+        add(f"the core profile {profile}", declared(exposes), referred(exposes))
+
+    # A manifest may have changed since the add-on was installed.
+    for owner, record in provenance(config_dir).items():
+        if owner in entries:
+            add(owner, Names(*(frozenset(v) for v in (
+                record.roles, record.service_accounts, record.audiences))))
+    for row in installation(config_dir, repo_root).entries:
+        if row.owner in entries:
+            kinds = {"role": roles, "service-account": accounts, "audience": audiences}
+            kinds[row.kind].setdefault(row.name, row.owner)
+    return Others(roles, accounts, audiences, tuple(unreadable))
+
+
+def own_names(config_dir: Path, repo_root: Path, module: str, manifest: dict | None) -> Names:
+    """What the core records for `module` and what its manifest (None once it is gone)
+    declares."""
+    names = declared((manifest or {}).get("exposes"))
+    record = provenance(config_dir).get(module)
+    if record:
+        names |= Names(
+            frozenset(record.roles),
+            frozenset(record.service_accounts),
+            frozenset(record.audiences),
+        )
+    rows = installation(config_dir, repo_root).of(module)
+    if rows:
+        names |= Names(*(
+            frozenset(r.name for r in rows if r.kind == kind) for kind in name_layers.KINDS
+        ))
+    held = tombstones(config_dir).get(module)
+    if held and not held.lifted:
+        names |= Names(
+            frozenset(held.roles),
+            frozenset(held.service_accounts),
+            frozenset(held.audiences),
+        )
+    return names
+
+
+def identity_of(config_dir: Path, repo_root: Path, module: str, names: Names) -> str:
+    """The identity `module` was installed from: as recorded, and without a record judged by
+    its names (all platform names: the platform, anything else: an unknown directory)."""
+    record = provenance(config_dir).get(module)
+    if record:
+        return record.identity
+    rows = installation(config_dir, repo_root).of(module)
+    if rows:
+        return rows[0].catalog
+    known = name_layers.platform().kinds
+    own = any(n not in known for n in names.roles | names.service_accounts | names.audiences)
+    return name_layers.install_identity(own_names=own)
+
+
+def keep_reason(
+    name: str, role: dict, module: str, register: realm_sync.Register, needed: dict[str, str]
+) -> str | None:
+    """Why `module` may not delete the realm role `name`, or None."""
+    if name in realm_sync.PLATFORM_ROLES:
+        return "a platform role"
+    if name in needed:
+        return f"needed by {needed[name]}"
+    if not realm_sync._is_managed(role):
+        return "not marked as managed by the core"
+    entry = register.roles.get(name)
+    if entry is not None and not entry.declared_by(module):
+        return f"the naming register gives it to {entry.owner}"
+    allowed = {realm_sync._owner_value(module)}
+    if entry is not None:
+        allowed |= {realm_sync._owner_value(d) for d in entry.declarers}
+    owner = _attribute(role, realm_sync.OWNER)
+    if owner not in allowed:
+        return f"created for {owner or 'no module'}"
+    return None
+
+
+def _attribute(obj: dict, key: str) -> str:
+    value = (obj.get("attributes") or {}).get(key)
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    return value if isinstance(value, str) else ""
+
+
+# ─── the admin step ──────────────────────────────────────────────────────
+
+
+def admin_call(tree: dict, config_dir: Path):
+    """The master admin's call on the realm's Admin API, or Unavailable."""
+    keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
+    password = kcs._compose_value(keycloak.get("KC_ADMIN_PASSWORD", ""))
+    if not password or password.startswith("GENERATE_") or kcs._unset(password):
+        raise Unavailable("KC_ADMIN_PASSWORD is not set")
+    base_url, ctx = kcs._admin_connection(tree.get("", {}), config_dir)
+    kcs._wait_for_keycloak(base_url, ctx, timeout=kcs.ADDON_CLIENTS_WAIT_SECONDS)
+    return realm_sync.MasterAdmin(base_url, ctx, password).call
+
+
+def _role_path(name: str) -> str:
+    return f"/roles/{urllib.parse.quote(name, safe='')}"
+
+
+def _use(call, name: str) -> dict:
+    """Who holds the role: its direct members and groups."""
+    users = call("GET", f"{_role_path(name)}/users?first=0&max={USER_LIMIT}") or []
+    groups = call("GET", f"{_role_path(name)}/groups") or []
+    return {
+        "name": name,
+        "user_count": len(users),
+        "users": [str(u.get("username")) for u in users[:USER_SAMPLE]],
+        "groups": [str(g.get("path") or g.get("name")) for g in groups],
+    }
+
+
+def _listing(call, module: str, candidates: list[str], needed: dict[str, str]) -> dict:
+    register = realm_sync.load_register()
+    owner = realm_sync._owner_value(module)
+    roles = {r["name"]: r for r in call("GET", "/roles?briefRepresentation=false") or []}
+    mine = {
+        name
+        for name, role in roles.items()
+        if realm_sync._is_managed(role) and _attribute(role, realm_sync.OWNER) == owner
+    }
+    delete, keep = [], {}
+    for name in sorted((set(candidates) | mine) & set(roles)):
+        reason = keep_reason(name, roles[name], module, register, needed)
+        if reason:
+            keep[name] = reason
+        else:
+            delete.append(_use(call, name))
+    clients = sorted(
+        str(c.get("clientId"))
+        for c in call("GET", "/clients") or []
+        if realm_sync._is_managed(c) and _attribute(c, realm_sync.OWNER) == owner
+    )
+    return {"delete": delete, "keep": keep, "clients": clients}
+
+
+def _delete(call, config_dir: Path, listing: dict, shown: set[str]) -> dict:
+    """Delete the listed roles that were shown; a role that became deletable since stays."""
+    targets = [u["name"] for u in listing["delete"] if u["name"] in shown]
+    result = {
+        "deleted": [],
+        "failed": {},
+        "remaining": [u["name"] for u in listing["delete"] if u["name"] not in shown],
+    }
+    if not targets:
+        return result
+    with realm_sync.AuditLog(
+        realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
+    ) as audit:
+        actions = realm_sync._Actions(call, True, audit, master=True)
+        for name in targets:
+            change = realm_sync.Change(
+                "role", name, "deleted with its assignments", "delete_role", effect="delete"
+            )
+            try:
+                actions.do(change, "DELETE", _role_path(name))
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    result["failed"][name] = f"HTTP {exc.code}"
+                    continue
+            except OSError as exc:
+                result["failed"][name] = type(exc).__name__
+                continue
+            result["deleted"].append(name)
+    return result
+
+
+def step(tree: dict, config_dir: Path, request: dict) -> dict:
+    """`addon-roles-step`: `list` or `delete` the roles of one module."""
+    module = str(request["module"])
+    try:
+        call = admin_call(tree, config_dir)
+        listing = _listing(call, module, list(request["candidates"]), dict(request["needed"]))
+        if request["action"] == "delete":
+            answer = _delete(call, config_dir, listing, set(request["roles"]))
+        else:
+            answer = listing
+    except (Unavailable, TimeoutError, OSError, realm_sync.RealmSyncError) as exc:
+        # urllib's errors are OSErrors.
+        return {"format": FORMAT, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"format": FORMAT, "ok": True, **answer}
+
+
+def ask(config_dir: Path, repo_root: Path, request: dict) -> dict:
+    """Run one step, here or in the one-shot container; Unavailable when it cannot."""
+    root = common.parse_env_file(config_dir / ".env")
+    if keycloak_admin_path.needs_oneshot(root):
+        code, out, err = keycloak_admin_path.run_output(
+            root, config_dir, repo_root, [STEP], stdin=json.dumps(request)
+        )
+        lines = [line for line in out.splitlines() if line.strip()]
+        if code != 0 or not lines:
+            last = (err.strip().splitlines() or [f"exit status {code}"])[-1]
+            raise Unavailable(last)
+        for line in lines[:-1]:
+            print(line)
+        try:
+            answer = json.loads(lines[-1])
+        except ValueError:
+            raise Unavailable("the step gave no readable answer") from None
+    else:
+        answer = step(envtree.load_config_dir_tree(config_dir, repo_root), config_dir, request)
+    if answer.get("format") != FORMAT or not answer.get("ok"):
+        raise Unavailable(str(answer.get("error") or "the step gave no answer"))
+    return answer
+
+
+def _request(action: str, module: str, names: Names, needed: Others, **more: object) -> dict:
+    return {
+        "action": action,
+        "module": module,
+        "candidates": sorted(names.roles),
+        "needed": needed.roles,
+        **more,
+    }
+
+
+def _external(config_dir: Path) -> bool:
+    root = common.parse_env_file(config_dir / ".env")
+    return (root.get("AUTH_PROVIDER") or "internal_keycloak") != "internal_keycloak"
+
+
+def _warn(text: str) -> None:
+    print(f"WARNING: {text}", file=sys.stderr, flush=True)
+
+
+def _show(module: str, listing: dict, people: bool) -> None:
+    """The roles that would be deleted with their assignments, and the ones that stay.
+    `people` names the users; without a terminal (a job log) only their number is printed."""
+    if listing["delete"]:
+        print(f"Realm roles of '{module}'; deleting one removes every assignment of it:")
+    for use in listing["delete"]:
+        count = use["user_count"]
+        text = f"{'at least ' if count >= USER_LIMIT else ''}{count} user(s)"
+        if people and use["users"]:
+            more = ", ..." if count > len(use["users"]) else ""
+            text += f" ({', '.join(use['users'])}{more})"
+        groups = use["groups"]
+        text += f", {len(groups)} group(s)"
+        if groups:
+            text += f" ({', '.join(groups)})"
+        print(f"  {use['name']}: {text}")
+    for name, reason in sorted(listing["keep"].items()):
+        print(f"  {name} stays: {reason}")
+
+
+def _export_clients(entry: dict, manifest: dict | None, repo_root: Path) -> list[str]:
+    """The clients the core imported from the add-on's export files. They carry no
+    `papaia.managed` mark, so nothing removes them."""
+    found = []
+    for spec in kcs.managed_clients(manifest or {}):
+        try:
+            export = deployment.resolve_addon_path(entry, repo_root) / spec["path"]
+            client_id = json.loads(export.read_text(encoding="utf-8")).get("clientId")
+        except (OSError, ValueError, AttributeError, KeyError):
+            continue
+        if isinstance(client_id, str) and client_id:
+            found.append(client_id)
+    return sorted(found)
+
+
+# ─── uninstall ───────────────────────────────────────────────────────────
+
+
+def is_leftover(config_dir: Path, module: str) -> bool:
+    """`module` is not installed any more but its name is still held."""
+    if module in _installed_entries(config_dir):
+        return False
+    held = tombstones(config_dir).get(module)
+    return held is not None and not held.lifted
+
+
+def review(
+    config_dir: Path, repo_root: Path, module: str, plan_file: Path, *, people: bool
+) -> int:
+    """List the roles `addon uninstall` would delete, before it removes anything. DONE: nothing to
+    decide; CONFIRM: roles were listed and written to `plan_file`; UNLISTED: they cannot be
+    listed now, so nobody can confirm them; REFUSED: a state file cannot be used."""
+    try:
+        entry = _installed_entries(config_dir).get(module)
+        manifest = manifest_of(entry, repo_root)[0] if entry else None
+        names = own_names(config_dir, repo_root, module, manifest)
+        needed = others(config_dir, repo_root, module)
+    except STATE_ERRORS as exc:
+        print(f"ERROR: addon '{module}': {exc}. Nothing was uninstalled.", file=sys.stderr)
+        return REFUSED
+    if entry:
+        for client_id in _export_clients(entry, manifest, repo_root):
+            _warn(
+                f"the client '{client_id}', imported from the add-on's export, stays in the "
+                "realm; delete it in Keycloak if nothing else uses it"
+            )
+    if not names.roles and not (manifest or {}).get("exposes"):
+        return DONE
+    if _external(config_dir):
+        if names:
+            print(
+                "An external identity provider manages the roles and clients of this "
+                f"installation; remove what '{module}' used there yourself: "
+                f"{', '.join(sorted(names.roles | names.audiences | names.service_accounts))}"
+            )
+        return DONE
+    if needed.unreadable:
+        _warn(
+            f"the realm roles of '{module}' stay: what other modules need cannot be read "
+            f"({'; '.join(needed.unreadable)})"
+        )
+        return UNLISTED
+    try:
+        listing = ask(config_dir, repo_root, _request("list", module, names, needed))
+    except Unavailable as exc:
+        _warn(f"the realm roles of '{module}' cannot be listed: {exc}")
+        return UNLISTED
+    _show(module, listing, people)
+    shown = [u["name"] for u in listing["delete"]]
+    plan_file.write_text(json.dumps({"roles": shown}), encoding="utf-8")
+    return CONFIRM if shown else DONE
+
+
+def hold(
+    config_dir: Path,
+    repo_root: Path,
+    module: str,
+    manifest: dict | None,
+    audit: realm_sync.AuditLog,
+) -> None:
+    """Record that `module` stays held for the identity it came from, before its deployment
+    entry goes; its roles count as waiting until `settle` saw them deleted or kept."""
+    if len(module) > name_layers.MAX_NAME_LENGTH or not name_layers.MODULE_NAME.fullmatch(module):
+        _warn(f"'{module}' is not a module name; the name is not held")
+        return
+    names = own_names(config_dir, repo_root, module, manifest)
+    needed = others(config_dir, repo_root, module)
+    identity = identity_of(config_dir, repo_root, module, names)
+    with name_layers.lock(config_dir):
+        records = tombstones(config_dir)
+        record = name_layers.Tombstone(
+            identity,
+            _later(records.get(module)),
+            False,
+            tuple(sorted(names.roles - set(needed.roles) - set(realm_sync.PLATFORM_ROLES))),
+            tuple(sorted(names.service_accounts - set(needed.service_accounts))),
+            tuple(sorted(names.audiences - set(needed.audiences))),
+        )
+        _write_tombstones(config_dir, {**records, module: record})
+    audit.write(
+        realm_sync.Change("module-name", module, "held after its uninstall", "hold_name"),
+        "allowed",
+        host=True,
+    )
+
+
+def _read_plan(plan_file: Path) -> list[str] | None:
+    """The roles `review` showed, None when it could not list them."""
+    try:
+        return sorted(_recordable(json.loads(plan_file.read_text(encoding="utf-8"))["roles"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _drop_records(config_dir: Path, repo_root: Path, module: str) -> None:
+    """Remove the confirmed names and the provenance of `module`; the tombstone keeps
+    what still matters. The installation register is rewritten, never deleted."""
+    with name_layers.lock(config_dir):
+        register = installation(config_dir, repo_root)
+        records = provenance(config_dir)
+        kept = tuple(e for e in register.entries if e.owner != module)
+        if len(kept) != len(register.entries):
+            name_layers.write_state(
+                config_dir,
+                name_layers.installation_register_path(config_dir),
+                name_layers.InstallationRegister(kept).document(),
+                mode=0o644,
+            )
+        if records.pop(module, None) is not None:
+            name_layers.write_state(
+                config_dir,
+                name_layers.provenance_path(config_dir),
+                name_layers.provenance_document(records),
+            )
+
+
+def settle(
+    config_dir: Path,
+    repo_root: Path,
+    module: str,
+    plan_file: Path,
+    *,
+    delete: bool,
+    people: bool,
+) -> int:
+    """After the realm sync of an uninstall: delete the confirmed roles, record the ones
+    that still wait and drop the other records once the realm is cleaned up. 1 when a
+    requested deletion is not complete."""
+    try:
+        held = tombstones(config_dir).get(module)
+        if held is None or held.lifted:
+            return DONE
+        names = own_names(config_dir, repo_root, module, None)
+        needed = others(config_dir, repo_root, module)
+        owed = module in uninstall_journal.pending(config_dir, uninstall_journal.REALM)
+    except (*STATE_ERRORS, uninstall_journal.JournalError) as exc:
+        _warn(f"addon '{module}': {exc}")
+        return 1
+    shown = _read_plan(plan_file)
+    waiting, asked, complete = set(held.roles), True, True
+    external = _external(config_dir)
+    if not external and (names.roles or shown):
+        if needed.unreadable:
+            _warn(
+                f"no realm role of '{module}' is deleted: what other modules need cannot be "
+                f"read ({'; '.join(needed.unreadable)})"
+            )
+            waiting |= set(shown or ())
+            complete = False
+        else:
+            try:
+                if delete and shown is None:
+                    listing = ask(config_dir, repo_root, _request("list", module, names, needed))
+                    _show(module, listing, people)
+                    shown = [u["name"] for u in listing["delete"]]
+                if delete:
+                    result = ask(
+                        config_dir,
+                        repo_root,
+                        _request("delete", module, names, needed, roles=shown),
+                    )
+                    for name in result["deleted"]:
+                        print(f"Realm role deleted: {name}")
+                    for name, why in sorted(result["failed"].items()):
+                        _warn(f"realm role {name} was not deleted: {why}")
+                    waiting = set(result["remaining"]) | set(result["failed"])
+                else:
+                    listing = ask(config_dir, repo_root, _request("list", module, names, needed))
+                    waiting = {u["name"] for u in listing["delete"]}
+            except Unavailable as exc:
+                _warn(f"Keycloak cannot be asked about the realm roles of '{module}': {exc}")
+                waiting |= set(shown or ())
+                asked = complete = False
+    elif external:
+        owed = False  # the realm sync removes nothing at an external identity provider
+
+    try:
+        with name_layers.lock(config_dir):
+            records = tombstones(config_dir)
+            current = records[module]
+            roles = tuple(sorted(_recordable(waiting)))
+            if roles != current.roles:
+                records[module] = name_layers.Tombstone(
+                    current.identity,
+                    _later(current),
+                    current.lifted,
+                    roles,
+                    current.service_accounts,
+                    current.audiences,
+                )
+                _write_tombstones(config_dir, records)
+        if asked and not owed:
+            _drop_records(config_dir, repo_root, module)
+    except (*STATE_ERRORS, KeyError) as exc:
+        _warn(f"addon '{module}': {exc}")
+        return 1
+    if waiting and not external:
+        _warn(
+            f"realm role(s) of '{module}' stay: {', '.join(sorted(waiting))}. To delete them "
+            f"with their assignments, run 'papaia-ctl addon uninstall {module} --delete-roles'"
+        )
+    if owed:
+        _warn(
+            f"the realm sync has not removed everything of '{module}' yet; it does so on the "
+            "next 'papaia-ctl start'"
+        )
+    # At an external identity provider the core has nothing to delete.
+    return 1 if delete and not external and (waiting or not complete) else DONE
+
+
+# ─── forget ──────────────────────────────────────────────────────────────
+
+
+def connect_refusal(config_dir: Path, repo_root: Path, accounts: frozenset[str]) -> str | None:
+    """Why the name of a module with these service accounts stays held because of
+    papaia-connect, or None."""
+    if CONNECT_ADDON_ACCOUNTS is None or not accounts or not _connect_on(config_dir):
+        return None
+    try:
+        found = _CONNECT_IMAGE.search((repo_root / _CONNECT_COMPOSE).read_text(encoding="utf-8"))
+    except OSError:
+        found = None
+    if found and tuple(int(part) for part in found.groups()) < CONNECT_ADDON_ACCOUNTS:
+        return None
+    return (
+        "papaia-connect takes the accounts of installed add-ons, and this core cannot have "
+        "it remove their bindings and keys; the name stays held"
+    )
+
+
+def _connect_on(config_dir: Path) -> bool:
+    return "connect" in common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+
+
+def _leftovers(config_dir: Path, module: str, held: name_layers.Tombstone, needed: Others) -> list:
+    """(label, path) of what `forget` removes from the configuration directory: the settings
+    of the add-on, the allow-lists of its audiences and the keys of its service accounts."""
+    found = []
+    bundle = config_dir / "addons" / module
+    if bundle.is_dir() and not bundle.is_symlink():
+        found.append(("settings and generated secrets", bundle))
+    for audience in held.audiences:
+        if audience in needed.audiences or audience in addon_azp.OWN_FOLDERS:
+            continue
+        folder = addon_azp.allowlist_path(config_dir, audience).parent
+        if folder.is_dir() and not folder.is_symlink():
+            found.append(("allow-list", folder))
+    keys = realm_sync.keystore(config_dir)
+    for account in held.service_accounts:
+        if account in needed.service_accounts:
+            continue
+        try:
+            folder = keys.folder(account)
+        except ValueError:  # no key folder is ever built from such a name
+            continue
+        if folder.is_dir() and not folder.is_symlink():
+            found.append(("keys", folder))
+    return found
+
+
+def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> int:
+    """Release the name of an uninstalled module. Without `apply` only check and list:
+    CONFIRM when it may be released, DONE when nothing is held, REFUSED otherwise. With
+    `apply` the same checks run again before anything is removed."""
+
+    def refuse(text: str) -> int:
+        print(f"ERROR: addon '{module}': {text}. Nothing was changed.", file=sys.stderr)
+        return REFUSED
+
+    if len(module) > name_layers.MAX_NAME_LENGTH or not name_layers.MODULE_NAME.fullmatch(module):
+        return refuse("not a module name")
+    if module in _installed_entries(config_dir):
+        return refuse(f"it is installed; run 'papaia-ctl addon uninstall {module}' first")
+    try:
+        held = tombstones(config_dir).get(module)
+        if held is None or held.lifted:
+            print(f"Nothing is held for '{module}'.")
+            return DONE
+        names = own_names(config_dir, repo_root, module, None)
+        needed = others(config_dir, repo_root, module)
+        external = _external(config_dir)
+        removals = _leftovers(config_dir, module, held, needed)
+    except STATE_ERRORS as exc:
+        return refuse(str(exc))
+    if needed.unreadable:
+        return refuse(f"what other modules need cannot be read ({'; '.join(needed.unreadable)})")
+
+    everything = sorted(names.roles | names.audiences | names.service_accounts)
+    if external:
+        if not apply:
+            print(
+                "An external identity provider manages this installation, so the core cannot "
+                f"check it. Make sure nothing of '{module}' is left there: "
+                f"{', '.join(everything) or 'its roles and clients'}"
+            )
+    else:
+        try:
+            listing = ask(config_dir, repo_root, _request("list", module, names, needed))
+        except Unavailable as exc:
+            return refuse(f"the realm cannot be checked: {exc}")
+        roles = [u["name"] for u in listing["delete"]]
+        if roles:
+            return refuse(
+                f"the realm still holds its role(s) {', '.join(roles)}; run "
+                f"'papaia-ctl addon uninstall {module} --delete-roles' first"
+            )
+        clients = [c for c in listing["clients"] if c not in needed.audiences]
+        if clients:
+            return refuse(
+                f"the realm still holds its client(s) {', '.join(clients)}; run "
+                "'papaia-ctl realm sync' first"
+            )
+        if not apply:
+            for name, reason in sorted(listing["keep"].items()):
+                print(f"Realm role {name} stays: {reason}")
+
+    accounts = frozenset(held.service_accounts) - set(needed.service_accounts)
+    if problem := connect_refusal(config_dir, repo_root, accounts):
+        return refuse(problem)
+
+    if not apply:
+        if accounts and _connect_on(config_dir):
+            print(
+                "papaia-connect offers no removal of the bindings and keys of a service: "
+                f"those of {', '.join(sorted(accounts))} stay."
+            )
+        print(f"Releasing the name '{module}' lets an add-on of any source take it.")
+        for label, path in removals:
+            print(f"  removed, {label}: {path}")
+        if (config_dir / "addons" / module).is_dir():
+            print("  Data volumes that were kept cannot be used with newly generated secrets.")
+        return CONFIRM
+
+    try:
+        with realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
+        ) as audit:
+            for label, path in removals:
+                shutil.rmtree(path)
+                audit.write(
+                    realm_sync.Change(
+                        "module-name", module, f"removed its {label}", "forget_files",
+                        effect="delete",
+                    ),
+                    "allowed",
+                    host=True,
+                )
+            _drop_records(config_dir, repo_root, module)
+            with name_layers.lock(config_dir):
+                records = tombstones(config_dir)
+                records[module] = name_layers.Tombstone(
+                    records[module].identity, _later(records[module]), True
+                )
+                _write_tombstones(config_dir, records)
+            uninstall_journal.done(config_dir, uninstall_journal.REALM, {module})
+            audit.write(
+                realm_sync.Change(
+                    "module-name", module, "released", "forget_name", effect="delete"
+                ),
+                "allowed",
+                host=True,
+            )
+    except (*STATE_ERRORS, realm_sync.RealmSyncError, uninstall_journal.JournalError,
+            KeyError) as exc:  # fmt: skip
+        print(f"ERROR: addon '{module}': {exc}", file=sys.stderr)
+        return REFUSED
+    print(f"The name '{module}' is released.")
+    return DONE
+
+
+# ─── commands (lib/cli.py) ───────────────────────────────────────────────
+
+
+def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    return Path(args.config_dir), Path(args.repo_root)
+
+
+def cmd_leftover(args: argparse.Namespace) -> int:
+    """`addon-leftover`: CONFIRM for a module that is uninstalled with its name still held,
+    whose roles `addon uninstall` can still delete."""
+    config_dir, _ = _paths(args)
+    try:
+        return CONFIRM if is_leftover(config_dir, args.name) else DONE
+    except STATE_ERRORS as exc:
+        print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
+        return REFUSED
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    config_dir, repo_root = _paths(args)
+    return review(
+        config_dir, repo_root, args.name, Path(args.plan_file), people=sys.stdout.isatty()
+    )
+
+
+def cmd_settle(args: argparse.Namespace) -> int:
+    config_dir, repo_root = _paths(args)
+    return settle(
+        config_dir,
+        repo_root,
+        args.name,
+        Path(args.plan_file),
+        delete=args.delete_roles,
+        people=sys.stdout.isatty(),
+    )
+
+
+def cmd_forget(args: argparse.Namespace) -> int:
+    config_dir, repo_root = _paths(args)
+    return forget(config_dir, repo_root, args.name, apply=args.apply)
+
+
+def cmd_step(args: argparse.Namespace) -> int:
+    """`addon-roles-step`: the request on standard input, the answer as the last line."""
+    config_dir, repo_root = _paths(args)
+    try:
+        request = json.loads(sys.stdin.read())
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        answer = step(tree, config_dir, request)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        answer = {"format": FORMAT, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    print(json.dumps(answer))
+    return 0

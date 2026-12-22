@@ -237,7 +237,9 @@
 #   papaia-ctl addon list      [--json] [--config-dir=PATH]
 #   papaia-ctl addon stop      <name> [--clean-up] [--config-dir=PATH]
 #   papaia-ctl addon remove    <name> [--force] [--config-dir=PATH]
-#   papaia-ctl addon uninstall <name> [--purge-data] [--force] [--config-dir=PATH]
+#   papaia-ctl addon uninstall <name> [--purge-data] [--delete-roles] [--force] [--config-dir=PATH]
+#   papaia-ctl addon forget    <name> [-y] [--config-dir=PATH] — release the name of an
+#                              uninstalled add-on and remove its settings
 #   papaia-ctl addon run       <name> [<action>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon chat allow  <name> [--approve=AUDIENCE] [--config-dir=PATH] — let the chat
 #                              reach a tool server outside the suite through the chat relay
@@ -459,10 +461,11 @@ case "$cmd" in
             stop)      cmd_addon_stop "$@" ;;
             remove)    cmd_addon_remove "$@" ;;
             uninstall) cmd_addon_uninstall "$@" ;;
+            forget)    cmd_addon_forget "$@" ;;
             run)       cmd_addon_run "$@" ;;
             chat)      cmd_addon_chat "$@" ;;
             members)   cmd_addon_members "$@" ;;
-            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, run, chat, members."; exit 2 ;;
+            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, forget, run, chat, members."; exit 2 ;;
         esac
         ;;
     realm)

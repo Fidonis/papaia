@@ -21,6 +21,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_forget,
     addon_image_pins,
     addon_upgrade,
     addons,
@@ -2236,6 +2237,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     with audit:
+        # The name stays held for where the add-on came from, recorded before the realm is
+        # cleaned up and the deployment entry goes (lib/addon_forget.py).
+        try:
+            addon_forget.hold(config_dir, repo_root, name, manifest, audit)
+        except addon_forget.STATE_ERRORS as exc:
+            print(f"ERROR: addon '{name}': its name cannot be held: {exc}. "
+                  "Nothing was uninstalled.", file=sys.stderr)
+            return 2
         try:
             uninstall_journal.record(config_dir, name, hostnames)
         except (uninstall_journal.JournalError, OSError) as exc:
