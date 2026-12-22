@@ -37,6 +37,7 @@ files = [
   "test_doctor_modules.py",
   "test_restore_test_trust_anchor.py",
   "test_setup_test_trust_anchor.py",
+  "test_name_layers.py",
 ]
 
 # 297 s
