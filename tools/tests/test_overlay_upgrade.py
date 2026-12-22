@@ -300,6 +300,87 @@ def test_a_link_is_not_archived(home, tmp_path):
         overlay_archive.archive_file(config_dir, COMPOSE)
 
 
+@pytest.mark.skipif(not POSIX, reason="owners")
+def test_a_run_as_root_hands_the_archive_to_the_owner_of_the_configuration_directory(
+        home, monkeypatch):
+    _, config_dir = home
+    _write(config_dir, COMPOSE, "services:\n  a: {image: x}\n")
+    _write(config_dir, OVERLAY, "litellm_settings:\n  turn_off_message_logging: true\n")
+    owner = config_dir.stat()
+    chowned: list[tuple[Path, int, int]] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid, **_kw: chowned.append(
+        (Path(path), uid, gid)))
+    moved = overlay_archive.archive_file(config_dir, COMPOSE)
+    copied = overlay_archive.archive_file(
+        config_dir, OVERLAY, paths=["litellm_settings.turn_off_message_logging"])
+    archive = config_dir / overlay_archive.ARCHIVE_DIR
+    handed = {path for path, uid, gid in chowned if (uid, gid) == (owner.st_uid, owner.st_gid)}
+    # Every folder it made, and the archived file, belong to the owner of the directory.
+    for result in (moved, copied):
+        dest = config_dir / result.archive
+        assert dest in handed
+        for folder in dest.parents:
+            assert folder in handed
+            if folder == archive:
+                break
+
+
+@pytest.mark.skipif(not POSIX, reason="owners")
+def test_a_run_not_as_root_changes_no_owner(home, monkeypatch):
+    _, config_dir = home
+    _write(config_dir, COMPOSE, "services:\n  a: {image: x}\n")
+    chowned: list[Path] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(os, "chown", lambda path, *_a, **_kw: chowned.append(Path(path)))
+    overlay_archive.archive_file(config_dir, COMPOSE)
+    assert chowned == []
+
+
+def _journal_refuses(monkeypatch) -> None:
+    def refuse(config_dir, row):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(images, "append_audit", refuse)
+
+
+def test_a_journal_that_fails_after_the_move_is_a_note_not_an_error(home, monkeypatch):
+    _, config_dir = home
+    text = "services:\n  a: {image: x}\n"
+    path = _write(config_dir, COMPOSE, text)
+    _journal_refuses(monkeypatch)
+    result = overlay_archive.archive_file(config_dir, COMPOSE)
+    assert result.moved and not path.exists()
+    assert (config_dir / result.archive).read_text("utf-8") == text
+    assert result.audit_error == "Permission denied"
+
+
+def test_a_journal_that_fails_after_the_rewrite_leaves_both_files_and_a_note(home, monkeypatch):
+    _, config_dir = home
+    text = "litellm_settings:\n  turn_off_message_logging: true\n  mine: 1\n"
+    path = _write(config_dir, OVERLAY, text)
+    _journal_refuses(monkeypatch)
+    result = overlay_archive.archive_file(
+        config_dir, OVERLAY, paths=["litellm_settings.turn_off_message_logging"])
+    assert not result.moved and result.audit_error == "Permission denied"
+    assert (config_dir / result.archive).read_text("utf-8") == text
+    assert yaml.safe_load(path.read_text("utf-8")) == {"litellm_settings": {"mine": 1}}
+
+
+def test_the_upgrade_names_the_missing_row_of_an_archived_file(home, monkeypatch):
+    _, config_dir = home
+    _write(config_dir, OVERLAY, "litellm_settings:\n  turn_off_message_logging: true\n  mine: 1\n")
+    _journal_refuses(monkeypatch)
+    doc = {"target": "1.15.0", "acks": [], "archive": overlay_upgrade.ARCHIVE_REDUNDANT,
+           "files": {OVERLAY: {"paths": ["litellm_settings.turn_off_message_logging"],
+                               "sha256": overlay_archive.digest_of(config_dir, OVERLAY)}}}
+    messages = overlay_upgrade.apply(config_dir, doc, upgrade_id="u1", correlation=None)
+    assert len(messages) == 1
+    assert "1 redundant key(s) taken out; the original is in overlay-archive/" in messages[0]
+    assert "(the audit row was not written: Permission denied)" in messages[0]
+    assert "not archived" not in messages[0]
+
+
 # -- the command ------------------------------------------------------------------------------
 
 
@@ -320,6 +401,19 @@ def test_nothing_is_archived_without_a_yes(home, capsys, no_terminal):
     assert _archive(home, COMPOSE) == 2
     assert "without a yes" in capsys.readouterr().err
     assert (config_dir / COMPOSE).is_file() and not (config_dir / "overlay-archive").exists()
+
+
+def test_the_command_succeeds_with_a_warning_when_only_the_journal_fails(
+        home, capsys, no_terminal, monkeypatch):
+    _, config_dir = home
+    _write(config_dir, COMPOSE, "services:\n  librechat:\n    environment: {A: '1'}\n")
+    _journal_refuses(monkeypatch)
+    assert _archive(home, COMPOSE, "-y") == 0
+    captured = capsys.readouterr()
+    assert "moved to overlay-archive/" in captured.out
+    assert "WARNING: the audit row could not be written (Permission denied)" in captured.err
+    assert "ERROR" not in captured.err
+    assert not (config_dir / COMPOSE).exists()
 
 
 def test_a_yes_on_a_terminal_archives(home, capsys, monkeypatch):

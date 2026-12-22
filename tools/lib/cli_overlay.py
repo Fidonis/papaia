@@ -101,6 +101,9 @@ def cmd_overlay_archive(args: argparse.Namespace) -> int:
     else:
         print(f"{rel} written without {result.units} redundant key(s); the original is in "
               f"{result.archive}.")
+    if result.audit_error:
+        print(f"WARNING: the audit row could not be written ({result.audit_error}); the file "
+              "is archived all the same.", file=sys.stderr)
     print("Apply it with 'papaia-ctl setup' or 'papaia-ctl start'; the services that read it "
           "are recreated then.")
     return 0
