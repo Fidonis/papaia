@@ -601,8 +601,7 @@ def _audience_servers(
     declares it, and `core profile <name>` for an enabled core profile that does. The
     audience of an installed add-on is served by the add-on the installation register gives
     it, whatever its manifest says now, and by no other. An add-on with names of its own
-    serves no platform audience the register does not give it by name; while the register
-    cannot be used, that is one whose manifest names an audience outside the platform's."""
+    serves no platform audience the register does not give it by name."""
     servers: dict[str, set[str]] = {}
     register = realm_sync.reading_register(config_dir)
     installed = {
@@ -611,10 +610,7 @@ def _audience_servers(
     platform_sources = set(audit.AUDIENCE_SOURCES)
     own_names = register.installed_modules()
     for name, manifest in manifests:
-        declared = _served_audiences(manifest)
-        if register.degraded and declared - register.audiences:
-            continue
-        for audience in declared & platform_sources:
+        for audience in _served_audiences(manifest) & platform_sources:
             if name in own_names and realm_sync.audience_claim_refusal(
                 register, name, audience, register.owners
             ):
@@ -661,10 +657,31 @@ def addon_source_owners(
             if source in owners}
 
 
+def _issuable_sources(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """addon_source_owners as far as a certificate is issued or handed over. While the
+    installation register cannot be used, an add-on whose manifest names an audience
+    outside the platform register may have names of its own and gets none of a platform
+    audience. Only here: who serves a source, and so what is revoked, stays as it is."""
+    owners = addon_source_owners(config_dir, repo_root)
+    register = realm_sync.reading_register(config_dir)
+    if not register.degraded:
+        return owners
+    unknown = {
+        name
+        for name, manifest in _source_manifests(config_dir, repo_root)
+        if _served_audiences(manifest) - register.audiences
+    }
+    return {
+        source: owner
+        for source, owner in owners.items()
+        if owner not in unknown or source not in audit.AUDIENCE_SOURCES
+    }
+
+
 def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
-    """The add-on sources of the active add-ons (addon_source_owners), in the order of
-    audit.addon_sources."""
-    return list(addon_source_owners(config_dir, repo_root))
+    """The add-on sources of the active add-ons (addon_source_owners) a certificate is
+    issued for, in the order of audit.addon_sources."""
+    return list(_issuable_sources(config_dir, repo_root))
 
 
 def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> int:
@@ -673,7 +690,7 @@ def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> i
     that folder holds no usable one. The folder exists before `up`, so Docker never
     creates it for root. Exit 2 with the cause when it cannot be issued; nothing for an
     add-on that is no source."""
-    owned = [s for s, owner in addon_source_owners(config_dir, repo_root).items()
+    owned = [s for s, owner in _issuable_sources(config_dir, repo_root).items()
              if owner == name]  # fmt: skip
     if not owned:
         return 0

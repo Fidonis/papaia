@@ -1648,6 +1648,9 @@ class Plan:
     # and exchange scopes the sync leaves as they are.
     warnings: list[str] = field(default_factory=list)
     held_accounts: frozenset[str] = frozenset()
+    # (account, owner attribute): what those add-ons still declare and the realm holds as
+    # theirs is not removed either, also where the register lost its row.
+    held_declared: frozenset[tuple[str, str]] = frozenset()
     held_audiences: frozenset[str] = frozenset()
     held_scopes: frozenset[str] = frozenset()
 
@@ -2217,6 +2220,7 @@ def build_plan(
         kind = client_kind(register, client_id)
         clients[client_id] = ClientSpec(client_id, owner, kind, entry.token_exchange)
 
+    declared_modules = modules
     modules, drifted = confirmed_modules(register, modules)
     installed_modules = register.installed_modules()
     held = [row for name in drifted for row in register.installed_of(name)]
@@ -2568,6 +2572,13 @@ def build_plan(
             for name, difference in sorted(drifted.items())
         ],
         held_accounts=frozenset(row.name for row in held if row.kind == "service-account"),
+        held_declared=frozenset(
+            (name, _owner_value(module.name))
+            for module in declared_modules
+            if module.name in drifted
+            for name, kind in declared_names(module)
+            if kind == "service-account"
+        ),
         held_audiences=held_audiences,
         held_scopes=frozenset(register.exchange_scope(a) for a in held_audiences),
     )
@@ -4579,6 +4590,8 @@ class _Reconciler(_Actions):
                 continue
             attributes = client.get("attributes") or {}
             if attributes.get(MANAGED) == "true" and attributes.get(KIND) == SERVICE_ACCOUNT:
+                if (client_id, attributes.get(OWNER)) in self.plan.held_declared:
+                    continue
                 self.do(
                     Change(
                         SERVICE_ACCOUNT,

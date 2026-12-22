@@ -579,10 +579,30 @@ def test_an_add_on_with_names_of_its_own_is_no_source_of_a_platform_audience(
     claim = {"exposes": [{"audience": "mcp-wiki"}, {"audience": AUDIENCE}]}
     manifests["acme"] = claim
 
-    assert "mcp-wiki" not in cli_addon.addon_source_owners(config_dir, config_dir)
+    assert "mcp-wiki" not in cli_addon.audit_addon_sources(config_dir, config_dir)
 
     manifests["wiki"] = {"exposes": [{"audience": "mcp-wiki"}]}
-    assert cli_addon.addon_source_owners(config_dir, config_dir)["mcp-wiki"] == "wiki"
+    owners = cli_addon.addon_source_owners(config_dir, config_dir)
+    # With an unusable register nobody knows whose the second claim is: two serve it.
+    assert owners.get("mcp-wiki") == (None if damaged else "wiki")
+
+
+@pytest.mark.parametrize("damaged, kept", [(False, False), (True, True)])
+def test_a_damaged_register_takes_no_platform_certificate_back(
+    config_dir, manifests, damaged, kept
+):
+    """An add-on with names of its own loses the certificate of a platform audience it
+    claims; while the register cannot be used, nothing is revoked for that reason."""
+    audit.prepare(config_dir)
+    audit.issue_source_certificate(config_dir, "mcp-wiki")
+    path = _write_register(config_dir, *_rows())
+    if damaged:
+        _break_not_json(path)
+    manifests["acme"] = {"exposes": [{"audience": "mcp-wiki"}, {"audience": AUDIENCE}]}
+
+    assert cli_addon.prune_audience_sources(config_dir, config_dir) == 0
+
+    assert ("mcp-wiki" in audit.load_sources(config_dir)) is kept
 
 
 # ─── chat and pairings ───────────────────────────────────────────────────
@@ -672,6 +692,24 @@ def test_a_fifo_in_place_of_the_register_blocks_no_command(config_dir):
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+
+
+@needs_kit
+def test_a_drifted_account_without_its_row_stays(config_dir, register, run, synced):
+    """A row the register lost while the manifest still declares the account: the account
+    and its key are left as they are. One the manifest no longer declares is removed."""
+    realm = synced(rs.build_plan(register, [_studio(), _acme()], []))
+    _write_register(config_dir, *[r for r in _rows() if r["name"] != ACCOUNT])
+    partial = rs.load_register(config_dir=config_dir)
+
+    drifted = rs.build_plan(partial, [_studio(), _acme()], [])
+
+    assert drifted.warnings
+    assert f"service-account {ACCOUNT}" not in _deletes(run(realm, drifted))
+
+    dropped = rs.build_plan(partial, [_studio(), _acme(service_accounts=[])], [])
+
+    assert f"service-account {ACCOUNT}" in _deletes(run(realm, dropped))
 
 
 # ─── papaia-connect ──────────────────────────────────────────────────────
