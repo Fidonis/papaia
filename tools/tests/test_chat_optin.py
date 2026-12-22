@@ -102,14 +102,15 @@ def _in_the_suite(repo: Path) -> None:
 
 def _listed_in_the_register(repo: Path) -> None:
     """The platform register of this installation lists the probe's names, so it installs
-    without a confirmation (ADR 0049). An add-on with names of its own serves no platform
-    audience such as mcp-wiki."""
+    without a confirmation (ADR 0049), also as a component of the suite. An add-on with
+    names of its own serves no platform audience such as mcp-wiki."""
     register = json.loads(
         (REPO / "tools" / "lib" / "names_register.json").read_text(encoding="utf-8")
     )
     register["entries"] += [
         {"name": "probe-user", "kind": "role", "owner": "probe"},
         {"name": "svc-probe-sync", "kind": "service-account", "owner": "probe"},
+        {"name": "mcp-probe", "kind": "audience", "owner": "probe"},
     ]
     path = repo / "tools" / "lib" / "names_register.json"
     path.parent.mkdir(parents=True, exist_ok=True)

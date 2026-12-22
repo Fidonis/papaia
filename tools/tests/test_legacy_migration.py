@@ -24,6 +24,7 @@ from lib import (
     realm_sync,
     reporting,
 )
+from tests.test_chat_optin import _listed_in_the_register
 
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
 LIBRECHAT = Path("ai/librechat/librechat.yaml")
@@ -60,6 +61,7 @@ def _probe(tmp_path: Path, **manifest_changes) -> Path:
 
 def _installation(tmp_path: Path, *, in_suite: bool = True) -> Installation:
     inst = Installation(tmp_path, ["--app-host=https://papaia.example.org"])
+    _listed_in_the_register(inst.repo)
     if in_suite:
         _with_probe_in_the_suite(inst.repo)
     inst.setup(*inst.flags)

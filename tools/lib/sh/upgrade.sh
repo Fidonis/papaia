@@ -629,7 +629,7 @@ cmd_upgrade() {
             name_flags+=(--accept-names="$item")
         done
         if [ "$dry_run" -eq 1 ]; then
-            _py_cli_at "$worktree" addon-names-stage "${addon_paths[@]}" \
+            _py_cli_at "$worktree" addon-names-stage ${addon_paths[@]+"${addon_paths[@]}"} \
                 ${name_flags[@]+"${name_flags[@]}"} </dev/null >/dev/null || names_rc=$?
             # 4: a confirmation is missing, which the output above shows.
             if [ "$names_rc" -ne 0 ] && [ "$names_rc" -ne 4 ]; then
@@ -637,7 +637,7 @@ cmd_upgrade() {
                 exit "$names_rc"
             fi
         else
-            confirmed="$(_py_cli_at "$worktree" addon-names-stage "${addon_paths[@]}" \
+            confirmed="$(_py_cli_at "$worktree" addon-names-stage ${addon_paths[@]+"${addon_paths[@]}"} \
                 ${name_flags[@]+"${name_flags[@]}"})" || names_rc=$?
             if [ "$names_rc" -ne 0 ]; then
                 error "Nothing has been changed."
