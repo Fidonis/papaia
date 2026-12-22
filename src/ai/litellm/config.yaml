@@ -16,6 +16,10 @@ general_settings:
   # changes this or the two settings below, any callback but the three registered
   # under litellm_settings.callbacks, response caching outside the process and alerting.
   store_prompts_in_spend_logs: false
+  # Every request on the spend ledger in the database, as before LiteLLM 1.114: with the
+  # flag unset, 1.114 queues the spend of ordinary requests in the memory of the process and
+  # leaves ledger rows written before the upgrade unapplied.
+  use_spend_logs_ledger: true
 
 litellm_settings:
   drop_params: true              # ignore unknown/unsupported params silently
@@ -50,12 +54,12 @@ router_settings:
 # Per-user budgets and rate limits can be set under Settings → Users.
 
 # ── Models ─────────────────────────────────────────────────────────────────
-# Modules use aliases only: the render adds papaia-chat and papaia-structured,
-# mapped onto the model PAPAIA_DEFAULT_MODEL names, and papaia-embed, mapped onto
-# PAPAIA_DEFAULT_EMBED_MODEL (root .env; `setup --local-ai` names the shipped
-# default model). An overlay entry with an alias's name replaces the generated one.
-# Each module calls with a key of its own that reaches its aliases only
-# (docs/model-gateway.md).
+# Modules name a model_name of this list. The render adds the aliases
+# papaia-chat and papaia-structured, mapped onto the model PAPAIA_DEFAULT_MODEL
+# names, and papaia-embed, mapped onto PAPAIA_DEFAULT_EMBED_MODEL (root .env;
+# `setup --local-ai` names the shipped default model). An overlay entry with an
+# alias's name replaces the generated one. Each module calls with a key of its
+# own that reaches the names it needs only (docs/model-gateway.md).
 #
 # With the localai module on, every LocalAI model that models.txt downloads
 # and that a model YAML in ai/localai/models/ describes is added to this list

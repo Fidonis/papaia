@@ -10,6 +10,8 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The switch of the layout extractor of the RAG system, same lifetime.
+SETUP_RAG_DOCLING_ARGS=()
 # The Mein Bereich switch of the setup run in progress, same lifetime.
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
@@ -94,6 +96,7 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
     SETUP_LIBRECHAT_ARGS=()
@@ -175,6 +178,8 @@ cmd_setup() {
             --manager-host=*) manager_host="${1#*=}" ;;
             --rag) rag="true" ;;
             --no-rag) rag="false" ;;
+            --rag-docling) SETUP_RAG_DOCLING_ARGS=(--enable-rag-docling=true) ;;
+            --no-rag-docling) SETUP_RAG_DOCLING_ARGS=(--enable-rag-docling=false) ;;
             --qdrant-host=*) qdrant_host="${1#*=}" ;;
             --voice) voice="true" ;;
             --no-voice) voice="false" ;;
@@ -459,6 +464,7 @@ cmd_setup() {
                 _ensure_keycloak_certs
                 _macos_local_tls_steps "$non_interactive"
             fi
+            if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
             success "setup complete (re-render only)."
             return 0
         fi
@@ -887,6 +893,9 @@ cmd_setup() {
     fi
     # With an external proxy: the forwards to set up there (also 'papaia-ctl proxy list').
     py_cli proxy-list --if-external || warn "The list of forwards could not be built (see above)."
+    # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
+    if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
+    if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     success "setup complete. Run 'papaia-ctl start' to bring up the stack."
 }
 
@@ -1093,6 +1102,7 @@ _prompt_topology() {
 # that still need enrolling. $1 = 1 for a non-interactive run.
 _setup_distributed() {
     local non_interactive="$1"
+    if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     py_cli topology-project >/dev/null
     info "Topology:"
     py_cli topology-show
@@ -1541,6 +1551,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_RAG_DOCLING_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_RAG_DOCLING_ARGS[@]+"${SETUP_RAG_DOCLING_ARGS[@]}"})
     fi
     if [ "${#SETUP_ME_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_ME_ARGS[@]+"${SETUP_ME_ARGS[@]}"})

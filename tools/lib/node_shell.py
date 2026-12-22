@@ -58,7 +58,17 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import addon_core_env, backup, common, deployment, envtree, link, migrations, topology
+from . import (
+    addon_core_env,
+    backup,
+    common,
+    deployment,
+    envtree,
+    link,
+    migrations,
+    node_audit_outbox,
+    topology,
+)
 
 # One word of a command. No path separators, no shell metacharacters, no leading dash
 # except for the few `--name=value` options a verb declares.
@@ -75,6 +85,7 @@ IMAGE_LIMIT = 16 * 1024 * MiB
 # A compressed archive may expand; the members together may not exceed this multiple.
 EXPANSION_FACTOR = 8
 LOG_TAIL_MAX = 10000
+MODEL_REQUEST_LIMIT = 1 * MiB
 KEEP_RELEASES = 2
 
 BUNDLE_FILES = ".bundle-files"
@@ -401,11 +412,21 @@ def _probe_links(ctx: Context) -> list[dict]:
     ]
 
 
+# Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
+# environment, which a node does not have (it has PyYAML only).
+# addon_data: on a node an add-on has one directory for every version.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
+
+
 def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=["addon_compat"])
+    # The controller's services read the configuration directory, not its node's bundle.
+    report = doctor.run_checks(
+        ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP,
+        files_dir=None if ctx.remote else ctx.config_dir,
+    )
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(
@@ -455,7 +476,7 @@ def materialize(ctx: Context) -> None:
         override = {"services": {link.GATEWAY_SERVICE: {"user": f"{os.getuid()}:{os.getgid()}"}}}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
-            json.dumps(override, indent=2) + "\n",
+            common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
         )
 
 
@@ -571,10 +592,10 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
-        shutil.copyfile(source, path / ".env")
+        common.copy_env_file(source, path / ".env")
         if any(addon_core_env.owned(key) for key in common.parse_env_file(source)):
             text = source.read_text(encoding="utf-8")
-            common.atomic_write_private(path / ".env", addon_core_env.with_core_values(text, root))
+            common.write_env_text(path / ".env", addon_core_env.with_core_values(text, root))
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
         common.atomic_write_private(core_env, addon_core_env.env_text(root))
@@ -593,10 +614,14 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
             raise Failed(f"add-on '{name}': the image mirror override: {exc}") from exc
-        return ctx.run(addon_compose_argv(
+        argv = addon_compose_argv(
             ctx, name, path, *args, core_env=core_env,
             mirror_override=mirror_file if mirrored else None,
-        ))
+        )
+        # When the add-on's files do not load, `stop`/`down`/`ps` fall back to
+        # COMPOSE_PROJECT_NAME, which Compose copies from the root .env over `-p`, and
+        # would act on the core stack (lib/sh/addon.sh, _addon_compose_with_env).
+        return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
@@ -937,6 +962,70 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
     )
 
 
+# --- audit outbox -------------------------------------------------------
+
+
+def verb_audit_outbox_read(ctx: Context, args: list[str]) -> int:
+    """The first rows of this node's audit outbox as JSON, for the controller to deliver
+    (docs/audit.md, "Rows of other nodes"). Nothing changes here."""
+    _no_args(args)
+    _remote_only(ctx, "audit-outbox-read")
+    try:
+        answer = node_audit_outbox.read_rows(ctx.config_dir)
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps(answer), flush=True)
+    return 0
+
+
+def verb_audit_outbox_drop(ctx: Context, args: list[str]) -> int:
+    """Remove the first rows of this node's audit outbox once papaia-audit acknowledged
+    them: `audit-outbox-drop <count> <sha256 of those lines>`."""
+    _remote_only(ctx, "audit-outbox-drop")
+    if len(args) != 2 or not args[0].isdigit():
+        raise Refused("audit-outbox-drop needs the number of rows and their SHA-256")
+    try:
+        left = node_audit_outbox.drop_rows(ctx.config_dir, int(args[0]), args[1])
+    except node_audit_outbox.RequestError as exc:
+        raise Refused(str(exc)) from None
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps({"dropped": int(args[0]), "left": left}), flush=True)
+    return 0
+
+
+# --- model gateway ------------------------------------------------------
+
+
+def verb_model_admin(ctx: Context, args: list[str]) -> int:
+    """One key management call of LiteLLM for the controller (docs/model-gateway.md):
+    the request as JSON on stdin, `{"status": .., "body": ..}` on stdout. Only on LiteLLM's
+    node and only the calls lib/model_gateway.py allows; the master key stays in the
+    container."""
+    _no_args(args)
+    if "litellm" not in ctx.services:
+        raise Refused(f"LiteLLM does not run on node '{ctx.node}'")
+    from . import model_gateway
+
+    raw = ctx.stdin.read(MODEL_REQUEST_LIMIT + 1)
+    if len(raw) > MODEL_REQUEST_LIMIT:
+        raise Refused("request too large")
+    try:
+        request = json.loads(raw)
+        method, path, body = str(request["method"]), str(request["path"]), request["body"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused("not a management request") from None
+    try:
+        model_gateway.check_call(method, path)
+        status, payload = model_gateway.local_admin(ctx.bundle).call(method, path, body)
+    except model_gateway.Unavailable as exc:
+        raise Failed(str(exc)) from None
+    except model_gateway.ModelGatewayError as exc:
+        raise Refused(str(exc)) from None
+    print(json.dumps({"status": status, "body": json.dumps(payload)}), flush=True)
+    return 0
+
+
 # --- backup and restore -------------------------------------------------
 
 
@@ -1188,6 +1277,9 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "audit-outbox-read": verb_audit_outbox_read,
+    "audit-outbox-drop": verb_audit_outbox_drop,
+    "model-admin": verb_model_admin,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,
     "upgrade-step": verb_upgrade_step,

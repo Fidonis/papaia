@@ -23,7 +23,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from lib import cli, compat, envtree, semver, suite
+from lib import cli, compat, envtree, images, semver, suite
 from lib.cli_addon import cmd_addon_check, cmd_addon_install
 
 REPO = Path(__file__).resolve().parents[2]
@@ -590,6 +590,8 @@ def test_shipped_matrix_matches_this_checkout():
 # A bill of materials lies inside its row of the matrix: every repo the row names has a
 # version in its cell, the manager by role, the others by repo name.
 
+# Modules that are profiles of the core: it pins their images.
+CORE_PROFILES = {"papaia-me", "papaia-work"}
 SHIPPED_BOMS = sorted(
     path for path in (REPO / "compat").glob("suite-*.yaml") if path.name != "suite-kit.yaml"
 )
@@ -933,3 +935,34 @@ def test_addon_check_without_matrix_is_unchanged(repo_root, config_dir, tmp_path
     capsys.readouterr()
     assert cmd_addon_check(_check_args(config_dir, repo_root)) == 0
     assert not re.search(r"matrix", capsys.readouterr().out)
+
+
+def test_the_newest_bom_keeps_the_images_of_installed_addons():
+    """`upgrade` checks the images of the active add-ons against the bill of materials of its
+    target before it changes anything, and the add-ons follow the core. An image whose
+    repository the bill of materials lists passes only with its tag and digest, whatever the
+    operator accepts. So the images of the last listed release of every add-on repository stay
+    listed as long as the newest bill of materials names their repository, those of a module
+    the suite leaves out included (papaia-data 0.1.0 and the database image it shares with the
+    gateway)."""
+    by_suite = {}
+    for path in SHIPPED_BOMS:
+        bom = yaml.safe_load(path.read_text("utf-8"))
+        by_suite[tuple(int(part) for part in bom["suite"].split("."))] = bom
+    *before, newest = (by_suite[key] for key in sorted(by_suite))
+    last = {repo["name"]: repo for bom in before for repo in bom["repos"]}
+
+    index = images._bom_index(newest)
+    refused = {}
+    for repo in last.values():
+        # The core pins and replaces the images of its own profiles itself.
+        if repo["role"] not in ("addon", "mcp", "module") or repo["name"] in CORE_PROFILES:
+            continue
+        for image in repo["images"]:
+            ref = images.parse_ref(f"{image['name']}:{image['tag']}@{image['digest']}")
+            problem = images._listed_problem(index, ref)
+            if problem not in (None, images._NOT_LISTED):
+                where = f"{repo['name']} {repo['version']}: {image['name']}:{image['tag']}"
+                refused[where] = problem
+    assert refused == {}
+    assert {"papaia-addons", "papaia-data", "papaia-flow", "papaia-assist"} <= set(last)

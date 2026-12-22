@@ -436,15 +436,17 @@ def test_no_add_on_or_other_source_is_ever_issued(tmp_path):
 
     _ensure(config, sorted(KNOWN))
 
+    # mcp-qdrant: the audience the profile rag serves itself (PROFILE_SOURCES).
     assert sorted(p.name for p in _clients(config).iterdir()) == [
         "litellm",
+        "mcp-qdrant",
         "papaia-connect",
         "papaia-ctl",
         "papaia-manager",
         "papaia-me",
     ]
     assert sorted(audit.load_sources(config)) == [
-        "litellm", "papaia-connect", "papaia-ctl", "papaia-manager", "papaia-me",
+        "litellm", "mcp-qdrant", "papaia-connect", "papaia-ctl", "papaia-manager", "papaia-me",
     ]
 
 
@@ -750,7 +752,7 @@ def test_not_as_root_on_linux_the_step_warns_that_the_services_cannot_read_it(
     assert len(result.warnings) == 1
     warning = result.warnings[0]
     assert "papaia-me" in warning and f"uid {me}" in warning and "uid 10001" in warning
-    assert "as root" in warning
+    assert "sudo tools/papaia-ctl pki renew" in warning
     # It stays true on the next start, so the next start says it again.
     again = _run(config, ["me"])
     assert again.issued == [] and again.warnings == result.warnings
@@ -1226,6 +1228,19 @@ def test_the_distributed_start_writes_the_token_keys_after_the_nodes(tmp_path, a
     calls = result.stdout.splitlines()
     assert _index(calls, "py_cli cluster-start") < calls.index(expected)
     assert calls[-1] == expected
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+def test_the_distributed_start_delivers_the_audit_rows_of_the_nodes_once_they_run(tmp_path):
+    """The rows the steps on another node wrote (lib/audit_nodes.py) go to papaia-audit in
+    `start` itself, after the nodes started and before the token keys are written."""
+    result = _run_start(tmp_path, "", mode="distributed")
+
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    delivery = calls.index("py_cli audit-deliver --wait=60 --quiet")
+    assert _index(calls, "py_cli cluster-start") < delivery
+    assert delivery < calls.index("py_cli audit-token-keys --when-audit")
 
 
 @pytest.mark.skipif(BASH is None, reason="bash is not available")

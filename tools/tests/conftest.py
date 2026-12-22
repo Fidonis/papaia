@@ -18,6 +18,37 @@ def _no_audit_delivery(monkeypatch):
     monkeypatch.setenv("PAPAIA_CTL_NO_AUDIT_DELIVERY", "1")
 
 
+@pytest.fixture(autouse=True)
+def _generated_overrides_carry_the_marker(monkeypatch):
+    """Every Compose override papaia-ctl writes into `overrides/` or `overrides/addons/`
+    starts with common.GENERATED_MARKER (ADR 0039). A generator that writes through
+    `common.atomic_write` without the helper fails the test that exercises it; the files
+    an operator adds by hand are never written through it."""
+    from lib import common, overlay_drift
+
+    real = common.atomic_write
+
+    def checked(path, content, *, mode=common.SHARED_FILE_MODE):
+        path = Path(path)
+        folder = path.parent.parts[-2:]
+        generated = (
+            path.name.startswith("docker-compose.")
+            and path.name.endswith(".override.yml")
+            and (folder[-1:] == ("overrides",) or folder == ("overrides", "addons"))
+        )
+        assert not generated or common.is_generated_override(content), (
+            f"{path.name} is written without the marker line (common.generated_override_text)"
+        )
+        # The check of an earlier release's files (lib/overlay_drift.py, legacy_generated)
+        # must know the name too: a file at a name a generator writes is never the operator's.
+        assert not generated or overlay_drift.legacy_generated(
+            path.name, addons_folder=folder == ("overrides", "addons"), registered=None
+        ), f"{path.name} is a generator's name that overlay_drift.legacy_generated does not know"
+        real(path, content, mode=mode)
+
+    monkeypatch.setattr(common, "atomic_write", checked)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
@@ -95,6 +126,16 @@ def _no_real_launchd(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         localai_native, "launchd_host", lambda: (False, "launchd is not used in tests")
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_docker_for_the_npm_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The NPM provisioning asks `docker ps` which container publishes NPM_API_LOCAL_PORT.
+    A test must not depend on the containers of the machine it runs on (a developer's own
+    stack publishes 8181): without a statement of its own, Docker cannot be asked."""
+    from lib import npm_provision
+
+    monkeypatch.setattr(npm_provision, "_published_by", lambda port: None)
 
 
 @pytest.fixture(scope="session")

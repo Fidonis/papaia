@@ -75,6 +75,16 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   nur der Manager, der `papaia-ctl` mit dem Docker-Socket ausführt, sieht wie bei der
   Plattform-CA das ganze Konfigurationsverzeichnis. Ein Zertifikatsschlüssel gelangt nur
   über die Schnittstelle des Proxys in den Proxy.
+- **Schlüssel des Anmeldedienstes.** Auch die lokale CA des mitgelieferten Keycloak und
+  dessen TLS-Zertifikat liegen in `certs/`, ihre Schlüssel aber in `keys/` (Verzeichnis
+  0700): `keys/local-ca.key` (0600) bindet kein Dienst ein, `keys/keycloak.key` nur
+  Keycloak selbst, als einzelne Datei unter `/opt/keycloak/conf/tls/keycloak.key`. Bis
+  1.13 lagen beide Schlüssel in `certs/`; jedes Rendern (`setup`, `upgrade`, `start`, auch
+  nach der Wiederherstellung eines älteren Wiederherstellungspunkts) verschiebt sie nach
+  `keys/`, CA und Zertifikate bleiben dieselben. `papaia-ctl doctor` meldet `fail` in der
+  Prüfung `certs`, solange ein privater Schlüssel in `certs/` liegt. Eine eigene
+  Override- oder Overlay-Datei, die `certs/local-ca.key`, `certs/keycloak.key` oder
+  `/opt/keycloak/conf/certs/keycloak.key` nennt, ist auf den neuen Ort umzustellen.
 - **Zertifikate je Hostname.** Je Proxy-Host, den `papaia-ctl` anlegt (Kern, Module,
   Paperless, Hauptadresse), ein Zertifikat nur für `serverAuth` mit genau dessen Namen,
   90 Tage gültig. `setup`, `start`, `addon start` und `certs renew` stellen fehlende aus,
@@ -111,7 +121,7 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   wird entfernt.
 - **Eigenes Zertifikatspaket.** Mit einem PEM-Paket als Antwort auf Frage 3 entsteht keine
   Rand-CA; das Paket wird wie bisher im Proxy hinterlegt.
-- **Sicherung.** `certs/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
+- **Sicherung.** `certs/`, `keys/` und `pki/` gehören zur Sicherung des Konfigurationsverzeichnisses; nach einer
   Wiederherstellung auf dieselben Namen bleibt das Vertrauen erhalten.
 
 ## Start
@@ -148,7 +158,52 @@ Modellschlüssel ein.
 `papaia-ctl upgrade` hebt den Kern auf eine neue Version; jedes Upgrade legt vorher einen
 Wiederherstellungspunkt und einen einmaligen Rückwegschlüssel an. Der Rückweg ist
 `papaia-ctl rollback` (siehe [Wiederherstellung](../wiederherstellung.md#rückweg-nach-einem-upgrade)).
+Der Rückweg von 1.14.0 auf 1.13.0 braucht Handarbeit: Seit dem Upgrade deaktivierte Konten sind
+wieder aktiv, und einige Add-ons starten nicht. Mit dem Profil `lifecycle` (ab Werk aus) sind
+stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade** lesen:
+[Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
+
+**Module außerhalb der Stückliste (Flow, Data, Assist).** Die Stückliste der Suite listet deren
+Image-Repositories nicht. Ohne weitere Angabe lehnt `addon upgrade` die neuen Digests ab, bevor es
+etwas ändert. Mit `--accept-unlisted-images` zeigt es die Images der neuen Version, deren
+Repositories die Stückliste nicht kennt (mit `--dry-run` ebenfalls, ohne etwas festzuhalten). Ist
+das Modul auf die neue Version umgestellt, nimmt es genau diese Digests für dieses Modul an und
+schreibt eine Auditzeile (Ereignis `addon_images_accepted`, `command` `addon-upgrade`). Was für die
+Vorversion angenommen war, bleibt gültig, damit `addon rollback` die Prüfung besteht. Ein Image aus
+einem Repository der Stückliste nimmt die Option nie an; sie geht nicht mit `--insecure-images`.
+Auf einem Vorabstand mit `--test-trust-anchor=<datei>` prüft auch das Festhalten gegen diesen
+Anker.
+
+**Nach dem Wechsel gleicht der Befehl den Kern ab.** Lief das Modul, bindet `addon upgrade` die
+neue Version danach an den laufenden Kern an, wie `addon start`: Netze, Proxy-Hosts und in Keycloak
+die Clients, Rollen, Scopes und öffentlichen Schlüssel der neuen Version. `addon rollback` macht
+dasselbe mit der alten Version. Scheitert ein Schritt, bleibt das Upgrade bestehen, und eine Warnung
+nennt den Befehl, der ihn nachholt (meist `papaia-ctl keycloak-role-sync`). Mit `--no-restart` oder
+bei einem angehaltenen Modul holt es der nächste `addon start` nach, bei angehaltenem Kern oder in
+einer verteilten Installation der nächste `papaia-ctl start`. Kerne vor 1.14.0 ließen diesen Schritt
+aus: Wer ein Modul dort aktualisiert und seitdem weder das Modul noch den Kern neu gestartet hat,
+ruft einmal `papaia-ctl keycloak-role-sync` auf.
+
+**Images in der `.env` eines Moduls (Flow, Data, Assist).** Diese Module nennen ihre Images in
+`$PAPAIA_CONFIG_DIR/addons/<modul>/.env`. `addon upgrade` stellt einen Wert, der noch der Vorgabe
+der installierten Version entspricht, auf die neue Version um. Einen selbst gesetzten Wert, etwa
+ein Image aus einer eigenen Registry, lässt es stehen und nennt ihn in einer Warnung: Die neue
+Version läuft dann mit diesem Image. `addon rollback` stellt die alten Werte wieder her. Der Plan
+(`--dry-run`) zeigt alle Änderungen.
+
+**Daten im Ordner einer Version (Paperless).** Ohne `MEDIA_DIRECTORY`, `EXPORT_DIRECTORY` und
+`CONSUME_DIRECTORY` liegen die Dokumente von Paperless im Ordner der installierten Version. Die
+nächste Version ist ein anderer Ordner und würde ohne sie starten; wer den alten Ordner löscht,
+löscht die Dokumente. `addon upgrade` lehnt deshalb ab, bevor es etwas ändert, und nennt je
+Ordner die Variable und die Schritte: Add-on stoppen, Ordner nach
+`<PAPAIA_WORKSPACE_DIR>/addon-data/paperless` verschieben (Eigentümer und Rechte bleiben
+erhalten), die absoluten Pfade in `$PAPAIA_CONFIG_DIR/addons/paperless/.env` eintragen, Add-on
+starten und prüfen, neu sichern, Netzfreigaben und Scanner umstellen, Upgrade wiederholen.
+Wurde Paperless schon früher so aktualisiert, liegen die älteren Dokumente noch im Ordner der
+vorigen Version: nicht löschen. `papaia-ctl doctor` nennt ihn in der Prüfung `addon_data`;
+zurückholen lassen sie sich wie in der README unter „Data in the directory of a version“
+beschrieben.
 
 **Eigener Proxy (`external_proxy`) beim Sprung über 1.10.** Bis 1.9 veröffentlichten die
 Kerndienste je einen Port (`KEYCLOAK_EXT_PORT`, `MANAGER_EXT_PORT` und so fort), auf den ein
@@ -199,12 +254,10 @@ mit Geltungsbereich `test` prüfen, die mit einem lokalen Testschlüssel signier
   `start`. Ohne die Option endet die Wiederherstellung einer Vorabversion mit Test-Stückliste
   wie bisher mit Rückgabewert 3, bevor Keycloak startet. So lassen sich Sicherung und
   Wiederherstellung eines Kandidaten gegen dieselben Prüfungen testen wie eine Auslieferung.
-- Bei `addon install` und `addon start` wirkt sie nur auf die Prüfung der Images des Add-ons,
-  bevor es eingetragen oder gestartet wird. `addon upgrade` und `addon rollback` lehnen sie ab,
-  weil sie die Images beim Neuerstellen der Container prüfen, `addon upgrade` schon vor dem
-  Wechsel auf die neue Version. Für ein Upgrade
-  eines Kandidaten: Add-on stoppen, mit `addon upgrade --no-restart` aktualisieren und mit
-  der Option starten.
+- Bei `addon install`, `addon start`, `addon upgrade` und `addon rollback` wirkt sie nur auf die
+  Prüfung der Images des Add-ons und, außer bei `addon start`, auf die Prüfung, ob die
+  Stückliste das Add-on zulässt (Paperless nur mit seinem Gate). Auch `addon upgrade --dry-run`
+  schreibt mit der Option die unten genannten Zeilen in das Audit-Log.
 
 - Sie gilt nur für diesen einen Befehl. Keine Umgebungsvariable, kein Eintrag in der `.env` und
   kein gespeicherter Zustand schaltet sie ein.
@@ -227,6 +280,8 @@ papaia-ctl restore -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust
 papaia-ctl restore-scoped --only=addon:flow -y --identity=/pfad/zum/sicherungsschluessel.age --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl addon install papaia-flow --path=/pfad/zu/papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
 papaia-ctl addon start papaia-flow --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon upgrade paperless --path=/pfad/zu/paperless-neu --test-trust-anchor=/pfad/zum/testschluessel.pub
+papaia-ctl addon rollback paperless --test-trust-anchor=/pfad/zum/testschluessel.pub
 ```
 
 Der nächste Befehl ohne Option prüft wieder streng gegen den Release-Schlüssel.

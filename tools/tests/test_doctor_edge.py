@@ -96,9 +96,11 @@ class _Web:
     def __init__(self, answers: dict[str, object]):
         self.answers = answers
         self.calls: list[tuple[str, str]] = []
+        self.trusted: set[Path | None] = set()
 
     def __call__(self, address: str, url: str, ca_file: Path | None):
         self.calls.append((address, url))
+        self.trusted.add(ca_file)
         answer = self.answers.get(url, (200, [], None))
         if isinstance(answer, Exception):
             raise answer
@@ -163,6 +165,22 @@ def test_passes_with_the_guard_in_place_and_only_host_only_cookies(stack):
     assert "https://auth.example.com/realms/papaia/protocol/openid-connect/auth?x=1" in urls
     # The bundled proxy is asked on this host's edge address, never through DNS.
     assert {address for address, _ in web.calls} == {"127.0.0.1"}
+
+
+def test_the_probe_trusts_the_edge_ca_where_the_installation_has_one(stack):
+    """papaia/766: the edge's certificates come from the edge CA, not from the platform CA."""
+    _nginx_stack(stack)
+    _guard(stack)
+    certs = stack["config"] / "certs"
+    web = _sign_in_web()
+    _run(stack, web)
+    assert web.trusted == {certs / "local-ca.crt"}
+
+    certs.mkdir(exist_ok=True)
+    (certs / "edge-trust.crt").write_text("both CAs\n", encoding="ascii")
+    web = _sign_in_web()
+    _run(stack, web)
+    assert web.trusted == {certs / "edge-trust.crt"}
 
 
 def test_a_platform_cookie_whose_domain_covers_the_app_hosts_fails(stack):

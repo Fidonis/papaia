@@ -268,7 +268,9 @@ rows:
     purpose: >-
       model calls to a model server papaia does not run; the content of the
       requests leaves the network. The port comes from the model's api_base.
-    when: a model route outside the stack (the hosted test model, docs/hosted-test-model.md)
+    when: >-
+      a model route outside the stack (a declared inference host, docs/model-gateway.md, or
+      the hosted test model, docs/hosted-test-model.md)
     required: false
     via: egress
 

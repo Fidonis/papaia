@@ -176,12 +176,12 @@ def _configured(row: dict, config_dir: Path, repo_root: Path) -> list[dict]:
         return [
             _route(row, row["to"], upstream["host"], [upstream["port"]], row["from_network"])
         ]
-    # K-20: a model route outside the stack.
-    found = hosted_model.route(config_dir, hosted_model.rendered_stack_names(config_dir, repo_root))
-    if found is None:
-        return []
-    host, port = found
-    return [_route(row, row["to"], host, [port], hosted_model.network(env))]
+    # K-20: the model routes outside the stack.
+    names = hosted_model.rendered_stack_names(config_dir, repo_root)
+    return [
+        _route(row, row["to"], host, [port], hosted_model.network(env))
+        for host, port in hosted_model.routes(config_dir, names)
+    ]
 
 
 def routes(config_dir: Path, repo_root: Path) -> list[dict]:

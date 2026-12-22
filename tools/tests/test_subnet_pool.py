@@ -21,6 +21,7 @@ from test_doctor import NOW, healthy_docker, probes, result, set_env
 
 from lib import (
     cli,
+    common,
     doctor,
     egress,
     federation,
@@ -160,7 +161,11 @@ def test_every_core_network_gets_a_block_of_the_pool_once(tmp_path):
 
     pool = ipaddress.ip_network(POOL)
     subnets = _subnets(_core_override(inst.config))
-    assert _declared_core_networks(inst.repo) <= set(subnets)
+    # A network of a profile that is off (rag here) gets no block.
+    off = {key for key, profile in subnet_pool.PROFILE_NETWORKS.items()
+           if profile not in common.cluster_profiles(common.parse_env_file(inst.config / ".env"))}
+    assert _declared_core_networks(inst.repo) - off <= set(subnets)
+    assert not off & set(subnets)
     for key, net in subnets.items():
         assert net.subnet_of(pool), key
         assert net.prefixlen == 24, key
@@ -202,7 +207,10 @@ def test_the_pool_is_sticky_and_no_subnet_pool_removes_it(tmp_path):
 
 def test_the_core_list_names_every_network_the_core_declares():
     repo = Path(__file__).resolve().parents[2]
-    assert set(subnet_pool.CORE_NETWORKS) == _declared_core_networks(repo)
+    assert set(subnet_pool.CORE_NETWORKS) | set(subnet_pool.PROFILE_NETWORKS) == (
+        _declared_core_networks(repo)
+    )
+    assert not set(subnet_pool.CORE_NETWORKS) & set(subnet_pool.PROFILE_NETWORKS)
     assert subnet_pool.CORE_NETWORKS[0] == "papaia-net"
 
 
@@ -728,3 +736,74 @@ def test_doctor_network_without_pool_and_sql_source_still_skips(stack):
 
     assert check.status == SKIP
     assert not [c for c in runner.calls if c[:3] == ["docker", "network", "ls"]]
+
+
+# ── networks of a profile (papaia-rag-extract-net) ──────────────────────────
+
+
+def _core_subnets(config: Path) -> dict[str, ipaddress.IPv4Network]:
+    return _subnets(_core_override(config))
+
+
+def test_the_smallest_pool_stays_usable_with_rag_off(tmp_path):
+    """An installation at the smallest pool (16 blocks) without the profile rag gets no
+    block for the extraction network, so the upgrade that brings it changes nothing."""
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    run_cli(inst.repo, inst.config, "render")
+
+    subnets = _core_subnets(inst.config)
+    assert "papaia-rag-extract-net" not in subnets
+    left, total = subnet_pool.free_blocks(inst.config, inst.repo)
+    assert total == 16 and left >= 1
+
+
+def test_the_extraction_network_takes_the_next_free_block_with_rag_and_gives_it_back(tmp_path):
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=true")
+    run_cli(inst.repo, inst.config, "render")
+    subnets = _core_subnets(inst.config)
+    every = list(ipaddress.ip_network("10.212.0.0/20").subnets(new_prefix=24))
+    extract = subnets["papaia-rag-extract-net"]
+    assert extract in every[len(subnet_pool.CORE_NETWORKS):]
+    # The core networks keep the addresses that depend on the pool alone.
+    for index, key in enumerate(subnet_pool.CORE_NETWORKS):
+        assert subnets[key] == every[index], key
+
+    inst.setup("--enable-rag=false")
+    run_cli(inst.repo, inst.config, "render")
+    assert "papaia-rag-extract-net" not in _core_subnets(inst.config)
+
+
+def test_a_pool_too_small_for_rag_names_the_setting_and_the_docs(tmp_path):
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    left, _total = subnet_pool.free_blocks(inst.config, inst.repo)
+    _addon(inst, "big", {f"net{i}": {} for i in range(left)})
+    assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
+    env = inst.config / ".env"
+    profiles = common.parse_env_file(env)["COMPOSE_PROFILES"]
+    with env.open("a", encoding="utf-8") as handle:
+        handle.write(f"COMPOSE_PROFILES={profiles},rag\n")
+
+    with pytest.raises(subnet_pool.SubnetPoolError) as err:
+        subnet_pool.generate_overrides(inst.config, inst.repo)
+    message = str(err.value)
+    assert subnet_pool.POOL_KEY in message and subnet_pool.BLOCK_KEY in message
+    assert subnet_pool.POOL_DOCS in message
+
+
+def test_doctor_warns_when_the_pool_has_no_block_left(tmp_path, monkeypatch):
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    left, _total = subnet_pool.free_blocks(inst.config, inst.repo)
+    _addon(inst, "big", {f"net{i}": {} for i in range(left)})
+    monkeypatch.setattr(subnet_pool, "findings", lambda *a, **k: {
+        "pool": ipaddress.ip_network("10.212.0.0/20"), "outside": [], "foreign": [],
+        "unavailable": False,
+    })
+    ctx = doctor.Context(inst.config, inst.repo, probes=probes(), now=NOW,
+                         run=lambda cmd, timeout: CommandResult(0, "", ""))
+    fails, warns, details = doctor._subnet_pool_findings(ctx)
+    assert fails == [] and details["free_blocks"] == 0
+    assert any("no block left" in w and "rag" in w for w in warns)

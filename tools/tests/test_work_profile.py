@@ -5,7 +5,9 @@ Every setup switches the profile on, like Mein Bereich, and derives its address
 gives its client `papaia-work` the exact callback, the kit's page and the start page after
 the sign-out and a back-channel logout on the stack network. The workplace calls models
 with a key of its own, never the master key (Fidonis/papaia#443). Its module API for Mein
-Bereich (audience `papaia-work-me`) reads an azp list from the same place as an add-on's.
+Bereich (audience `papaia-work-me`) reads an azp list from the same place as an add-on's,
+and its declaration (`personal-settings.yaml`) is in the module list of Mein Bereich while
+the profile is on.
 The platform catalog names it in the switcher only with a public https address.
 """
 
@@ -47,6 +49,7 @@ from tests.test_model_gateway import CORRELATION, FakeLiteLLM
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 WORK_COMPOSE = REAL_REPO / "src" / "infra" / "work" / "docker-compose.yml"
+WORK_SETTINGS = WORK_COMPOSE.with_name("personal-settings.yaml")
 ME_COMPOSE = REAL_REPO / "src" / "infra" / "me" / "docker-compose.yml"
 URL = "https://work.papaia.test"
 BACKCHANNEL = "http://papaia-work-bff:8000/auth/backchannel-logout"
@@ -79,6 +82,12 @@ def test_it_is_a_mandatory_module():
     assert spec.root_keys == ("WORK_PUBLIC_URL",)
 
 
+def _listed(config_dir: Path) -> list[str]:
+    """The modules in the rendered module list of Mein Bereich."""
+    registry = config_dir / me_area.REGISTRY_DIR / me_area.REGISTRY_FILE
+    return [m["module"] for m in json.loads(registry.read_text(encoding="utf-8"))["modules"]]
+
+
 def _work_env(config_dir: Path) -> dict[str, str]:
     return common.parse_env_file(config_dir / "infra" / "work" / ".env")
 
@@ -104,6 +113,7 @@ def test_a_fresh_install_has_it_on_with_its_address_and_secrets(real_repo, confi
     assert len(env["WORK_MAIL_CREDENTIALS_KEY"]) >= 32
     assert len(env["WORK_MCP_CREDENTIALS_KEY"]) >= 32
     assert env["WORK_LITELLM_API_KEY"] == ""
+    assert _listed(config_dir) == ["papaia-work"]
 
 
 def test_an_installation_of_an_earlier_release_gets_it_on_the_next_setup(
@@ -119,6 +129,19 @@ def test_an_installation_of_an_earlier_release_gets_it_on_the_next_setup(
     assert cli.main(["--repo-root", str(real_repo), "--config-dir", str(config_dir), "setup"]) == 0
     assert "work" in _profiles(config_dir)
     assert common.parse_env_file(env)["WORK_PUBLIC_URL"] == URL
+
+
+def test_an_installation_of_1_13_0_lists_it_in_mein_bereich_after_the_next_setup(
+    real_repo,  # noqa: F811
+    config_dir,
+):
+    # 1.13.0 had the profile on, but its module list named add-ons only.
+    assert _setup(real_repo, config_dir) == 0
+    registry = config_dir / me_area.REGISTRY_DIR / me_area.REGISTRY_FILE
+    registry.write_text('{\n  "registry": 1,\n  "modules": []\n}\n', encoding="utf-8")
+
+    assert cli.main(["--repo-root", str(real_repo), "--config-dir", str(config_dir), "setup"]) == 0
+    assert _listed(config_dir) == ["papaia-work"]
 
 
 # ── the edge proxy ───────────────────────────────────────────────────────────
@@ -238,7 +261,7 @@ def test_the_compose_file_reads_the_key_the_sync_writes():
     ]
     module = model_gateway.CORE_MODULES["papaia-work"]
     assert service["environment"]["WORK_LITELLM_API_KEY"] == f"${{{module[3]}:-}}"
-    assert module[4] == ("papaia-work-bff",)
+    assert module[4] == ("papaia-work-bff", "work-web")
 
 
 # ── the module API for Mein Bereich ──────────────────────────────────────────
@@ -270,6 +293,115 @@ def test_the_compose_file_mounts_the_folder_the_list_is_written_to():
     assert allowlist == "/run/papaia/security/azp/" + addon_azp.allowlist_path(
         Path("."), "papaia-work-me"
     ).name
+
+
+def _registry_config(tmp_path: Path, profiles: str) -> Path:
+    config_dir = tmp_path / "papaia-config"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    return config_dir
+
+
+def test_mein_bereich_lists_it_with_its_own_declaration_while_the_profile_is_on(tmp_path):
+    config_dir = _registry_config(tmp_path, "me,work")
+    assert me_area.render(config_dir, REAL_REPO) is True
+    doc = json.loads((config_dir / "personal-settings" / "registry.yaml").read_text("utf-8"))
+    shipped = yaml.safe_load(WORK_SETTINGS.read_text(encoding="utf-8"))
+    assert doc == {"registry": 1, "modules": [shipped["personal_settings"]]}
+    (module,) = doc["modules"]
+    assert (module["api"], module["module"], module["exposes"]) == (2, "papaia-work", "work.me")
+    # Summary, export and erasure are what "Meine Daten" needs.
+    assert module["data"]["summary"] and module["data"]["export"]
+    assert [c["id"] for c in module["data"]["categories"]] == [
+        "conversations", "analyses", "mail_accounts",
+    ]  # fmt: skip
+    # `me-web` trusts the platform CA for it under kritis; it gets no CA file of its own.
+    assert list((config_dir / "personal-settings" / "module-ca").iterdir()) == []
+    assert me_area.render(config_dir, REAL_REPO) is False
+
+    _registry_config(tmp_path, "me")
+    assert me_area.render(config_dir, REAL_REPO) is True
+    assert _listed(config_dir) == []
+    _registry_config(tmp_path, "me,work")
+    assert me_area.render(config_dir, REAL_REPO) is True
+    assert _listed(config_dir) == ["papaia-work"]
+
+
+def test_its_declaration_finds_its_address_and_audience_in_the_catalog(tmp_path):
+    entry = _catalog(tmp_path)["work.me"]
+    declared = yaml.safe_load(WORK_SETTINGS.read_text(encoding="utf-8"))["personal_settings"]
+    assert (entry["id"], entry["kind"]) == (declared["exposes"], "me")
+    assert entry["address"] == "http://papaia-work-bff:8000/api/me/settings"
+    # What the person sees in Mein Bereich is recorded as kept data of the workplace.
+    offer = next(
+        e
+        for e in yaml.safe_load((WORK_SETTINGS.parent / "exposes.yaml").read_text("utf-8"))[
+            "exposes"
+        ]
+        if e["kind"] == "ui"
+    )
+    recorded = {c["id"] for c in offer["storage"]["categories"]}
+    assert {c["id"] for c in declared["data"]["categories"]} <= recorded
+
+
+CONNECT_SETTINGS = {
+    "api": 2,
+    "module": "papaia-connect",
+    "title": {"de": "Konten", "en": "Accounts"},
+    "exposes": "connect.me",
+    "groups": [],
+}
+CONNECT_ME = {"id": "connect.me", "kind": "me", "audience": "papaia-connect"}
+
+
+def _connect_repo(tmp_path: Path, settings: object, exposes: object) -> Path:
+    """A checkout whose core profile `connect` ships a personal area."""
+    folder = tmp_path / "repo" / "src" / "infra" / "connect"
+    folder.mkdir(parents=True)
+    text = settings if isinstance(settings, str) else yaml.safe_dump(settings)
+    (folder / "personal-settings.yaml").write_text(text, encoding="utf-8")
+    (folder / "exposes.yaml").write_text(yaml.safe_dump(exposes), encoding="utf-8")
+    return tmp_path / "repo"
+
+
+def test_any_core_profile_that_ships_a_declaration_is_listed_while_it_is_on(tmp_path):
+    repo = _connect_repo(
+        tmp_path, {"personal_settings": CONNECT_SETTINGS}, {"exposes": [CONNECT_ME]}
+    )
+    doc, cas = me_area.registry(_registry_config(tmp_path, "me,connect"), repo)
+    assert doc["modules"] == [CONNECT_SETTINGS] and cas == {}
+    assert me_area.registry(_registry_config(tmp_path, "me"), repo)[0]["modules"] == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "exposes", "reason"),
+    [
+        (CONNECT_SETTINGS, [], "exposes must name an entry of kind me"),
+        (CONNECT_SETTINGS, None, "exposes must name an entry of kind me"),
+        (CONNECT_SETTINGS, [{**CONNECT_ME, "kind": "rest"}], "not 'connect.me'"),
+        ({**CONNECT_SETTINGS, "exposes": "work.me"}, [CONNECT_ME], "not 'work.me'"),
+        ({k: v for k, v in CONNECT_SETTINGS.items() if k != "exposes"}, [CONNECT_ME], "not None"),
+        (
+            {**CONNECT_SETTINGS, "module": "papaia-work"},
+            [CONNECT_ME],
+            "module must be the core module's own name 'papaia-connect'",
+        ),
+        ({**CONNECT_SETTINGS, "api": "2"}, [CONNECT_ME], "api must be a positive integer"),
+        (None, [CONNECT_ME], "personal_settings must be a mapping"),
+        ("personal_settings: [", [CONNECT_ME], "personal-settings.yaml cannot be read"),
+        ("- 1\n", [CONNECT_ME], "personal-settings.yaml must hold a mapping"),
+    ],
+)
+def test_a_core_declaration_that_is_not_the_profiles_own_is_left_out_with_a_warning(
+    tmp_path, caplog, settings, exposes, reason
+):
+    body = settings if isinstance(settings, str) else {"personal_settings": settings}
+    repo = _connect_repo(tmp_path, body, {"exposes": exposes})
+    with caplog.at_level(logging.WARNING, logger=me_area.__name__):
+        doc, _ = me_area.registry(_registry_config(tmp_path, "me,connect"), repo)
+    assert doc["modules"] == []
+    assert "personal settings of papaia-connect left out" in caplog.text
+    assert reason in caplog.text
 
 
 # ── language and appearance at prefs ─────────────────────────────────────────
@@ -415,3 +547,25 @@ def test_an_external_identity_provider_clears_the_local_ca_of_its_sign_in(config
     path = config_dir / "overrides" / "docker-compose.ssl-cert.override.yml"
     services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
     assert services["papaia-work-bff"]["environment"] == {"WORK_OIDC_CA_FILE": ""}
+
+
+def test_work_web_is_restarted_whenever_compose_recreates_its_backend():
+    # Fidonis/papaia#786: nginx resolves papaia-work-bff once, when it starts.
+    web = yaml.safe_load(WORK_COMPOSE.read_text(encoding="utf-8"))["services"]["work-web"]
+    assert web["depends_on"]["papaia-work-bff"] == {
+        "condition": "service_healthy",
+        "restart": True,
+    }
+
+
+def test_a_new_key_starts_the_front_of_the_backend_again_too(tmp_path, monkeypatch, capsys):
+    config_dir = _key_config(tmp_path, "litellm,work")
+    gateway = FakeLiteLLM()
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(REAL_REPO), timeout=1)
+
+    assert cli.cmd_model_keys_sync(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    # `start` recreates these with --no-deps, which Compose's restart-on-dependency ignores.
+    assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff work-web" in lines

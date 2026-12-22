@@ -7,14 +7,27 @@ containers start, the bundle .env is copied back into the checkout.
 
 from __future__ import annotations
 
-import os
-import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
 
-from . import addon_core_env, common
+from . import addon_core_env, addon_image_pins, common
+
+
+def install_notes(manifest: Mapping) -> list[str]:
+    """The steps the manifest's optional `install_notes` adds to the install checklist
+    (and, when a newer version adds one, to the follow-ups of `addon upgrade`), in the
+    order written. Display only: the key is a list of strings, or a single string for one
+    step. An empty entry is no step, and anything that is not a list or a string names none
+    (an older core ignores the key altogether)."""
+    notes = manifest.get("install_notes")
+    if isinstance(notes, str):
+        notes = [notes]
+    if not isinstance(notes, list):
+        return []
+    return [str(note).rstrip() for note in notes if note is not None and str(note).strip()]
 
 
 def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) -> None:
@@ -46,7 +59,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) 
         addon_name = addon_path.name
 
     bundle_dir = config_dir / "addons" / (name or addon_name)
-    common.ensure_dir(bundle_dir)
+    common.ensure_owned_dir(bundle_dir)
     env_path = bundle_dir / ".env"
 
     example_values = common.parse_env_file(example_path)
@@ -72,7 +85,7 @@ def seed_addon_env(addon_path: Path, config_dir: Path, name: str | None = None) 
     for k, v in new_pairs:
         lines.append(f"{k}={v}")
 
-    common.atomic_write(env_path, existing_content + "\n".join(lines) + "\n")
+    common.write_env_text(env_path, existing_content + "\n".join(lines) + "\n")
 
 
 _CHANGE_ME = "CHANGE_ME"
@@ -114,14 +127,18 @@ def _from_core(
     return found if usable_value(found) else None
 
 
-def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: str) -> str:
+def image_listing_env(
+    addon_path: Path, config_dir: Path, name: str, stand_in: str,
+    image_values: Mapping[str, str | None] | None = None,
+) -> str:
     """The add-on `.env` that `up` interpolates with, as far as it is known before
     `addon install`: the bundle `.env` of the configuration (sticky, kept as it is) and
     the keys of the checkout's `.env.example` it lacks, as seed_addon_env writes them. A
     CHANGE_ME key whose prompt takes its value from the core (`default_from_core`) gets
     that value, as a non-interactive install writes it (often a path, which a stand-in
     would turn into an undefined volume); every other value install or start sets later
-    (see _set_later) is `stand_in`.
+    (see _set_later) is `stand_in`. `image_values` are the image values the move of an
+    installed add-on to this version changes (lib/addon_image_pins.py; None: removed).
 
     `addon install` lists the images twice, with two stand-ins: equal lists show that no
     image depends on a value set later, so the list is the one `up` starts with whatever
@@ -141,13 +158,15 @@ def image_listing_env(addon_path: Path, config_dir: Path, name: str, stand_in: s
         return stand_in if _set_later(key, value, filled) else value
 
     bundle_path = config_dir / "addons" / name / ".env"
-    bundle = common.parse_env_file(bundle_path)
+    text = bundle_path.read_text(encoding="utf-8") if bundle_path.is_file() else ""
+    if image_values:
+        text = addon_image_pins.edited(text, image_values)
+    bundle = common.parse_env_text(text)
     lines: list[str] = []
-    if bundle_path.is_file():
-        for raw in bundle_path.read_text(encoding="utf-8").splitlines():
-            key = raw.partition("=")[0].strip() if "=" in raw.strip() else ""
-            value = listed(key, bundle[key]) if key and not raw.strip().startswith("#") else None
-            lines.append(raw if value is None or value == bundle[key] else f"{key}={value}")
+    for raw in text.splitlines():
+        key = raw.partition("=")[0].strip() if "=" in raw.strip() else ""
+        value = listed(key, bundle[key]) if key and not raw.strip().startswith("#") else None
+        lines.append(raw if value is None or value == bundle[key] else f"{key}={value}")
     for key, value in common.parse_env_file(addon_path / ".env.example").items():
         if key in bundle or addon_core_env.owned(key):
             continue
@@ -377,15 +396,15 @@ def materialize_addon_env(config_dir: Path, addon_path: Path, addon_name: str) -
 
     bundle_env = config_dir / "addons" / addon_name / ".env"
     target_env = addon_path / ".env"
+    common.restrict_env_file(bundle_env)
     if bundle_env.is_file():
         # The bundle .env holds secrets (the module key among them): the copy the
         # containers read keeps the owner-only mode of the bundle.
-        shutil.copyfile(bundle_env, target_env)
-        os.chmod(target_env, 0o600)
+        common.copy_env_file(bundle_env, target_env)
         manifest, _ = deployment.load_addon_manifest(addon_path)
         text = materialized_env_text(config_dir, addon_name, manifest or {})
         if text != bundle_env.read_text(encoding="utf-8"):
-            common.atomic_write_private(target_env, text)
+            common.write_env_text(target_env, text)
 
 
 def materialized_env_text(config_dir: Path, addon_name: str, manifest: dict) -> str:

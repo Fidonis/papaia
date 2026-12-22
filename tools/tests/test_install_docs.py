@@ -10,6 +10,7 @@ and see what an upgrade and a backup do with them. These tests hold that:
   and restore, naming the commands and names the core really uses;
 - the upgrade stage table does not send Me through `--addon-path`: the profile `me` runs
   from the core's pinned image (ADR 0020);
+- every install command clones the tag of the release in `VERSION`, never `main`;
 - every variable the sections name is one an `.env.example` ships, and the configuration
   page documents every variable of the profiles' `.env.example` files.
 """
@@ -280,3 +281,20 @@ def test_the_headings_the_sections_rely_on_are_unique():
     ]
     for heading in (ME_SECTION, CONNECT_SECTION):
         assert headings.count(heading) == 1, heading
+
+
+def test_the_install_commands_clone_the_tag_of_this_release():
+    """`main` can pin images the signed bill of materials of its VERSION does not list yet;
+    an installation from it is refused at the start. A placeholder tag (`<tag>`) names the
+    release a reader restores."""
+    release = (REPO / "VERSION").read_text(encoding="utf-8").strip().split("-")[0]
+    commands = {
+        path.relative_to(REPO).as_posix(): re.findall(
+            r"^git clone (.*)https://github\.com/Fidonis/papaia\.git", _text(path), re.MULTILINE
+        )
+        for path in (README, REPO / "docs" / "deployment.md")
+    }
+
+    assert [len(found) for found in commands.values()] == [2, 1]
+    for path, found in commands.items():
+        assert set(found) == {f"--branch v{release} "}, path

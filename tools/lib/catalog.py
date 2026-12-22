@@ -19,6 +19,16 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   expiry dates from it). An operation carries the lower of its declared `data_class_max`
   and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
   that way has a platform notice `class-ceiling.<id>`.
+- `azp` of an entry with an `audience`: the approved callers, the clients of the pairings
+  with that audience that the realm sync counts (`realm_sync.counted_pairings`: confirmed,
+  a self-approved write pairing only while approvals.four_eyes is off) and assigns (the
+  plan of the installation, `realm_sync.installation_plan`: both sides installed), sorted,
+  at most 100 (Fidonis/papaia#880). Rendered from the pairings, never from a manifest
+  (the `exposes` schema has no such field); an audience without such a pairing has no
+  `azp`. With an external identity provider the same plan is the rule: the confirmed
+  pairings whose sides are both installed. `pairing approve`, `pairing revoke` and the
+  realm sync render the catalog again, so the field follows the pairings without an
+  add-on operation. A pairings file the realm sync refuses renders no `azp` (warning).
 - `groups.json` (`papaia.platform-groups/1`): the realm's groups with `id`, `path`,
   `display_name` and `technical` only, written by `realm sync` from the identity
   provider; no member lists, no personal data.
@@ -79,6 +89,9 @@ CORE_PROFILES: dict[str, str] = {
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
+    # papaia-manager's service routes for other modules (`rag.uploads`, audience
+    # papaia-manager-api; Fidonis/papaia#881).
+    "manager": "src/manager",
 }
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form
@@ -94,6 +107,8 @@ CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL", "ME_HOST": "ME
 BRANDING_OVERLAY = "overlay/platform/branding.yaml"
 LOGO_OVERLAY = "overlay/platform/brand-logo"
 DEFAULT_BRAND_NAME = "papAIa"
+# The line under the product name while the operator names no installation of their own.
+DEFAULT_BRAND_SUFFIX = "by Fidonis GmbH"
 # The four-eyes rule of the installation (E-18): `four_eyes: "on"|"off"`, written by
 # `papaia-ctl settings`. Without the file `off`; in profile kritis always `on`.
 APPROVALS_OVERLAY = "overlay/platform/approvals.yaml"
@@ -119,6 +134,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
 
@@ -424,7 +440,36 @@ def addon_host_env(manifest: dict, root: dict[str, str], bundle: dict[str, str])
         derived = {}
     root_set = {k: v for k, v in root.items() if _set(v)}
     bundle_set = {k: v for k, v in bundle.items() if _set(v)}
-    return {**derived, **root_set, **bundle_set}
+    host_env = {**derived, **root_set, **bundle_set}
+    # Last: the add-on's own public URL (`<NAME>_PUBLIC_URL` in its `.env`, https only) for
+    # the one host key of its user interfaces nothing else gives an https address.
+    own = bundle_set.get(_own_public_url_key(manifest), "")
+    if _https_address(own):
+        missing = {
+            _host_variable(key)
+            for key in _ui_host_keys(manifest)
+            if not _https_address(host_env.get(_host_variable(key), ""))
+        }
+        if len(missing) == 1:
+            host_env[missing.pop()] = own
+    return host_env
+
+
+def _own_public_url_key(manifest: dict) -> str:
+    """`<NAME>_PUBLIC_URL`: the add-on's own public URL by the manifest's `name`."""
+    return str(manifest.get("name") or "").upper().replace("-", "_") + "_PUBLIC_URL"
+
+
+def _ui_host_keys(manifest: dict) -> set[str]:
+    """The host keys of the add-on's `ui` items (the section is checked later)."""
+    keys: set[str] = set()
+    section = manifest.get("exposes")
+    for entry in section if isinstance(section, list) else []:
+        items = entry.get("ui") if isinstance(entry, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("host_key"), str):
+                keys.add(item["host_key"])
+    return keys
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -509,24 +554,50 @@ def module_service_address(
     raise CatalogError(f"{where}: '{provider}' declares no exposes entry in the catalog")
 
 
+def _host_variable(host_key: str) -> str:
+    return host_key.upper().replace("-", "_") + "_HOST"
+
+
+def _https_address(value: str) -> bool:
+    """A public https address: scheme https, a host name, no credentials, query or fragment."""
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:  # such as an unclosed bracket: no address, like a missing one
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 def _public_url(host_key: str, path: str, host_env: dict, where: str) -> str:
-    variable = host_key.upper().replace("-", "_") + "_HOST"
+    variable = _host_variable(host_key)
     base = host_env.get(variable, "")
-    parts = urllib.parse.urlsplit(base)
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.query
-        or parts.fragment
-    ):
+    if not _https_address(base):
         raise CatalogError(
             f"{where}/host_key: no public https address for host key '{host_key}' "
-            f"(set {variable} in the root .env or the add-on's .env; the core names it "
-            "itself only for an integration.nginx entry served by https host name)"
+            f"(set {variable} in the root .env or the add-on's .env, or the add-on's own "
+            "https <NAME>_PUBLIC_URL in its .env; the core names it itself only for an "
+            "integration.nginx entry served by https host name)"
         )
+    parts = urllib.parse.urlsplit(base)
     return f"https://{parts.netloc}{parts.path.rstrip('/')}{path}"
+
+
+def _unserved(source: Source, index: int, declared: dict) -> str | None:
+    """Why the checked entry `declared` cannot be listed: a `ui` item without a public
+    https address; None when every item has one."""
+    for number, item in enumerate(declared.get("ui") or []):
+        where = f"{source.provider}: exposes/{index}/ui/{number}"
+        try:
+            _public_url(item["host_key"], item["path"], source.host_env, where)
+        except CatalogError as exc:
+            return str(exc)
+    return None
 
 
 def _operation(operation: dict) -> dict:
@@ -689,9 +760,12 @@ def installation_name(config_dir: Path) -> str:
 def _branding(config_dir: Path) -> tuple[dict, bytes | None]:
     """The brand from the operator overlay (`overlay/platform/branding.yaml`, fields
     `name`, `suffix`, `contact`) and the logo file next to it; the core sets
-    `logo_sha256`. Without a name the product name."""
-    branding: dict = {"name": DEFAULT_BRAND_NAME}
+    `logo_sha256`. Without a name the product name, and under it the maker's line
+    unless the overlay sets a suffix of its own."""
     overlay = branding_overlay(config_dir)
+    branding: dict = {"name": DEFAULT_BRAND_NAME}
+    if not (overlay or {}).get("name"):
+        branding["suffix"] = DEFAULT_BRAND_SUFFIX
     if overlay:
         branding = {**branding, **overlay}
         try:
@@ -774,11 +848,21 @@ def build(
     module_tls_on = security_profile.PROFILES[profile].module_tls
 
     entries: dict[str, dict] = {}
+    modules = module_names(
+        repo_root, deployment.load(config_dir) if deployed is None else deployed
+    )
     for source in sources:
         try:
             exposes.check(source.section, source.provider)
         except exposes.ExposesError as exc:
             raise CatalogError(str(exc)) from None
+        # An add-on serves only audiences of its own (naming register owner).
+        refused = (
+            [] if source.provider.startswith("core:")
+            else audience_refusals(source.provider, source.section, modules)
+        )
+        if refused:
+            raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
         services = _compose_services(source.compose, source.provider)
         tls = _tls_names(source) if module_tls_on else None
         for index, declared in enumerate(source.section):
@@ -787,6 +871,12 @@ def build(
                     f"catalog id '{declared['id']}' is declared by "
                     f"{entries[declared['id']]['provider']} and {source.provider}"
                 )
+            # A user interface without a public address leaves its entry out, with a
+            # note: one add-on's missing host never stops the render (#721).
+            reason = _unserved(source, index, declared)
+            if reason is not None:
+                logger.warning("%s: left out of the catalog: %s", source.provider, reason)
+                continue
             entries[declared["id"]] = _entry(source, index, declared, services, tls)
     for page in _core_pages(repo_root, env, core.platform_version or "unversioned"):
         if page["id"] in entries:
@@ -795,6 +885,10 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    if deployed is None:
+        # Only for the installation as saved: an add-on verb's check builds a registration
+        # that is not saved yet, and the pairings follow the saved one.
+        _apply_azp(config_dir, repo_root, entries)
     notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
     notices += _apply_ceilings(config_dir, entries)
 
@@ -830,6 +924,76 @@ def build(
     }
 
 
+def approved_callers(
+    config_dir: Path, repo_root: Path, doc: dict | None = None
+) -> dict[str, list[str]]:
+    """{audience: clients}: the clients of the pairings the realm sync counts and assigns
+    for each audience, with the platform's own pairings, sorted. `doc`: the catalog
+    being built (the audiences an opt-in of the chat relay may name come from it).
+    RealmSyncError for a declaration or pairings file the realm sync refuses."""
+    from . import (  # they reach this module
+        addon_azp,
+        audit_report_account,
+        envtree,
+        me_area,
+        rag_manager_access,
+    )
+    from . import realm_sync as rs
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    # The catalog only reads `azp` here; refusing a shared audience is the realm
+    # sync's part, so a declaration it refuses does not stop the catalog.
+    plan, pairings = rs.installation_plan(
+        tree, config_dir, repo_root, catalog_doc=doc, person_policies=False
+    )
+    counted = (
+        pairings
+        + audit_report_account.platform_pairings(tree)
+        + me_area.platform_pairings(tree)
+        + rag_manager_access.platform_pairings(tree)
+    )
+    found: dict[str, list[str]] = {}
+    for audience in sorted({p.audience for p in counted if p.confirmed}):
+        clients = sorted(addon_azp.released(plan, counted, audience))
+        if clients:
+            found[audience] = clients
+    return found
+
+
+def _apply_azp(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> None:
+    """Set `azp` of every entry with an audience from approved_callers. A pairings file
+    or declaration the realm sync refuses leaves every entry without `azp`: the catalog
+    still renders, and the realm sync names the fault."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if not any(entry.get("audience") for entry in entries.values()):
+        return
+    try:
+        callers = approved_callers(
+            config_dir, repo_root, {"services": list(entries.values())}
+        )
+    except (rs.RealmSyncError, CatalogError, OSError, ValueError, yaml.YAMLError) as exc:
+        logger.warning("approved callers (azp) not rendered: %s", exc)
+        return
+    for entry in entries.values():
+        clients = callers.get(entry.get("audience") or "")
+        if not clients:
+            continue
+        if len(clients) > AZP_MAX:
+            logger.warning(
+                "entry '%s': %d approved callers, the catalog lists the first %d",
+                entry["id"], len(clients), AZP_MAX,
+            )
+        # Beside `audience`, as the schema lists it; the hash covers the new field.
+        fields = {k: v for k, v in entry.items() if k not in ("azp", "content_hash")}
+        entry.clear()
+        for key, value in fields.items():
+            entry[key] = value
+            if key == "audience":
+                entry["azp"] = clients[:AZP_MAX]
+        entry["content_hash"] = content_hash(entry)
+
+
 def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
     """Lower the classes of `entries` to the operator's confirmed ceilings (never raise
     one) and return the notices of the entries lowered."""
@@ -839,8 +1003,13 @@ def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
         ceilings = class_ceiling.load(config_dir)
     except class_ceiling.CeilingError as exc:
         raise CatalogError(f"data class ceilings: {exc}") from None
+    try:
+        profile = profile_name(common.parse_env_file(config_dir / ".env"))
+        self_approval = four_eyes_in_effect(profile, stored_four_eyes(config_dir)) == "off"
+    except (CatalogError, OSError):
+        self_approval = False  # an unreadable setting keeps the second person
     notices = []
-    for entry_id in class_ceiling.apply(entries, ceilings):
+    for entry_id in class_ceiling.apply(entries, ceilings, self_approval=self_approval):
         entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
         notices.append(class_ceiling.notice(entry_id))
     return notices
@@ -946,9 +1115,9 @@ def _audit_log(config_dir: Path):
 def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:
     """Raise CatalogError if the installation `deployed` describes would have no valid
     catalog; write nothing. Some declarations are only wrong next to the others (an id
-    another module declares, a UI surface whose public host is not set, an address
-    service missing from compose), so an add-on verb checks the whole prospective
-    installation before it saves deployment.yaml: once saved, every render would fail."""
+    another module declares, an address service missing from compose), so an add-on verb
+    checks the whole prospective installation before it saves deployment.yaml: once saved,
+    every render would fail. A UI surface without a public host is left out, not refused."""
     doc = build(config_dir, repo_root, deployed=deployed)
     if doc is not None:
         _check_document(doc)
@@ -989,9 +1158,47 @@ def _addon_compose_names(path: Path, where: str) -> set[str]:
     return names
 
 
+def module_names(repo_root: Path, deployed: dict | None) -> set[str]:
+    """The names that stand for modules: the active add-ons of `deployed` and the
+    components of the suite matrix of the checkout (lib/suite.py)."""
+    names = {
+        str(e["name"]) for e in deployment.active_addons(deployed or {}) if e.get("name")
+    }
+    try:
+        matrix = suite.load_matrix(repo_root)
+    except suite.SuiteError:
+        matrix = None
+    if matrix:
+        names.update(str(c) for c in matrix["components"])
+    return names
+
+
+def audience_refusals(
+    provider: str, section: object, modules: set[str], register=None
+) -> list[str]:
+    """Why add-on `provider` may not serve the audiences its `exposes` names
+    (`realm_sync.audience_claim_refusal`): an audience the core owns or another module
+    owns in the naming register. Empty when every audience is its own."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if register is None:
+        register = rs.load_register()
+    found = []
+    for declared in section if isinstance(section, list) else ():
+        if not isinstance(declared, dict):
+            continue
+        reason = rs.audience_claim_refusal(
+            register, provider, declared.get("audience"), modules - {provider}
+        )
+        if reason is not None and reason not in found:
+            found.append(reason)
+    return found
+
+
 def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> list[str]:
     """What add-on `name` would duplicate in the installation `deployed` describes: a
-    catalog `id` another provider declares, an audience another service serves, a
+    catalog `id` another provider declares, an audience another service serves or that
+    the naming register gives the core or another module (`audience_refusals`), a
     service or container name another provider (core profile or add-on) already uses.
     Two servers under one address are never valid (PLT-54), so `addon install|start`
     refuse them whatever the catalog's other preconditions (identity provider, contract
@@ -1054,6 +1261,12 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
         if not provider or manifest is None:
             continue
         claim_exposes(provider, manifest.get("exposes"))
+        if provider == name:
+            found.extend(
+                f"{provider}: {reason}" for reason in audience_refusals(
+                    provider, manifest.get("exposes"), module_names(repo_root, deployed)
+                )
+            )
         for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
             other = owners.setdefault(service, provider)
             if other != provider and name in (other, provider):

@@ -75,6 +75,7 @@ class FakeKeycloak:
         # user id -> {"username", "roles": set()}
         self.users: dict[str, dict] = users or {}
         self.secret_reads = 0
+        self.role_puts: list[str] = []
 
     def _role_rep(self, name: str) -> dict:
         r = self.roles[name]
@@ -83,15 +84,18 @@ class FakeKeycloak:
             "name": r["name"],
             "description": r["description"],
             "composite": r["composite"],
+            "attributes": json.loads(json.dumps(r.get("attributes", {}))),
         }
 
     def _client_role_rep(self, uuid: str, name: str) -> dict:
         return {
             "id": f"{uuid}-{name}",
             "name": name,
+            "description": f"${{role_{name}}}",
             "clientRole": True,
             "containerId": uuid,
             "composite": False,
+            "attributes": {},
         }
 
     def _composite_reps(self, name: str) -> list[dict]:
@@ -129,6 +133,15 @@ class FakeKeycloak:
         m = re.fullmatch(r"/roles/([^/]+)", path)
         if m and method == "GET":
             return self._role_rep(m.group(1))
+        if m and method == "PUT":
+            # Keycloak's update: the description from the body, and a body with
+            # attributes replaces the whole attribute map.
+            role = self.roles[m.group(1)]
+            role["description"] = body.get("description")
+            if body.get("attributes") is not None:
+                role["attributes"] = json.loads(json.dumps(body["attributes"]))
+            self.role_puts.append(m.group(1))
+            return None
 
         m = re.fullmatch(r"/roles/([^/]+)/composites", path)
         if m and method == "GET":
@@ -170,6 +183,16 @@ class FakeKeycloak:
                     io.BytesIO(b'{"error":"Could not find role"}'),
                 )
             return self._client_role_rep(uuid, name)
+        if m and method == "PUT" and self.clients[m.group(1)]["clientId"] == "realm-management":
+            # Keycloak refuses an update of its built-in roles, also an unchanged one by the
+            # master admin (checked by test_keycloak_role_sync_docker.py).
+            raise urllib.error.HTTPError(
+                f"https://localhost:8110/admin/realms/papaia{path}",
+                403,
+                "Forbidden",
+                {},
+                io.BytesIO(b'{"error":"HTTP 403 Forbidden"}'),
+            )
 
         m = re.fullmatch(r"/clients/([^/]+)/client-secret", path)
         if m and method == "GET":
@@ -1431,3 +1454,160 @@ def test_a_secret_the_role_sync_generates_asks_for_an_addon_start(tmp_path, caps
 
 def _env_of(path):
     return kcs.common.parse_env_file(path)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# papaia-admin: a member taken out by hand stays out (#749)
+# ─────────────────────────────────────────────────────────────────────────
+
+_MARK = {kcs.ADMIN_COMPOSITE: [kcs.ADMIN_COMPOSITE_ADDED]}
+
+
+def _synced(tmp_path, monkeypatch) -> FakeKeycloak:
+    _write_realm_json(tmp_path, _realm_def_with_user_rights())
+    fake = _existing_realm(clients=_realm_management(*_USER_RIGHTS))
+    fake.roles["litellm-admin"]["attributes"] = {"papaia.owner": ["core"]}
+    _patch_common(monkeypatch, fake)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    return fake
+
+
+def _recorded(fake: FakeKeycloak) -> list[str]:
+    """The client roles recorded on papaia-admin: Keycloak refuses to update them."""
+    return fake.roles["papaia-admin"].get("attributes", {}).get(kcs.ADMIN_CLIENT_ROLES, [])
+
+
+_RECORDED = sorted(f"realm-management/{right}" for right in _USER_RIGHTS)
+
+
+def test_the_members_of_papaia_admin_are_marked_and_nothing_else(tmp_path, monkeypatch):
+    fake = _synced(tmp_path, monkeypatch)
+    for name in ("librechat-admin", "litellm-admin"):
+        assert fake.roles[name]["attributes"][kcs.ADMIN_COMPOSITE] == ["added"]
+    # The role's own attributes and description survive the update.
+    assert fake.roles["litellm-admin"]["attributes"]["papaia.owner"] == ["core"]
+    assert fake.roles["litellm-admin"]["description"] == ""
+    # The client roles are recorded on papaia-admin, which carries no mark itself.
+    assert fake.roles["papaia-admin"]["attributes"] == {kcs.ADMIN_CLIENT_ROLES: _RECORDED}
+    assert sorted(fake.role_puts) == ["librechat-admin", "litellm-admin", "papaia-admin"]
+    # librechat-user is a member of librechat-admin only: that composite has no mark.
+    assert "attributes" not in fake.roles["librechat-user"]
+    fake.role_puts.clear()
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert fake.role_puts == []
+
+
+def test_a_member_found_without_the_mark_is_marked_without_a_composite_write(
+    tmp_path, monkeypatch, capsys
+):
+    _write_realm_json(tmp_path, _realm_def_with_user_rights())
+    fake = _existing_realm(clients=_realm_management(*_USER_RIGHTS))
+    fake.roles["papaia-admin"]["composites"] = {
+        "librechat-admin",
+        "litellm-admin",
+        *{("uuid-realm-management", right) for right in _USER_RIGHTS},
+    }
+    _patch_common(monkeypatch, fake)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    out = capsys.readouterr().out
+    assert "composites added to papaia-admin" not in out
+    assert "litellm-admin marked as a member of papaia-admin" in out
+    assert fake.roles["litellm-admin"]["attributes"] == _MARK
+    assert "client roles recorded as members of papaia-admin: ['realm-management/" in out
+    assert _recorded(fake) == _RECORDED
+
+
+def test_recording_the_client_roles_keeps_the_rest_of_papaia_admin(tmp_path, monkeypatch):
+    _write_realm_json(tmp_path, _realm_def_with_user_rights())
+    fake = _existing_realm(clients=_realm_management(*_USER_RIGHTS))
+    admin = fake.roles["papaia-admin"]
+    admin["description"] = "Platform administrators of Example Ltd"
+    # Recorded by an earlier template whose right the current one no longer names.
+    earlier = "realm-management/view-events"
+    admin["attributes"] = {"operator.note": ["a", "b"], kcs.ADMIN_CLIENT_ROLES: [earlier]}
+    _patch_common(monkeypatch, fake)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert admin["description"] == "Platform administrators of Example Ltd"
+    assert admin["attributes"] == {
+        "operator.note": ["a", "b"],
+        kcs.ADMIN_CLIENT_ROLES: sorted([*_RECORDED, earlier]),
+    }
+    assert ("uuid-realm-management", "view-events") not in admin["composites"]
+
+
+def test_a_client_role_is_recorded_only_once_it_is_a_member(tmp_path, monkeypatch, capsys):
+    # Recorded without the membership, it would read as taken out by hand ever after.
+    _write_realm_json(tmp_path, _realm_def_with_user_rights())
+    fake = _existing_realm(clients=_realm_management(*_USER_RIGHTS))
+    _patch_common(monkeypatch, fake)
+
+    def refusing(base_url, ctx, token, method, path, body=None):
+        if (method, path) == ("POST", "/roles/papaia-admin/composites"):
+            raise urllib.error.HTTPError(f"https://localhost:8110{path}", 500, "", {}, None)
+        return fake(base_url, ctx, token, method, path, body)
+
+    monkeypatch.setattr(kcs, "_api", refusing)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is False
+    assert fake.role_puts == [] and _recorded(fake) == []
+
+    monkeypatch.setattr(kcs, "_api", fake)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert _recorded(fake) == _RECORDED
+    assert "by hand" not in capsys.readouterr().out
+
+
+def test_a_client_role_keycloak_does_not_have_is_not_recorded(tmp_path, monkeypatch):
+    _write_realm_json(tmp_path, _realm_def_with_user_rights())
+    fake = _existing_realm(clients=_realm_management("manage-users", "view-users"))
+    _patch_common(monkeypatch, fake)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert _recorded(fake) == ["realm-management/manage-users", "realm-management/view-users"]
+    # A later Keycloak has them: added then.
+    fake.clients["uuid-realm-management"]["roles"] = set(_USER_RIGHTS)
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert _recorded(fake) == _RECORDED
+    assert ("uuid-realm-management", "manage-realm") in fake.roles["papaia-admin"]["composites"]
+
+
+def test_a_realm_role_taken_out_by_hand_stays_out(tmp_path, monkeypatch, capsys):
+    fake = _synced(tmp_path, monkeypatch)
+    fake.roles["papaia-admin"]["composites"].discard("litellm-admin")
+    fake.role_puts.clear()
+    capsys.readouterr()
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert "litellm-admin" not in fake.roles["papaia-admin"]["composites"]
+    assert fake.role_puts == []
+    out = capsys.readouterr().out
+    assert "note: litellm-admin was taken out of papaia-admin by hand" in out
+    assert "0 composite edge(s) added" in out
+    # Added back by hand: a member again, and kept.
+    fake.roles["papaia-admin"]["composites"].add("litellm-admin")
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert "litellm-admin" in fake.roles["papaia-admin"]["composites"]
+    assert fake.role_puts == []
+
+
+def test_a_realm_management_right_taken_out_by_hand_stays_out(tmp_path, monkeypatch, capsys):
+    fake = _synced(tmp_path, monkeypatch)
+    members = fake.roles["papaia-admin"]["composites"]
+    members.discard(("uuid-realm-management", "manage-realm"))
+    fake.role_puts.clear()
+    capsys.readouterr()
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert ("uuid-realm-management", "manage-realm") not in members
+    assert "note: realm-management/manage-realm was taken out of papaia-admin by hand" in (
+        capsys.readouterr().out
+    )
+    # Added back by hand: a member again, and kept.
+    members.add(("uuid-realm-management", "manage-realm"))
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert ("uuid-realm-management", "manage-realm") in members
+    assert "by hand" not in capsys.readouterr().out
+    assert fake.role_puts == []
+
+
+def test_other_composites_stay_additive(tmp_path, monkeypatch):
+    fake = _synced(tmp_path, monkeypatch)
+    fake.roles["librechat-admin"]["composites"].discard("librechat-user")
+    assert kcs.sync_roles(_tree(), config_dir=tmp_path) is True
+    assert fake.roles["librechat-admin"]["composites"] == {"librechat-user"}

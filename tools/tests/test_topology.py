@@ -21,10 +21,15 @@ from lib import (
     envtree,
     keycloak_role_sync,
     npm_provision,
+    realm_hardening,
+    realm_sync,
+    render_core,
     secrets,
+    support,
     topology,
 )
 from lib.topology import Node, Topology
+from tests.test_realm_sync import connected  # noqa: F401  (fixture)
 
 # Every service switched on, public URLs on subdomains: what a distributed installation
 # behind the bundled proxy looks like.
@@ -62,6 +67,9 @@ ALL_PROFILES = [
     "rag",
     "smtp",
 ]
+
+
+SIGN_IN = keycloak_role_sync.CORE_PROFILE_SIGN_IN
 
 
 def two_nodes(**placement: str) -> Topology:
@@ -650,15 +658,22 @@ def test_a_remote_node_gets_the_label_of_its_litellm_configuration(full: Install
 def test_no_bundle_contains_the_ca_key(full: Installation):
     certs = full.config / "certs"
     certs.mkdir(exist_ok=True)
-    for name in ("local-ca.key", "local-ca.crt", "keycloak.key", "keycloak.crt"):
+    keys = full.config / "keys"
+    keys.mkdir(exist_ok=True)
+    for name in ("local-ca.crt", "keycloak.crt"):
         (certs / name).write_text(f"{name}\n", encoding="utf-8")
+    for name in ("local-ca.key", "keycloak.key"):
+        (keys / name).write_text(f"{name}\n", encoding="utf-8")
     project(full, dmz_split())
     for node in ("edge", "internal"):
         names = {p.name for p in bundle_files(full, node)}
         assert "local-ca.key" not in names
         assert "local-ca.crt" in names
-    assert (topology.bundle_dir(full.config, "edge") / "certs/keycloak.key").is_file()
-    assert not (topology.bundle_dir(full.config, "internal") / "certs/keycloak.key").exists()
+        # certs/ holds certificates only, on every node as on the controller.
+        assert not list((topology.bundle_dir(full.config, node) / "certs").glob("*.key"))
+    # Keycloak's key travels as its own mount, to Keycloak's node only.
+    assert (topology.bundle_dir(full.config, "edge") / "keys/keycloak.key").is_file()
+    assert not (topology.bundle_dir(full.config, "internal") / "keys").exists()
 
 
 def test_a_keycloak_on_another_node_gets_the_trust_bundle(full: Installation):
@@ -730,6 +745,9 @@ def test_no_bundle_contains_a_secret_of_another_node(full: Installation, preset:
             for (canon_dir, canon_key), aliases in secrets.SECRET_ALIASES.items()
             if any(alias_dir in own_dirs for alias_dir, _ in aliases)
         } - {""}
+        # Keycloak holds the secret of every client that signs in there.
+        if "infra/keycloak" in own_dirs:
+            own |= {tree[d][key] for _, d, key in SIGN_IN.values()}
         referenced = topology.referenced_variables(
             topology.services_of(full.repo, topo.services_on(node, active))
         )
@@ -744,6 +762,76 @@ def test_no_bundle_contains_a_secret_of_another_node(full: Installation, preset:
             assert not leaked, f"{node}: {path.name} carries secrets of another node"
 
 
+def test_the_role_sync_on_keycloaks_node_has_the_secrets_of_the_controllers_clients(
+    full: Installation,
+):
+    """Mein Bereich and the workplace run on the controller, the role sync on the node of
+    Keycloak: it creates and aligns their clients with the secrets the services hold."""
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    tree = envtree.load_config_dir_tree(bundle, full.repo)
+    clients = {
+        c["clientId"]: c["secret"] for c in keycloak_role_sync.core_profile_clients(tree)
+    }
+    held = envtree.load_config_dir_tree(full.config, full.repo)
+    assert clients == {client_id: held[d][key] for client_id, d, key in SIGN_IN.values()}
+    assert set(clients) == {"papaia-me", "papaia-work"} and all(clients.values())
+    # In Keycloak's .env, with the secrets of the other clients, and in no other file.
+    for path in bundle_files(full, "edge"):
+        if path != bundle / "infra/keycloak/.env":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert not any(secret in text for secret in clients.values()), path.name
+
+
+def test_a_new_secret_and_a_profile_switched_off_reach_the_next_bundle(full: Installation):
+    """`start` renders the bundles, hands them out and runs the role sync last
+    (cluster.start), so the sync always sees what the services hold."""
+    project(full, dmz_split())
+    common.write_env_file(
+        full.config / "infra/me/.env", {"ME_OIDC_CLIENT_SECRET": "canary-new-me-client-secret"}
+    )
+    root = common.parse_env_file(full.config / ".env")
+    profiles = [p for p in root["COMPOSE_PROFILES"].split(",") if p != "work"]
+    common.write_env_file(full.config / ".env", {"COMPOSE_PROFILES": ",".join(profiles)})
+    held = bundle_env(full, "edge", "infra/keycloak")["WORK_OIDC_CLIENT_SECRET"]
+    project(full, dmz_split())
+    keycloak = bundle_env(full, "edge", "infra/keycloak")
+    assert keycloak["ME_OIDC_CLIENT_SECRET"] == "canary-new-me-client-secret"
+    assert "WORK_OIDC_CLIENT_SECRET" not in keycloak
+    for path in bundle_files(full, "edge"):
+        assert held not in path.read_text(encoding="utf-8", errors="replace"), path.name
+
+
+def test_the_support_bundle_masks_the_secrets_in_a_nodes_bundle(full: Installation):
+    project(full, dmz_split())
+    values = bundle_env(full, "edge", "infra/keycloak")
+    known = support.installation_secrets(full.config, full.repo)
+    for _, _, key in SIGN_IN.values():
+        assert values[key] in known
+        assert values[key] not in support.mask(f"{key}={values[key]}", known)
+
+
+def test_keycloaks_env_has_no_second_copy_where_the_clients_services_run_too(full: Installation):
+    project(full, two_nodes(**topology.preset_placement("dmz-edge", "edge")))
+    keys = {key for _, _, key in SIGN_IN.values()}
+    assert not keys & set(bundle_env(full, "internal", "infra/keycloak"))
+    assert not (topology.bundle_dir(full.config, "edge") / "infra/keycloak").exists()
+    # The configuration itself, which a single host starts from, never has one.
+    assert not keys & set(common.parse_env_file(full.config / "infra/keycloak/.env"))
+
+
+def test_a_secret_that_is_not_generated_yet_is_not_handed_to_keycloaks_node():
+    tree = {
+        "": {"COMPOSE_PROFILES": "keycloak,me,work"},
+        "infra/me": {"ME_OIDC_CLIENT_SECRET": "GENERATE_ME_OIDC_CLIENT_SECRET"},
+        "infra/work": {"WORK_OIDC_CLIENT_SECRET": "canary-work-client-secret"},
+    }
+    handed = keycloak_role_sync.sign_in_secrets_elsewhere(tree, ["infra/keycloak"])
+    assert handed == {"WORK_OIDC_CLIENT_SECRET": "canary-work-client-secret"}
+    tree[""]["COMPOSE_PROFILES"] = "keycloak,me"
+    assert keycloak_role_sync.sign_in_secrets_elsewhere(tree, ["infra/keycloak"]) == {}
+
+
 def test_root_secrets_are_blanked_where_no_service_uses_them(full: Installation):
     project(full, dmz_split())
     assert bundle_env(full, "internal")["OAUTH2_PROXY_CLIENT_SECRET"] == ""
@@ -753,6 +841,63 @@ def test_root_secrets_are_blanked_where_no_service_uses_them(full: Installation)
 def test_every_node_knows_the_librechat_url(full: Installation):
     project(full, dmz_split())
     assert bundle_env(full, "edge")["LIBRECHAT_PUBLIC_URL"] == "https://chat.example.org"
+
+
+def _sync_on(inst: Installation, node: str) -> int:
+    """The realm sync as the node runs it: with its bundle as the configuration."""
+    bundle = topology.bundle_dir(inst.config, node)
+    return realm_sync.sync(envtree.load_config_dir_tree(bundle, inst.repo), bundle, inst.repo)
+
+
+def _chat_client(redirects: list[str], origins: list[str], logout: str) -> dict:
+    return {
+        "clientId": "librechat",
+        "standardFlowEnabled": True,
+        "redirectUris": redirects,
+        "webOrigins": origins,
+        "attributes": {"post.logout.redirect.uris": logout},
+    }
+
+
+def _chat_addresses(realm) -> tuple[list[str], list[str], str]:
+    client = realm.by_client_id("librechat")
+    return (
+        client["redirectUris"],
+        client["webOrigins"],
+        client["attributes"]["post.logout.redirect.uris"],
+    )
+
+
+def test_the_realm_sync_on_keycloaks_node_uses_the_public_address_of_the_chat(
+    full: Installation, connected, capsys  # noqa: F811
+):
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    assert not (bundle / "ai/librechat/.env").exists(), "the chat runs on the other node"
+    connected.call("POST", "/clients", _chat_client([], [], ""))
+    assert _sync_on(full, "edge") == 0
+    host = "https://chat.example.org"
+    assert _chat_addresses(connected) == ([f"{host}/*"], [host], f"{host}/*")
+    assert "public address is not known" not in capsys.readouterr().out
+
+
+def test_without_an_address_of_the_chat_the_realm_sync_leaves_its_client_and_says_so(
+    full: Installation, connected, capsys  # noqa: F811
+):
+    project(full, dmz_split())
+    bundle = topology.bundle_dir(full.config, "edge")
+    common.write_env_file(bundle / ".env", {"LIBRECHAT_PUBLIC_URL": ""})
+    host = "https://chat.example.org"
+    connected.call("POST", "/clients", _chat_client([f"{host}/*"], [host], f"{host}/*"))
+    assert _sync_on(full, "edge") == 0
+    assert _chat_addresses(connected) == ([f"{host}/*"], [host], f"{host}/*")
+    assert "librechat: its public address is not known here" in capsys.readouterr().out
+
+
+def test_on_a_single_host_the_chats_own_settings_decide(full: Installation):
+    tree = envtree.load_config_dir_tree(full.config, full.repo)
+    tree[""]["LIBRECHAT_PUBLIC_URL"] = "https://other.example.org"
+    assert realm_hardening.chat_settings(tree, full.config) == tree["ai/librechat"]
 
 
 def test_a_removed_node_loses_its_bundle(full: Installation):
@@ -1019,3 +1164,129 @@ def test_the_runtime_override_belongs_to_the_core():
 def test_the_litellm_config_override_belongs_to_the_core():
     """LiteLLM may run on another node; its label must travel with its configuration."""
     assert "docker-compose.litellm-config.override.yml" in topology.CORE_OVERRIDES
+
+
+# ── where the Keycloak clients of an add-on are created ──────────────────────
+
+
+def _clients_deployment(**fields) -> dict:
+    """A distributed installation: Keycloak on `hub`, the add-ons `wiki` (no `node`: the
+    controller `hub`) and `crm` (on `edge`)."""
+    block = {
+        "mode": "distributed",
+        "controller": "hub",
+        "nodes": {"hub": {"address": "10.0.0.1", "executor": "local"}, "edge": {"address": "e"}},
+        "placement": {"keycloak": "hub"},
+    }
+    block.update(fields)
+    return {
+        "core": {"profiles": ["keycloak", "librechat"]},
+        "topology": block,
+        "addons": [{"name": "wiki"}, {"name": "crm", "node": "edge"}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("crm", ("edge", "hub")), ("wiki", None), ("unknown", None)],
+)
+def test_an_addon_off_the_node_of_keycloak_is_named_with_both_nodes(name, expected):
+    assert topology.off_keycloak_node(_clients_deployment(), name) == expected
+
+
+def test_keycloak_may_run_on_another_node_than_the_controller():
+    deployed = _clients_deployment(placement={"keycloak": "edge"})
+
+    assert topology.off_keycloak_node(deployed, "wiki") == ("hub", "edge")
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_on_a_single_host():
+    deployed = _clients_deployment()
+    del deployed["topology"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+    assert topology.off_keycloak_node({}, "crm") is None
+    assert topology.off_keycloak_node(None, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_without_the_bundled_keycloak():
+    deployed = _clients_deployment()
+    deployed["core"]["profiles"] = ["librechat"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_a_topology_that_cannot_be_read_names_no_node():
+    deployed = _clients_deployment(nodes=["hub"])
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+# What an add-on brings for LibreChat: its subdirectory -> (rendered directory, suffixes).
+CHAT_CONTENT = render_core.LIBRECHAT_ADDON_CONTENT
+CHAT_DIRS = [f"ai/librechat/{dirname}" for dirname, _ in CHAT_CONTENT.values()]
+
+
+def _chat_content_addon(inst: Installation, *, active: bool = True) -> None:
+    """An add-on with one LibreChat file of each kind, rendered as `start` does."""
+    content = inst.repo / "addons" / "notes" / "integration" / "ai" / "librechat"
+    for kind, (_, suffixes) in CHAT_CONTENT.items():
+        (content / kind).mkdir(parents=True, exist_ok=True)
+        (content / kind / f"helper{suffixes[0]}").write_text(
+            "id: notes_helper\nname: Notes\nprovider: Private-LLM\nmodel: m\n", encoding="utf-8"
+        )
+    manifest = deployment.load(inst.config)
+    manifest["addons"] = [{"name": "notes", "path": "addons/notes", "active": active}]
+    deployment.save(inst.config, manifest)
+    render_core.render_librechat_addon_content(inst.config, inst.repo)
+
+
+def _chat_mounts(bundle: Path) -> dict[str, str]:
+    text = (bundle / render_core.LIBRECHAT_ADDON_OVERRIDE).read_text(encoding="utf-8")
+    assert common.is_generated_override(text)
+    librechat = yaml.safe_load(text)["services"]["librechat"]
+    assert isinstance(librechat["labels"]["org.papaia.addon-content"], str)
+    return {v["target"]: v["source"] for v in librechat["volumes"]}
+
+
+def _mounted_from(config_dir: object) -> dict[str, str]:
+    return {
+        f"/app/api/data/{dirname}": f"{config_dir}/ai/librechat/{dirname}"
+        for dirname, _ in CHAT_CONTENT.values()
+    }
+
+
+def test_the_node_of_librechat_gets_what_the_addons_bring_for_it(full: Installation):
+    topo = two_nodes(librechat="edge", websearch="edge")
+    _chat_content_addon(full)
+    project(full, topo)
+    edge = topology.bundle_dir(full.config, "edge")
+    internal = topology.bundle_dir(full.config, "internal")
+
+    assert _chat_mounts(edge) == _mounted_from(topo.nodes["edge"].config_dir)
+    for dirname, suffixes in CHAT_CONTENT.values():
+        assert (edge / "ai/librechat" / dirname / f"notes__helper{suffixes[0]}").is_file()
+    assert not (internal / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
+
+    # The add-on gone, the next render takes its content off the node again.
+    _chat_content_addon(full, active=False)
+    project(full, topo)
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)
+
+
+def test_librechat_on_the_controller_mounts_the_addon_content_of_its_config_dir(
+    full: Installation,
+):
+    """The controller's Compose reads the overrides of its bundle, not of its config dir."""
+    _chat_content_addon(full)
+    project(full, two_nodes(localai="edge"))
+    internal = topology.bundle_dir(full.config, "internal")
+    edge = topology.bundle_dir(full.config, "edge")
+
+    assert _chat_mounts(internal) == _mounted_from(full.config)
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)

@@ -73,6 +73,9 @@ class AccessStore(FakeStore):
 
     def add_confirmation(self, confirmation, build) -> None:
         event = self._own_event(build)
+        own = confirmation.key == f"person:{confirmation.confirmed_by}"
+        assert own == confirmation.self_approved  # the database checks it as well
+        assert own == bool((event.get("detail") or {}).get("selbstfreigabe"))
         self.confirmations.append(confirmation)
         self.add("papaia-audit", event)
 
@@ -102,7 +105,9 @@ class AccessStore(FakeStore):
             return False
         event = self._own_event(build)  # nothing below happens without it (rollback)
         if state == "confirmed":
-            assert by != request.requested_by  # the database refuses it as well
+            # The database refuses it as well, unless the event names the self-approval.
+            alone = bool((event.get("detail") or {}).get("selbstfreigabe"))
+            assert alone == (by == request.requested_by)
             if request.action == "set":
                 if self.hold_active(request.sub):
                     return False
@@ -152,6 +157,7 @@ class AccessCaller(Api):
             CHECK,
             clock=lambda: self.now,
             report_source=self.source,
+            four_eyes=lambda: self.four_eyes,
         )
         self.content_type = ""
 
@@ -408,11 +414,21 @@ def test_a_system_row_is_confirmed_with_its_catalog_entry(api):
     assert event["object_ref"] == {"type": "catalog_entry", "id": "paperless.documents"}
 
 
-def test_nobody_confirms_their_own_row(api):
+def test_nobody_confirms_their_own_row_while_four_eyes_is_on(api):
     status, problem = _confirm(api, f"person:{DORA}")
     assert status == 403 and problem["code"] == "AUDIT-REPORT-SELF"
     (event,) = api.store.own("approval_changed")
     assert event["result"] == "denied" and api.store.confirmations == []
+
+
+def test_one_confirms_their_own_row_alone_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    status, _ = _confirm(api, f"person:{DORA}")
+    assert status == 201
+    (event,) = api.store.own("approval_changed")
+    assert event["result"] == "allowed" and event["detail"] == {"selbstfreigabe": True}
+    (confirmation,) = api.store.confirmations
+    assert confirmation.self_approved
 
 
 @pytest.mark.parametrize("roles", [(), ("papaia-auditor",), ("papaia-legal-hold",)])
@@ -497,9 +513,7 @@ def test_two_persons_set_a_lock_and_the_event_names_both(api):
     assert event["effect"] == "write" and event["writer"] == "papaia-audit/hold"
 
 
-@pytest.mark.parametrize("four_eyes", ["on", "off"])
-def test_one_person_alone_can_neither_set_nor_lift_a_lock(api, monkeypatch, four_eyes):
-    monkeypatch.setenv("PAPAIA_APPROVALS_FOUR_EYES", four_eyes)
+def test_one_person_alone_can_neither_set_nor_lift_a_lock_while_four_eyes_is_on(api):
     _, view = _hold(api)
     status, problem = _decide(api, view["id"], by=FRANZ)
     assert status == 403 and problem["code"] == "AUDIT-HOLD-SELF"
@@ -511,6 +525,19 @@ def test_one_person_alone_can_neither_set_nor_lift_a_lock(api, monkeypatch, four
     _, lift = _hold(api, "lift", by=EMIL)
     status, problem = _decide(api, lift["id"], by=EMIL)
     assert status == 403 and api.store.holds[ANNA]["lifted"] is None
+
+
+def test_one_person_sets_and_lifts_a_lock_alone_while_four_eyes_is_off(api):
+    api.four_eyes = False
+    _, view = _hold(api)
+    status, _ = _decide(api, view["id"], by=FRANZ)
+    assert status == 200 and api.store.holds[ANNA]["confirmed_by"] == FRANZ
+    (event,) = api.store.own("legal_hold_set")
+    assert event["sub"] == FRANZ and event["detail"] == {"selbstfreigabe": True}
+
+    _, lift = _hold(api, "lift", by=FRANZ)
+    status, _ = _decide(api, lift["id"], by=FRANZ)
+    assert status == 200 and api.store.holds[ANNA]["lifted"] is not None
 
 
 def test_two_persons_lift_a_lock(api):

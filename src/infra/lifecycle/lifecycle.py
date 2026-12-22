@@ -39,7 +39,9 @@ raw signature bytes over the exact file) and the public key (`revocations.pub.pe
 is issued again every 15 s, also without a change, so a module can tell from
 `issued_at` that the service is alive (`revocations_age_seconds`). A token whose `iat`
 is before `global_since`, or before `since` of its `sub`, is refused with
-`identity_revoked`. `global-since` (a second process, run with `docker compose exec`)
+`identity_revoked`. The same three files go into a second volume that holds nothing else
+(`--addon-dir`), which the core mounts into the add-on services that declare
+`revocations:`. `global-since` (a second process, run with `docker compose exec`)
 only records the new value in the state; the running service publishes it and writes
 the audit rows, so they reach the container log.
 
@@ -449,26 +451,30 @@ def verify(data: bytes, sig: bytes, public_pem: bytes) -> bool:
 
 class Publisher:
     """Writes the list, its signature and the public key into the security state
-    volume (0644: modules run as other users). The list is replaced first, then the
-    signature: a reader that sees a pair that does not verify keeps its previous list
-    and reads again."""
+    volume (0644: modules run as other users) and then, the same bytes, into the volume of
+    the add-ons (`addon_dir`), which holds nothing else. In each, the list is replaced
+    first, then the signature: a reader that sees a pair that does not verify keeps its
+    previous list and reads again."""
 
-    def __init__(self, state_dir: Path, signer: Signer) -> None:
-        self.state_dir, self.signer = state_dir, signer
+    def __init__(self, state_dir: Path, signer: Signer, addon_dir: Path | None = None) -> None:
+        self.state_dir, self.signer, self.addon_dir = state_dir, signer, addon_dir
 
     def publish(self, doc: dict) -> None:
         self.signer.ensure()
         data = canonical(doc)
         sig = self.signer.sign(data)
         pub = self.signer.public_pem()
-        try:
-            current = (self.state_dir / PUB_FILE).read_bytes()
-        except FileNotFoundError:
-            current = None
-        if current != pub:
-            _write_atomic(self.state_dir, PUB_FILE, pub, 0o644)
-        _write_atomic(self.state_dir, LIST_FILE, data, 0o644)
-        _write_atomic(self.state_dir, SIG_FILE, sig, 0o644)
+        for folder in (self.state_dir, self.addon_dir):
+            if folder is None:
+                continue
+            try:
+                current = (folder / PUB_FILE).read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != pub:
+                _write_atomic(folder, PUB_FILE, pub, 0o644)
+            _write_atomic(folder, LIST_FILE, data, 0o644)
+            _write_atomic(folder, SIG_FILE, sig, 0o644)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -4419,6 +4425,8 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--ca-file", type=Path)
             cmd.add_argument("--account-dir", type=Path, required=True)
             cmd.add_argument("--once", action="store_true")
+            # The volume of the add-on servers: the revocation list and nothing else.
+            cmd.add_argument("--addon-dir", type=Path)
             # Federation (docs/federation.md): the status sync folder, the mail relay and
             # the operations address for the warning mail.
             cmd.add_argument("--federation-dir", type=Path)
@@ -4653,7 +4661,8 @@ def main(argv: list[str] | None = None) -> int:
         return _startgate_acknowledge(args)
     if args.command == "startgate-hold":
         return _startgate_hold(args)
-    store, publisher = Store(args.key_dir), Publisher(args.state_dir, Signer(args.key_dir))
+    store = Store(args.key_dir)
+    publisher = Publisher(args.state_dir, Signer(args.key_dir), getattr(args, "addon_dir", None))
     if args.command == "global-since":
         return _global_since(Lifecycle(None, store, publisher), args)
     ctx = None

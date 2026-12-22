@@ -648,7 +648,7 @@ def test_topology_firewall_without_a_sql_source_has_no_direct_database_route(sta
 
 
 def test_the_setup_summary_says_the_model_stays_inside(config_dir, monkeypatch, capsys):
-    monkeypatch.setattr(reporting.hosted_model, "route", lambda config, names: None)
+    monkeypatch.setattr(reporting.hosted_model, "routes", lambda config, names: [])
     monkeypatch.setattr(
         reporting.hosted_model, "rendered_stack_names", lambda config, repo: frozenset()
     )
@@ -662,7 +662,7 @@ def test_the_setup_summary_says_the_model_stays_inside(config_dir, monkeypatch, 
 
 def test_the_setup_summary_warns_when_the_model_is_outside(config_dir, monkeypatch, capsys):
     monkeypatch.setattr(
-        reporting.hosted_model, "route", lambda config, names: ("models.example.test", 8443)
+        reporting.hosted_model, "routes", lambda config, names: [("models.example.test", 8443)]
     )
     monkeypatch.setattr(
         reporting.hosted_model, "rendered_stack_names", lambda config, repo: frozenset()

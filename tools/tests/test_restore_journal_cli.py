@@ -56,7 +56,13 @@ docker() {
     case "$1" in
         volume)
             case "$2" in
-                ls) cat "@VOLUME_LIST@" ;;
+                ls)
+                    case " $* " in
+                        *" --filter name="*)
+                            local want="${5#name=}"
+                            ( cd "@VOLUMES@" && ls -d -- *"$want"* 2>/dev/null ) || true ;;
+                        *) cat "@VOLUME_LIST@" ;;
+                    esac ;;
                 inspect) [ -d "@VOLUMES@/$3" ] ;;
                 create) mkdir -p "@VOLUMES@/$3" ;;
             esac
@@ -198,7 +204,9 @@ def _stack(tmp_path: Path) -> dict:
     config = tmp_path / "papaia-config"
     config.mkdir()
     (config / "notes.txt").write_text("canary-config-5521\n", encoding="utf-8")
-    (config / ".env").write_text("COMPOSE_PROJECT_NAME=papaia\n", encoding="utf-8")
+    (config / ".env").write_text(
+        "COMPOSE_PROJECT_NAME=papaia\nCOMPOSE_PROFILES=lifecycle\n", encoding="utf-8"
+    )
     (config / "deployment.yaml").write_text(
         yaml.safe_dump({"addons": [{"name": "flow", "path": str(addon), "active": True}]}),
         encoding="utf-8",
@@ -509,7 +517,8 @@ def test_a_failing_replay_keeps_the_module_down_and_the_step_pending(tmp_path):
     assert [(r["detail"]["action"], r["result"], r["detail"]["exit_code"]) for r in failed] == [
         ("erasure-replay", "error", 7)
     ]
-    assert "module_actions=pending" in (stack["target"] / "backup.log").read_text()
+    log = (stack["target"] / "backup.log").read_text()
+    assert "result=partial" in log and "module_actions=pending" in log
 
     # The next start of the add-on runs both before it comes up.
     (tmp_path / "fail-action").unlink()

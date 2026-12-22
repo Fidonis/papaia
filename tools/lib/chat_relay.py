@@ -152,10 +152,9 @@ def attaches_chat(manifest: dict | None) -> bool:
     return any(isinstance(names, list) and CHAT_SERVICE in names for names in lists)
 
 
-def eligible(config_dir: Path, repo_root: Path) -> dict[str, str]:
-    """{audience: add-on} an opt-in of this installation may name (see eligible_entries).
-    Raises catalog.CatalogError for a declaration the catalog refuses."""
-    from . import catalog, deployment  # catalog reaches the realm sync, which imports this
+def attaching(config_dir: Path, repo_root: Path) -> set[str]:
+    """The active add-ons with a direct path to the chat (attaches_chat)."""
+    from . import deployment
 
     attaches: set[str] = set()
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -165,4 +164,14 @@ def eligible(config_dir: Path, repo_root: Path) -> dict[str, str]:
         )
         if isinstance(name, str) and attaches_chat(manifest):
             attaches.add(name)
-    return eligible_entries(catalog.build(config_dir, repo_root), attaches)
+    return attaches
+
+
+def eligible(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """{audience: add-on} an opt-in of this installation may name (see eligible_entries).
+    Raises catalog.CatalogError for a declaration the catalog refuses."""
+    from . import catalog  # catalog reaches the realm sync, which imports this
+
+    return eligible_entries(
+        catalog.build(config_dir, repo_root), attaching(config_dir, repo_root)
+    )

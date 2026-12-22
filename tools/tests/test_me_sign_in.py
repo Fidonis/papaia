@@ -290,10 +290,15 @@ def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
     plan = _plan(config_dir, pairings, tree)
     doc = me_area.allowlist(plan, _with_platform(pairings, tree))
     assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", "write"]}
-    # pairings.yaml cannot confirm the write without two accounts.
+    # One account confirming its own request counts only while four eyes is off
+    # (ADR 0042, ADR 0047).
     same = ("papaia-manager", "papaia-prefs", ["r", "w"], "confirmed", "host:anna", "host:anna")
-    with pytest.raises(rs.RealmSyncError, match="without a second person"):
-        _pairings(same)
+    for allowed, write in ((False, []), (True, ["write"])):
+        pairings, notes = rs.honour_four_eyes(_pairings(same), allowed)
+        assert bool(notes) is not allowed
+        plan = _plan(config_dir, pairings, tree)
+        doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+        assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", *write]}
 
 
 def _flow_with_notify(effects: list[str], audiences: list[str]) -> rs.Module:
@@ -486,6 +491,22 @@ def test_with_an_external_provider_the_list_follows_the_confirmed_pairings(
     rows = [json.loads(line) for line in rs.audit_path(config_dir).read_text().splitlines()]
     assert [r["operation"] for r in rows] == ["realm_sync.prefs_azp_allowlist.write"]
     assert rs.sync(tree, config_dir, REPO, check=True) == 0
+
+
+def test_with_an_external_provider_a_shared_personal_area_audience_is_not_refused(
+    tmp_path, monkeypatch
+):
+    # The sync sets no person-only policy here, so the services of the audience stay served.
+    config_dir, tree = _external(tmp_path, "audit,me", PREFS_RW)
+    tools = {"id": "flow.runs", "kind": "rest", "audience": "flow"}
+    tools["identity"] = ["person", "service"]
+    area = {"id": "flow.me", "kind": "me", "audience": "flow", "identity": ["person"]}
+    flow = rs.Module("papaia-flow", [tools, area], {})
+    load = rs.load_modules
+    monkeypatch.setattr(rs, "load_modules", lambda *args: [*load(*args), flow])
+
+    assert rs.sync(tree, config_dir, REPO) == 0
+    assert _allowlist_file(config_dir).exists()
 
 
 def test_with_an_external_provider_a_waiting_write_pairing_is_not_on_the_list(tmp_path):

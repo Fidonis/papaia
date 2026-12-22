@@ -5,12 +5,17 @@
 #
 # Scans every platform of the digests in a builds file of build-images with a
 # pinned Trivy image and gates the findings against security/exceptions.yaml
-# (lib/image_scan.py; docs/compatibility.md, "Own images of the core").
+# (lib/image_scan.py; docs/compatibility.md, "Own images of the core"). `pinned` and
+# `summary` decide over the reports of the images the compose files pin but the core
+# does not build (.github/workflows/image-scan.yml): an image under ghcr.io/fidonis/
+# fails like an own image, any other image is only counted.
 #
 # Usage:
 #   scan-images check [--exceptions=FILE]
 #   scan-images gate  --report=FILE --artifact=REF [--exceptions=FILE]
 #   scan-images scan  --builds=FILE --out=DIR [--cache=DIR] [--exceptions=FILE]
+#   scan-images pinned  --report=FILE --artifact=REF [--exceptions=FILE]
+#   scan-images summary --reports=DIR [--images=FILE] [--summary=FILE]
 #
 # Exit codes: 0 passed, 1 a finding or an expired exception fails, 2 invalid input.
 # Needs Docker (scan) and Python 3.12+ with PyYAML.

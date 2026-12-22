@@ -3,22 +3,45 @@
 While the profile is on:
 
 - `$PAPAIA_CONFIG_DIR/personal-settings/registry.yaml`, the module list of the area: the
-  `personal_settings:` section of every active add-on, as JSON (`{"registry": 1,
-  "modules": [...]}`, sorted by module). The core checks only what makes an entry the
-  module's own: a mapping with a positive integer `api` whose `module` is the add-on's
-  name. Everything else is checked again by `me-web` before it builds a form, against the
-  kit's schema of the contract (the area keeps no copy, nor does the core). An entry that
-  fails here is left out and named in a warning; an inactive add-on has no entry.
-- `personal-settings/module-ca/<module>.pem`: for a module whose endpoint is `https`, the
-  public CA certificate the platform PKI issued its endpoint service with
-  (`pki/<module>/<service>/ca.crt`). `me-web` trusts it for that module alone. A file that
-  holds anything but certificates is never copied.
+  `personal_settings:` section of every active add-on and of every core profile that is on
+  and ships one, as JSON (`{"registry": 1, "modules": [...]}`, sorted by module). A core
+  profile (realm_sync.CORE_PROFILE_MODULES) ships it as `personal-settings.yaml` next to
+  its `exposes.yaml`, a copy of the module's own file; today the workplace does. The core
+  checks only what makes an entry the module's own: a mapping with a positive integer
+  `api` whose `module` is the add-on's name or the core module's, and for a core profile
+  that `exposes` names an entry of kind `me` in the `exposes.yaml` beside it. Everything
+  else is checked again by `me-web` before it builds a form, against the kit's schema of
+  the contract (the area keeps no copy, nor does the core). An entry that fails here is
+  left out and named in a warning; an inactive add-on and a profile that is off have no
+  entry. `me-web` reads the list again when it changes, without a restart.
+- `personal-settings/module-ca/<module>.pem`: for a module whose personal area is served
+  over `https`, the public CA certificate the platform PKI issued the service behind it with
+  (`pki/<module>/<service>/ca.crt`). The service is the `endpoint` of a declaration of
+  contract 1, and the `address` of the `exposes` entry of kind `me` that a declaration of
+  contract 2 names (ADR 0044); a contract-2 declaration's `endpoint` is not read. `me-web`
+  trusts the file for that module alone. A file that
+  holds anything but certificates is never copied. The render runs before the PKI issues
+  the certificates of an add-on that starts for the first time, so `pki-issue` runs it
+  again once it has issued (lib/cli_pki.py, Fidonis/papaia#746): the copy follows every
+  issue, renewal and new CA of `setup`, `start`, `addon start`, `addon upgrade`, `addon
+  rollback` and `pki renew`. The same folder holds `<entry>.pem` for a catalog entry of a
+  core profile that Me calls over https under every security profile (`CORE_ENTRY_CAS`,
+  today `qdrant.collections` behind the TLS bridge `qdrant-mcp-tls` of the profile `rag`):
+  the `ca.crt` of that service, while its profile is on.
+  `me-web` reads a module's CA once, when it first calls the module, and keeps it while
+  it runs. So these commands restart a running `me-web` on one host when `module-ca/`
+  changed after it started (`reload_due`, `_me_web_reload_module_ca` in
+  lib/sh/lifecycle.sh): never fatal, and a second run finds nothing to do.
+  A core profile needs no such file: its module API is plain http on the stack network
+  under `standard`, and https with a certificate of the platform CA under `kritis`, which
+  `me-web` trusts then for every module (`ME_MODULE_CA_FILE`, lib/module_tls.py).
 - `security/azp/azp-allowlist.json`, the `azp` allow-list of `prefs` (kit format
   `{"version": 1, "audiences": {"papaia-prefs": {"<azp>": [effects]}}}`): the clients of
   the confirmed pairings with `papaia-prefs` that the realm sync assigned, the platform
   pairing of the manager (effect read) and the service accounts that declare the audience
-  (effect read, never more); nothing else. A write pairing is confirmed only after the
-  second person's approval, so it is listed only then. The render prepares an empty list
+  (effect read, never more); nothing else. A write pairing is listed only once it counts as
+  confirmed (a second person's approval, or a self-approval while approvals.four_eyes is
+  off). The render prepares an empty list
   before the start (Compose must not create the folder as root); the realm sync writes the
   list after the realm is in line and removes it when the profile is off. With an external
   identity provider it writes the list from the confirmed pairings whose sides are both
@@ -33,13 +56,14 @@ folders (read-only). None of them holds a secret. Every write and every removal 
 `papaia.audit/1` row without content.
 
 The realm sync pairs `papaia-me` with `papaia-audit` itself (effect x, the person's own
-read tickets at `GET /v1/me/reads`) while the profiles `me` and `audit` are both on, like
-the manager's pairing (lib/audit_report_account.py): `pairings.yaml` cannot name the
-audit service. It also pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r)
-while `me` is on: the manager reads the language and appearance of the signed-in account
-and shows them in its pages. Writing them from its footer and account menu is a write
-pairing like that of `papaia-me`: confirmed in `pairings.yaml` and approved by a second
-person (`pairing approve`), the effects joining the read.
+read tickets at `GET /v1/me/reads` and own operations at `GET /v1/me/operations`) while
+the profiles `me` and `audit` are both on, like the manager's pairing
+(lib/audit_report_account.py): `pairings.yaml` cannot name the audit service. It also
+pairs the manager (`papaia-manager`) with `papaia-prefs` (effect r) while `me` is on: the
+manager reads the language and appearance of the signed-in account and shows them in its
+pages. Writing them from its footer and account menu is a write pairing like that of
+`papaia-me`: confirmed in `pairings.yaml` and approved (`pairing approve`; by a second
+person while approvals.four_eyes is on), the effects joining the read.
 """
 
 from __future__ import annotations
@@ -51,6 +75,8 @@ import os
 import re
 import stat
 from pathlib import Path
+
+import yaml
 
 from . import common, deployment
 from . import realm_sync as rs
@@ -73,6 +99,8 @@ REGISTRY_DIR = "personal-settings"
 REGISTRY_FILE = "registry.yaml"
 MODULE_CA_DIR = "module-ca"
 REGISTRY_FORMAT = 1
+# The `personal_settings:` section of a core profile, next to its exposes.yaml.
+CORE_SETTINGS_FILE = "personal-settings.yaml"
 ALLOWLIST_DIR = "security/azp"
 ALLOWLIST_FILE = "azp-allowlist.json"
 ALLOWLIST_REF = f"{ALLOWLIST_DIR}/{ALLOWLIST_FILE}"
@@ -81,12 +109,24 @@ ALLOWLIST_VERSION = 1
 # r read, w write, d delete, x a call of the module interface, checked by the server).
 EFFECT_NAMES = {"r": "read", "w": "write", "d": "delete", "x": "check"}
 
+# Catalog entries of core profiles that Mein Bereich calls over https under every security
+# profile: entry id -> (profile, service of the platform PKI). Me trusts `<entry>.pem` of
+# `module-ca/` for that entry alone; under `standard` it trusts no platform CA otherwise.
+# The search server's TLS bridge (docs/rag.md, ADR 0048 decision 14).
+CORE_ENTRY_CAS: dict[str, tuple[str, str]] = {
+    "qdrant.collections": ("rag", "qdrant-mcp-tls"),
+}
+
 MAX_REGISTRY_BYTES = 1 << 20
 MAX_CA_BYTES = 64 * 1024
 _MODULE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SERVICE_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----\r?\n?"
+)
+# `State.StartedAt` of `docker inspect`: RFC 3339 with up to nine fractional digits.
+_STARTED_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
 )
 
 
@@ -325,15 +365,17 @@ def sync_allowlist(
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _declaration(name: str, section: object) -> tuple[dict | None, str | None]:
-    """The section as the module's own entry, or (None, reason)."""
+def _declaration(
+    name: str, section: object, owner: str = "the add-on"
+) -> tuple[dict | None, str | None]:
+    """The section as the own entry of the module `name`, or (None, reason)."""
     if not isinstance(section, dict):
         return None, "personal_settings must be a mapping"
     api = section.get("api")
     if type(api) is not int or api < 1:
         return None, "api must be a positive integer"
     if section.get("module") != name:
-        return None, f"module must be the add-on's own name {name!r}"
+        return None, f"module must be {owner}'s own name {name!r}"
     try:
         json.dumps(section, allow_nan=False)
     except (TypeError, ValueError):
@@ -341,21 +383,114 @@ def _declaration(name: str, section: object) -> tuple[dict | None, str | None]:
     return section, None
 
 
-def _https_service(section: dict) -> str | None:
-    """The endpoint service of a contract-1 declaration served over https."""
-    endpoint = section.get("endpoint")
-    if not isinstance(endpoint, dict) or endpoint.get("scheme") != "https":
+def _yaml_mapping(path: Path) -> dict:
+    """The mapping in `path`. ValueError when it cannot be read as one."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ValueError(f"{path.name} cannot be read: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path.name} must hold a mapping")
+    return doc
+
+
+def _core_declaration(module: str, folder: Path) -> dict:
+    """The entry of a core profile whose files are in `folder`. Address and audience come
+    from the platform catalog, so the `exposes` entry it names has to be the profile's
+    own, of kind `me`. ValueError with the reason when it cannot be listed."""
+    section, reason = _declaration(
+        module,
+        _yaml_mapping(folder / CORE_SETTINGS_FILE).get("personal_settings"),
+        "the core module",
+    )
+    if section is None:
+        raise ValueError(reason)
+    entries = _yaml_mapping(folder / "exposes.yaml").get("exposes")
+    named = section.get("exposes")
+    if not any(
+        isinstance(e, dict) and e.get("kind") == "me" and e.get("id") == named
+        for e in (entries if isinstance(entries, list) else [])
+    ):
+        raise ValueError(f"exposes must name an entry of kind me in exposes.yaml, not {named!r}")
+    return section
+
+
+def _core_declarations(config_dir: Path, repo_root: Path) -> list[dict]:
+    """The entries of the core profiles that are on and ship CORE_SETTINGS_FILE."""
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found = []
+    for profile, (module, directory) in rs.CORE_PROFILE_MODULES.items():
+        folder = repo_root / directory
+        if profile not in active or not (folder / CORE_SETTINGS_FILE).is_file():
+            continue
+        try:
+            found.append(_core_declaration(module, folder))
+        except ValueError as exc:
+            logger.warning("personal settings of %s left out: %s", module, exc)
+    return found
+
+
+def _me_entry(section: dict, manifest: dict) -> dict | None:
+    """The `exposes` entry of kind `me` that a contract-2 declaration names (`exposes:` of
+    the declaration is its id); None when the add-on has no such entry. An entry of another
+    kind is never taken for it."""
+    named = section.get("exposes")
+    entries = manifest.get("exposes")
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and entry.get("kind") == "me" and entry.get("id") == named:
+            return entry
+    return None
+
+
+def _https_service(section: dict, manifest: dict | None = None) -> str | None:
+    """The service behind the personal area of an add-on that is served over https.
+
+    Contract 1: the `endpoint` of the declaration. Contract 2: the `address` of the
+    `exposes` entry of kind `me` it names, from nowhere else (ADR 0044): an `endpoint` in a
+    contract-2 declaration is ignored, as the contract ignores it. The scheme must be
+    `https`; an address without one is plain http."""
+    if section.get("api") == 2:
+        entry = _me_entry(section, manifest or {})
+        where = entry.get("address") if entry is not None else None
+    else:
+        where = section.get("endpoint")
+    if not isinstance(where, dict) or where.get("scheme") != "https":
         return None
-    service = endpoint.get("service")
+    service = where.get("service")
     return service if isinstance(service, str) and _SERVICE_RE.match(service) else None
+
+
+def _pki_names(manifest: dict) -> set[str]:
+    """The services the add-on's `pki:` block asks the platform PKI certificates for."""
+    block = manifest.get("pki")
+    services = block.get("services") if isinstance(block, dict) else None
+    if not isinstance(services, list):
+        return set()
+    return {s["name"] for s in services if isinstance(s, dict) and isinstance(s.get("name"), str)}
 
 
 def _module_ca(config_dir: Path, module: str, service: str) -> bytes | None:
     """The public CA certificate the platform PKI issued `service` of `module` with;
     None when there is none or the file holds anything but certificates."""
-    path = config_dir / "pki" / module / service / "ca.crt"
+    return _certificates(config_dir / "pki" / module / service / "ca.crt", module)
+
+
+def module_ca(config_dir: Path, module: str) -> str | None:
+    """What `module-ca/<module>.pem` holds, the CA `me-web` trusts for that module alone:
+    a copy the render made, or the module's own CA when its add-on writes the file itself
+    (papaia-flow 0.1.0). None when there is none or it holds anything but certificates."""
+    if not _MODULE_RE.match(module):
+        return None
+    found = _certificates(config_dir / REGISTRY_DIR / MODULE_CA_DIR / f"{module}.pem", module)
+    return found.decode("ascii") if found is not None else None
+
+
+def _certificates(path: Path, module: str) -> bytes | None:
+    """The PEM certificates in `path`; None for a link, anything but a regular file, a
+    file that is too large or one that holds more than certificates."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        # Not blocking: an add-on can write into `module-ca/`, and a pipe would never open.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:
@@ -379,7 +514,8 @@ def _module_ca(config_dir: Path, module: str, service: str) -> bytes | None:
 
 def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]:
     """The module list and the CA files of `module-ca/` (file name -> content)."""
-    modules: list[dict] = []
+    # First: `me-web` takes the first of two entries of one module name.
+    modules = _core_declarations(config_dir, repo_root)
     cas: dict[str, bytes] = {}
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
@@ -398,10 +534,24 @@ def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]
             logger.warning("personal settings of %s left out: %s", name, reason)
             continue
         modules.append(section)
-        service = _https_service(section)
+        service = _https_service(section, manifest)
         ca = _module_ca(config_dir, name, service) if service else None
         if ca is not None:
             cas[f"{name}.pem"] = ca
+        elif service and service not in _pki_names(manifest):
+            # Not for a certificate that is only not issued yet (the first render of an
+            # add-on runs before the PKI does): Me would refuse a module nothing certifies.
+            logger.warning(
+                "personal settings of %s: its personal area is served over https by %s, "
+                "but the add-on's pki: block asks for no certificate of that service; "
+                "Mein Bereich has no CA to trust for it",
+                name, service,
+            )
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for entry, (profile, service) in sorted(CORE_ENTRY_CAS.items()):
+        ca = _module_ca(config_dir, "core", service) if profile in profiles else None
+        if ca is not None:
+            cas[f"{entry}.pem"] = ca
     modules.sort(key=lambda m: m["module"])
     return {"registry": REGISTRY_FORMAT, "modules": modules}, cas
 
@@ -454,3 +604,51 @@ def render(config_dir: Path, repo_root: Path) -> bool:
             os.close(cfd)
         written = ensure_allowlist(config_dir, audit) or written
     return written
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# whether a running me-web has to read the module CAs again
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def module_ca_changed_ns(config_dir: Path) -> int | None:
+    """When `module-ca/` last changed, in nanoseconds since the epoch: the newest
+    modification time of the folder (a file written into place or removed) and of its
+    files. None without the folder."""
+    folder = config_dir / REGISTRY_DIR / MODULE_CA_DIR
+    try:
+        newest = os.lstat(folder).st_mtime_ns
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.endswith(".pem"):
+                    newest = max(newest, entry.stat(follow_symlinks=False).st_mtime_ns)
+    except FileNotFoundError:
+        return None
+    return newest
+
+
+def started_ns(value: str) -> int | None:
+    """`State.StartedAt` of a container in nanoseconds since the epoch; None when it is
+    not of that form."""
+    from datetime import datetime
+
+    match = _STARTED_RE.match(value.strip())
+    if match is None:
+        return None
+    stamp, fraction, zone = match.groups()
+    try:
+        whole = datetime.fromisoformat(stamp + ("+00:00" if zone == "Z" else zone))
+    except ValueError:
+        return None
+    return int(whole.timestamp()) * 1_000_000_000 + int((fraction or "0").ljust(9, "0"))
+
+
+def reload_due(config_dir: Path, started_at: str) -> bool | None:
+    """Whether a `me-web` that started at `started_at` (`State.StartedAt`) has to start
+    again to trust the module CAs as they are now: `module-ca/` changed after it started.
+    None when the time cannot be read."""
+    started = started_ns(started_at)
+    if started is None:
+        return None
+    changed = module_ca_changed_ns(config_dir)
+    return changed is not None and changed > started

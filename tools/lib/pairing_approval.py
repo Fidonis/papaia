@@ -14,7 +14,11 @@ the confirmed ones. This module is the only writer of that file:
   `revoke` and `approve` that give it the listed effects.
 - `papaia-ctl pairing approve` confirms a read pairing, or records a new write pairing as
   waiting; a waiting write pairing is confirmed only by another host account than the one
-  that requested it. The same person is refused, whatever the four-eyes setting says.
+  that requested it, and the same person is refused while `approvals.four_eyes` is on
+  (always in profile kritis). While it is off (the default) the person who asked confirms
+  it, flagged `selbstfreigabe` in the audit row, whatever data class the audience serves;
+  the realm sync honours such a self-approval only while the setting is off (ADR 0042,
+  ADR 0047).
 - `papaia-ctl pairing revoke` removes a pairing.
 - `papaia-ctl pairing approve --roles=<role>,...` records the realm roles of the person
   that may reach the audience in a token the client exchanges (ADR 0040). They are part
@@ -80,6 +84,14 @@ class ConfirmResult:
     # (pairing of the list, recorded pairing) where the file holds the pair with other
     # effects; the recorded one is kept as it is.
     kept: list[tuple[rs.Pairing, rs.Pairing]] = field(default_factory=list)
+    # The write pairings of `confirmed` the confirming host account approved alone
+    # (approvals.four_eyes off; ADR 0042, ADR 0047).
+    alone: list[rs.Pairing] = field(default_factory=list)
+    # Every write pairing of the list that waits for a second person after this
+    # confirmation, new or recorded before, by (client, audience): (pairing, why).
+    why: dict[tuple[str, str], tuple[rs.Pairing, str]] = field(default_factory=dict)
+    # approvals.four_eyes was off in effect when the list was confirmed.
+    four_eyes_off: bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -393,11 +405,14 @@ def confirm_installation(
     person: str,
 ) -> ConfirmResult:
     """Confirm the list of the bill of materials the operator approved by its digest:
-    read pairings are confirmed, write pairings wait for a second person. A pairing the
-    file already holds is not touched, also where the list gives the pair other effects
-    (a bill that adds `w` to a pair confirmed for `r`): replacing it would take away what
-    is confirmed until a second person approves. Such pairs are returned in `kept`, so
-    the operator can revoke and approve them with the listed effects."""
+    read pairings are confirmed, write pairings wait for a second person. While
+    approvals.four_eyes is off (ADR 0042) the confirming host account approves the write
+    pairings of the list itself, flagged `selbstfreigabe`; a write pairing of the list it
+    requested before and that still waits is approved the same way. Any other pairing
+    the file already holds is not touched, also where the list gives the pair other
+    effects (a bill that adds `w` to a pair confirmed for `r`): replacing it would take
+    away what is confirmed until a second person approves. Such pairs are returned in
+    `kept`, so the operator can revoke and approve them with the listed effects."""
     approved = _approved_digest(approved)
     digest = list_digest(entries)
     result = ConfirmResult(digest)
@@ -410,35 +425,65 @@ def confirm_installation(
             "nothing was confirmed"
         )
     person = _named(person)
+    result.four_eyes_off = rs.self_approval_allowed(config_dir)
+
+    def second_person(entry: rs.Pairing) -> str | None:
+        """Why the write pairing `entry` needs a second person; None: approved alone."""
+        return None if result.four_eyes_off else "approvals.four_eyes is on"
+
     with _locked(config_dir) as place:
         current = _load(config_dir, register, place)
         known = {(p.client, p.audience): p for p in current}
         added: list[rs.Pairing] = []
+        changed: dict[tuple[str, str], rs.Pairing] = {}
         for entry in entries:
-            recorded = known.get((entry.client, entry.audience))
+            pair = (entry.client, entry.audience)
+            recorded = known.get(pair)
             if recorded is not None:
                 if _sorted_effects(recorded.effects) != _sorted_effects(entry.effects):
                     result.kept.append((entry, recorded))
+                elif (recorded.writes and not recorded.confirmed
+                      and recorded.requested_by in (None, person)):
+                    why = second_person(entry)
+                    if why is None:
+                        changed[pair] = replace(recorded, confirmed=True,
+                                                requested_by=person, confirmed_by=person)
+                        result.confirmed.append(changed[pair])
+                        result.alone.append(changed[pair])
+                    else:
+                        result.why[pair] = (recorded, why)
                 continue
             if entry.writes:
-                pairing = rs.Pairing(entry.client, entry.audience, entry.effects, False,
-                                     requested_by=person)
-                result.waiting.append(pairing)
+                why = second_person(entry)
+                if why is None:
+                    pairing = rs.Pairing(entry.client, entry.audience, entry.effects, True,
+                                         requested_by=person, confirmed_by=person)
+                    result.confirmed.append(pairing)
+                    result.alone.append(pairing)
+                else:
+                    pairing = rs.Pairing(entry.client, entry.audience, entry.effects, False,
+                                         requested_by=person)
+                    result.waiting.append(pairing)
+                    result.why[pair] = (pairing, why)
             else:
                 pairing = rs.Pairing(entry.client, entry.audience, entry.effects, True,
                                      confirmed_by=person)
                 result.confirmed.append(pairing)
             added.append(pairing)
-        if not added:
+        if not added and not changed:
             return result
+        pairings = [changed.get((p.client, p.audience), p) for p in current] + added
         with _audit(config_dir, person, place) as audit:
-            _store(config_dir, register, [*current, *added], place)
-            for pairing in added:
-                audit.write(
-                    _change(_pid(pairing.client, pairing.audience),
-                            "confirm" if pairing.confirmed else "request"),
-                    "allowed", host=True, detail={"statement_hash": digest},
-                )
+            _store(config_dir, register, pairings, place)
+            for pairing in [*changed.values(), *added]:
+                alone = pairing in result.alone
+                operation = ("approve" if alone
+                             else "confirm" if pairing.confirmed else "request")
+                detail: dict = {"statement_hash": digest}
+                if alone:
+                    detail["selbstfreigabe"] = True
+                audit.write(_change(_pid(pairing.client, pairing.audience), operation),
+                            "allowed", host=True, detail=detail)
     return result
 
 
@@ -486,9 +531,12 @@ def approve(
     roles: list[str] | None = None,
 ) -> str:
     """Approve one pairing; returns "confirmed" or "waiting" (a write pairing that now
-    needs a second person). `effects` is needed for a pairing the file does not hold yet
-    and must match a recorded one; so must `roles` where given (ADR 0040: the roles are
-    approved with the pairing, a recorded pairing keeps its own)."""
+    needs a second person; with approvals.four_eyes off the person who asked confirms it,
+    ADR 0042 and 0047). `effects` is needed for a pairing the file does not hold yet. For a
+    recorded one it may name a strict subset, which narrows the pairing, waiting or
+    confirmed; other effects are refused. `roles` where given must match a recorded pairing
+    (ADR 0040: the roles are approved with the pairing, a recorded pairing keeps its own).
+    """
     _names(client, audience, "allow")
     wanted = _check_effects(effects)
     wanted_roles = _check_roles(roles)
@@ -497,6 +545,7 @@ def approve(
         current = _load(config_dir, register, place)
         index = next((i for i, p in enumerate(current)
                       if (p.client, p.audience) == (client, audience)), None)
+        narrowed = False
         if index is None:
             if wanted is None:
                 raise PairingError(f"{client} -> {audience} is not recorded; name its --effects")
@@ -504,19 +553,42 @@ def approve(
         else:
             existing = current[index]
             if wanted is not None and wanted != _sorted_effects(existing.effects):
-                raise PairingError(
-                    f"{describe(existing)} is recorded with other effects; revoke it first"
-                )
+                # Fewer rights than recorded need no revocation; more or others do.
+                if not set(wanted) < set(existing.effects):
+                    raise PairingError(
+                        f"{describe(existing)} is recorded with other effects; revoke it first"
+                    )
+                existing, narrowed = replace(existing, effects=wanted), True
             if wanted_roles is not None and wanted_roles != existing.roles:
                 raise PairingError(
                     f"{describe(existing)} is recorded with other roles; revoke it first"
                 )
-        if existing.confirmed:
+        allowed_alone = rs.self_approval_allowed(config_dir)
+        # A self-approval made while it was allowed waits for a second person again once
+        # it is not (the realm sync no longer assigns it).
+        counts = existing.confirmed and not (existing.self_approved and not allowed_alone)
+        if counts and not narrowed:
             return "confirmed"
-        if not existing.writes:
+        # approvals.four_eyes off (default; never in profile kritis, ADR 0042): the
+        # person who asked may approve a write pairing, flagged `selbstfreigabe`.
+        alone = existing.writes and allowed_alone
+        detail = None
+        if counts:
+            # Only the effects shrink: who asked and who confirmed stays as recorded.
+            _named(person)
+            updated, operation, outcome = existing, "approve", "confirmed"
+        elif alone and rs._PAIRING_PERSON_RE.match(person) and existing.requested_by in (
+            None,
+            person,
+        ):
+            updated = replace(existing, confirmed=True, requested_by=person, confirmed_by=person)
+            operation, outcome = "approve", "confirmed"
+            detail = {"selbstfreigabe": True}
+        elif not existing.writes:
             updated = replace(existing, confirmed=True, confirmed_by=_named(person))
             operation, outcome = "approve", "confirmed"
-        elif existing.requested_by is None:
+        # The requester who narrows the own request files it again: it still writes.
+        elif existing.requested_by is None or (narrowed and person == existing.requested_by):
             updated = replace(existing, confirmed=False, requested_by=_named(person),
                               confirmed_by=None)
             operation, outcome = "request", "waiting"
@@ -525,7 +597,8 @@ def approve(
                 audit.write(_change(pid, "approve"), "denied", "same_person", host=True)
             raise PairingError(
                 f"{describe(existing)} writes or deletes and was requested by "
-                f"{existing.requested_by}: a second person must approve it"
+                f"{existing.requested_by}: a second person must approve it "
+                "(approvals.four_eyes is on)"
             )
         else:
             updated = replace(existing, confirmed=True, confirmed_by=person)
@@ -537,7 +610,7 @@ def approve(
             pairings[index] = updated
         with _audit(config_dir, person, place) as audit:
             _store(config_dir, register, pairings, place)
-            audit.write(_change(pid, operation), "allowed", host=True)
+            audit.write(_change(pid, operation), "allowed", host=True, detail=detail)
             # One row per role it carries: the roles are part of what was decided.
             for role in updated.roles:
                 audit.write(_change(f"{pid}/{role}", operation, "pairing-role"), "allowed",
@@ -632,15 +705,19 @@ def _recorded_effects(pairing: rs.Pairing, recorded: dict[tuple[str, str], rs.Pa
 
 def _change_hint(entry: rs.Pairing, recorded: rs.Pairing) -> str:
     """How the operator gives a recorded pair the effects of the list: `confirm` never
-    replaces a recorded pairing, so it is revoked and approved again (a write by a second
-    person), with the roles it holds."""
+    replaces a recorded pairing. Fewer effects are approved as they are; others need the
+    pairing revoked and approved again. A write that does not count yet needs a second
+    person; the roles the pairing holds are kept."""
     names = f"--client={entry.client} --audience={entry.audience}"
     roles = f" --roles={','.join(recorded.roles)}" if recorded.roles else ""
-    second = "; a second host account approves the write" if entry.writes else ""
+    approve_it = (f"'papaia-ctl pairing approve {names} "
+                  f"--effects={_effects_text(entry.effects)}{roles}'")
+    narrows = set(entry.effects) < set(recorded.effects)
+    command = approve_it if narrows else f"'papaia-ctl pairing revoke {names}', then {approve_it}"
+    second = ("; a second host account approves the write"
+              if entry.writes and not (narrows and recorded.confirmed) else "")
     return (f"{describe(recorded)} is recorded, the bill of materials lists "
-            f"{_effects_text(entry.effects)}: 'papaia-ctl pairing revoke {names}', then "
-            f"'papaia-ctl pairing approve {names} --effects={_effects_text(entry.effects)}"
-            f"{roles}'{second}")
+            f"{_effects_text(entry.effects)}: {command}{second}")
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -652,7 +729,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     register = rs.load_register()
     try:
         entries = bom_pairings(doc, register) if doc else []
-        recorded = {(p.client, p.audience): p for p in _load(Path(args.config_dir), register)}
+        config_dir = Path(args.config_dir)
+        # As the realm sync counts them: a self-approval waits again while not allowed.
+        counted, _ = rs.counted_pairings(
+            config_dir, register, recorded=_load(config_dir, register)
+        )
+        recorded = {(p.client, p.audience): p for p in counted}
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -700,8 +782,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     for row in rows:
         print(_list_line(row))
     print(f"sha256 of the list: {digest}")
-    print("Confirming this list confirms the read pairings; each write pairing then waits "
-          "for a second person ('papaia-ctl pairing approve').")
+    if rs.self_approval_allowed(Path(args.config_dir)):
+        print("Confirming this list confirms the read pairings; approvals.four_eyes is off, so "
+              "it also approves each write pairing as yours (audited as selbstfreigabe).")
+    else:
+        print("Confirming this list confirms the read pairings; each write pairing then waits "
+              "for a second person ('papaia-ctl pairing approve').")
     if differing:
         print("Recorded with other effects; confirming the list keeps them:")
         for entry, found in differing:
@@ -741,18 +827,39 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    print_confirmation(result)
+    return 0
+
+
+def _approve_command(pairing: rs.Pairing) -> str:
+    effects = "".join(e for e in rs.EFFECTS if e in pairing.effects)
+    return (f"papaia-ctl pairing approve --client={pairing.client} "
+            f"--audience={pairing.audience} --effects={effects}")
+
+
+def print_confirmation(result: ConfirmResult) -> None:
+    """What `pairing confirm` (and the confirmation of `setup`) decided, following the
+    four-eyes setting: the pairings approved alone, and for each write pairing that
+    waits why and the exact command the second host account runs."""
     if not result.confirmed and not result.waiting:
         print("Every pairing of the bill of materials is recorded already; nothing changed.")
     for pairing in result.confirmed:
-        print(f"confirmed: {describe(pairing)}")
-    for pairing in result.waiting:
-        print(f"waiting for approval: {describe(pairing)} "
-              "(a second person: 'papaia-ctl pairing approve')")
+        if pairing in result.alone:
+            print(f"confirmed: {describe(pairing)} (approved alone: approvals.four_eyes is "
+                  "off; audited as selbstfreigabe)")
+        else:
+            print(f"confirmed: {describe(pairing)}")
+    for pairing, why in result.why.values():
+        print(f"waiting for approval: {describe(pairing)} ({why})")
+    if result.why:
+        print("A second host account (another login than the one that confirmed) approves "
+              "each of them:")
+        for pairing, _ in result.why.values():
+            print(f"  {_approve_command(pairing)}")
     for entry, recorded in result.kept:
         print(f"kept: {_change_hint(entry, recorded)}")
     if result.confirmed or result.waiting:
         print("The realm sync assigns the confirmed pairings ('papaia-ctl start' runs it).")
-    return 0
 
 
 def _effects_arg(value: str | None) -> list[str] | None:
@@ -770,6 +877,19 @@ def _roles_arg(value: str | None) -> list[str] | None:
     return [r.strip() for r in value.split(",")] if value.strip() else []
 
 
+def refresh_catalog(config_dir: Path, repo_root: Path) -> None:
+    """Render the platform catalog again after a pairing changed, so `azp` of its entries
+    follows the pairings (Fidonis/papaia#880). Not as root: the catalog's writer and its
+    audit rows do not hand what they create to the owner of the configuration directory,
+    so the second person's `sudo` leaves it to the next `start` or `realm sync`."""
+    if os.geteuid() == 0:
+        print("The catalog's approved callers (azp) follow with the next 'papaia-ctl start' "
+              "or 'papaia-ctl realm sync'.")
+        return
+    if rs.refresh_catalog(config_dir, repo_root):
+        print("The platform catalog names the approved callers (azp) anew.")
+
+
 def cmd_approve(args: argparse.Namespace) -> int:
     register = rs.load_register()
     try:
@@ -783,7 +903,9 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"{args.client} -> {args.audience} writes or deletes: it waits for a second "
               "person, who runs 'papaia-ctl pairing approve' with the same names.")
     else:
-        print(f"confirmed: {args.client} -> {args.audience}; the next realm sync assigns it.")
+        print(f"confirmed: {args.client} -> {args.audience}; the next realm sync applies it "
+              "(until then the servers release what the last one did).")
+    refresh_catalog(Path(args.config_dir), Path(args.repo_root))
     return 0
 
 
@@ -796,6 +918,7 @@ def cmd_revoke(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     print(f"revoked: {args.client} -> {args.audience}; the next realm sync removes it.")
+    refresh_catalog(Path(args.config_dir), Path(args.repo_root))
     return 0
 
 

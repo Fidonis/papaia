@@ -79,7 +79,12 @@ of one installation; the modules read it.
    - `ui[].public_url`: the public https address of each user interface, from
      `<HOST_KEY>_HOST` in the add-on's `.env` or the root `.env` (a placeholder such as
      `CHANGE_ME` counts as unset), else the address the core gives the add-on's
-     `integration.nginx` entry of that host key (`<host key>.<domain>`, lib/ingress.py);
+     `integration.nginx` entry of that host key (`<host key>.<domain>`, lib/ingress.py),
+     else the add-on's own public URL `<NAME>_PUBLIC_URL` in its `.env` (the manifest's
+     `name` in capitals, `-` as `_`; https only), for the one host key nothing else
+     names. An entry with a user interface that still has no https address stays out of
+     the catalog with a warning naming the key to set, as a core profile's interface
+     without a host does; the rest of the catalog renders (#721);
    - `content_hash`: `sha256:` over the RFC 8785 form of the entry.
 
    Fields that serve the core alone (`service_accounts`, `storage`, `requires`, ...)
@@ -92,8 +97,7 @@ of one installation; the modules read it.
 6. **Checks before anything is written.** Every section against `exposes.v1`, with an id
    once per section and `resource.id_field` naming a property of the operation's
    `input_schema` (`tools/lib/exposes.py`); every id once in the installation; every
-   `address.service` a service of the module's compose file; every user interface with a
-   public https host; the brand, logo and four-eyes overlays, the delegation lifetime and
+   `address.service` a service of the module's compose file; the brand, logo and four-eyes overlays, the delegation lifetime and
    the model routes the document publishes; the whole document against
    `platform-services.v1` and at most 1 MiB. A failure names the provider and the field,
    stops the render and leaves both files as they were; `catalog render` exits 3.

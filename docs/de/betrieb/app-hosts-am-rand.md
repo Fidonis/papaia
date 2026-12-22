@@ -32,7 +32,10 @@ tools/papaia-ctl doctor edge_app_origin
 ```
 
 - `pass`: die Regel ist aktiv, und kein Cookie der Plattform hat ein `Domain`-Attribut, das
-  App-Hosts einschließt. Die Zahl abgelehnter Anfragen steht in der Zusammenfassung.
+  App-Hosts einschließt. Die Zahl abgelehnter Anfragen steht in der Zusammenfassung. Die
+  Cookies des Rahmens, `pk_ui` (Sprache, Darstellung) und `pk_sidebar`, gelten für die
+  gemeinsame Domain der Module (`PAPAIA_COOKIE_DOMAIN`), außer wenn die App-Hosts unter
+  derselben Domain liegen; sie nennen keine Person.
 - `fail` mit „does not refuse writes from the app hosts“: `tools/papaia-ctl npm-provision`
   ausführen.
 - `fail` mit „platform cookies with a Domain“: Der genannte Dienst setzt ein Cookie für die

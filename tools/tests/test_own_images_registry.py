@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -44,7 +45,13 @@ import live_names
 import pytest
 import yaml
 from test_images import _bom, _new_keypair, _sign_bytes
-from test_own_images import ALPINE_FIXES, ALPINE_IMAGES, DEBIAN_FIXES, DEBIAN_IMAGES
+from test_own_images import (
+    ALPINE_IMAGES,
+    DEBIAN_ARCH_ALL,
+    DEBIAN_FIXES,
+    DEBIAN_IMAGES,
+    alpine_fixes,
+)
 
 from lib import cli, images, own_images, suite
 
@@ -287,6 +294,85 @@ def _apk_at_least(ref: str, installed: str, fixed: str) -> bool:
     return done.returncode == 0 and done.stdout.strip() in (">", "=")
 
 
+def _export(ref: str, platform: str) -> bytes:
+    """The file system of one platform of `ref` as a tar, without running the image, so the
+    foreign platform needs no emulation."""
+    name = f"{PROJECT}-files-{platform.rsplit('/', 1)[1]}"
+    _run("docker", "rm", "-f", name, check=False)
+    try:
+        _run("docker", "create", "--platform", platform, "--name", name, ref)
+        return subprocess.run(["docker", "export", name], capture_output=True,
+                              timeout=hang_guard.seconds(), check=True).stdout
+    finally:
+        _run("docker", "rm", "-f", name, check=False)
+
+
+def _image_files(data: bytes, db_members: tuple[str, ...]) -> tuple[set[str], dict[str, str]]:
+    """(every path that is no directory, the text of the package database files) of an
+    exported file system. A database member is a file name or, ending in `/`, a folder."""
+    paths: set[str] = set()
+    database: dict[str, str] = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive:
+            name = member.name.removeprefix("./").rstrip("/")
+            if member.isdir():
+                continue
+            paths.add(name)
+            if member.isfile() and any(
+                name == m or (m.endswith("/") and name.startswith(m)) for m in db_members
+            ):
+                extracted = archive.extractfile(member)
+                assert extracted is not None
+                database[name] = extracted.read().decode("utf-8")
+    return paths, database
+
+
+def apk_owned(database: str) -> dict[str, str]:
+    """Path -> package for every file the apk database (`lib/apk/db/installed`) lists."""
+    owned: dict[str, str] = {}
+    for record in database.split("\n\n"):
+        package, folder = "", ""
+        for line in record.splitlines():
+            if line.startswith("P:"):
+                package = line[2:]
+            elif line.startswith("F:"):
+                folder = line[2:]
+            elif line.startswith("R:"):
+                owned[f"{folder}/{line[2:]}".lstrip("/")] = package
+    return owned
+
+
+def dpkg_owned(lists: dict[str, str]) -> dict[str, str]:
+    """Path -> package for every path the `/var/lib/dpkg/info/*.list` files name, with the
+    merged /usr of the image (`/lib/x` is `usr/lib/x`)."""
+    owned: dict[str, str] = {}
+    for name, text in lists.items():
+        package = name.rsplit("/", 1)[1].removesuffix(".list")
+        for line in text.splitlines():
+            path = line.strip().lstrip("/")
+            if path.split("/", 1)[0] in ("bin", "sbin", "lib", "lib32", "lib64", "libx32"):
+                path = f"usr/{path}"
+            if path and path != ".":
+                owned[path] = package
+    return owned
+
+
+def left_behind(base: dict[str, str], now: dict[str, str], present: set[str]) -> list[str]:
+    """The files an older package version listed (`base`) that no package lists any more
+    (`now`) and that the image still holds: what a COPY of the new package's files over the
+    base leaves next to them when a file's name changes with its version."""
+    return sorted(path for path in base if path not in now and path in present)
+
+
+def _dockerfile_base(image: str, stage: str) -> str:
+    """The pinned image the Dockerfile of `image` names for its stage `stage`."""
+    text = (REPO / next(i.dockerfile for i in own_images.load(REPO) if i.name == image)
+            ).read_text(encoding="utf-8")
+    found = re.search(rf"^FROM (?:--platform=\S+ )?(\S+) AS {stage}$", text, re.MULTILINE)
+    assert found, f"{image}: no stage {stage}"
+    return found.group(1)
+
+
 @pytest.fixture
 def builder(docker_buildx):
     if not _multi_platform():
@@ -324,7 +410,7 @@ def test_own_images_round_trip_through_a_registry(
                      for m in index["manifests"]}
         assert platforms == {("linux", "amd64"), ("linux", "arm64")}
 
-    # The Debian-based images carry the fixed zstd, zlib, OpenSSL and glibc on both
+    # The Debian-based images carry the fixed zstd, zlib, OpenSSL, glibc and shadow on both
     # platforms.
     for name in sorted(DEBIAN_IMAGES):
         served = f"{prefix}{name}@{built[name]['digest']}"
@@ -333,13 +419,26 @@ def test_own_images_round_trip_through_a_registry(
                 status = _dpkg_status(served, f"linux/{arch}")
                 for package, fixed in DEBIAN_FIXES.items():
                     entry = status[package]
-                    assert entry["Architecture"] == arch
+                    assert entry["Architecture"] == (
+                        "all" if package in DEBIAN_ARCH_ALL else arch
+                    )
                     assert entry["Status"] == "install ok installed"
                     assert _at_least(served, entry["Version"], fixed), (
                         f"{name} ({arch}): {package} {entry['Version']} is older than {fixed}"
                     )
                 # The copy of the upgrade left no package half installed.
                 assert all(e.get("Status") == "install ok installed" for e in status.values())
+                # Only the files of the installed package versions: nothing an older
+                # version listed stays behind.
+                present, info = _image_files(_export(served, f"linux/{arch}"),
+                                             ("var/lib/dpkg/info/",))
+                _, base_info = _image_files(
+                    _export(_dockerfile_base(name, "debian-base"), f"linux/{arch}"),
+                    ("var/lib/dpkg/info/",))
+                lists = {n: t for n, t in info.items() if n.endswith(".list")}
+                base_lists = {n: t for n, t in base_info.items() if n.endswith(".list")}
+                assert left_behind(dpkg_owned(base_lists), dpkg_owned(lists),
+                                   present) == [], f"{name} ({arch})"
         finally:
             _run("docker", "image", "rm", served, check=False)
 
@@ -357,11 +456,28 @@ def test_own_images_round_trip_through_a_registry(
                 # Every package is of the platform's architecture (or of none).
                 assert {r.get("A") for r in records} <= {apk_arch, "noarch"}
                 installed = {r["P"]: r["V"] for r in records}
-                for package, fixed in ALPINE_FIXES.items():
+                for package, fixed in alpine_fixes(arch).items():
                     assert next(r["A"] for r in records if r["P"] == package) == apk_arch
                     assert _apk_at_least(served, installed[package], fixed), (
                         f"{name} ({arch}): {package} {installed[package]} is older than {fixed}"
                     )
+                # Only the files of the installed package versions: no file of the
+                # version a fix replaced stays next to the new one (an old libsqlite3.so.3.x
+                # beside the new library), and no library of no package is there.
+                present, db = _image_files(_export(served, f"linux/{arch}"),
+                                           ("lib/apk/db/installed",))
+                _, base_db = _image_files(
+                    _export(_dockerfile_base(name, "alpine-base"), f"linux/{arch}"),
+                    ("lib/apk/db/installed",))
+                owned = apk_owned(db["lib/apk/db/installed"])
+                assert left_behind(apk_owned(base_db["lib/apk/db/installed"]), owned,
+                                   present) == [], f"{name} ({arch})"
+                libraries = sorted(
+                    p for p in present
+                    if p.startswith(("lib/", "usr/lib/")) and p not in owned
+                    and not p.startswith("lib/apk/db/")
+                )
+                assert libraries == [], f"{name} ({arch}): libraries of no package"
         finally:
             _run("docker", "image", "rm", served, check=False)
 
@@ -430,6 +546,57 @@ def test_own_images_round_trip_through_a_registry(
         _run("docker", "image", "rm", served, check=False)
     assert shown[0] != "0"
     assert {"LICENSE", "THIRD_PARTY_LICENSES.md", "Python-2.0.txt"} <= set(shown)
+
+
+# ── the comparison of an image's files with its package list ────────────────
+
+
+APK_BASE = """P:sqlite-libs
+V:3.53.4-r0
+F:usr/lib
+R:libsqlite3.so.0
+R:libsqlite3.so.3.53.4
+F:lib/apk/db
+
+P:busybox
+V:1.37.0-r31
+F:bin
+R:busybox
+"""
+APK_NEW = """P:sqlite-libs
+V:3.54.1-r1
+F:usr/lib
+R:libsqlite3.so.0
+R:libsqlite3.so.3.54.1
+
+P:busybox
+V:1.37.0-r35
+F:bin
+R:busybox
+"""
+
+
+def test_a_file_an_older_version_left_behind_is_found():
+    base, new = apk_owned(APK_BASE), apk_owned(APK_NEW)
+    assert base["usr/lib/libsqlite3.so.3.53.4"] == "sqlite-libs"
+    image = {"usr/lib/libsqlite3.so.0", "usr/lib/libsqlite3.so.3.54.1", "bin/busybox"}
+    assert left_behind(base, new, image) == []
+    # The final stage copied the new files over the base: the old library is still there.
+    assert left_behind(base, new, image | {"usr/lib/libsqlite3.so.3.53.4"}) == [
+        "usr/lib/libsqlite3.so.3.53.4"
+    ]
+    # A file a new version no longer lists, and that is gone too, is no finding.
+    assert left_behind(base, new, set()) == []
+
+
+def test_the_dpkg_lists_name_the_files_of_the_merged_usr():
+    owned = dpkg_owned({"var/lib/dpkg/info/libc6:amd64.list": "/.\n/lib/x86_64-linux-gnu\n"
+                        "/lib/x86_64-linux-gnu/libc.so.6\n/usr/bin/ldd\n"})
+    assert owned == {
+        "usr/lib/x86_64-linux-gnu": "libc6:amd64",
+        "usr/lib/x86_64-linux-gnu/libc.so.6": "libc6:amd64",
+        "usr/bin/ldd": "libc6:amd64",
+    }
 
 
 # ── the docker probes on a slow host ─────────────────────────────────────────

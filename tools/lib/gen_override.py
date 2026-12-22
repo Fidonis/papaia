@@ -33,6 +33,7 @@ from . import (
     me_connect,
     module_tls,
     paperless_gate,
+    revocations,
     sql_uplink,
     subnet_pool,
 )
@@ -71,8 +72,17 @@ def resolve_app_network(raw: str, config_dir: Path) -> str:
     return _expand_env_refs(raw, common.parse_env_file(config_dir / ".env"))
 
 
+def override_path(config_dir: Path, name: str) -> Path:
+    """The core override of add-on `name`: the core services on its networks."""
+    return config_dir / "overrides" / f"docker-compose.{name}.override.yml"
+
+
 def generate_override(
-    addon_manifest: dict, config_dir: Path, addon_path: Path | None = None
+    addon_manifest: dict,
+    config_dir: Path,
+    addon_path: Path | None = None,
+    paired: Collection[str] = (),
+    docked: Collection[tuple[str, str]] = (),
 ) -> Path | None:
     """Generate a single addon's network-attachment override.
 
@@ -82,8 +92,15 @@ def generate_override(
           app_network: papaia-<name>-net
           attach: [nginx, librechat, ...]
 
-    Returns the written path, or None if the manifest declares no networks
-    section (nothing to attach).
+    `paired` names the core services that join the add-on's network because a
+    confirmed pairing lets their client exchange a token for one of its audiences
+    (`paired_services`); they join like the services of `attach`. `docked` names
+    (core service, network) pairs: a core service that sends a core profile's events to
+    the add-on's receiver joins the internal network the receiver's service is on
+    (`core_event_dockings`), never the add-on's app network.
+
+    Returns the written path, or None if there is nothing to attach; a file left from an
+    earlier render (a pairing since revoked) is then removed.
     """
     name = addon_manifest.get("name")
     networks = addon_manifest.get("networks") or {}
@@ -93,13 +110,44 @@ def generate_override(
         # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
         attach.append(INGRESS_PROXY)
+    # A paired server with a network of its own (PAIRED_SERVER_NETWORKS) joins only that
+    # one, unless the manifest attaches it to the app network as well. While the add-on's
+    # compose file creates no such network, that server is left out: the network would
+    # never exist, and the whole override, with every other join, would stay out of `up`.
+    networks_of_own = paired_server_networks(str(name), config_dir, addon_path)
+    lacking = [
+        service for service in paired
+        if (name, service) in PAIRED_SERVER_NETWORKS
+        and service not in networks_of_own and service not in attach
+    ]
+    for service in lacking:
+        print(
+            f"WARNING: add-on '{name}' creates no network"
+            f" {resolve_app_network(PAIRED_SERVER_NETWORKS[(name, service)], config_dir)};"
+            f" {service} does not join it. Upgrade the add-on to a release that has it.",
+            file=sys.stderr,
+        )
+    paired = [service for service in paired if service not in lacking]
+    own = {
+        service: network for service, network in networks_of_own.items()
+        if service in paired and service not in attach
+    }
+    attach.extend(service for service in paired if service not in attach)
     # Generation 16: the add-on's isolated networks, validated again here so that no
     # path around the compatibility check puts more than LiteLLM on one of them.
     isolated = _isolated_networks(addon_manifest, config_dir, addon_path)
-    if name and isolated and not (app_network and attach):
-        return _write_override(name, _with_isolated({"services": {}, "networks": {}}, isolated),
-                               config_dir)
+    # Generation 29: its audit network, which papaia-audit joins and nothing else.
+    audit = _audit_network(addon_manifest, config_dir, addon_path)
+    if audit is not None:
+        isolated = [*isolated, (audit, [compat.AUDIT_SERVICE])]
+    if name and (isolated or docked) and not (app_network and attach):
+        empty: dict = {"services": {}, "networks": {}}
+        return _write_override(
+            name, _with_docked(_with_isolated(empty, isolated), docked), config_dir
+        )
     if not name or not app_network or not attach:
+        if isinstance(name, str) and name:
+            override_path(config_dir, name).unlink(missing_ok=True)
         return None
 
     sealed = sorted(set(attach) & compat.NEVER_ATTACHABLE)
@@ -111,9 +159,15 @@ def generate_override(
     app_network = resolve_app_network(app_network, config_dir)
 
     override = {
-        "services": {service: {"networks": [app_network]} for service in attach},
+        "services": {
+            service: {"networks": [own.get(service, app_network)]} for service in attach
+        },
         "networks": {app_network: {"external": True}},
     }
+    for network in sorted(set(own.values())):
+        override["networks"][network] = {"external": True}
+    if all(service in own for service in attach):
+        del override["networks"][app_network]
     if name in paperless_gate.FRONT_SERVICES:
         # The add-on takes the person from a request header: only the proxy joins its
         # network. Every other core service it attaches (the chat service) joins the
@@ -121,13 +175,11 @@ def generate_override(
         # Without an MCP server in the add-on's compose file (`addon_path` given) there is
         # no front network, and those services are not attached at all.
         front = front_network_name(name, config_dir)
-        has_front = addon_path is None or bool(_front_services(name, addon_path))
         services = {}
         for service in attach:
-            if service in paperless_gate.PROXY_SERVICES:
-                services[service] = {"networks": [app_network]}
-            elif has_front:
-                services[service] = {"networks": [front]}
+            network = attach_network(name, service, app_network, config_dir, addon_path)
+            if network is not None:
+                services[service] = {"networks": [network]}
             else:
                 print(
                     f"WARNING: addon '{name}': '{service}' is not attached; the add-on has"
@@ -137,21 +189,62 @@ def generate_override(
         override["services"] = services
         if any(body["networks"] == [front] for body in services.values()):
             override["networks"][front] = {"external": True}
-        if not services and not isolated:
-            (config_dir / "overrides" / f"docker-compose.{name}.override.yml").unlink(
-                missing_ok=True
-            )
+        if not services and not isolated and not docked:
+            override_path(config_dir, name).unlink(missing_ok=True)
             return None
 
-    return _write_override(name, _with_isolated(override, isolated), config_dir)
+    return _write_override(
+        name, _with_docked(_with_isolated(override, isolated), docked), config_dir
+    )
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
-    out_path = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
+    out_path = override_path(config_dir, name)
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return out_path
+
+
+def audit_network_name(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> str | None:
+    """The name of the add-on's audit network (addon_api 29), resolved against the root
+    .env; None when it declares none or one the compatibility check refuses."""
+    try:
+        return _audit_network(addon_manifest, config_dir, addon_path)
+    except ValueError:
+        return None
+
+
+def _audit_network(
+    addon_manifest: dict, config_dir: Path, addon_path: Path | None
+) -> str | None:
+    """The add-on's `networks.audit` network (addon_api 29), resolved against the root
+    .env, or None when it declares none. Raises ValueError for every declaration the
+    compatibility check refuses, and when the add-on's directory is unknown."""
+    entry = compat.audit_network(addon_manifest)
+    if entry is None:
+        return None
+    name = addon_manifest.get("name")
+    if addon_path is None:
+        raise ValueError(
+            f"add-on '{name}': networks.audit needs the add-on's directory to check its"
+            " compose file"
+        )
+    compat.check_audit_network(entry, addon_path)
+    network = resolve_app_network(entry[0], config_dir)
+    core = egress.core_networks(common.parse_env_file(config_dir / ".env"))
+    if network in core:
+        raise ValueError(
+            f"add-on '{name}': networks.audit.network {network!r} is {core[network]}"
+        )
+    app_network = (addon_manifest.get("networks") or {}).get("app_network")
+    if isinstance(app_network, str) and resolve_app_network(app_network, config_dir) == network:
+        raise ValueError(
+            f"add-on '{name}': networks.audit.network {network!r} is the add-on's app_network"
+        )
+    return network
 
 
 def isolated_network_names(
@@ -220,6 +313,95 @@ def _with_isolated(override: dict, isolated: list[tuple[str, list[str]]]) -> dic
     return override
 
 
+def _with_docked(override: dict, docked: Collection[tuple[str, str]]) -> dict:
+    """`override` with each (core service, network) of `docked`: the service joins the
+    network after the networks it already has here."""
+    for service, network in docked:
+        body = override["services"].setdefault(service, {"networks": []})
+        if network not in body["networks"]:
+            body["networks"].append(network)
+        override["networks"][network] = {"external": True}
+    return override
+
+
+# The core services that send the events of a core profile (lib/events.py, CORE_SENDS):
+# profile -> service. The ingester of `rag` sends its document events to the receiver of
+# an add-on, papaia Flow's relay `flow-link-in` (docs/events.md, ADR 0048 decision 15).
+CORE_EVENT_SENDERS: dict[str, str] = {"rag": "qdrant-ingest"}
+
+
+def core_event_dockings(config_dir: Path, repo_root: Path) -> dict[str, list[tuple[str, str]]]:
+    """(core service, network) pairs by add-on: while a core send counts
+    (`events.core_sends`: its profile on, its entry declared with events), its service joins
+    every internal network with a name of the add-on that receives events at an own service
+    (`events.receive.address`), as long as that service is on it and the network is neither
+    the add-on's app network nor its egress network. The receiver is the first active add-on
+    by name, as for the delivery. Nothing else of the add-on is reached."""
+    from . import events  # events imports compat, which imports this module
+
+    active, _ = events.core_sends(config_dir, repo_root)
+    senders = [
+        CORE_EVENT_SENDERS[profile]
+        for profile, send in sorted(events.CORE_SENDS.items())
+        if send in active and profile in CORE_EVENT_SENDERS
+    ]
+    if not senders:
+        return {}
+    addons = sorted(
+        deployment.active_addons(deployment.load(config_dir) or {}),
+        key=lambda a: str(a.get("name") or ""),
+    )
+    for addon in addons:
+        name = addon.get("name")
+        if not isinstance(name, str) or not name or not addon.get("path"):
+            continue
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        if not isinstance(manifest, dict):
+            continue
+        try:
+            _, receive = events.declarations(manifest, name)
+        except events.EventsError:
+            continue
+        if receive is None or receive.address is None:
+            continue
+        networks = _receiver_networks(manifest, Path(addon_path), receive.address[0], config_dir)
+        return {name: [(s, n) for n in networks for s in senders]} if networks else {}
+    return {}
+
+
+def _receiver_networks(
+    manifest: dict, addon_path: Path, service: str, config_dir: Path
+) -> list[str]:
+    """The internal networks with a name that `service` of the add-on joins, resolved,
+    without the app network and the egress network."""
+    try:
+        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    body = (doc.get("services") or {}).get(service)
+    joined = body.get("networks") if isinstance(body, dict) else None
+    declared = doc.get("networks") if isinstance(doc.get("networks"), dict) else {}
+    networks = manifest.get("networks") if isinstance(manifest.get("networks"), dict) else {}
+    excluded = set()
+    for raw in (networks.get("app_network"), (networks.get("egress") or {}).get("network")
+                if isinstance(networks.get("egress"), dict) else None):
+        if isinstance(raw, str):
+            excluded.add(resolve_app_network(raw, config_dir))
+    found: list[str] = []
+    for key in joined or ():
+        config = declared.get(key) if isinstance(key, str) else None
+        if not isinstance(config, dict) or config.get("internal") is not True:
+            continue
+        raw = config.get("name")
+        if not isinstance(raw, str) or not raw:
+            continue
+        network = resolve_app_network(raw, config_dir)
+        if network not in excluded and network not in found:
+            found.append(network)
+    return found
+
+
 # The bundled proxy's service in the core compose (src/infra/nginx/docker-compose.yml).
 INGRESS_PROXY = "nginx-proxy-manager"
 
@@ -232,6 +414,19 @@ def _serves_ingress(addon_manifest: dict, config_dir: Path) -> bool:
         return False
     provider = common.parse_env_file(config_dir / ".env").get("REVERSE_PROXY_PROVIDER")
     return (provider or "internal_nginx") == "internal_nginx"
+
+
+def attach_network(
+    name: str, service: str, app_network: str, config_dir: Path, addon_path: Path | None = None
+) -> str | None:
+    """The network on which the core service `service` of `networks.attach` reaches the
+    add-on `name`: its app network (resolved), or its front network; None when the add-on
+    has no service there, so the service is not attached."""
+    if name not in paperless_gate.FRONT_SERVICES or service in paperless_gate.PROXY_SERVICES:
+        return app_network
+    if addon_path is None or _front_services(name, addon_path):
+        return front_network_name(name, config_dir)
+    return None
 
 
 def front_network_name(name: str, config_dir: Path) -> str:
@@ -272,22 +467,23 @@ def _write_front_override(name: str, active: bool, path: Path, config_dir: Path)
         "networks": {key: {"name": front_network_name(name, config_dir)}},
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
 def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[Path]:
     """Read deployment.yaml's active addons and (re-)generate every
     Seam-1 override, plus the attachment of papaia-egress to each add-on's
-    egress network (lib/egress.py) and, while the test stack's hosted model is on, the
-    override that puts LiteLLM behind papaia-egress (lib/hosted_model.py).
+    egress network (lib/egress.py) and, while a model route leaves the stack (a declared
+    inference host or the test stack's hosted model), the override that puts LiteLLM
+    behind papaia-egress (lib/hosted_model.py).
 
     `repo_root` is used as the base when resolving relative addon paths
     from deployment.yaml (matching render_core.render's behaviour). When
     omitted, Path.cwd() is used — kept for backwards compatibility but
     callers should always supply repo_root.
     """
-    # LiteLLM behind papaia-egress while the test stack's hosted model is on.
+    # LiteLLM behind papaia-egress while a model route leaves the stack.
     hosted = hosted_model.generate_override(config_dir, repo_root)
     written: list[Path] = [hosted] if hosted is not None else []
     # The proxy, me-web and the workplace with their platform certificates under kritis.
@@ -333,23 +529,224 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     except chat_optin.OptInError as exc:
         raise ValueError(f"chat relay: {exc}") from None
     _check_isolated_claims(deployed, base, config_dir)
+    paired = paired_services(config_dir, base)
+    docked = core_event_dockings(config_dir, base)
     for addon in deployment.active_addons(deployed):
         addon_path = deployment.resolve_addon_path(addon, base)
         manifest, _ = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             continue
-        result = generate_override(manifest, config_dir, addon_path)
+        name = str(addon.get("name"))
+        result = generate_override(
+            manifest, config_dir, addon_path, paired.get(name, ()), docked.get(name, ())
+        )
         if result is not None:
             written.append(result)
     written.extend(egress.generate_overrides(config_dir, base))
     return written
 
 
+def _paired_client_services(config_dir: Path) -> dict[str, str]:
+    """The core clients that call an add-on's server from a core service of their own, by
+    client: the sign-in clients of the core profiles that are on (lib/sign_in.py; Mein
+    Bereich and the workplace), each with the service its internal address names. The
+    chat relay is not one: its overrides follow the chat opt-in (lib/chat_optin.py)."""
+    from urllib.parse import urlsplit
+
+    from . import sign_in  # it reaches this module through lib/ingress.py
+
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found: dict[str, str] = {}
+    for client in sign_in.SIGN_IN_CLIENTS:
+        if client.internal is None or client.module not in profiles:
+            continue
+        host = urlsplit(client.internal).hostname
+        if host:
+            found[client.client_id] = host
+    return found
+
+
+# The audiences of core profiles whose server an add-on reaches through a core service on
+# the add-on's network, once a pairing of one of the add-on's clients with the audience
+# counts: audience -> (profile, service). The search server of `rag` has no TLS listener,
+# and a module sends a person's token only over TLS: its TLS bridge joins the network of
+# the add-on whose client (papaia Flow's `flow-engine`) is paired with `mcp-qdrant`
+# (docs/rag.md, ADR 0048 decision 14). The plain search server never does. The manager's
+# service routes (`rag.uploads`, audience papaia-manager-api) are reached on
+# `papaia-manager:8000` itself: it joins the network of an add-on whose client is paired
+# with that audience (Fidonis/papaia#881, ADR 0048 decision 16).
+PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
+    "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
+    "papaia-manager-api": ("manager", "papaia-manager"),
+}
+# A paired core server that joins another network of the add-on than its app network:
+# (add-on, core service) -> network. papaia Flow sends a person's token only from its
+# component `provider-link`, which is on its network `flow-p-link` alone
+# (Fidonis/papaia-flow#69); the TLS bridge joins that network, not Flow's app network
+# (ADR 0048 decision 14, amendment).
+PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
+    ("papaia-flow", "qdrant-mcp-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
+}
+
+
+def paired_server_networks(
+    name: str, config_dir: Path, addon_path: Path | None
+) -> dict[str, str]:
+    """{core service: network} of PAIRED_SERVER_NETWORKS for add-on `name`, as far as its
+    compose file creates the network under that name."""
+    wanted = {
+        service: resolve_app_network(network, config_dir)
+        for (addon, service), network in PAIRED_SERVER_NETWORKS.items()
+        if addon == name
+    }
+    if not wanted or addon_path is None:
+        return {}
+    try:
+        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    declared = doc.get("networks") if isinstance(doc, dict) else None
+    created = {
+        resolve_app_network(body["name"], config_dir)
+        for body in (declared.values() if isinstance(declared, dict) else ())
+        if isinstance(body, dict) and isinstance(body.get("name"), str)
+        and not body.get("external")
+    }
+    return {service: network for service, network in wanted.items() if network in created}
+
+
+def _paired_core_servers(
+    config_dir: Path, pairings: list, register: object
+) -> dict[str, list[str]]:
+    """The core services of PAIRED_CORE_SERVERS each active add-on's network takes: for
+    every confirmed pairing whose audience is one of them, with its profile on, and whose
+    client the register gives to that add-on.
+
+    An add-on's network exists on the Docker daemon of its node only. In a distributed
+    installation a server joins only the network of an add-on on its own node (both
+    profiles of the table run on the controller, topology.CONTROLLER_ONLY); for an add-on
+    placed elsewhere a warning names the pairing that cannot be reached; such an add-on is
+    installed on the controller (`addon install --node`, docs/distributed.md)."""
+    from . import topology
+
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    deployed = deployment.load(config_dir) or {}
+    nodes = {
+        str(addon.get("name") or ""): addon for addon in deployment.active_addons(deployed)
+    }
+    try:
+        topo = topology.load(deployed)
+    except topology.TopologyError:
+        topo = None
+    clients = getattr(register, "clients", {}) or {}
+    found: dict[str, list[str]] = {}
+    for pairing in pairings:
+        served = PAIRED_CORE_SERVERS.get(pairing.audience)
+        entry = clients.get(pairing.client)
+        owner = getattr(entry, "owner", None)
+        if not pairing.confirmed or served is None or served[0] not in profiles:
+            continue
+        if not isinstance(owner, str) or owner not in nodes:
+            continue
+        if topo is not None and topo.distributed:
+            node = topology.addon_node(topo, nodes[owner])
+            if node not in topo.nodes_of(served[0]):
+                print(
+                    f"WARNING: {served[1]} runs on node '{topo.node_of(served[0])}' and does not"
+                    f" join the network of {owner} on node '{node}'; the pairing"
+                    f" {pairing.client} -> {pairing.audience} is not reachable there",
+                    file=sys.stderr,
+                )
+                continue
+        services = found.setdefault(owner, [])
+        if served[1] not in services:
+            services.append(served[1])
+    return found
+
+
+def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
+    """The core services each active add-on's network takes because of a pairing, by
+    add-on: for every pairing the realm sync counts (`realm_sync.counted_pairings`:
+    confirmed, a self-approval only while approvals.four_eyes is off and the audience's
+    data class is below confidential) whose client is one
+    of `_paired_client_services` and whose audience an active add-on declares in
+    `exposes`, the client's service. Mein Bereich (`papaia-me -> mcp-paperless`) thus
+    reaches the add-on's server once the pairing is confirmed, and no longer after it is
+    revoked. The other way round, the server of a core profile in PAIRED_CORE_SERVERS
+    joins the network of the add-on whose client is paired with its audience (papaia
+    Flow's `flow-engine -> mcp-qdrant`: the TLS bridge `qdrant-mcp-tls`).
+
+    A pairings file the realm sync would refuse joins nothing; the warning names it and
+    the realm sync itself fails on it."""
+    from . import addon_azp  # it imports the realm sync, which reaches the render path
+    from . import realm_sync as rs
+
+    clients = _paired_client_services(config_dir)
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    if not clients and not any(p in profiles for p, _ in PAIRED_CORE_SERVERS.values()):
+        return {}
+    try:
+        register = rs.load_register()
+        pairings, _ = rs.counted_pairings(config_dir, register)
+    except (rs.RealmSyncError, OSError, ValueError) as exc:
+        print(
+            f"WARNING: the pairings cannot be read ({exc}); no core service joins an add-on"
+            " network for a pairing",
+            file=sys.stderr,
+        )
+        return {}
+    found = _paired_core_servers(config_dir, pairings, register)
+    if not clients:
+        return found
+    audiences = addon_azp.audiences(config_dir, repo_root)
+    for pairing in pairings:
+        service = clients.get(pairing.client)
+        addon = audiences.get(pairing.audience)
+        if not pairing.confirmed or service is None or addon is None:
+            continue
+        services = found.setdefault(addon, [])
+        if service not in services:
+            services.append(service)
+    return found
+
+
+def refresh_addon_joins(config_dir: Path, repo_root: Path) -> list[str]:
+    """Write the core override of every active add-on again, with the services of the
+    pairings as they stand now, and return the core services named in one of them before
+    or after, in order. The realm sync's commands bring the running ones of them up with
+    the core's override files, so a service paired since the last render joins the
+    add-on's network, one whose pairing was revoked leaves it, and one recreated without
+    the override files gets its networks back."""
+    deployed = deployment.load(config_dir)
+    if not deployed:
+        return []
+    paired = paired_services(config_dir, repo_root)
+    docked = core_event_dockings(config_dir, repo_root)
+    services: list[str] = []
+    for addon in deployment.active_addons(deployed):
+        name = addon.get("name")
+        if not isinstance(name, str) or not name or not addon.get("path"):
+            continue
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(addon_path)
+        if manifest is None:
+            continue
+        path = override_path(config_dir, name)
+        before = attached_services(path)
+        generate_override(
+            manifest, config_dir, addon_path, paired.get(name, ()), docked.get(name, ())
+        )
+        for service in [*before, *attached_services(path)]:
+            if service not in services:
+                services.append(service)
+    return services
+
+
 def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None:
-    """An isolated network (addon_api 16) belongs to one add-on: refuse the render when
-    the isolated network of an active add-on is a network another add-on (active or not)
-    names. The scope prefix alone does not ensure it: `papaia-a-b-net` is scoped to both
-    `a` and `a-b`."""
+    """An isolated network (addon_api 16) or audit network (addon_api 29) belongs to one
+    add-on: refuse the render when such a network of an active add-on is a network another
+    add-on (active or not) names. The scope prefix alone does not ensure it: `papaia-a-b-net`
+    is scoped to both `a` and `a-b`."""
     claims: list[tuple[str, str, str]] = []
     for addon in deployed.get("addons") or []:
         if not addon.get("path"):
@@ -362,13 +759,14 @@ def _check_isolated_claims(deployed: dict, base: Path, config_dir: Path) -> None
                     manifest, str(addon.get("name")), config_dir
                 )
             )
+    closed = {"isolated network": "networks.isolated", "audit network": "networks.audit"}
     for network, owner, kind, active in claims:
-        if not active or kind != "isolated network":
+        if not active or kind not in closed:
             continue
         for other_network, other, other_kind, _ in claims:
             if other_network == network and other != owner:
                 raise ValueError(
-                    f"add-on '{owner}': networks.isolated: {network!r} is also the"
+                    f"add-on '{owner}': {closed[kind]}: {network!r} is also the"
                     f" {other_kind} of add-on '{other}'"
                 )
 
@@ -507,7 +905,7 @@ def generate_addon_join_overrides(
                 "networks": external,
             }
             common.atomic_write(
-                out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+                out_path, common.generated_override_text(override)
             )
         _write_offer_overrides(name, path, joins, manifests, active, config_dir, deployed)
     # The direct route of `mcp-mssql` to the SQL source (lib/sql_uplink.py), also an
@@ -518,6 +916,13 @@ def generate_addon_join_overrides(
     try:
         erasure_journal.generate_overrides(config_dir, repo_root)
     except erasure_journal.ErasureJournalError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+    # The signed revocation list for the services that declare `revocations:` (ADR 0043).
+    try:
+        revocations.generate_overrides(config_dir, repo_root)
+    except revocations.RevocationsError as exc:
         from .render_core import RenderError  # render_core does not import this module
 
         raise RenderError(str(exc)) from None
@@ -566,7 +971,7 @@ def generate_addon_logging_overrides(config_dir: Path, repo_root: Path) -> None:
             continue
         override = {"services": {service: {"logging": LOGGING} for service in services}}
         common.atomic_write(
-            out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+            out_path, common.generated_override_text(override)
         )
 
 
@@ -686,7 +1091,7 @@ def _write_offer_overrides(
                 )
             body = {DOCKING_KEY: DOCKING_OPTIONAL, **body}
         common.atomic_write(
-            out, yaml.safe_dump(body, sort_keys=False, default_flow_style=False)
+            out, common.generated_override_text(body)
         )
 
 
@@ -747,10 +1152,16 @@ _SSL_CERT_SERVICES = (
 )
 
 
-# Core services that name the local CA in a variable of their own: cleared like
-# SSL_CERT_FILE, so they trust the system's roots for the external provider.
+# Core services that name the local CA or another part of the bundled Keycloak in a
+# variable of their own: cleared like SSL_CERT_FILE, so they trust the system's roots and
+# reach the external provider instead.
 _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     "papaia-work-bff": ("WORK_OIDC_CA_FILE",),
+    # The internal address of the bundled Keycloak's signing keys (OIDC_JWKS_URL of the
+    # root .env), which an external provider leaves pointing at a Keycloak that does not
+    # run: cleared, the servers read the keys of the provider's discovery document.
+    "qdrant-mcp": ("OIDC_JWKS_URL",),
+    "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
 }
 
 
@@ -812,7 +1223,7 @@ def generate_addon_ssl_cert_overrides(
             }
         }
         common.atomic_write(
-            out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+            out_path, common.generated_override_text(override)
         )
 
 
@@ -891,7 +1302,7 @@ def generate_localai_gpu_override(
 
     override = {"services": {"localai": service}}
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -927,7 +1338,7 @@ def generate_localai_runtime_override(config_dir: Path, runtime: str, home: Path
         }
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -995,7 +1406,7 @@ def generate_voice_gpu_override(
 
     override = {"services": {"chatterbox": service}}
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1038,7 +1449,7 @@ def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: st
         }
     }
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
 
 
@@ -1097,7 +1508,7 @@ def write_addon_image_mirror_override(
     if override is None:
         return False
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return True
 
@@ -1140,7 +1551,7 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
         out_path.unlink(missing_ok=True)
         return None
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )
     return out_path
 
@@ -1159,15 +1570,14 @@ def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
         out_path.unlink(missing_ok=True)
         return
 
-    override = {
-        "services": {
-            **{svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES},
-            **{
-                svc: {"environment": dict.fromkeys(variables, "")}
-                for svc, variables in _LOCAL_CA_VARIABLES.items()
-            },
-        }
+    services: dict[str, dict] = {
+        svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES
     }
+    for svc, variables in _LOCAL_CA_VARIABLES.items():
+        services.setdefault(svc, {"environment": {}})["environment"].update(
+            dict.fromkeys(variables, "")
+        )
+    override = {"services": services}
     common.atomic_write(
-        out_path, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
+        out_path, common.generated_override_text(override)
     )

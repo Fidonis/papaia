@@ -159,6 +159,20 @@ every per-service admin role, so granting it alone still means "admin
 everywhere" — the granular roles stay independently assignable for narrower
 access.
 
+The admin role of every installed module (`<module>-admin`, add-ons such as
+`espocrm-admin` and `paperless-admin` included) joins `papaia-admin` through
+`papaia-ctl realm sync`, which marks it with the role attribute
+`papaia.admin-composite=added`. To keep platform administrators out of one module's
+administration, remove that role from the composite of `papaia-admin` in Keycloak: the
+mark stays, the sync leaves the role out and `papaia-ctl realm sync --check` names it in a
+note. Adding it back makes it a member again. The members the realm template gives
+`papaia-admin` (the table below) stay out once taken out by hand as well:
+`papaia-ctl keycloak-role-sync`, which every start runs, marks the realm roles the same
+way, lists the `realm-management` rights in the attribute
+`papaia.admin-composite-client-roles` of `papaia-admin` (Keycloak refuses any update of
+those built-in roles) and names a member that was taken out in a note. Without the
+`realm-management` rights the manager's Users page no longer works for `papaia-admin`.
+
 | Role | Description |
 |------|-------------|
 | `papaia-admin` | Composite: `librechat-admin`, `litellm-admin`, `manager-admin`, `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`, and the `realm-management` client roles `manage-users`, `view-users`, `query-users`, `view-realm`, `manage-realm` (Keycloak's user and role administration rights), `query-clients` and `view-clients` (reading clients and their offline sessions) |

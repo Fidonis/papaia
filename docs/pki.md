@@ -158,7 +158,8 @@ $PAPAIA_PKI_DIR = <config>/pki/
   ca/                          0700  the CA, read by papaia-ctl only
   ca-bundle.crt                0644  every CA the services trust
   inventory.json               0644  what is issued, with end dates
-  <module>/<service>/          0700  owned by the service's uid
+  <module>/<service>/          0700  owned by the service's uid (0711 once root handed it
+                                     to another account than the operator's)
     ca.crt                     0644  the bundle
     tls.crt, tls.key           0644 / 0600  server certificate (when `server` is requested)
     client.crt, client.key     0644 / 0600  client certificate (when `client: true`)
@@ -174,6 +175,26 @@ $PAPAIA_PKI_DIR = <config>/pki/
   `${PAPAIA_PKI_DIR}/studio/studio-gateway:/run/secrets/tls:ro`. Ownership is handed to
   `uid` when `papaia-ctl` runs as root; otherwise `papaia-ctl` warns on Linux when the
   service runs as another user.
+
+## Handing the files to the services
+
+Only root can give a file to another user. On Linux, when the operator is not root and a
+service runs as a user of its own, `start` stops before it starts anything and names the
+command:
+
+```bash
+sudo tools/papaia-ctl pki renew
+```
+
+Run as root, `pki renew` hands the existing files of every service to its `uid`, also when
+no certificate is due, and the client folders of the audit sources as `start` as root does
+([audit.md](audit.md)). Files it creates otherwise go to the owner of the configuration
+directory. A handed-over directory is `0711`: the service opens its files, and the
+operator's later runs read the public ones (certificates, `request.json`, `generation`)
+but write nothing there. A certificate that becomes due in it is reported with the same
+command and stays in place; a missing one stops the run. A new CA (`pki rotate-ca`) and
+`pki purge` need root as well. The file sharing of Docker Desktop on macOS and on Linux
+does not enforce the owner, so nothing is refused there; inside WSL 2 the owner counts.
 
 ## The CA key
 
@@ -194,10 +215,11 @@ the other keys there.
 A leaf never outlives its CA: in the CA's last 90 days new leaves end with it, and once less
 than a day is left papaia-ctl refuses to issue until a new CA is active.
 
-`papaia-ctl setup`, `papaia-ctl start` and `papaia-ctl addon start` issue what is
-missing, renew what is due and remove the directory of a service that is no longer
-requested. A run with nothing to do changes nothing. Every issue, renewal, removal, new CA
-and import is one `papaia.audit/1` row in the audit outbox
+`papaia-ctl setup`, `papaia-ctl start`, `papaia-ctl addon start` and, for the version
+they switch to, `addon upgrade` and `addon rollback` issue what is missing, renew what is
+due and remove the directory of a service that is no longer requested. A run with nothing
+to do changes nothing. Every issue, renewal, removal, new CA and import is one
+`papaia.audit/1` row in the audit outbox
 (`<config>/audit/outbox/papaia-ctl.jsonl`) with one correlation id per run; no key or
 certificate content is written there.
 
@@ -236,7 +258,10 @@ Run it as the account that runs papaia-ctl otherwise (the owner of the configura
 directory, in the `docker` group), or as root when the services run under other users
 (papaia-ctl then hands each service's files to its user). A running service reads the new
 files when it watches `generation`, otherwise at its next start: restart such services
-within the 30 days between the renewal and the end of their old certificate.
+within the 30 days between the renewal and the end of their old certificate. Mein Bereich
+trusts an add-on's endpoint by a copy of its `ca.crt` (`personal-settings/module-ca/`), which
+every run of the PKI writes again; on one host, the run restarts a running `me-web` whose
+copy changed.
 
 ## A new CA
 
@@ -339,9 +364,17 @@ checked:
 A provider whose certificate comes from the company PKI is therefore trusted once its root
 is imported as below; a provider with a certificate of a public CA works with or without
 imported roots. Both services read the file at their start: after a later import, setup
-names them and, when they run, the `docker restart` that loads the new roots. On another
-node they get the file with their node bundle. The mail sender still uses its own
+names them and, when they run, the `docker restart` that loads the new roots. LiteLLM reads
+it too while an [inference host of your own](model-gateway.md#an-inference-host-of-your-own)
+is declared, and setup then names it as well. On another node the two services get the file
+with their node bundle. The mail sender still uses its own
 defaults, so a company root does not reach it in this release.
+
+`papaia-ctl doctor` checks an https address of the platform catalog (check `modules`)
+against this file alone, with the host name checked: its probe container gets the file
+mounted read-only, and only for a batch with an https address. A module with a leaf of the
+platform PKI (security profile `kritis`) passes; without the file, an https address is
+not probed and the check names the missing file.
 
 Give the roots to setup, as a PEM file with one or more certificates:
 
@@ -460,6 +493,8 @@ its node and it was restarted there. This version does not carry them over to ot
 | `<config>/certs/trust/ca-bundle.pem` | The one trust bundle: platform CA and company roots |
 | `<config>/certs/trust/company.pem` | The imported company roots |
 | `<config>/certs/edge-ca.crt` | The edge CA's certificate; distribute it |
+| `<config>/certs/local-ca.crt`, `keycloak.crt` | The bundled Keycloak's local CA and server certificate |
+| `<config>/keys/local-ca.key`, `keycloak.key` | Their keys (directory 0700): the CA key is mounted nowhere, Keycloak's key into Keycloak alone |
 | `<config>/pki/edge/ca.key`, `ca.json` | The edge CA's key and domains; papaia-ctl only |
 | `<config>/pki/edge/leaves/<name>/` | The leaf of one proxy host (`tls.crt`, `tls.key`) |
 | `<config>/pki/edge/npm-certificates.json` | The ids of the uploads in the proxy |

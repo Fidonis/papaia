@@ -233,7 +233,7 @@ account adds to the same folder. Keep the archive as long as the audit rows of t
 period: its hash is the one in the marker.
 
 The schema file `src/infra/audit/papaia_audit/audit.v1.schema.json` is a copy of the
-`papaia.audit/1` schema of the platform kit, schema version 1.4.0 (kit 0.1.0); the test suite
+`papaia.audit/1` schema of the platform kit, schema version 1.5.0 (kit 0.4.0); the test suite
 runs the kit's submission vectors against the ingest. Revision 1.1.0 adds the optional token
 time fields `token_iat`, `token_auth_time` and `token_remaining_s` (integers from 0, or
 `null`); a value other than `null` is accepted only in the server's row of an operation
@@ -248,7 +248,10 @@ change whose file could not be written is followed by a row of the same correlat
 `detail.four_eyes_old` and `detail.four_eyes_new` (`on`/`off`; a stored change carries both
 and they differ) and the self-approval flag `detail.selbstfreigabe` (only `true`, only in an
 allowed row); the core writes it for every change of `approvals.four_eyes` (README,
-`settings`). Rows of earlier revisions stay valid.
+`settings`). Revision 1.5.0 adds the optional `detail` fields `class_old`, `class_new` (a
+pair, only in `config_changed`, and different when the change was allowed) and
+`operation_name` for a lowered or restored data class of a catalog entry, and the answer of
+the person route (`$defs/person_operations_page`). Rows of earlier revisions stay valid.
 
 ## Hash chain and database
 
@@ -339,7 +342,7 @@ answers only these clients, recognised by their client certificate:
 |---|---|
 | `papaia-manager`, `papaia-ctl` | `/v1/events`, `/v1/exports`, `/v1/person-queries…`, `/v1/access-reports…`, `/v1/legal-holds…` |
 | `papaia-manager` | `/v1/person-requests`, `/v1/person-requests/<id>/confirm\|reject` (requests for information and erasure, see [person-requests.md](person-requests.md#requests-and-confirmation)) |
-| `papaia-me` (page "Aktivität") | `/v1/me/reads` |
+| `papaia-me` (page "Aktivität") | `/v1/me/reads`, `/v1/me/operations` |
 
 The table says which routes a client certificate reaches, not which routes a release
 calls. papaia-manager calls these:
@@ -422,9 +425,13 @@ number of rows.
 
 ### Person filter: reason and a second person
 
-A filter by person (`sub`, `pseud` or `ticket`) needs a ticket. It is the same for every
-installation, whatever the four-eyes setting of the platform says: nobody confirms their
-own request.
+A filter by person (`sub`, `pseud` or `ticket`) needs a ticket. While
+`approvals.four_eyes` is `on` (always in security profile `kritis`), nobody confirms their
+own request. While it is `off`, the requester may confirm it alone; the event
+`audit_person_query_confirmed` then carries `detail.selbstfreigabe: true` and the query row
+`self_approved`. papaia-audit reads the setting from `service/approvals.json`, which
+papaia-ctl writes before every start and on every change; without that file a second
+person is needed ([ADR 0047](adr/0047-let-approvals-four-eyes-decide-every-host-approval.md)).
 
 1. Auditor A: `POST /v1/person-queries` with exactly `person` (a pseudonym from the log or
    the `sub` of a person), `from`, `to` (at most 93 days) and `reason` (20 to 1000
@@ -494,8 +501,9 @@ Keycloak cannot be read, `503` `AUDIT-REPORT-SOURCE`.
     POST /v1/access-reports/confirmations   {"key": "person:<sub>"|"system:<audience>", "digest": "sha256:…"}
 
 is the recertification of one row by the administration (role `papaia-admin`, else
-`AUDIT-REPORT-ADMIN`), with the digest of the row it saw. Nobody confirms their own row
-(`AUDIT-REPORT-SELF`, a `denied` event). Each confirmation is stored in
+`AUDIT-REPORT-ADMIN`), with the digest of the row it saw. While `approvals.four_eyes` is
+`on`, nobody confirms their own row (`AUDIT-REPORT-SELF`, a `denied` event); while it is
+`off`, one may, and the row (`self_approved`) and the event (`detail.selbstfreigabe`) say so. Each confirmation is stored in
 `audit.access_confirmation` (rows are only added) together with its event
 `approval_changed` (`operation` `access_report.confirmed`, `object_ref` `person` or
 `catalog_entry`); both or neither.
@@ -509,6 +517,46 @@ client `papaia-ctl`; no other route is reachable that way.
 `GET /v1/me/reads` (through `papaia-me`, the person's own token, no role) lists each read
 or export with a ticket about that person: time, the role `papaia-auditor` (never the name
 of the auditor) and the period read. "Mein Bereich → Aktivität" shows it.
+
+`GET /v1/me/operations` (the same client, token and rule) lists the person's own
+operations, as the kit's contract for the activity of Mein Bereich describes them
+(papaia-kit#103): the rows of the event `operation` whose `sub` is the person's, from
+every source, written by the server that carried the operation out (`role` `server`) for a
+person (`identity_kind` `person`), with the effect `write`, `send` or `delete`. Reads and
+checks, the calling module's own row (`role` `caller`) and the rows of service accounts
+are left out. Newest first:
+
+    GET /v1/me/operations?limit=&page_token=
+
+```json
+{
+  "operations": [
+    {
+      "time": "2026-12-14T09:30:12.418Z",
+      "catalog_id": "espocrm.contacts",
+      "operation": "update_contact",
+      "effect": "write",
+      "result": "allowed",
+      "correlation_id": "0193c2a4-5f1e-7c3a-9b2d-4e6f8a1b3c5d",
+      "object_type": "contact",
+      "data_class": "partner_contact"
+    }
+  ],
+  "next_page_token": null
+}
+```
+
+Each entry holds `time` (the time at the source), `catalog_id`, `operation`, `effect`,
+`result` and `correlation_id` with the values of the stored `papaia.audit/1` row (a field
+the row leaves out is `null`), and, where the row has them, `object_type` (the `type` of
+its `object_ref`, never the `id`) and `data_class`. The writing source, the calling client
+(`azp`), the error code, the object's id, the row's values (`detail`, `context`), the
+address (`client_ip`), the person's `sub` and the hash chain are never answered. `limit`
+is 1 to 100 (default 50); `next_page_token` (opaque) continues the list with the older rows
+and is `null` on the last page. Every other parameter, a filter by person, source or
+effect too, answers `400`; grouping answers `403` as on `/v1/events`. Reading one's own
+rows writes no event: it is no read about the person, and it reveals nothing the person
+did not do.
 
 ## Retention
 
@@ -545,7 +593,10 @@ A changed retention or SIEM setting is recorded with one `config_changed` event 
 
 A deletion lock (`audit.legal_hold`) keeps every event of one person (`sub`). It is set and
 lifted by two different persons with the role `papaia-legal-hold` and a reason of 20 to
-1000 characters, whatever the platform's four-eyes setting says. Lock rows are never
+1000 characters. While `approvals.four_eyes` is `off`, the person who asked may confirm
+alone; the event carries `detail.selbstfreigabe: true`, the lock row `set_self_approved` or
+`lift_self_approved`, and the database refuses such a confirmation without that flag in
+the event. Lock rows are never
 deleted, a lift is recorded in the row. Retention honours locks. No host command sets a
 lock.
 
@@ -754,7 +805,8 @@ issues a client certificate (P-256, 825 days, `clientAuth`) for one source and l
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
 `papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
-`papaia-audit`, `litellm`, `mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, `papaia-ctl`. The
+`papaia-audit`, `litellm`, `papaia-ctl` and every `mcp-*` audience of an add-on in the
+naming register (`mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, ...; see below). The
 files land in `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`,
 `client.key` with mode 0600, `ca.crt` to check the server).
 
@@ -771,13 +823,20 @@ and the gateway logs the reason code (`papaia_audit_delivery: failed …`), neve
 row `papaia-audit` refuses as invalid is quarantined and replaced by a marker
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)).
 
+`mcp-qdrant` is the audience of the RAG search server. While the core profile `rag` is on,
+the core serves it itself (`src/ai/rag/exposes.yaml`), no add-on owns it, and `start`
+issues its certificate into `infra/audit/clients/mcp-qdrant/` for `qdrant-mcp` (user 999).
+From qdrant-mcp-rbac 0.6.0 on the server writes its rows into a SQLite outbox on the volume
+`qdrant-mcp-audit` and delivers them on `papaia-audit-ingest-net`; the pinned 0.5.3 writes
+none ([rag.md](rag.md#audit-rows-of-the-search-server)).
+
 `papaia-ctl` itself is the source `papaia-ctl`: its commands write their rows into
 `$PAPAIA_CONFIG_DIR/audit/outbox/papaia-ctl.jsonl` (counter `papaia-ctl.seq`, under an
 flock while a command writes). While the `audit` profile is on, `start` issues the
 certificate of `papaia-ctl` into `infra/audit/clients/papaia-ctl/` like those of the
 profiles below; nothing is handed over, papaia-ctl reads the folder as the account that
-runs it (after a run as root: root's, 0700, and a later run as another account delivers
-nothing). The delivery has the contract of the gateway's: `source_seq` order, at most 500
+runs it (a run as root gives the folder back to the owner of the configuration
+directory). The delivery has the contract of the gateway's: `source_seq` order, at most 500
 rows per request, a row leaves the outbox only once acknowledged, the file is emptied in
 place under the writer's lock, refused rows are quarantined
 ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)). It runs after `up` in `start`
@@ -793,14 +852,58 @@ papaia-audit. Rows that cannot go wait in the outbox; `doctor audit_outbox` warn
 wait longer than the threshold. Set `PAPAIA_CTL_NO_AUDIT_DELIVERY=1` to keep a command from
 delivering (the test suite does).
 
-Known limit, distributed installation: only the controller delivers, since only there
-`papaia-audit` runs and `start` issues the certificate of `papaia-ctl`. The steps `start`
-runs on another node write their rows into that node's own outbox
+### Rows of other nodes
+
+In a distributed installation only the controller delivers, since only there `papaia-audit`
+runs and `start` issues the certificate of `papaia-ctl`. The steps `start` runs on another
+node write their rows into that node's own outbox
 (`<node root>/config/audit/outbox/papaia-ctl.jsonl`): the realm sync on Keycloak's node,
-the proxy hosts on the node of Nginx Proxy Manager. Those rows are never delivered, and
-`doctor audit_outbox` on the controller does not see them. Issuing the certificate on that
-node would not change this, as the node reaches no `papaia-audit`. Keep the node's outbox
-with its backups; it holds `papaia.audit/1` rows in `source_seq` order of that node.
+the proxy hosts on the node of Nginx Proxy Manager. The controller takes those rows over,
+so they reach papaia-audit as rows of the source `papaia-ctl`:
+
+1. It reads the first rows of the node's outbox over the node channel (`audit-outbox-read`,
+   at most 500 rows and 4 MiB at a time). Nothing changes on the node.
+2. It appends each row it has not taken before to its own outbox. The row gets the next
+   `source_seq` of that outbox; its time, correlation id and writer stay as the node wrote
+   them. After a batch the controller writes one row of its own (writer
+   `papaia-ctl/audit-delivery`, operation `audit_delivery.node_rows`, object
+   `audit_node/<node>`, `detail.count`): the rows right before it came from that node. A
+   row that does not follow on the last one taken from the node, because rows are missing
+   or because the node was set up again and counts from 1, is preceded by one row with the
+   result `error` and the code `node_seq_gap` or `node_seq_reset`.
+3. It delivers its outbox as described above.
+4. It has the node remove the rows papaia-audit acknowledged (`audit-outbox-drop`: the
+   count and the SHA-256 of exactly those lines). Rows the node appended in the meantime
+   stay, and so does everything when the lines are no longer the ones that were read.
+
+`start` of a distributed installation does this after the nodes started, and so does
+`papaia-ctl audit deliver` (exit 1 while rows wait or a node does not answer); the delivery
+at the end of other commands does not. A row leaves the node only after papaia-audit
+acknowledged its copy, so an unreachable node or store keeps it. The numbering is the
+controller's, not one per node: papaia-audit counts `source_seq` per source and takes a
+number it already holds for a repeat, which it acknowledges without storing the row, so a
+node that is set up again under the same name would lose its first rows silently under a
+source of its own.
+
+The controller keeps what it has taken per node in `audit/outbox/nodes/<node>.json` (the
+SHA-256 of each line still on the node, the `source_seq` it got, and the last `source_seq`
+seen from the node), so a repeated run takes no row twice. A run that stops between
+appending rows and saving that record takes the rows of that batch again: a row may reach
+papaia-audit twice under two numbers, never not at all. Keep the folder with the backups of
+the configuration directory. Only rows of format `papaia.audit/1` whose writer begins with
+`papaia-ctl/` and that pass the schema of papaia-audit are taken (a refused row would be
+quarantined, and three of them in an hour hold the delivery of the controller's own rows).
+The rows that name a node (writer `papaia-ctl/audit-delivery`, operations `audit_delivery.*`)
+are the controller's alone: a copy in a node's outbox is not taken.
+Rows an earlier core wrote outside the schema ([Rows papaia-audit refuses](#rows-papaia-audit-refuses)) are taken as well and quarantined
+unchanged, marked legacy, as on one host: nothing delivered a node's outbox before, so they
+may head it after an upgrade. Any other row that fails, and every row after it, waits on the
+node, which keeps warning in `doctor audit_outbox`: read the line in the node's outbox and
+remove or correct it there, leaving the counter file alone. A node that is compromised can still
+write false rows that pass, as it can issue false tokens when it runs Keycloak, which is
+why the row after a batch names the node.
+`doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that
+warning in the summary of the check `nodes`.
 
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
@@ -853,9 +956,10 @@ client folder that root does not own (or that others may write to) is first take
 is itself a link stops `start` with exit 2. A usable certificate whose files are not handed
 over yet is handed over without being replaced (one row, operation
 `audit_cert.hand_over`). Run as another account, `start` leaves a folder already handed
-over (root's, its key uid 10001's) alone and, on Linux,
-warns on every start while the folder belongs to that account and the services cannot read
-it: run `start` as root (`sudo tools/papaia-ctl start`). A folder of a third account, such
+over (root's, its key uid 10001's) alone. While the folder
+belongs to that account and the services cannot read it, on Linux `start` warns and then
+stops before it starts anything ([pki.md](pki.md)): run `sudo tools/papaia-ctl pki renew`
+once, which hands the folders over as `start` as root does. A folder of a third account, such
 as the empty one Docker creates as root for a missing bind mount, stops `start` with exit 2
 and names it: remove it, or run `start` as root. Docker Desktop's file sharing on macOS does
 not enforce the owner, so there nothing is said.
@@ -864,16 +968,19 @@ Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the s
 `papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
 only an add-on installed under one of these names whose manifest carries the same name).
 
-MCP servers of add-ons. The sources `mcp-paperless`, `mcp-qdrant` and `mcp-mssql`
-(`audit.AUDIENCE_SOURCES`) are named like the audience the MCP server serves. An add-on
-becomes such a source by serving that audience: the one active add-on whose `exposes`
-declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
+MCP servers of add-ons. The sources of MCP servers (`audit.AUDIENCE_SOURCES`) are named
+like the audience the MCP server serves: every audience of the naming register snapshot
+(`tools/lib/names_register.json`) whose name starts with `mcp-` and whose owner is no part
+of the core, such as `mcp-paperless`, `mcp-qdrant` or `mcp-mssql`. A tool server the
+platform kit registers is a source once the core vendors that register; the list needs no
+change of its own. An add-on becomes such a source by serving that audience: the one
+active add-on whose `exposes` declares an entry with `audience: mcp-paperless` gets the certificate of `mcp-paperless`,
 whatever the add-on is called (`paperless`, or an alternative add-on for the same archive).
 The add-on's name plays no part, so an add-on that does not serve the audience never gets
 its certificate, and neither does any add-on while two active add-ons declare the audience
 (the catalog refuses that anyway) or while an enabled core profile serves it itself (the
 `rag` profile serves `mcp-qdrant`). The add-on mounts `infra/audit/clients/<source>/`
-read-only in its MCP service, attaches `papaia-audit` and keeps its own outbox. `addon
+read-only in its MCP service, reaches `papaia-audit` (preferably through [`networks.audit`](#an-audit-network-of-the-add-ons-own), else `networks.attach`) and keeps its own outbox. `addon
 remove` and `addon uninstall` take the certificate back when no other active add-on serves
 the audience then: its fingerprint leaves `service/sources.json`, which papaia-audit
 re-reads at once, so further rows of that certificate are refused, and the folder is
@@ -911,6 +1018,50 @@ empty one Docker created for an earlier core) stops the step as for the profile 
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
 controller only.
 
+### An audit network of the add-on's own
+
+`networks.attach: [papaia-audit]` puts `papaia-audit` on the add-on's `app_network`, where
+it can reach every service of the add-on. From add-on contract generation 29 an add-on can
+give it a network of its own instead:
+
+```yaml
+requires:
+  addon_api: 29
+networks:
+  app_network: "${PAPAIA_PROJECT:-papaia}-crm-net"
+  audit:
+    network: "${PAPAIA_PROJECT:-papaia}-crm-audit"
+    services: [crm-mcp]
+```
+
+The add-on's `docker-compose.yml` creates the network and puts the listed services on it,
+next to the networks they need otherwise:
+
+```yaml
+services:
+  crm-mcp:
+    networks: [app, audit]
+networks:
+  audit:
+    name: ${PAPAIA_PROJECT:-papaia}-crm-audit
+    internal: true
+```
+
+The core attaches `papaia-audit` to this network and no other service; the tool server
+reaches it there as `https://papaia-audit:8443`. `papaia-ctl addon check`, install, upgrade
+and every render refuse the declaration, also with `--force`, when:
+
+- `network` is not scoped to the add-on, or is another network of the add-on or of the core;
+- the compose file does not create the network with `internal: true`, or names it `default`
+  (every service without a `networks:` list would join it unseen);
+- the compose file puts another service on it, or does not put a listed one there (a service
+  in the network namespace of a listed one, by service or by container, counts as on it);
+- the compose file uses `include` or `extends`, whose services cannot be checked;
+- `networks.attach` is not a list, or names `papaia-audit` as well.
+
+In a distributed installation such an add-on runs on the node of `papaia-audit`, as one
+that attaches it does. A core below generation 29 reports the add-on incompatible.
+
 ## Host audit journal
 
 Some decisions papaia-ctl takes on the host are recorded in the host's own journal,
@@ -921,9 +1072,10 @@ test trust anchor and of the test password file of the emergency account, the wi
 the Keycloak admin console, backups written and pruned, the backup encryption and its key
 checks, the stages of a staged upgrade and its rollback keys, the erasure mirror, the
 module actions and the erasure probe of a restore, `recover-snapshot`, the rotations of
-the connect credentials and of the Paperless gate secret, and the keys of the model
-gateway. The journal stays on the host: it is never delivered to `papaia-audit`, and it
-is kept with the configuration directory and its backups.
+the connect credentials and of the Paperless gate secret, the keys of the model
+gateway, and each alert mail of the check run ([operator alerting](alerting.md)). The
+journal stays on the host: it is never delivered to `papaia-audit`, and it is kept with the
+configuration directory and its backups.
 
 Its rows have a format of their own, `papaia.host-journal/1`, described by
 [`tools/schemas/host-journal.v1.schema.json`](../tools/schemas/host-journal.v1.schema.json);

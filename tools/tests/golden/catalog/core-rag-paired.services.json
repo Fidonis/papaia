@@ -1,0 +1,1425 @@
+{
+  "format": "papaia.platform-services/1",
+  "generated_at": "2026-11-21T09:30:00Z",
+  "addon_api": 29,
+  "security_profile": "standard",
+  "identity": {
+    "issuer": "https://auth.papaia.example/realms/papaia",
+    "token_endpoint_internal": "https://keycloak:8443/realms/papaia/protocol/openid-connect/token",
+    "jwks_uri_internal": "https://keycloak:8443/realms/papaia/protocol/openid-connect/certs"
+  },
+  "services": [
+    {
+      "id": "flow.api",
+      "provider": "papaia-flow",
+      "version": "0.1.4",
+      "kind": "rest",
+      "state": "running",
+      "trust": "platform",
+      "title": {
+        "de": "Flow-Schnittstelle",
+        "en": "Flow interface"
+      },
+      "address": "https://papaia-console-web:8443/api",
+      "audience": "flow",
+      "identity": [
+        "service"
+      ],
+      "operations": [
+        {
+          "name": "start_run",
+          "version": 1,
+          "title": {
+            "de": "Lauf starten",
+            "en": "Start run"
+          },
+          "via": "rest",
+          "method": "POST",
+          "path": "/runs/{flow_id}",
+          "effect": "write",
+          "retry": "at_most_once",
+          "input_schema": {
+            "type": "object",
+            "required": [
+              "flow_id"
+            ],
+            "properties": {
+              "flow_id": {
+                "type": "string"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "resource": {
+            "type": "flow",
+            "id_field": "flow_id"
+          },
+          "rights_check": "server"
+        }
+      ],
+      "events": [
+        {
+          "name": "flow.run.finished",
+          "version": 1,
+          "title": {
+            "de": "Lauf beendet",
+            "en": "Run finished"
+          },
+          "payload_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal"
+        }
+      ],
+      "content_hash": "sha256:e3ab08e8b02946c0b10db37ce19e11ce2a4a8b0784354077c3835f1b91808054"
+    },
+    {
+      "id": "flow.console",
+      "provider": "papaia-flow",
+      "version": "0.1.4",
+      "kind": "ui",
+      "state": "running",
+      "trust": "platform",
+      "title": {
+        "de": "Flow",
+        "en": "Flow"
+      },
+      "description": {
+        "de": "Abläufe bauen, freigeben und Läufe verfolgen.",
+        "en": "Build and approve flows and track their runs."
+      },
+      "identity": [
+        "person"
+      ],
+      "ui": [
+        {
+          "id": "flow",
+          "title": {
+            "de": "Flow",
+            "en": "Flow"
+          },
+          "summary": {
+            "de": "Abläufe bauen, freigeben und Läufe verfolgen",
+            "en": "Build, approve and track flows"
+          },
+          "example": {
+            "de": "Rechnungseingang prüfen und an die Buchhaltung geben",
+            "en": "Rechnungseingang prüfen und an die Buchhaltung geben"
+          },
+          "icon": "flow",
+          "order": 30,
+          "host_key": "flow",
+          "path": "/",
+          "public_url": "https://flow.papaia.example/",
+          "visible_for_roles": [
+            "flow-member",
+            "flow-admin"
+          ],
+          "targets": {
+            "run": {
+              "pattern": "/runs/{run_id}",
+              "after_done": "/runs"
+            }
+          },
+          "admin_url": "/admin",
+          "opens_in": "same_tab"
+        }
+      ],
+      "content_hash": "sha256:b7c521bb8935bd5a364ea1a7413963a17da47693afb9b59934713c6b8a6aefec"
+    },
+    {
+      "id": "qdrant.collections",
+      "provider": "core:rag",
+      "version": "1.14.0",
+      "kind": "mcp",
+      "state": "running",
+      "trust": "platform",
+      "title": {
+        "de": "Vektorsammlungen",
+        "en": "Vector collections"
+      },
+      "description": {
+        "de": "Sammlungen und Punkte einer Qdrant-Instanz suchen, lesen und pflegen, mit den Rechten der Person aus der Rechteliste des Servers.",
+        "en": "Search, read and maintain collections and points of a Qdrant instance with the rights of the person from the grant list of the server."
+      },
+      "address": "https://qdrant-mcp-tls:8443/mcp",
+      "audience": "mcp-qdrant",
+      "azp": [
+        "flow-engine",
+        "papaia-work"
+      ],
+      "identity": [
+        "person"
+      ],
+      "operations": [
+        {
+          "name": "list_collections",
+          "version": 1,
+          "title": {
+            "de": "Sammlungen auflisten",
+            "en": "List collections"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "get_collection_info",
+          "version": 1,
+          "title": {
+            "de": "Sammlung beschreiben",
+            "en": "Describe collection"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "search_collection",
+          "version": 1,
+          "title": {
+            "de": "Mit Vektor suchen",
+            "en": "Search by vector"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "vector"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "vector": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 65536,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "query_filter": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "with_payload": {
+                "type": "boolean"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server"
+        },
+        {
+          "name": "search_collection_by_text",
+          "version": 1,
+          "title": {
+            "de": "Mit Text suchen",
+            "en": "Search by text"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "query"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "query_filter": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "with_payload": {
+                "type": "boolean"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server",
+          "timeout": "60s"
+        },
+        {
+          "name": "scroll_collection",
+          "version": 1,
+          "title": {
+            "de": "Punkte durchblättern",
+            "en": "Scroll points"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "offset": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ],
+                "maxLength": 255
+              },
+              "query_filter": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "with_payload": {
+                "type": "boolean"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server"
+        },
+        {
+          "name": "list_documents",
+          "version": 1,
+          "title": {
+            "de": "Dokumente auflisten",
+            "en": "List documents"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "query_filter": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server"
+        },
+        {
+          "name": "search_my_collections",
+          "version": 1,
+          "title": {
+            "de": "In eigenen Sammlungen suchen",
+            "en": "Search own collections"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "collections": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server",
+          "timeout": "60s"
+        },
+        {
+          "name": "search_collection_by_keyword",
+          "version": 1,
+          "title": {
+            "de": "Nach Stichwort suchen",
+            "en": "Search by keyword"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "query"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "offset": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ],
+                "maxLength": 255
+              },
+              "query_filter": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "with_payload": {
+                "type": "boolean"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server"
+        },
+        {
+          "name": "read_document",
+          "version": 1,
+          "title": {
+            "de": "Dokument lesen",
+            "en": "Read document"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "source"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "rights_check": "server"
+        },
+        {
+          "name": "upsert_points",
+          "version": 1,
+          "title": {
+            "de": "Punkte schreiben",
+            "en": "Upsert points"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "points"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "points": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10000,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "vector"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ],
+                      "maxLength": 64,
+                      "minimum": 0
+                    },
+                    "vector": {
+                      "type": [
+                        "array",
+                        "object"
+                      ]
+                    },
+                    "payload": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "resource": {
+            "type": "collection",
+            "id_field": "collection"
+          },
+          "rights_check": "server"
+        },
+        {
+          "name": "delete_points",
+          "version": 1,
+          "title": {
+            "de": "Punkte löschen",
+            "en": "Delete points"
+          },
+          "via": "tools",
+          "effect": "delete",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "point_ids"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "point_ids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10000,
+                "items": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "maxLength": 64,
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "resource": {
+            "type": "collection",
+            "id_field": "collection"
+          },
+          "rights_check": "server"
+        },
+        {
+          "name": "upsert_documents",
+          "version": 1,
+          "title": {
+            "de": "Dokumente schreiben",
+            "en": "Upsert documents"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "documents"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "documents": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "text"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ],
+                      "maxLength": 64,
+                      "minimum": 0
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100000
+                    },
+                    "payload": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "confidential",
+          "resource": {
+            "type": "collection",
+            "id_field": "collection"
+          },
+          "rights_check": "server",
+          "timeout": "60s"
+        },
+        {
+          "name": "add_personal_document",
+          "version": 1,
+          "title": {
+            "de": "Eigenes Dokument ablegen",
+            "en": "Add own document"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "at_most_once",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 1000000
+              },
+              "file": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "content_base64",
+                  "media_type"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "content_base64": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 69905068,
+                    "contentEncoding": "base64"
+                  },
+                  "media_type": {
+                    "type": "string",
+                    "enum": [
+                      "application/pdf",
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/vnd.oasis.opendocument.text",
+                      "text/plain",
+                      "text/markdown"
+                    ]
+                  }
+                }
+              },
+              "document_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 500
+              },
+              "metadata": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "maxProperties": 32
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "resource": {
+            "type": "personal_document"
+          },
+          "rights_check": "server",
+          "timeout": "60s"
+        },
+        {
+          "name": "list_personal_documents",
+          "version": 1,
+          "title": {
+            "de": "Eigene Dokumente auflisten",
+            "en": "List own documents"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "offset": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "rights_check": "server"
+        },
+        {
+          "name": "search_personal_documents",
+          "version": 1,
+          "title": {
+            "de": "In eigenen Dokumenten suchen",
+            "en": "Search own documents"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "rights_check": "server",
+          "timeout": "60s"
+        },
+        {
+          "name": "export_personal_documents",
+          "version": 1,
+          "title": {
+            "de": "Eigene Dokumente exportieren",
+            "en": "Export own documents"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "offset": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "rights_check": "server"
+        },
+        {
+          "name": "delete_personal_document",
+          "version": 1,
+          "title": {
+            "de": "Eigenes Dokument löschen",
+            "en": "Delete own document"
+          },
+          "via": "tools",
+          "effect": "delete",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "document_id"
+            ],
+            "properties": {
+              "document_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "resource": {
+            "type": "personal_document",
+            "id_field": "document_id"
+          },
+          "rights_check": "server"
+        },
+        {
+          "name": "export_personal_data",
+          "version": 1,
+          "title": {
+            "de": "Daten einer Person exportieren",
+            "en": "Export a person's data"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subject"
+            ],
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "offset": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "erase_personal_data",
+          "version": 1,
+          "title": {
+            "de": "Daten einer Person löschen",
+            "en": "Erase a person's data"
+          },
+          "via": "tools",
+          "effect": "delete",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subject"
+            ],
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "personal",
+          "resource": {
+            "type": "personal_collection",
+            "id_field": "subject"
+          },
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "list_acl",
+          "version": 1,
+          "title": {
+            "de": "Freigaben auflisten",
+            "en": "List grants"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "grant_access",
+          "version": 1,
+          "title": {
+            "de": "Freigabe erteilen",
+            "en": "Grant access"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "collection",
+              "access"
+            ],
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "access": {
+                "enum": [
+                  "r",
+                  "rw",
+                  "m"
+                ]
+              },
+              "doc_policy": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "default"
+                    ],
+                    "properties": {
+                      "default": {
+                        "enum": [
+                          "allow",
+                          "deny"
+                        ]
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "field",
+                            "mode",
+                            "values"
+                          ],
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            },
+                            "mode": {
+                              "enum": [
+                                "allow",
+                                "deny"
+                              ]
+                            },
+                            "values": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 1000,
+                              "items": {
+                                "type": "string",
+                                "maxLength": 1024
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "resource": {
+            "type": "acl_grant",
+            "id_field": "role"
+          },
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "revoke_access",
+          "version": 1,
+          "title": {
+            "de": "Freigabe entziehen",
+            "en": "Revoke access"
+          },
+          "via": "tools",
+          "effect": "delete",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "collection"
+            ],
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "resource": {
+            "type": "acl_grant",
+            "id_field": "role"
+          },
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "refresh_acl",
+          "version": 1,
+          "title": {
+            "de": "Freigaben neu laden",
+            "en": "Reload grants"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "set_collection_class",
+          "version": 1,
+          "title": {
+            "de": "Datenklasse festlegen",
+            "en": "Set data class"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "idempotent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collection",
+              "data_class"
+            ],
+            "properties": {
+              "collection": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "data_class": {
+                "enum": [
+                  "public",
+                  "internal",
+                  "partner_contact",
+                  "personal",
+                  "employee",
+                  "confidential",
+                  "special",
+                  "professional_secret"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "resource": {
+            "type": "collection",
+            "id_field": "collection"
+          },
+          "rights_check": "server",
+          "role_hint": "Collection administrators only"
+        },
+        {
+          "name": "describe_access",
+          "version": 1,
+          "title": {
+            "de": "Eigene Rechte anzeigen",
+            "en": "Describe own access"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "check_access",
+          "version": 1,
+          "title": {
+            "de": "Rechte prüfen",
+            "en": "Check access"
+          },
+          "via": "tools",
+          "effect": "check",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "resources",
+              "right"
+            ],
+            "properties": {
+              "resources": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "id"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "collection",
+                        "acl_grant"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    }
+                  }
+                }
+              },
+              "right": {
+                "enum": [
+                  "read",
+                  "write",
+                  "delete"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "resource": {
+            "type": "collection",
+            "id_field": "resources"
+          },
+          "rights_check": "server"
+        }
+      ],
+      "standard_operations": [
+        "describe_access",
+        "check_access"
+      ],
+      "content_hash": "sha256:e94e22c7a3c78b70855d53f07af9ede0dfeb9e53f60c0396e64d67d0fea70747"
+    },
+    {
+      "id": "work.me",
+      "provider": "core:work",
+      "version": "1.14.0",
+      "kind": "me",
+      "state": "running",
+      "trust": "platform",
+      "title": {
+        "de": "Arbeitsplatz",
+        "en": "Workplace"
+      },
+      "address": "http://papaia-work-bff:8000/api/me/settings",
+      "audience": "papaia-work-me",
+      "identity": [
+        "person"
+      ],
+      "content_hash": "sha256:eb6432846067b4dda0b711f86f92833d5ce61fad318fc4aa2322b5bdade63763"
+    }
+  ],
+  "models": [],
+  "branding": {
+    "name": "papAIa",
+    "suffix": "by Fidonis GmbH"
+  },
+  "approvals": {
+    "four_eyes": "off"
+  },
+  "platform_notices": [],
+  "delegations": {
+    "idle_days": 90,
+    "max_days": 180
+  }
+}

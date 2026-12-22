@@ -19,18 +19,20 @@ A `candidate` row describes a suite whose release is still being prepared.
 The row of a core is the first whose core range holds its version, so a patch suite
 such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 
-| Suite | Status | Core | Add-on API | Manager | Me | Work | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – |
-| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – |
-| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` |
-| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
-| 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
-| 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` |
+| Suite | Status | Core | Add-on API | Manager | Me | Work | Studio | Data | Flow | Assistant | Paperless | Connect | Qdrant | Qdrant Connect | EspoCRM |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.9.0 | released | `>=1.9.0,<1.10.0` | 1..6 | `>=1.7.0,<1.8.0` | – | – | – | – | – | – | `>=2.0.0,<3.0.0` | – | – | – | – |
+| 1.10.0 | released | `>=1.10.0,<1.10.1` | 1..19 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | – | – | – | – | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | – | – | – |
+| 1.10.1 | released | `>=1.10.1,<1.11.0` | 1..20 | `>=1.8.0,<1.9.0` | `>=0.1.0,<0.2.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=0.1.0,<0.2.0` | `>=2.0.0,<3.0.0` | `>=2.0.0,<3.0.0` | – |
+| 1.11.0 | released | `>=1.11.0,<1.12.0` | 1..21 | `>=1.9.0,<1.10.0` | `>=0.2.0,<0.3.0` | – | `>=0.2.0,<0.3.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
+| 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
+| 1.15.0 | candidate | `>=1.15.0,<1.16.0` | 1..29 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
-`paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`.
+`paperless`, Qdrant `qdrant`, Qdrant Connect `qdrant-connect`, EspoCRM `espocrm`.
 
 The two Qdrant add-ons join the suite with 1.11.0: from 3.0.0 on they describe their tool
 server in the platform catalog, so the core writes its chat entry and token mapper and a
@@ -50,15 +52,17 @@ The workplace `papaia-work` joins the suite as a module with 1.12.0. Like My are
 core profile (`work`), pinned in `src/infra/work/docker-compose.yml`; its row cell and its
 entry in the kit file name the release the core pins.
 
-Studio, Data, Flow and the assistant are no part of suite 1.12.0 or 1.13.0: they vendor kit
-0.1.0, and kit 0.3.0, which papaia-manager 1.10.0 and 1.11.0, papaia-me 0.2.1 and papaia-work
-0.2.0 and 0.3.0 vendor, changes how kit UI renders, so `pk-check bom` refuses the mix. The
-matrix keeps them as components, but neither the row of core 1.13.0 nor the row before names
-them, so `papaia-ctl addon check` judges an installed one by the add-on contract alone and
+The EspoCRM add-on joins the suite with 1.14.0. It needs add-on contract generation 24, so an
+older core refuses it.
+
+Studio, Data, Flow and the assistant are no part of suites 1.12.0 to 1.14.0: they vendor kit
+0.1.0, and the kits 0.3.0 and 0.4.0, which the manager, Me and the workplace of these suites
+vendor, change how kit UI renders, so `pk-check bom` refuses the mix. The matrix keeps them as
+components, but neither the row of core 1.13.0 or 1.14.0 nor the row before it names them, so `papaia-ctl addon check` judges an installed one by the add-on contract alone and
 notes that the matrix lists no version of it; the last row that names them is suite 1.11.0.
-The bills of materials of suites 1.12.0 and 1.13.0 list none of their images: `upgrade` stops
+The bills of materials of suites 1.12.0 to 1.14.0 list none of their images: `upgrade` stops
 at its first check, before any change, while one of them is active, and installing one under
-1.12.0 or 1.13.0 takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
+one of them takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
 accepts exactly those digests for that add-on. From 1.13.0 on,
 `papaia-ctl upgrade --accept-unlisted-images=<name>` accepts the images of such a module for
 one upgrade, recorded and audited, instead of holding the host back: exactly the digests the
@@ -66,7 +70,7 @@ module runs, only when the target's bill of materials lists none of their reposi
 only once stage 0 has passed (README, `upgrade`, "Add-ons outside the target's delivery"). The
 option works for upgrades that start from 1.13.0 or newer, because stage 0 runs the code of
 the installed release; a host on 1.12.x or older that runs one of these modules stays on
-1.11.x or 1.12.x until it releases on kit 0.3.x.
+1.11.x or 1.12.x until it releases on the kit of the suite.
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
@@ -168,7 +172,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 6 modules (3 render kit UI), kit 0.1.0, 0.3.1 may be combined
+# bom: 6 modules (3 render kit UI), kit 0.1.0, 0.3.1, 0.4.0 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -177,15 +181,21 @@ been built from more than one commit, so only commit and checksum tell two build
 Every such entry names the build the repo vendors at its release tag, the release build
 record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used an earlier
 build of kit 0.1.0, commit `849e344`). The MCP servers
-(`qdrant-mcp-rbac`, `paperless-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
+(`qdrant-mcp-rbac`, `paperless-mcp-rbac`, `espocrm-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
 them out (6 of the 8 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.3.1, the release build of kit commit `b2fbce5`; the files it copies
+itself vendors kit 0.4.1, the release build of kit commit `b1e050e`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
+
+Kit 0.4.0 adds two fields to the catalog: `widgets` of an entry and `data_class_declared`
+of an operation or event. The core accepts and checks `widgets` in a manifest but writes
+neither field into `services.json`: a module that still reads the catalog with an older kit
+refuses a catalog that carries one. Kit 0.4.0 is `visual`, so the manager, Me and the
+workplace move to it together with suite 1.14.0.
 
 ### Verify a bill of materials
 
@@ -475,6 +485,15 @@ python -m lib.me_profile check && python -m lib.connect_env check \
 tools/check-image-pins check --mode=release
 ```
 
+For papaia-work (`papaia-work-web`, `papaia-work-bff`), also copy
+`src/work-bff/work_bff/me/personal-settings.yaml` from a checkout at the released tag,
+unchanged, to `src/infra/work/personal-settings.yaml`: what Mein Bereich shows of the
+workplace, and what persons export and delete there themselves. Leave
+`src/infra/work/exposes.yaml` as it is about erasure and export on a person request: the
+module's file promises both, with an erasure journal, but the core does not call them for
+the workplace yet ([#521](https://github.com/Fidonis/papaia/issues/521)), and the record of
+processing is made from this file.
+
 `python -m lib.connect_env check` fails when the registry reads a variable that the
 compose file neither sets nor keeps at the image's default with a recorded reason
 (`DEFAULTS` in `tools/lib/connect_env.py`), and when the development setting
@@ -531,10 +550,11 @@ its programs, and the final stage copies only the changed files and the dpkg
 records. Today these are `libzstd1` `1.5.7+dfsg-1+deb13u1` (CVE-2026-124851),
 `zlib1g` `1:1.3.dfsg+really1.3.1-1+deb13u1` (CVE-2026-85091), the OpenSSL
 packages `libssl3t64`, `openssl` and `openssl-provider-legacy` `3.5.10-1~deb13u1`
-(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, and the
-glibc packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base
-carries `2.41-12+deb13u4`. No other package is upgraded, and no exception is written
-for a finding that has a fix.
+(CVE-2026-107494, CVE-2026-124709): the base carries `3.5.7-1~deb13u3`, the glibc
+packages `libc6` and `libc-bin` `2.41-12+deb13u6` (CVE-2026-136270): the base carries
+`2.41-12+deb13u4`, and the shadow packages `passwd` and `login.defs`
+`1:4.17.5-0+deb13u1` (CVE-2026-150246): the base carries `1:4.17.4-2`. No other
+package is upgraded, and no exception is written for a finding that has a fix.
 Once a digest of the base tag carries these versions, the pin moves to it and
 the stage goes. A fixed version that the Debian archive no longer serves fails
 the build loudly rather than silently taking another one.
@@ -544,19 +564,25 @@ way: its `alpine-fixes` stage on the build platform has apk fetch the fixed
 package for the target architecture (`--arch`) in its exact version from the
 Alpine repositories of the base, check it with the base's signing keys and
 install it into a copy of the target base (`--root`, `--no-scripts`) without
-running any of its programs; the final stage copies only the package's files
-and the apk database. Today these are `krb5-libs` `1.22.3-r0` (CVE-2026-107364,
+running any of its programs; the final stage starts from `scratch` and copies the
+whole prepared file system, so apk's removal of the files of the version it
+replaced holds: no file of an older version (a library carries its version in its
+name) stays next to the new one. The final stage sets the environment of the base
+itself. apk keeps no log and no index cache, so the build stays reproducible.
+`tests/test_own_images_registry.py` reads the built image back and fails on a file
+that an older package version listed and no package lists any more, in this image
+and in the Debian-based ones. Today these are `krb5-libs` `1.22.5-r0` (CVE-2026-107364,
 CVE-2026-112315 to CVE-2026-112323, CVE-2026-118380, CVE-2026-119079,
-CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200), which the
-pinned `python:3.12.16-alpine3.24` digest still carries in `1.22.2-r1`, and
-`libcrypto3` and `libssl3` `3.5.10-r0`: the base carries `3.5.9-r0` with
-CVE-2026-124709 (a denial of service in the QUIC server of OpenSSL), fixed from
-`3.5.9-r2` on, and `3.5.10-r0` is the version the repositories of the base serve,
-and `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r32`: the base carries
-`1.37.0-r31` with CVE-2026-140044, fixed in `1.37.0-r32`, the version the
-repositories of the base serve, and `sqlite-libs` `3.54.1-r0`: the base carries
-`3.53.4-r0` with CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in
-`3.54.1-r0`, the version the repositories of the base serve.
+CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200, fixed from
+`1.22.3-r0` on), which the pinned `python:3.12.16-alpine3.24` digest still carries in
+`1.22.2-r1`, `libcrypto3` and `libssl3` `3.5.10-r0` (the base carries `3.5.9-r0` with
+CVE-2026-124709, a denial of service in the QUIC server of OpenSSL, fixed from
+`3.5.9-r2` on), `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r35` (the base
+carries `1.37.0-r31` with CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and
+CVE-2026-124747) and `sqlite-libs` `3.54.1-r1` (the base carries `3.53.4-r0` with
+CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`;
+`3.54.1-r1` also fixes CVE-2026-119586). These are the versions the repositories of the
+base serve, for both platforms.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.
@@ -664,10 +690,13 @@ tools/scan-images gate --report=r.json --artifact=<ref> --no-fix=no-fix.txt
 most 90 days ahead, countersigned by the security officer. A CRITICAL finding
 with a fix of an own image is never excepted.
 
-**Exceptions for a third-party image** are allowed only for a finding with a
-fix whose distribution already ships the fixed package while the upstream
-image is not rebuilt yet. The entry is scoped to the scanned digest, which the
-checkout must pin, and ends at most 14 days after it was added:
+**Exceptions for any other image** (a third-party image, or an image of the
+project that the core does not build, see below) are allowed only for a finding
+with a fix that the image cannot take in yet: its distribution already ships
+the fixed package while the upstream image is not rebuilt, or a component of
+the image has no release with the fix yet. The entry is scoped to the scanned
+digest, which the checkout must pin, and ends at most 14 days after it was
+added:
 
 ```yaml
   - image: docker.io/library/postgres@sha256:<digest>  # the pinned digest, no tag
@@ -682,11 +711,48 @@ checkout must pin, and ends at most 14 days after it was added:
 ```
 
 The gate refuses such an entry without a digest, with a tag, with a longer
-term, with an `added` date in the future, for an own image or for a digest the
-checkout no longer pins; it waives nothing for another digest. Re-pin the
-rebuilt upstream image before the entry expires; an expired entry fails the
-scan. The third-party pins of the core are reported by
-`.github/workflows/image-scan.yml`, which is report-only and not a gate.
+term, with an `added` date in the future, for an own image, for a digest the
+checkout no longer pins and, for an image under `ghcr.io/fidonis/`, with the
+severity CRITICAL; it waives nothing for another digest. Re-pin the rebuilt
+image before the entry expires; an expired entry fails the scan of its image.
+An entry for one digest never fails or waives the scan of another image.
+
+**Pinned images the core does not build.** The images of the own-image
+declaration are built and scanned by "Core images". Every other image the
+compose files pin is scanned by `.github/workflows/image-scan.yml` on a pull
+request that changes `src/`, `security/exceptions.yaml` or the scanner, every
+Monday and on demand. The workflow splits the list by where the image is
+published:
+
+- An image under `ghcr.io/fidonis/` (the module images the core pins, such as
+  `papaia-me`, `papaia-manager` or `qdrant-mcp-rbac`) is built in a repository of
+  the project and can be rebuilt on a fixed base like an own image. A CRITICAL
+  or HIGH finding with a fix fails the job of the image, decided by the same
+  gate (`tools/scan-images pinned`) and the rule above, with the exceptions of
+  this file: the entries for the digest of the image (at most 14 days, HIGH
+  only). The rebuild is done in the image's repository; pin its new digest in
+  the compose files afterwards. A CRITICAL finding with a fix always fails.
+- Any other image is an upstream image: a new upstream tag fixes it, so its job
+  only reports. The list of fixable CRITICAL findings is in the log of the job
+  and the counts are in the step summary.
+
+The list comes from the pins of the compose files: a new `ghcr.io/fidonis/`
+pin is gated without a change to the workflow. A "Gate self test" job of the
+workflow checks on every run that a seeded finding with a fix fails an image
+under `ghcr.io/fidonis/` and passes any other image.
+
+The step summary of each run has one table with a line per image: its scope,
+the repository its `org.opencontainers.image.source` label names, the counts
+of CRITICAL and HIGH findings with a fix, the findings excepted, the findings
+without a fix and the result (`fails`, `passes`, `report only`). When an image
+fails, the summary names it with its repository, which is the one to rebuild; an
+image without the label is named as such. The Trivy report of each image is
+kept for 90 days as the artefact `trivy-<image>`. Locally:
+
+```sh
+tools/scan-images pinned --report=trivy-<image>.json --artifact=<ref>
+tools/scan-images summary --reports=reports/ --images=images.json
+```
 
 **Monthly review.** On the first working day of each month a maintainer reads
 `no-fix.txt` of the latest "Core images" run on the milestone branch (or the

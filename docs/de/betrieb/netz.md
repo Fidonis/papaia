@@ -59,6 +59,11 @@ tools/papaia-ctl start
 - Der Pool (`PAPAIA_SUBNET_POOL` in der Wurzel-`.env`, bleibt gespeichert) ist ein privater
   IPv4-Bereich in 10.0.0.0/8, 172.16.0.0/12 oder 192.168.0.0/16 mit Präfix /8 bis /20. Er wird
   in Blöcke zu /24 geteilt (`--subnet-block=24` bis `28`; mit /28 genügt ein Pool bis /24).
+  Die Netze des Kerns belegen 15 Blöcke, das Profil `rag` einen weiteren
+  (`papaia-rag-extract-net`), solange es an ist. Für die Ausgänge und die Netze der Module
+  braucht es mindestens 32 Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu
+  klein, lehnen `setup` und `start` ab und nennen beide Einstellungen; `doctor network`
+  warnt, sobald kein Block mehr frei ist.
 - Die Netze des Kerns erhalten die ersten Blöcke in fester Reihenfolge, `papaia-net` den
   ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM,
   `papaia-audit` und `papaia-lifecycle`, Netze der aktiven Module ohne eigenen Bereich)
@@ -93,6 +98,18 @@ tools/papaia-ctl start
 - Für eine verteilte Installation steht die Option nicht zur Verfügung. Alternative ohne
   papaia-ctl: `default-address-pools` im Docker-Daemon; das startet alle Container des
   Hosts neu.
+- **Netz eines deinstallierten Moduls:** Ein Dienst des Kerns, der an einem Netz eines Moduls
+  hängt (der Edge-Proxy, ein Dienst, den eine Kopplung erreicht, `papaia-egress`), behält es nach
+  dem eigenen `down` des Moduls („Resource is still in use“). Das Netz behält den Bereich aus dem
+  Pool, gehört zu keinem Projekt der Installation mehr, und `start` lehnt mit „overlaps the Docker
+  network … which does not belong to this installation“ ab. `addon uninstall` löst deshalb die
+  Container des Kerns von jedem Netz, das das Compose-Projekt des Moduls als Label trägt, und
+  entfernt es; der Kern läuft weiter. Ein Netz, das noch ein Container eines anderen Projekts
+  nutzt, bleibt stehen und wird mit dem Befehl zum Entfernen genannt. Hat ein früheres Release ein
+  solches Netz hinterlassen, von Hand entfernen und neu starten:
+  `docker network inspect <Netz> --format '{{range .Containers}}{{.Name}} {{end}}'`, je Container
+  `docker network disconnect <Netz> <Container>`, dann `docker network rm <Netz>` und
+  `papaia-ctl start`.
 - **Standard-Pools erschöpft:** Ohne eigenen Pool nimmt jedes Netz eines Moduls, das keinen
   eigenen Bereich festlegt, einen Bereich aus den Standard-Pools von Docker, neben den Netzen
   aller anderen Compose-Projekte des Hosts. Paperless 3.1.0 (papaia-addons 1.6.0) legt
@@ -140,6 +157,28 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |
 | Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `librechat-websearch` | nur mit Websuche | ja, Profil aus |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
+
+**Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als
+Modellroute zulässig, wenn der Betreiber ihn in `$PAPAIA_CONFIG_DIR/.env` erklärt und das
+Overlay `overlay/ai/litellm/config.yaml` ihn anspricht:
+
+```
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
+```
+
+Nur `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit einem Host.
+Der Schlüssel heißt `INFERENCE_HOST_<NAME>` und steht in `ai/litellm/.env`; ein Host ohne
+Anmeldung bekommt `api_key: none`. Löst der Name auf eine private Adresse auf, braucht es
+zusätzlich einen Eintrag für `litellm` in `security/egress-internal-targets.yaml`. Stammt das
+Zertifikat von der Firmen-CA, muss deren Wurzel mit `papaia-ctl setup --ca-bundle=DATEI`
+eingespielt sein; nach einem späteren Import braucht LiteLLM einen Neustart. Solange eine
+Route den Stack verlässt, gehen alle übrigen HTTP-Aufrufe von LiteLLM über den Ausgang und
+werden abgewiesen, außer zu den Modelldiensten des Stacks, zum Identitätsanbieter und zu
+`papaia-audit`. `papaia-ctl doctor model_endpoints` prüft die Verbindung,
+`papaia-ctl topology firewall` führt sie auf. Die Datenklasse der Route setzt das Overlay
+(`model_info.papaia_max_class`, sonst `PAPAIA_MODEL_MAX_CLASS`, sonst `internal`); mit der
+Erklärung des Hosts verantwortet der Betreiber, was dorthin geht. Alle Einzelheiten:
+[model-gateway.md](../../model-gateway.md#an-inference-host-of-your-own).
 
 Prüfen lässt sich die Liste mit einem Mitschnitt am Ausgang des Hosts (zum Beispiel
 `tcpdump` auf der Schnittstelle nach außen) über einen Arbeitstag: Jede Verbindung muss zu

@@ -374,6 +374,54 @@ def test_start_fills_a_managed_secret_before_it_materializes_the_env(
         assert "the Keycloak clients of 'paperless' are not in place yet" in err
 
 
+def _distributed(config_dir: Path, *, node: str) -> None:
+    """The installation as one with the bundled Keycloak on node `hub`, the add-on on `node`."""
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed.setdefault("core", {})["profiles"] = ["keycloak"]
+    deployed["topology"] = {
+        "mode": "distributed",
+        "controller": "hub",
+        "nodes": {
+            "hub": {"address": "10.0.0.1", "executor": "local"},
+            "edge": {"address": "10.0.0.2"},
+        },
+        "placement": {"keycloak": "hub"},
+    }
+    deployed["addons"][0]["node"] = node
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+
+@pytest.mark.parametrize("node", ["hub", "edge"])
+def test_start_names_the_import_for_an_addon_off_the_node_of_keycloak(
+    tmp_path, repo_root, config_dir, monkeypatch, capsys, node
+):
+    _setup(repo_root, config_dir)
+    addon = _managed_paperless(tmp_path)
+    assert cmd_addon_install(_install_args(config_dir, repo_root, path=str(addon))) == 0
+    supply_placeholders(config_dir, "paperless")
+    _distributed(config_dir, node=node)
+    monkeypatch.setattr(cli_addon, "_sync_addon_clients", lambda *a, **k: False)
+    capsys.readouterr()
+
+    assert cmd_addon_start(_name_args(config_dir, repo_root)) == 0
+
+    err = capsys.readouterr().err
+    if node == "hub":
+        # Keycloak's node: `keycloak-role-sync` reaches the add-on, as on a single host.
+        assert "the Keycloak clients of 'paperless' are not in place yet" in err
+        assert "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up." in err
+        return
+    assert "keycloak-role-sync' once Keycloak is up" not in err
+    assert "'paperless' runs on node 'edge', Keycloak on node 'hub'" in err
+    assert str(addon / "integration" / "keycloak" / "paperless.json") in err
+    assert "KC_PAPERLESS_CLIENT_SECRET" in err and "papaia-ctl addon start paperless" in err
+    # The key, never the value `start` generated for it.
+    secret = common.parse_env_file(config_dir / "addons" / "paperless" / ".env")[
+        "KC_PAPERLESS_CLIENT_SECRET"
+    ]
+    assert secret not in err
+
+
 def test_start_returns_2_for_unregistered_addon(repo_root, config_dir):
     _setup(repo_root, config_dir)
     result = cmd_addon_start(_name_args(config_dir, repo_root, name="unknown"))

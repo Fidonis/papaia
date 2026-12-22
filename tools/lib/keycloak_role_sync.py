@@ -6,11 +6,17 @@ on a realm that doesn't exist yet, so an existing installation never picks up
 new roles, composites, clients or protocol mappers shipped by a newer
 papaia-realm.json template on its own. This module reconciles the live realm
 against the rendered template instead: additive only, it never deletes
-anything and never overwrites a role, a composite edge, a protocol mapper or a
-user's existing role mapping. A composite member is a realm role or a role of a
-client; `papaia-admin` carries the `realm-management` roles that let it
-administer the realm's accounts (the manager's Users page acts with the
-signed-in account's own token), and an existing realm gets them from here.
+anything and never overwrites a role (apart from the marks below), a composite
+edge, a protocol mapper or a user's existing role mapping. A composite member
+is a realm role or a role of a client; `papaia-admin` carries the
+`realm-management` roles that let it administer the realm's accounts (the
+manager's Users page acts with the signed-in account's own token), and an
+existing realm gets them from here.
+A realm role in `papaia-admin` is marked `papaia.admin-composite=added` (the attribute
+lib/realm_sync.py sets on module admin roles). A client role is recorded on
+`papaia-admin` itself, in `papaia.admin-composite-client-roles`: Keycloak refuses any
+update of its built-in `realm-management` roles. A marked or recorded member missing
+from the composite was taken out by hand and is not added again.
 
 Clients are handled only for the Compose profiles that need them
 (PROFILE_CLIENTS), so an installation that never enables such a profile keeps
@@ -64,6 +70,17 @@ _KEYCLOAK_NODE = "infra/keycloak"
 _REALM = "papaia"
 _LEGACY_ADMIN_ROLE = "admin"
 _MIGRATION_TARGET_ROLE = "papaia-admin"
+ADMIN_ROLE = "papaia-admin"
+# On a member role of papaia-admin: a sync added it to the composite (or found it there).
+# A marked role missing from the composite was taken out by hand and is not added again
+# (#749). This sync marks the members the realm template names; lib/realm_sync.py the
+# admin roles of modules.
+ADMIN_COMPOSITE = "papaia.admin-composite"
+ADMIN_COMPOSITE_ADDED = "added"
+# The same for the client roles in papaia-admin, one value `<client id>/<role>` each. It
+# sits on papaia-admin: Keycloak answers an update of a built-in `realm-management` role
+# with HTTP 403, also to the master admin.
+ADMIN_CLIENT_ROLES = "papaia.admin-composite-client-roles"
 
 # Clients the realm template ships for an optional Compose profile. A fresh
 # install gets them from the realm import; an existing realm gets them from
@@ -77,8 +94,10 @@ PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
 # Sign-in clients of a core profile that the realm template does not ship: the realm sync
 # owns their settings, but cannot hand them a secret (it never writes one). They are
 # created here, with the secret `setup` generated into the profile's `.env`, before the
-# realm sync adopts them, and their secret is aligned on every start. Profile ->
-# (client id, node of the profile's .env, secret key).
+# realm sync adopts them, and their secret is aligned on every start. Where Keycloak runs
+# on another node than the profile, the secret comes from Keycloak's `.env` in that node's
+# bundle (sign_in_secrets_elsewhere). Profile -> (client id, node of the profile's .env,
+# secret key).
 CORE_PROFILE_SIGN_IN: dict[str, tuple[str, str, str]] = {
     "me": ("papaia-me", "infra/me", "ME_OIDC_CLIENT_SECRET"),
     "work": ("papaia-work", "infra/work", "WORK_OIDC_CLIENT_SECRET"),
@@ -297,6 +316,40 @@ def _client_role(base_url, ctx, token, client_uuid: str, name: str) -> dict | No
         raise
 
 
+def admin_marked(role: dict | None) -> bool:
+    """Whether a role carries `papaia.admin-composite=added`."""
+    value = ((role or {}).get("attributes") or {}).get(ADMIN_COMPOSITE)
+    return value == ADMIN_COMPOSITE_ADDED or value == [ADMIN_COMPOSITE_ADDED]
+
+
+def with_admin_mark(role: dict, marked: bool) -> dict:
+    """The body of a role update that sets or clears the mark."""
+    return _with_attribute(role, ADMIN_COMPOSITE, [ADMIN_COMPOSITE_ADDED] if marked else [])
+
+
+def _with_attribute(role: dict, name: str, values: list[str]) -> dict:
+    """The body of a role update that sets one attribute (no values: removes it).
+    Keycloak sets the description from the body and replaces the whole attribute map, so
+    the role's own description and attributes go along."""
+    attributes = {
+        k: v if isinstance(v, list) else [v]
+        for k, v in (role.get("attributes") or {}).items()
+        if k != name
+    }
+    if values:
+        attributes[name] = values
+    body = {"name": role["name"], "attributes": attributes}
+    if role.get("description") is not None:
+        body["description"] = role["description"]
+    return body
+
+
+def admin_client_roles(role: dict | None) -> set[str]:
+    """The client roles (`<client id>/<role>`) recorded on `papaia-admin`."""
+    value = ((role or {}).get("attributes") or {}).get(ADMIN_CLIENT_ROLES) or []
+    return set(value if isinstance(value, list) else [value])
+
+
 def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
     """Add the composite members the template names and a role does not have yet.
 
@@ -304,7 +357,14 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
     (`composites.client`, a map of client id -> role names), which is how
     `papaia-admin` carries Keycloak's own user-administration rights. A client
     or a client role that cannot be found is a warning: the rest of the sync
-    still has to run."""
+    still has to run.
+
+    When a member of `papaia-admin` is added or found there, the sync remembers it: a
+    realm role with the mark `papaia.admin-composite=added` on that role, a client role
+    in the list `papaia.admin-composite-client-roles` on `papaia-admin` (a built-in
+    client role refuses the update). A remembered member that is missing was taken out by
+    hand and stays out; a note names it. The members of other composites are added as
+    before."""
     added = 0
     client_uuids: dict[str, str | None] = {}
     for role in realm_def.get("roles", {}).get("realm", []):
@@ -323,10 +383,29 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
 
         reps: list[dict] = []
         labels: list[str] = []
+        # (path of the member role, its full representation): marked after the POST.
+        to_mark: list[tuple[str, dict]] = []
+        admin = name == ADMIN_ROLE
+        # papaia-admin itself with the client roles it records, and those it has to.
+        admin_rep = _api(base_url, ctx, token, "GET", f"/roles/{name}") if admin else None
+        recorded = admin_client_roles(admin_rep)
+        client_members: set[str] = set()
         for member in wanted_realm:
-            if member not in current_realm:
-                reps.append(_api(base_url, ctx, token, "GET", f"/roles/{member}"))
-                labels.append(member)
+            path = f"/roles/{urllib.parse.quote(member, safe='')}"
+            if member in current_realm:
+                if admin:
+                    rep = _api(base_url, ctx, token, "GET", path)
+                    if rep and not admin_marked(rep):
+                        to_mark.append((path, rep))
+                continue
+            rep = _api(base_url, ctx, token, "GET", path)
+            if admin and admin_marked(rep):
+                _taken_out(member)
+                continue
+            reps.append(rep)
+            labels.append(member)
+            if admin:
+                to_mark.append((path, rep))
 
         for client_id, members in wanted_client.items():
             if client_id not in client_uuids:
@@ -340,7 +419,9 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
                 )
                 continue
             for member in members:
+                label = f"{client_id}/{member}"
                 if (uuid, member) in current_client:
+                    client_members.add(label)
                     continue
                 rep = _client_role(base_url, ctx, token, uuid, member)
                 if rep is None:
@@ -350,15 +431,35 @@ def _sync_composites(base_url, ctx, token, realm_def: dict) -> int:
                         flush=True,
                     )
                     continue
+                if label in recorded:
+                    _taken_out(label)
+                    continue
                 reps.append(rep)
-                labels.append(f"{client_id}/{member}")
+                labels.append(label)
+                client_members.add(label)
 
-        if not reps:
-            continue
-        _api(base_url, ctx, token, "POST", f"/roles/{name}/composites", reps)
-        added += len(reps)
-        print(f"  composites added to {name}: {labels}", flush=True)
+        if reps:
+            _api(base_url, ctx, token, "POST", f"/roles/{name}/composites", reps)
+            added += len(reps)
+            print(f"  composites added to {name}: {labels}", flush=True)
+        # After the POST: a mark without the membership would read as taken out by hand.
+        for path, rep in to_mark:
+            _api(base_url, ctx, token, "PUT", path, with_admin_mark(rep, True))
+            print(f"  {rep['name']} marked as a member of {ADMIN_ROLE}", flush=True)
+        new = sorted(client_members - recorded)
+        if admin and new:
+            body = _with_attribute(admin_rep, ADMIN_CLIENT_ROLES, sorted(recorded | client_members))
+            _api(base_url, ctx, token, "PUT", f"/roles/{name}", body)
+            print(f"  client roles recorded as members of {ADMIN_ROLE}: {new}", flush=True)
     return added
+
+
+def _taken_out(label: str) -> None:
+    print(
+        f"  note: {label} was taken out of {ADMIN_ROLE} by hand; the sync leaves it out "
+        "(add it back in Keycloak to make it a member again)",
+        flush=True,
+    )
 
 
 def _active_profile_clients(root: dict[str, str]) -> set[str]:
@@ -552,17 +653,35 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     return clients
 
 
+def sign_in_secrets_elsewhere(tree: EnvTree, env_dirs: list[str]) -> dict[str, str]:
+    """The secrets of the active core profiles' sign-in clients (CORE_PROFILE_SIGN_IN) whose
+    `.env` is not among `env_dirs`, the ones of Keycloak's node. The projection puts them
+    into Keycloak's `.env` of that node's bundle, beside the secrets of the template's
+    clients, where core_profile_clients reads them. A secret that is not generated yet is
+    left out."""
+    profiles = common.cluster_profiles(tree.get("", {}))
+    found = {}
+    for profile, (_, node, key) in CORE_PROFILE_SIGN_IN.items():
+        raw = tree.get(node, {}).get(key, "")
+        if profile in profiles and node not in env_dirs and not _unset(_compose_value(raw)):
+            found[key] = raw
+    return found
+
+
 def core_profile_clients(tree: EnvTree) -> list[dict]:
     """The sign-in clients of the active core profiles (CORE_PROFILE_SIGN_IN), each with
-    the secret from its profile's `.env`; a profile whose secret is not generated yet has
-    none (the next start creates it). Only what a confidential sign-in client needs; the
-    realm sync sets the rest (owner, scopes, PKCE, redirect URIs)."""
+    the secret from its profile's `.env`, or from Keycloak's where the profile runs on
+    another node (sign_in_secrets_elsewhere); a profile whose secret is not generated yet
+    has none (the next start creates it). Only what a confidential sign-in client needs;
+    the realm sync sets the rest (owner, scopes, PKCE, redirect URIs)."""
     profiles = common.cluster_profiles(tree.get("", {}))
     clients = []
     for profile, (client_id, node, key) in CORE_PROFILE_SIGN_IN.items():
         if profile not in profiles:
             continue
         secret = _compose_value(tree.get(node, {}).get(key, ""))
+        if _unset(secret):
+            secret = _compose_value(tree.get(_KEYCLOAK_NODE, {}).get(key, ""))
         if _unset(secret):
             print(f"  client skipped, its secret is not generated yet: {client_id}",
                   file=sys.stderr, flush=True)

@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   litellm:
     logging: *papaia-logging
-    image: ghcr.io/berriai/litellm:1.112.3@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
+    image: ghcr.io/berriai/litellm:1.114.0@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4
     restart: unless-stopped
     # Root, as the image ran up to 1.110. From 1.112 it starts as uid 65532, which can
     # neither append to the audit outbox and its counter nor read the client key of the
@@ -92,9 +92,10 @@ services:
           create_host_path: false
     entrypoint: ["/bin/sh", "-c"]
     # SSL_CERT_FILE replaces Python's trust store, so the bundle starts from the
-    # public roots. The local CA is generated only for the bundled Keycloak.
+    # public roots. The local CA is generated only for the bundled Keycloak. The override of
+    # a declared inference host names the installation's trust bundle (lib/hosted_model.py).
     command:
-      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
+      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && if [ -r \"$${PAPAIA_GATEWAY_CA_BUNDLE:-}\" ]; then cat \"$$PAPAIA_GATEWAY_CA_BUNDLE\" >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
     depends_on:
       litellm-db:
         condition: service_healthy
@@ -112,7 +113,9 @@ services:
 
   litellm-db:
     logging: *papaia-logging
-    image: postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    # With the Debian release in the tag: the bill of materials lists one digest per tag, and
+    # postgres:16.16 stays the digest an installed papaia-data 0.1.0 runs.
+    image: postgres:16.16-trixie@sha256:46c592b0bb6e4fe0b4278f2263ce1fe1e82354d143ffb55469e17a07a0fe0a2f
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
@@ -135,7 +138,7 @@ services:
 
   litellm-prometheus:
     logging: *papaia-logging
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     env_file:
       - ./.env

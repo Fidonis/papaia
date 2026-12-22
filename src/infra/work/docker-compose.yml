@@ -42,11 +42,16 @@ services:
 
   work-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-web:0.3.0@sha256:4d93226fc4f418321084ca3b0d159f38a7db749a48124a4f5e97c309ec11f905
+    image: ghcr.io/fidonis/papaia-work-web:0.4.0@sha256:b44c9007d64b84c20bdd310b7dba94b6f13a0ea2e1b7f3c496324b5fe08d8529
     restart: unless-stopped
+    # nginx resolves papaia-work-bff once, when it starts. `restart: true` makes Compose
+    # restart this service whenever it recreates the backend (a changed `infra/work/.env`,
+    # new PKI material, a new model key), so it never keeps the address of a container that
+    # is gone (the workplace answered 502 until it was restarted by hand).
     depends_on:
       papaia-work-bff:
         condition: service_healthy
+        restart: true
     environment:
       WORK_BFF_UPSTREAM: http://papaia-work-bff:8000
       # The sign-in service the page may talk to (its content security policy).
@@ -67,7 +72,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-bff:0.3.0@sha256:dd4791019526623b48d23077df36d61ad4858d64bd14cbfa8bdf8af8dd3b6972
+    image: ghcr.io/fidonis/papaia-work-bff:0.4.0@sha256:b64e8009df11edfec4a0c8d709ecca8653bcbe0034b6f4cff0f196067bfe619f
     restart: unless-stopped
     depends_on:
       work-db:
@@ -111,11 +116,14 @@ services:
       # like this profile): language, appearance and time zone of the person, read and
       # written with the person's token exchanged for the audience papaia-prefs. Reading
       # needs the pairing papaia-work -> papaia-prefs, the forms of the footer and the
-      # account menu its effect w, which a second host account approves; until then they
+      # account menu its effect w, a write pairing (ADR 0042); until it is approved they
       # answer "not set up". The values in work-db fill in while prefs cannot be read.
-      # pk_ui stays a host-only cookie of the workplace, like every cookie of the core
-      # (Fidonis/papaia#716), so the workplace reads prefs again after a minute.
       WORK_PREFS_URL: http://prefs:8080
+      # The domain of the frame cookies pk_ui and pk_sidebar (setup derives it, empty: the
+      # workplace's own host only), so a change in one module reaches the others at their
+      # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
+      # host of WORK_PUBLIC_URL, so without that address there is none.
+      WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}

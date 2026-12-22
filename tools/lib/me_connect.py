@@ -16,11 +16,22 @@ The core wires the two profiles only while both are on:
     `with_profiles` in src/infra/me/service-env.json);
   - while the registry runs on this host, it gets `CONNECT_PERSON_CLIENTS`: the
     operator's value from `infra/connect/.env`, with `papaia-me` added while the
-    profile `me` is on for the installation and taken out while it is off;
+    profile `me` is on for the installation and taken out while it is off, and likewise
+    `papaia-manager` with the profile `manager`, whose administrators manage the accounts
+    a service owns (Fidonis/papaia#879, papaia-connect#27);
+  - while the profile `rag` is on for the installation and the naming register of the
+    core lists `svc-rag-ingest` as a service account of `papaia-rag`, it also gets
+    `CONNECT_SERVICE_CLIENTS` with `svc-rag-ingest=rag` and `CONNECT_PERSON_TOKEN_SERVICES`
+    with `rag`, each merged into the operator's value: the ingester then reads the
+    accounts it owns and never an account of a person. The registry refuses to start with
+    a service client the register does not list, so neither is written before the
+    register entry (papaia-kit) is in the snapshot;
 - the exchange right itself is the pairing `papaia-me` -> `papaia-connect` with the
   effects r and d (lib/realm_sync.py `PAIRING_EFFECTS`): it comes from the bill of
-  materials, waits after `pairing confirm` and is assigned only after a second person's
-  `pairing approve`. Without it Me gets no token for the registry.
+  materials and is assigned once approved: with `pairing confirm` while approvals.four_eyes
+  is off, otherwise by a second person's `pairing approve`. Without it Me gets no token for
+  the registry. The same holds for the pairing `papaia-manager` -> `papaia-connect`: until
+  a bill of materials ships it, the manager's entry in the list admits no token.
 
 The file is written atomically, mode 0644, and removed when the registry does not run on
 this host. Every write and every removal is one `papaia.audit/1` row without content; a run
@@ -29,17 +40,28 @@ that changes nothing writes none.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
 
 import yaml
 
-from . import common, module_tls
+from . import common, kit_names, module_tls
 
 ME_PROFILE = "me"
 CONNECT_PROFILE = "connect"
 CLIENT = "papaia-me"
+MANAGER_PROFILE = "manager"
+MANAGER_CLIENT = "papaia-manager"
+RAG_PROFILE = "rag"
+# The ingester's service account at the registry: `client=service` in
+# CONNECT_SERVICE_CLIENTS, the service in CONNECT_PERSON_TOKEN_SERVICES.
+RAG_SERVICE_CLIENT = "svc-rag-ingest"
+RAG_SERVICE = "rag"
+RAG_OWNER = "papaia-rag"
+SERVICE_VARIABLE = "CONNECT_SERVICE_CLIENTS"
+PERSON_TOKEN_VARIABLE = "CONNECT_PERSON_TOKEN_SERVICES"
 ME_SERVICE = module_tls.ME_SERVICE
 REGISTRY_SERVICE = "connect"
 NETWORK = "papaia-connect-net"
@@ -62,47 +84,88 @@ MAX_CLIENTS = 32
 # An OIDC client id as the registry compares it with `azp`. No `$` (Compose would read an
 # interpolation), no space and no comma inside a name.
 _CLIENT_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+# An item of CONNECT_SERVICE_CLIENTS (`client=service`) or CONNECT_PERSON_TOKEN_SERVICES.
+_SERVICE_ITEM_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(=[a-z0-9][a-z0-9-]{0,62})?\Z")
 
 
 class MeConnectError(ValueError):
     """A value the override cannot be written with; the message names it."""
 
 
-def person_clients(operator: str, *, me_on: bool) -> str:
-    """The operator's comma-separated list, each name once and in its order, with
-    `papaia-me` while the profile `me` is on and without it while it is off."""
+def _names(operator: str, variable: str, pattern: re.Pattern[str]) -> list[str]:
     names: list[str] = []
     for raw in operator.split(","):
         name = raw.strip()
         if not name:
             continue
-        if not _CLIENT_RE.match(name):
+        if not pattern.match(name):
             raise MeConnectError(
-                f"{VARIABLE} in infra/connect/.env: {name[:40]!r} is not a client id "
+                f"{variable} in infra/connect/.env: {name[:40]!r} is not a client id "
                 "(letters, digits, '.', '_', ':', '-', at most 128 characters)"
             )
         if name not in names:
             names.append(name)
-    if CLIENT in names and not me_on:
-        names.remove(CLIENT)
-    elif me_on and CLIENT not in names:
-        names.append(CLIENT)
+    return names
+
+
+def _toggle(names: list[str], name: str, on: bool) -> None:
+    if name in names and not on:
+        names.remove(name)
+    elif on and name not in names:
+        names.append(name)
+
+
+def _joined(names: list[str], variable: str) -> str:
     if len(names) > MAX_CLIENTS:
-        raise MeConnectError(f"{VARIABLE}: at most {MAX_CLIENTS} clients")
+        raise MeConnectError(f"{variable}: at most {MAX_CLIENTS} clients")
     return ",".join(names)
+
+
+def person_clients(operator: str, *, me_on: bool, manager_on: bool = False) -> str:
+    """The operator's comma-separated list, each name once and in its order, with
+    `papaia-me` while the profile `me` is on and `papaia-manager` while the profile
+    `manager` is on, each taken out while its profile is off."""
+    names = _names(operator, VARIABLE, _CLIENT_RE)
+    _toggle(names, CLIENT, me_on)
+    _toggle(names, MANAGER_CLIENT, manager_on)
+    return _joined(names, VARIABLE)
+
+
+def rag_service_registered(snapshot: Path = kit_names.SNAPSHOT_PATH) -> bool:
+    """Whether the core's naming register lists the ingester's service account for the
+    module `papaia-rag`, the condition under which the registry accepts it."""
+    try:
+        entries = json.loads(snapshot.read_text(encoding="utf-8")).get("entries") or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    return any(
+        isinstance(e, dict) and e.get("name") == RAG_SERVICE_CLIENT
+        and e.get("kind") == "service-account" and e.get("owner") == RAG_OWNER
+        for e in entries
+    )
+
+
+def _merged(operator: str, variable: str, item: str) -> str:
+    names = _names(operator, variable, _SERVICE_ITEM_RE)
+    _toggle(names, item, True)
+    return _joined(names, variable)
 
 
 def _mount() -> str:
     return f"${{PAPAIA_PKI_DIR}}/core/{ME_SERVICE}:{TLS_DIR}:ro"
 
 
-def override(root: dict[str, str], connect_env: dict[str, str]) -> dict | None:
+def override(
+    root: dict[str, str], connect_env: dict[str, str], *, rag_registered: bool | None = None
+) -> dict | None:
     """The override for the root `.env` `root` and the registry's own `.env`; None when
-    the registry does not run on this host."""
+    the registry does not run on this host. `rag_registered` stands in for the register
+    lookup (rag_service_registered) in tests."""
     host = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
     if CONNECT_PROFILE not in host:
         return None
-    me_on = ME_PROFILE in common.cluster_profiles(root)
+    cluster = common.cluster_profiles(root)
+    me_on = ME_PROFILE in cluster
     services: dict = {}
     if ME_PROFILE in host:
         services[ME_SERVICE] = {
@@ -110,9 +173,22 @@ def override(root: dict[str, str], connect_env: dict[str, str]) -> dict | None:
             "volumes": [_mount()],
             "environment": dict(ME_ENV),
         }
-    services[REGISTRY_SERVICE] = {
-        "environment": {VARIABLE: person_clients(connect_env.get(VARIABLE, ""), me_on=me_on)}
+    environment = {
+        VARIABLE: person_clients(
+            connect_env.get(VARIABLE, ""), me_on=me_on, manager_on=MANAGER_PROFILE in cluster
+        )
     }
+    if rag_registered is None:
+        rag_registered = rag_service_registered()
+    if RAG_PROFILE in cluster and rag_registered:
+        environment[SERVICE_VARIABLE] = _merged(
+            connect_env.get(SERVICE_VARIABLE, ""), SERVICE_VARIABLE,
+            f"{RAG_SERVICE_CLIENT}={RAG_SERVICE}",
+        )
+        environment[PERSON_TOKEN_VARIABLE] = _merged(
+            connect_env.get(PERSON_TOKEN_VARIABLE, ""), PERSON_TOKEN_VARIABLE, RAG_SERVICE
+        )
+    services[REGISTRY_SERVICE] = {"environment": environment}
     return {"services": services}
 
 
@@ -121,7 +197,8 @@ def _render(doc: dict) -> bytes:
         "# Generated by papaia-ctl (Mein Bereich and the connection registry); do not edit.\n"
         f"# {VARIABLE} of the registry is set in infra/connect/.env.\n"
     )
-    return (head + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)).encode()
+    body = head + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
+    return common.with_generated_marker(body).encode()
 
 
 def generate_override(config_dir: Path) -> Path | None:

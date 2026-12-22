@@ -60,5 +60,29 @@
 #   23  event signing secrets: `events.send` and `events.receive`; the core keeps one
 #      secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)
 #      and renders it with the receiver's address into both bundles
-current=23
+#   24  module roles of the papaia-kit 0.4.0 register: an add-on may declare
+#      `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in
+#      `exposes[].roles`, and the realm sync creates them; the tool server client
+#      `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same register;
+#      every exchange scope carries the flat `roles` claim, so a tool server can check the
+#      module role of an exchanged token; every `mcp-*` audience of the register is an
+#      audit source
+#   25  `checks:` (docs/alerting.md): an add-on declares health checks, each a command run in
+#      the running container of one of its services; the core runs them on an interval and
+#      mails the operator when one fails
+#   26  personal area of kind `me` over https: the core hands Mein Bereich the CA of the service
+#      a `personal_settings` declaration of contract 2 names through its `exposes` entry of kind
+#      `me` (`personal-settings/module-ca/<add-on>.pem`, as for the `endpoint` of contract 1;
+#      ADR 0044)
+#   27  `revocations:`: an add-on names the services that run the kit's check chain; while
+#      the profile `lifecycle` is on the core mounts the signed revocation list read-only
+#      into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`
+#      (ADR 0043)
+#   28  a service account in `exposes[].service_accounts[]` may name the audience
+#      `papaia-people`, and `module_members.fields` the fields of a person it needs: after
+#      `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on
+#      (docs/people.md)
+#   29  `networks.audit`: an internal network of the add-on for its audit rows, which only
+#      `papaia-audit` joins, next to the services the entry names (docs/audit.md)
+current=29
 min=1

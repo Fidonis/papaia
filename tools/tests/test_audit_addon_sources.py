@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import audit, cli, cli_addon, envtree
+from lib import audit, cli, cli_addon, envtree, realm_sync
 from tests.install_helpers import supply_placeholders
 from tests.test_audit import core
 from tests.test_audit_source_certs import (
@@ -53,12 +53,74 @@ def _run(config: Path, addons, profiles=()) -> audit.SourceCertificates:
 
 def test_the_add_on_sources_are_the_modules_and_never_a_core_source():
     assert audit.MODULE_SOURCES == ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
-    assert audit.AUDIENCE_SOURCES == ("mcp-paperless", "mcp-qdrant", "mcp-mssql")
+    assert audit.AUDIENCE_SOURCES == audit.register_mcp_audiences()
+    assert {"mcp-paperless", "mcp-qdrant", "mcp-mssql"} <= set(audit.AUDIENCE_SOURCES)
     assert audit.ADDON_SOURCES == audit.MODULE_SOURCES + audit.AUDIENCE_SOURCES
-    core = {s for sources in audit.PROFILE_SOURCES.values() for s in sources}
+    assert len(set(audit.SOURCES)) == len(audit.SOURCES)
+    profiles = {s for sources in audit.PROFILE_SOURCES.values() for s in sources}
+    # An audience a core profile serves itself (its exposes.yaml) is issued by that profile:
+    # the search server of rag delivers as mcp-qdrant.
+    served = {"mcp-qdrant"}
+    assert audit.PROFILE_SOURCES["rag"] == ("mcp-qdrant",)
     for source in audit.ADDON_SOURCES:
         assert source in audit.SOURCES
-        assert source not in core and source not in audit.SOURCE_READERS
+        if source in served:
+            continue
+        assert source not in profiles and source not in audit.SOURCE_READERS
+        # papaia-audit takes it as a source name.
+        assert core.SOURCE_RE.fullmatch(source)
+
+
+def test_every_mcp_audience_of_an_add_on_in_the_register_is_an_audit_source():
+    """A tool server the kit registers needs no change of the core (#729)."""
+    register = json.loads(audit.NAMES_REGISTER.read_text(encoding="utf-8"))
+    expected = [
+        e["name"] for e in register["entries"]
+        if e["kind"] == "audience" and e["name"].startswith("mcp-")
+        and e["owner"] not in realm_sync.CORE_OWNERS
+    ]
+    assert list(audit.AUDIENCE_SOURCES) == list(dict.fromkeys(expected))
+
+
+def _register(tmp_path: Path, entries: list[object]) -> Path:
+    path = tmp_path / "names_register.json"
+    path.write_text(json.dumps({"format": "papaia.names-register-snapshot/1",
+                                "entries": entries}), encoding="utf-8")  # fmt: skip
+    return path
+
+
+def test_the_mcp_sources_follow_the_register(tmp_path):
+    path = _register(tmp_path, [
+        {"name": "mcp-paperless", "kind": "audience", "owner": "paperless-mcp-rbac"},
+        {"name": "mcp-paperless", "kind": "client", "owner": "paperless-mcp-rbac"},
+        # The tool server of the espocrm add-on, once the kit registers it.
+        {"name": "mcp-espocrm", "kind": "audience", "owner": "espocrm-mcp-rbac"},
+        {"name": "mcp-espocrm", "kind": "client", "owner": "espocrm-mcp-rbac"},
+        # Not an MCP audience, not an audience, the core's own, no source name, malformed.
+        {"name": "papaia-flow-use", "kind": "audience", "owner": "papaia-flow"},
+        {"name": "mcp-role", "kind": "role", "owner": "espocrm-mcp-rbac"},
+        {"name": "mcp-core", "kind": "audience", "owner": "papaia"},
+        {"name": "mcp-me", "kind": "audience", "owner": "papaia-me"},
+        {"name": "mcp-Upper", "kind": "audience", "owner": "x"},
+        {"name": "mcp-" + "x" * 60, "kind": "audience", "owner": "x"},
+        {"name": 7, "kind": "audience", "owner": "x"},
+        "mcp-text",
+    ])
+    assert audit.register_mcp_audiences(path) == ("mcp-paperless", "mcp-espocrm")
+
+
+def test_an_mcp_audience_new_in_the_register_goes_to_the_add_on_that_serves_it(tmp_path):
+    """An audience the old fixed list did not name: the add-on serving it gets the
+    certificate of that source, issued like that of mcp-paperless."""
+    config = _prepared(tmp_path)
+    wiki = _server(tmp_path, "mediawiki", audience="mcp-wiki")
+    _deployment(config, [{"name": "mediawiki", "path": str(wiki), "active": True}])
+
+    assert cli_addon.addon_source_owners(config, REPO) == {"mcp-wiki": "mediawiki"}
+    result = _run(config, ["mcp-wiki"])
+    assert [(e.source, e.reason) for e in result.issued] == [("mcp-wiki", "missing")]
+    folder = _clients(config) / "mcp-wiki"
+    assert audit.load_sources(config)["mcp-wiki"] == [audit.fingerprint(folder / "client.crt")]
 
 
 def test_a_missing_certificate_of_an_add_on_source_is_issued(tmp_path):
@@ -304,7 +366,7 @@ def test_the_mcp_source_goes_to_the_add_on_that_serves_its_audience(tmp_path):
 def test_an_add_on_named_like_an_mcp_source_does_not_get_it_by_its_name(tmp_path):
     config = tmp_path / "config"
     config.mkdir()
-    other = _server(tmp_path, "mcp-paperless", audience="mcp-wiki")
+    other = _server(tmp_path, "mcp-paperless", audience="papaia-flow-use")
     _deployment(config, [{"name": "mcp-paperless", "path": str(other), "active": True}])
 
     assert cli_addon.addon_source_owners(config, REPO) == {}

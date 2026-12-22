@@ -58,7 +58,8 @@ papaia-ctl report confirm --key=person:<sub> --digest=sha256:<row digest> --toke
 ```
 
 A person with `papaia-admin` confirms one row with the `digest` the report shows for it;
-nobody confirms their own row. papaia-audit stores the confirmation with the event
+nobody confirms their own row while `approvals.four_eyes` is `on`; while it is `off`, one
+may (flagged `selbstfreigabe`). papaia-audit stores the confirmation with the event
 `approval_changed` (`operation` `access_report.confirmed`). Every report shows per row
 `last_confirmed_at` and `confirmation_due`; a row is due when it was never confirmed, when
 its last confirmation is older than `PAPAIA_RECERTIFICATION_DAYS` (optional in the root
@@ -90,6 +91,30 @@ papaia-ctl breakglass rotate
 - the e-mail address is the operator address given with `--address`.
 
 The account is local and works while an upstream identity provider is stopped.
+
+**Where Keycloak publishes no host port** (the usual installation: the bundled Keycloak
+behind the edge), `create`, `rotate` and `status` reach Keycloak the way `realm sync` and
+`service-account rotate` do: the Keycloak step runs in a one-shot container on the stack
+network, from this checkout, with the image papaia-manager runs papaia-ctl in (see
+[`keycloak_admin_path`](../tools/lib/keycloak_admin_path.py); with direct port access the
+command uses the published port as before). The container has no terminal, so the password
+never passes through one:
+
+- papaia-ctl generates the password on the host. `create` and `rotate` first open the
+  terminal (`/dev/tty`), or the password file of the test path, and refuse before anything
+  is started when there is none.
+- The password goes to the container on its standard input only: not in the command line,
+  the environment or `docker inspect`. The container does not print it and its output
+  carries no password.
+- The host shows the password on its terminal after the container ended, and only when
+  Keycloak holds it. A step that failed shows no password. If the new password is in force
+  but a later step failed (the record of the account or the id file for papaia-lifecycle),
+  the command ends with status 2 and shows the password all the same, since nobody else
+  knows it; `rotate` again records the rotation.
+- The audit rows `breakglass_change` are written by the container into the same journal as
+  without it, without the password. `status` needs no terminal and prints the same JSON.
+- With `--test-password-file` the host writes the file before the container is started and
+  removes it again unless Keycloak holds the password, exactly as above.
 
 **Test installations of a release candidate.** An unattended end-to-end test of a release
 candidate has no terminal. On a pre-release core (`VERSION` with a pre-release part, for
@@ -152,8 +177,8 @@ seen: `create`, `rotate` and `status` then print a warning and `status` reports
 A deletion lock keeps every audit event of one person past retention. It is set and lifted
 through papaia-audit by two different persons with the role `papaia-legal-hold`, each after
 a fresh sign-in, with a reason ([audit.md](audit.md#deletion-lock)). One person alone can
-neither set nor lift it, whatever the platform's four-eyes setting says, and there is no
-host command for it.
+neither set nor lift it while `approvals.four_eyes` is `on`; while it is `off`, the person
+who asked may confirm alone (flagged `selbstfreigabe`). There is no host command for it.
 
 `papaia-ctl realm sync` creates the realm role `papaia-legal-hold`, outside the composite
 `papaia-admin`. An administrator assigns it in Keycloak to at least two persons. Their

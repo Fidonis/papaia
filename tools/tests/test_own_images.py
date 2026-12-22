@@ -132,10 +132,10 @@ def test_the_image_notice_lists_the_runtime_components():
 
 # Debian security fixes the pinned trixie base does not carry yet (CVE-2026-124851 in
 # libzstd1, CVE-2026-85091 in zlib1g, CVE-2026-107494 and CVE-2026-124709 in OpenSSL,
-# CVE-2026-136270 in glibc; the base carries OpenSSL 3.5.7-1~deb13u3 and glibc
-# 2.41-12+deb13u4): every Debian-based own image takes them in these exact versions. The
-# live test (test_own_images_registry.py) reads them back from the built image on both
-# platforms.
+# CVE-2026-136270 in glibc, CVE-2026-150246 in shadow; the base carries OpenSSL
+# 3.5.7-1~deb13u3 and glibc 2.41-12+deb13u4): every Debian-based own image takes them in
+# these exact versions. The live test (test_own_images_registry.py) reads them back from
+# the built image on both platforms.
 DEBIAN_FIXES = {
     "libzstd1": "1.5.7+dfsg-1+deb13u1",
     "zlib1g": "1:1.3.dfsg+really1.3.1-1+deb13u1",
@@ -144,7 +144,11 @@ DEBIAN_FIXES = {
     "openssl-provider-legacy": "3.5.10-1~deb13u1",
     "libc6": "2.41-12+deb13u6",
     "libc-bin": "2.41-12+deb13u6",
+    "passwd": "1:4.17.5-0+deb13u1",
+    "login.defs": "1:4.17.5-0+deb13u1",
 }
+# One package for every architecture: fetched under its bare name.
+DEBIAN_ARCH_ALL = {"login.defs"}
 DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-egress",
     "ghcr.io/fidonis/papaia-lifecycle",
@@ -183,38 +187,48 @@ def test_every_debian_own_image_takes_the_fixed_packages():
         assert fixes[0][0].startswith("FROM --platform=$BUILDPLATFORM ")
         run = " ".join(i for i in fixes[0] if i.startswith("RUN "))
         for package, version in DEBIAN_FIXES.items():
-            assert f'"{package}:$TARGETARCH={version}"' in run, (
+            arch = "" if package in DEBIAN_ARCH_ALL else ":$TARGETARCH"
+            assert f'"{package}{arch}={version}"' in run, (
                 f"{image.dockerfile}: {package} is not fetched in version {version}"
             )
         # Only these packages are upgraded, and the final stage only copies the result.
-        assert run.count(":$TARGETARCH=") == len(DEBIAN_FIXES)
+        fetched = run.split("apt-get download ", 1)[1].split(";", 1)[0]
+        assert len(fetched.split()) == len(DEBIAN_FIXES)
         assert "COPY --from=debian-fixes /out/target/ /" in final
         assert not any(i.startswith("RUN ") for i in final)
     assert debian == DEBIAN_IMAGES
 
 
 # Alpine security fixes the pinned python:3.12.16-alpine3.24 base does not carry yet:
-# krb5-libs 1.22.3-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
+# krb5-libs 1.22.5-r0 (CVE-2026-107364, CVE-2026-112315 to CVE-2026-112323,
 # CVE-2026-118380, CVE-2026-119079, CVE-2026-40355, CVE-2026-40356, CVE-2026-71199,
-# CVE-2026-71200) and libcrypto3 and libssl3 3.5.10-r0 (CVE-2026-124709, fixed from
-# 3.5.9-r2 on; the base carries 3.5.9-r0) and busybox, busybox-binsh and ssl_client
-# 1.37.0-r32 (CVE-2026-140044; the base carries 1.37.0-r31) and sqlite-libs 3.54.1-r0
-# (CVE-2026-119373, CVE-2026-119374, CVE-2026-119379; the base carries 3.53.4-r0). An
-# Alpine-based own image
+# CVE-2026-71200, fixed from 1.22.3-r0 on) and libcrypto3 and libssl3 3.5.10-r0
+# (CVE-2026-124709, fixed from 3.5.9-r2 on; the base carries 3.5.9-r0) and busybox,
+# busybox-binsh and ssl_client 1.37.0-r35 (CVE-2026-140044, CVE-2026-38753,
+# CVE-2026-38754, CVE-2026-124747; the base carries 1.37.0-r31) and sqlite-libs 3.54.1-r1
+# (CVE-2026-119373, CVE-2026-119374, CVE-2026-119379, CVE-2026-119586; the base carries
+# 3.53.4-r0), the versions the repositories serve. An Alpine-based own image
 # either builds on a base digest listed in ALPINE_FIXED_BASES (one that carries these
 # versions) or takes them in exactly these versions in an alpine-fixes stage. The live test
 # (test_own_images_registry.py) reads them back from the built image on both platforms.
-ALPINE_FIXES = {
-    "krb5-libs": "1.22.3-r0",
+ALPINE_FIXES: dict[str, str | dict[str, str]] = {
+    "krb5-libs": "1.22.5-r0",
     "libcrypto3": "3.5.10-r0",
     "libssl3": "3.5.10-r0",
-    "busybox": "1.37.0-r32",
-    "busybox-binsh": "1.37.0-r32",
-    "ssl_client": "1.37.0-r32",
-    "sqlite-libs": "3.54.1-r0",
+    "busybox": "1.37.0-r35",
+    "busybox-binsh": "1.37.0-r35",
+    "ssl_client": "1.37.0-r35",
+    "sqlite-libs": "3.54.1-r1",
 }
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
 ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit"}
+
+
+def alpine_fixes(arch: str) -> dict[str, str]:
+    """The fixed versions of one platform (amd64 or arm64)."""
+    return {p: v if isinstance(v, str) else v[arch] for p, v in ALPINE_FIXES.items()}
+
+
 _APK_PIN = re.compile(r'"([a-z0-9][a-z0-9_.+-]*)=([^"\s]+)"')
 
 
@@ -223,11 +237,12 @@ def test_every_alpine_own_image_takes_the_fixed_packages():
     for image in own_images.load(REPO):
         stages = _stages((REPO / image.dockerfile).read_text(encoding="utf-8"))
         final = stages[-1]
-        if "-alpine" not in final[0].split("@", 1)[0]:
+        bases = [s[0] for s in stages if "-alpine" in s[0].split("@", 1)[0]]
+        if not bases:
             continue
         alpine.add(image.name)
-        base_digest = final[0].split("@", 1)[1].split()[0] if "@" in final[0] else ""
-        if base_digest in ALPINE_FIXED_BASES:
+        digests = {b.split("@", 1)[1].split()[0] for b in bases if "@" in b}
+        if digests and digests <= ALPINE_FIXED_BASES:
             continue
         fixes = [s for s in stages if s[0].endswith(" AS alpine-fixes")]
         assert len(fixes) == 1, f"{image.dockerfile}: no alpine-fixes stage"
@@ -236,19 +251,46 @@ def test_every_alpine_own_image_takes_the_fixed_packages():
         run = " ".join(i for i in fixes[0] if i.startswith("RUN "))
         # apk installs into a copy of the target base, for the target architecture,
         # with its signature checks on and without running any program of the target.
-        for flag in ("--root=/target", '--arch="$arch"', "--no-scripts"):
+        # Without a log: apk puts the time of the run into /var/log/apk.log, which the
+        # final stage copies, and the digest would change with every build.
+        for flag in ("--root=/target", '--arch="$arch"', "--no-scripts", "--logfile=no"):
             assert flag in run, f"{image.dockerfile}: apk runs without {flag}"
         assert "--allow-untrusted" not in run
         # Exactly the fixed packages in exactly the fixed versions, nothing else.
-        assert dict(_APK_PIN.findall(run)) == ALPINE_FIXES, (
-            f"{image.dockerfile}: alpine-fixes fetches {_APK_PIN.findall(run)}, "
-            f"expected {ALPINE_FIXES}"
-        )
+        for arch in ("amd64", "arm64"):
+            branch = re.search(rf"\b{arch}\) ([^;]+(?:; [^;]+)*) ;;", run)
+            assert branch, f"{image.dockerfile}: no branch for {arch}"
+            values = dict(v.split("=", 1) for v in branch[1].split("; "))
+            fetched = {p: values[v[1:]] if v.startswith("$") else v
+                       for p, v in _APK_PIN.findall(run)}
+            assert fetched == alpine_fixes(arch), (
+                f"{image.dockerfile} ({arch}): alpine-fixes fetches {fetched}, "
+                f"expected {alpine_fixes(arch)}"
+            )
         assert len(_APK_PIN.findall(run)) == len(ALPINE_FIXES)
         assert " upgrade" not in run
-        # The final stage only copies the result.
-        assert "COPY --from=alpine-fixes /out/target/ /" in final
+        # The final stage starts from nothing and only copies the whole prepared file
+        # system, in which apk has removed the files of the versions it replaced; a COPY of
+        # the new package files over the base would leave the old ones behind (an old
+        # libsqlite3.so.3.x next to the new one).
+        assert final[0] == "FROM scratch"
+        assert "COPY --from=alpine-fixes /target/ /" in final
+        assert not [i for i in final if i.startswith("COPY --from=alpine-fixes ") and (
+            i != "COPY --from=alpine-fixes /target/ /")]
         assert not any(i.startswith("RUN ") for i in final)
+        # The environment the base sets for Python, set again because the final stage
+        # does not start from the base; its version is the one in the base's tag.
+        env = dict(
+            pair.split("=", 1)
+            for i in final if i.startswith("ENV ")
+            for pair in i[len("ENV "):].split()
+        )
+        tag = re.search(r"python:([0-9]+\.[0-9]+\.[0-9]+)-alpine", bases[0])
+        assert tag, bases[0]
+        assert env["PYTHON_VERSION"] == tag[1]
+        assert env["LANG"] == "C.UTF-8"
+        assert env["PATH"].split(":")[0] == "/usr/local/bin"
+        assert {"/usr/bin", "/bin"} <= set(env["PATH"].split(":"))
     assert alpine == ALPINE_IMAGES
 
 
@@ -443,6 +485,20 @@ def test_the_dockerfile_rules(tmp_path: Path, old: str, new: str, message: str):
     problems = own_images.dockerfile_problems(root, image)
 
     assert any(message in problem for problem in problems), problems
+
+
+def test_scratch_is_the_one_base_without_a_digest(tmp_path: Path):
+    """`FROM scratch` names an empty file system, not an image: it has no digest to pin."""
+    staged = DOCKERFILE.replace(f"FROM {BASE}", f"FROM {BASE} AS prepared\nFROM scratch", 1)
+    root = _tree(tmp_path, dockerfile=staged)
+    (image,) = own_images.load(root)
+    assert own_images.dockerfile_problems(root, image) == []
+
+    for number, base in enumerate(("scratch:latest", "busybox", "ubuntu@sha256:" + "a" * 64)):
+        root = _tree(tmp_path / str(number),
+                     dockerfile=staged.replace("FROM scratch", f"FROM {base}"))
+        (image,) = own_images.load(root)
+        assert any("FROM" in p for p in own_images.dockerfile_problems(root, image)), base
 
 
 @pytest.mark.parametrize(

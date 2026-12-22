@@ -174,9 +174,16 @@ launchctl print "gui/$(id -u)/de.fidonis.papaia.<project>.localai"
   persists means the file served is not the published one.
 - **The first start hangs**: LocalAI downloads its Metal backend on the first start, which
   needs internet access. The models come from the init job (`docker logs` of
-  `localai-model-init`); a 5.4 GB model can take an hour or more.
-- **The port is busy**: another process listens on `LOCALAI_EXT_PORT`. Stop it, or change the
-  port and re-run `setup` and `start`.
+  `localai-model-init`); a 5.4 GB model can take an hour or more. When `start` gives up
+  waiting for `/readyz`, it quotes the last lines of `logs/localai.log` and mentions the
+  backend download only while no backend is installed yet; read those lines before waiting.
+- **The port is busy**: another process listens on `LOCALAI_EXT_PORT`. Before it loads the
+  launchd job, `start` tries to bind `127.0.0.1:<LOCALAI_EXT_PORT>`; where the port is taken
+  it loads nothing, names the port and (where `lsof` can see it) the process, and the native
+  LocalAI stays off while the rest of the stack starts. Stop that process, or change the port
+  and re-run `setup` and `start`. A job of this installation that already runs holds the port
+  legitimately and is left alone. A busy port that `start` did not catch (a process that took
+  it after the check) shows as `bind: address already in use` in the quoted log lines.
 - **Models in LiteLLM answer 404 or connection refused**: LiteLLM reaches the process at
   `http://host.docker.internal:<LOCALAI_EXT_PORT>/v1`, which only Docker Desktop resolves.
 - **Models in LiteLLM answer 401**: LocalAI still runs with an older `LOCALAI_API_KEY`. Run
@@ -295,7 +302,8 @@ Most likely its Compose profile is not active. Check `COMPOSE_PROFILES` in
 the core services attach to them. An add-on that cannot be prepared (its compatibility,
 catalog entry, model key or audit certificate) or whose containers do not come up is
 named on stderr and left out; the other add-ons, the core and every step after `up` still
-run. `start` then ends with exit 3 and lists the add-ons that did not start. Fix the cause
+run. `start` then lists the add-ons that did not start and ends with exit 4 (the core runs,
+only add-ons did not start) or with exit 3 (another step failed as well). Fix the cause
 named above the list, then start each one:
 
 ```sh
@@ -312,6 +320,16 @@ that join its networks are attached in the same `start`.
 A distributed installation does the same on each node. The compatibility check of all
 add-ons and the image check before the first container still stop `start` before
 anything starts.
+
+`upgrade` takes exit 4 of its final start as a warning: it names the add-ons, records the
+core stage as done, runs the module stages and ends the write lock. The add-ons stay down
+and a step still due for them stays due (a module that may hold erased records does not
+start while its `erasure-replay` is due and fails, for example because its version does not
+know the trigger `recover-snapshot`). Fix the cause or upgrade the add-on, then
+`tools/papaia-ctl addon start <name>`. A start that ends with exit 3 keeps the write lock on;
+after the cause is fixed, `tools/papaia-ctl upgrade --resume` runs the core stage again and
+goes on to the module stages
+([README](../README.md#upgrade), *Continuing a failed core stage*).
 
 ### mcp-firecrawl fails with "exec format error" on an arm64 host
 

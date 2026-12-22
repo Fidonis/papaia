@@ -819,3 +819,30 @@ def test_a_chat_answer_that_is_not_one_clear_line_is_refused(install, output):
     core = person_core.DockerCore(install["config"], REPO, runner=Docker({"mongosh": output}))
     with pytest.raises(person_core.CoreError):
         core.call(person_core.CHAT, "erase", {"sub": ANNA, "mails": [], "accounts": []})
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the RAG system (Fidonis/papaia#866): the personal collection and the shared collections
+# are named, not reached, while no administrator path for one person exists
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+def test_the_collections_of_the_rag_system_are_named_not_included(install, desk, operation):
+    env = install["config"] / ".env"
+    env.write_text(env.read_text(encoding="utf-8").replace(
+        f"COMPOSE_PROFILES={PROFILES}", f"COMPOSE_PROFILES={PROFILES},rag"), encoding="utf-8")
+    assert ",rag" in env.read_text(encoding="utf-8")
+    report, _ = _run(install, desk, operation, FakeCore())
+    rows = {(r.module, r.entry): r for r in report.rows}
+    personal, shared = rows[("core:rag", "qdrant-personal")], rows[("core:rag", "qdrant-shared")]
+    assert not personal.included and not shared.included
+    assert "#866" in personal.reason and "0.7.0" in personal.reason
+    assert "acl_users" in shared.reason
+    if operation == "erase":
+        assert shared.reason.startswith("not erased")
+
+
+def test_without_the_profile_rag_no_row_of_it(install, desk):
+    report, _ = _run(install, desk, "export", FakeCore())
+    assert not [r for r in report.rows if r.module == "core:rag"]

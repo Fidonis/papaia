@@ -1,0 +1,81 @@
+# Personal settings and data of the workplace for papaia Me: the declaration of the
+# personal-area contract, version 2 (papaia-kit contract/me-contract.md). Structure and
+# defaults only, never values and never secrets.
+#
+# papaia-work is a module of the papaia core (profile work), so the core keeps a copy of this
+# file as personal-settings.yaml in the profile's directory, next to the exposes entry work.me
+# (docs/development.md, "Personal settings in papaia Me"). This file is the original: work-bff
+# reads it for the module API, and tests/work-bff/test_me_declaration.py checks it against the
+# kit's schema and the contract's checks beyond the schema.
+#
+# Language and appearance are not declared here: they belong to the core service prefs.
+personal_settings:
+  api: 2
+  module: papaia-work
+  title: {de: "Arbeitsplatz", en: "Workplace"}
+  exposes: work.me
+  data:
+    summary: /api/me/data/summary
+    export: /api/me/data/export
+    erasure: self
+    categories:
+      - {id: conversations, erasure: self, erasure_endpoint: /api/me/data/conversations/erase}
+      - {id: analyses, erasure: self, erasure_endpoint: /api/me/data/analyses/erase}
+      - {id: mail_accounts, erasure: self, erasure_endpoint: /api/me/data/mail-accounts/erase}
+  groups:
+    - id: conversation
+      title: {de: "Gespräch", en: "Conversation"}
+      data_class: personal
+      settings:
+        - key: default_model
+          type: choice
+          options: runtime
+          title: {de: "Standardmodell", en: "Default model"}
+          hint: {de: "Gilt für neue Gespräche.", en: "Applies to new conversations."}
+        - key: send_on_enter
+          type: boolean
+          default: true
+          title: {de: "Mit Enter senden", en: "Send with Enter"}
+          hint: {de: "Aus: Strg+Enter sendet, Enter beginnt eine neue Zeile.",
+                 en: "Off: Ctrl+Enter sends, Enter starts a new line."}
+        - key: show_reasoning
+          type: boolean
+          default: false
+          title: {de: "Denkschritte zeigen", en: "Show reasoning"}
+        - key: default_tools
+          type: multi_choice
+          options: runtime
+          title: {de: "Werkzeuge in neuen Gesprächen", en: "Tools in new conversations"}
+    - id: notes
+      title: {de: "Notizen für das Modell", en: "Notes for the model"}
+      data_class: personal
+      settings:
+        - key: notes_enabled
+          type: boolean
+          default: true
+          title: {de: "Notizen verwenden", en: "Use notes"}
+        - key: about_me
+          type: multiline_text
+          max_length: 2000
+          default: ""
+          content: true
+          title: {de: "Über mich", en: "About me"}
+        - key: answer_style
+          type: multiline_text
+          max_length: 2000
+          default: ""
+          content: true
+          title: {de: "Antwortstil", en: "Answer style"}
+    - id: mail_accounts
+      kind: collection
+      role: accounts
+      title: {de: "Postfächer", en: "Mailboxes"}
+      data_class: personal
+      item:
+        fields:
+          - {key: name, type: text, max_length: 80, editable: false, title: {de: "Name", en: "Name"}}
+          - {key: address, type: text, max_length: 254, editable: false,
+             title: {de: "Adresse", en: "Address"}}
+      operations: [delete]
+      empty_hint: {de: "Noch kein Postfach. Ein Postfach wie Ihre Adresse bei der Arbeit richten Sie im Arbeitsplatz unter Konten und Anmeldungen ein.",
+                   en: "No mailbox yet. A mailbox such as your work address is set up in the workplace under Accounts and sign-ins."}

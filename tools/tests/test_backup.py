@@ -238,6 +238,96 @@ def test_addon_bind_dirs_skips_missing_and_read_only(tmp_path: Path):
     assert found == [(addon_path / "present").resolve()]
 
 
+@pytest.mark.parametrize(
+    ("entry", "variable"),
+    [
+        ("${MEDIA:-./data/media}:/media", "MEDIA"),
+        ("${MEDIA:-${ROOT:-./data}/media}:/media", "MEDIA"),
+        ("${MEDIA}:/media", "MEDIA"),
+        ("$MEDIA:/media", "MEDIA"),
+        # Setting the variable moves more than this folder, or nothing names it.
+        ("${ROOT:-./data}/media:/media", None),
+        ("./data/media:/media", None),
+    ],
+)
+def test_a_bind_source_names_the_variable_that_moves_it(tmp_path: Path, entry, variable):
+    addon_path = _addon(
+        tmp_path, "sample", f"services:\n  app:\n    image: stub\n    volumes:\n      - {entry}\n"
+    )
+    env = {"MEDIA": "./data/media"} if entry.startswith(("${MEDIA}", "$MEDIA")) else {}
+
+    (found,) = backup.addon_bind_sources(addon_path, env, tmp_path / "papaia-config")
+
+    assert (found.path, found.target, found.variable) == (
+        (addon_path / "data" / "media").resolve(), "/media", variable
+    )
+
+
+def _with_data_folder(tmp_path: Path, folder: str) -> tuple[Path, Path]:
+    addon_path = _addon(
+        tmp_path, "paperless",
+        """
+        services:
+          app:
+            image: stub
+            volumes:
+              - ${MEDIA_DIRECTORY:-./data/media}:/media
+        """,
+    )
+    config_dir = _config_dir(
+        tmp_path, addons=[{"name": "paperless", "path": str(addon_path), "active": True}]
+    )
+    _write(config_dir / "addons" / "paperless" / ".env", f"MEDIA_DIRECTORY={folder}\n")
+    return config_dir, addon_path
+
+
+def test_a_data_folder_that_cannot_be_reached_is_recorded_not_dropped(tmp_path: Path):
+    """The manager runs a backup in a container that sees three directories of the host: a
+    folder elsewhere was left out without a word."""
+    folder = tmp_path / "elsewhere" / "media"
+    config_dir, _ = _with_data_folder(tmp_path, str(folder))
+    backups = tmp_path / "backups"
+
+    plan = backup.build_plan(config_dir, _core_repo(tmp_path), backups)
+
+    missing = [{"addon": "paperless", "path": str(folder.resolve())}]
+    assert plan.missing_dirs == missing
+    assert [a for a in plan.artifacts if a.kind == "binddir"] == []
+    plan.snapshot.mkdir(parents=True)
+    backup.write_plan(plan)
+    plan = backup.read_plan(plan.snapshot)
+    manifest = backup.write_manifest(
+        plan.snapshot, plan, {backup.CONFIG_ARCHIVE: "ok"}, papaia_version="1.14.0"
+    )
+    assert manifest["missing_dirs"] == missing
+    assert backup.record_backup(backups, plan, manifest, "ok")["missing_dirs"] == missing
+    assert backup.load_index(backups)["backups"][0]["missing_dirs"] == missing
+
+    folder.mkdir(parents=True)
+    assert backup.build_plan(config_dir, _core_repo(tmp_path), backups).missing_dirs == []
+
+
+def test_a_folder_the_add_on_has_not_created_yet_is_not_missing(tmp_path: Path):
+    config_dir, _ = _with_data_folder(tmp_path, "")
+    plan = backup.build_plan(config_dir, _core_repo(tmp_path), tmp_path / "backups")
+    assert plan.missing_dirs == []
+
+
+def test_a_scoped_plan_names_only_the_folders_of_its_add_ons(tmp_path: Path):
+    config_dir, addon_path = _with_data_folder(tmp_path, str(tmp_path / "elsewhere"))
+    with (addon_path / "docker-compose.yml").open("a", encoding="utf-8") as handle:
+        handle.write("volumes:\n  db:\n")
+    existing = [("papaia", "papaia_keycloak-postgresql"), ("paperless", "paperless_db")]
+
+    def plan():
+        return backup.build_plan(
+            config_dir, _core_repo(tmp_path), tmp_path / "backups", existing=existing
+        )
+
+    assert backup.scope_plan(plan(), "addon:paperless").missing_dirs
+    assert not backup.scope_plan(plan(), "volume:papaia_keycloak-postgresql").missing_dirs
+
+
 def test_addon_bind_dirs_without_compose_file(tmp_path: Path):
     assert backup.addon_bind_dirs(tmp_path / "nope", {}, tmp_path) == []
 
@@ -1361,3 +1451,24 @@ def test_stamp_backup_dir_without_a_workspace_keeps_the_placeholder():
         envtree.stamp_backup_dir(tree)[""]["PAPAIA_BACKUP_DIR"]
         == envtree._BACKUP_DIR_PLACEHOLDER
     )
+
+
+def test_stamp_backup_dir_keeps_the_placeholder_path_of_a_configured_installation():
+    # An operator who chose /srv/papaia/backup chose it: a setup that wrote the root .env
+    # before keeps the value, wherever the workspace is.
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace",
+                 "PAPAIA_BACKUP_DIR": envtree._BACKUP_DIR_PLACEHOLDER}}
+    kept = envtree.stamp_backup_dir(tree, configured=True)[""]["PAPAIA_BACKUP_DIR"]
+    assert kept == envtree._BACKUP_DIR_PLACEHOLDER
+
+
+def test_stamp_backup_dir_derives_an_empty_value_even_when_configured():
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace", "PAPAIA_BACKUP_DIR": ""}}
+    derived = envtree.stamp_backup_dir(tree, configured=True)[""]["PAPAIA_BACKUP_DIR"]
+    assert derived == "/opt/workspace/backup"
+
+
+def test_stamp_backup_dir_override_wins_when_configured():
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace", "PAPAIA_BACKUP_DIR": "/mnt/old"}}
+    stamped = envtree.stamp_backup_dir(tree, override="/mnt/new", configured=True)
+    assert stamped[""]["PAPAIA_BACKUP_DIR"] == "/mnt/new"

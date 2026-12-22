@@ -66,6 +66,7 @@ import dataclasses
 import json
 import urllib.parse
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import common, security_profile
 from . import delegation_lifetime as dl
@@ -126,6 +127,15 @@ _CLIENT_HOSTS = {
     "papaia-manager": (("", "MANAGER_PUBLIC_URL"),),
 }
 
+
+# The chat's own `.env`, and the key of the root `.env` with the chat's public URL: the
+# bundle of every node of a distributed installation carries it (topology.project_node).
+_CHAT_NODE = "ai/librechat"
+_CHAT_URL_KEY = "LIBRECHAT_PUBLIC_URL"
+CHAT_ADDRESS_UNKNOWN = (
+    f"{_CHAT_CLIENT}: its public address is not known here (no {_CHAT_NODE}/.env and no "
+    f"{_CHAT_URL_KEY} in the root .env); the addresses of the client stay as they are"
+)
 
 # Every client whose addresses the core sets from its own settings (load below).
 CORE_CLIENTS = frozenset({*_CLIENT_HOSTS, "papaia-me", "oauth2-proxy"})
@@ -232,6 +242,19 @@ def _base(key: str, raw: str, https_only: bool) -> tuple[str, str]:
     return origin, parts.path.rstrip("/")
 
 
+def chat_settings(tree: dict, config_dir: Path) -> dict | None:
+    """The settings `load` reads the chat's address from: the chat's own `.env`, or, where
+    the configuration has none (Keycloak's node, while the chat runs on another), the
+    public URL in the root `.env`. None: neither is there.
+
+    `tree` alone does not tell them apart: for a missing `.env` it holds the shipped
+    example (envtree.load_config_dir_tree), whose address is the one of no installation."""
+    if (config_dir / _CHAT_NODE / ".env").is_file():
+        return tree.get(_CHAT_NODE, {})
+    url = _value(tree.get("", {}), _CHAT_URL_KEY)
+    return None if _unset(url) else {key: url for _, key in _CLIENT_HOSTS[_CHAT_CLIENT]}
+
+
 def load(
     env: dict,
     librechat: dict | None = None,
@@ -240,7 +263,8 @@ def load(
     chat: bool = True,
 ) -> Hardening:
     """The hardening target from the root `.env` merged with the Keycloak `.env` (`env`),
-    LibreChat's `.env` and the stored delegation lifetime (`lifetime`, from
+    LibreChat's settings (`librechat`, its `.env` or chat_settings above; without an
+    address the client keeps its own) and the stored delegation lifetime (`lifetime`, from
     delegation_lifetime.stored; None: the profile's default). `chat`: whether the chat's
     profile is on (chat_servers.chat_on); while it is off, the chat's client gets no
     redirect and no origin, so it signs nobody in, and the chat's address is not read.

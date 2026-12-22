@@ -42,7 +42,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, exposes, semver
+from . import client_addresses, exposes, revocations, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -130,6 +130,42 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " secret per provider entry and receiver (`security/events/<entry>/<consumer>/`)"
         " and renders it with the receiver's address into both bundles"
     ),
+    24: (
+        "module roles of the papaia-kit 0.4.0 register: an add-on may declare"
+        " `espocrm-user`, `espocrm-admin`, `paperless-user` and `paperless-admin` in"
+        " `exposes[].roles`, and the realm sync creates them; the tool server client"
+        " `mcp-espocrm` and its exchange scope `aud-mcp-espocrm` come from the same"
+        " register; every exchange scope carries the flat `roles` claim, so a tool server"
+        " can check the module role of an exchanged token; every `mcp-*` audience of the"
+        " register is an audit source"
+    ),
+    25: (
+        "`checks:` (docs/alerting.md): an add-on declares health checks, each a command run"
+        " in the running container of one of its services; the core runs them on an interval"
+        " and mails the operator when one fails"
+        ),
+    26: (
+        "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
+        " service a `personal_settings` declaration of contract 2 names through its"
+        " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
+        " the `endpoint` of contract 1; ADR 0044)"
+    ),
+    27: (
+        "`revocations:`: an add-on names the services that run the kit's check chain; while"
+        " the profile `lifecycle` is on the core mounts the signed revocation list read-only"
+        " into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`"
+        " (ADR 0043)"
+    ),
+    28: (
+        "a service account in `exposes[].service_accounts[]` may name the audience"
+        " `papaia-people`, and `module_members.fields` the fields of a person it needs: after"
+        " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
+        " (docs/people.md)"
+    ),
+    29: (
+        "`networks.audit`: an internal network of the add-on for its audit rows, which only"
+        " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -171,15 +207,30 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 23 would install the add-on and never provision the secret or the
     # address its events need.
     "events": 23,
+    # A core below 25 would install the add-on and never run its checks, so a failing
+    # service would stay silent.
+    "checks": 25,
+    # A core below 27 would install the add-on and mount no revocation list, so a
+    # deactivated person would keep access until the token expires.
+    "revocations": 27,
+    # A core below 28 refuses the whole realm sync over an account with this audience.
+    "exposes.service_accounts.audiences.papaia-people": 28,
+    "module_members": 28,
+    # A core below 29 would start the add-on without putting papaia-audit on the network,
+    # and the tool server's audit rows would wait in its outbox for good.
+    "networks.audit": 29,
 }
 
 INGRESS_AXIS = "integration.nginx"
 ISOLATED_AXIS = "networks.isolated"
+AUDIT_AXIS = "networks.audit"
 JOIN_AXIS = "networks.join_addons"
 ERASURE_JOURNAL_AXIS = "erasure_journal"
 EXPOSES_AXIS = "exposes"
 KNOWLEDGE_AXIS = "knowledge"
 EVENTS_AXIS = "events"
+CHECKS_AXIS = "checks"
+REVOCATIONS_AXIS = revocations.MANIFEST_KEY
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
 
 MODE_ENFORCE = "enforce"
@@ -292,6 +343,9 @@ NEVER_ATTACHABLE = frozenset(
         # The chat relay holds the chat token for one call: the chat alone calls it, and
         # the core alone decides which add-on networks it joins (ADR 0029).
         "papaia-chat-relay",
+        # The layout extractor of the RAG system reads foreign documents on an internal
+        # network with the ingester as its one peer (docs/rag.md).
+        "qdrant-ingest-docling",
     }
 )
 
@@ -302,6 +356,11 @@ NEVER_ATTACHABLE = frozenset(
 # mail relay or anything of the add-on. The set is closed on purpose: widening it is a
 # new contract generation with its own decision record.
 ISOLATED_ATTACHABLE = frozenset({"litellm"})
+
+# The one core service on an add-on's audit network (addon_api 29): the tool server
+# reaches papaia-audit there, and papaia-audit reaches nothing else of the add-on.
+AUDIT_SERVICE = "papaia-audit"
+_AUDIT_FIELDS = frozenset({"network", "services"})
 
 # The core profiles an add-on docks onto softly (addon_api 21): the chat is optional. An
 # add-on that attaches one of their services stays compatible while the profile is off,
@@ -345,6 +404,14 @@ def resolve_core_networks(repo_root: Path) -> frozenset[str] | None:
     return frozenset(names)
 
 
+def _addon_network_re(name: str) -> re.Pattern[str]:
+    """A network name scoped to the add-on `name`, in template or default spelling."""
+    return re.compile(
+        r"^(?:\$\{PAPAIA_PROJECT:-papaia\}|papaia)-" + re.escape(name)
+        + r"-[a-z0-9][a-z0-9_.-]{0,62}$"
+    )
+
+
 def isolated_networks(
     manifest: dict, core_networks: frozenset[str] | None = None
 ) -> list[tuple[str, list[str]]]:
@@ -373,10 +440,7 @@ def isolated_networks(
     name = manifest.get("name")
     if not isinstance(name, str) or not _REQUIREMENT_NAME_RE.match(name):
         raise ValueError("networks.isolated needs a valid add-on `name`")
-    scoped = re.compile(
-        r"^(?:\$\{PAPAIA_PROJECT:-papaia\}|papaia)-" + re.escape(name)
-        + r"-[a-z0-9][a-z0-9_.-]{0,62}$"
-    )
+    scoped = _addon_network_re(name)
     taken: dict[str, str] = {}
     for key in ("app_network",):
         if isinstance(networks.get(key), str):
@@ -429,6 +493,154 @@ def isolated_networks(
         taken[resolved] = where
         result.append((network, list(attach)))
     return result
+
+
+def audit_network(
+    manifest: dict, core_networks: frozenset[str] | None = None
+) -> tuple[str, list[str]] | None:
+    """The `networks.audit` entry (addon_api 29) as (network, [add-on service, ...]);
+    None when the key is absent.
+
+    The entry is `{network, services}` and nothing else. `network` follows the template
+    rule of `networks.isolated` and is no other network of the add-on or of the core;
+    `services` lists services of the add-on's own compose file, at least one, each once.
+    With the entry, `networks.attach` must not name AUDIT_SERVICE: it would put
+    papaia-audit back on the app network. Raises ValueError. Whether the compose file
+    agrees is checked by `check_audit_network`, which needs the add-on's directory."""
+    networks = manifest.get("networks")
+    if not isinstance(networks, dict) or networks.get("audit") is None:
+        return None
+    where = "networks.audit"
+    entry = networks["audit"]
+    if not isinstance(entry, dict):
+        raise ValueError(f"{where} must be a mapping with `network` and `services`")
+    unknown = sorted(str(key) for key in set(entry) - _AUDIT_FIELDS)
+    if unknown:
+        raise ValueError(f"{where} has unknown field(s): {', '.join(unknown)}")
+    name = manifest.get("name")
+    if not isinstance(name, str) or not _REQUIREMENT_NAME_RE.match(name):
+        raise ValueError(f"{where} needs a valid add-on `name`")
+    network = entry.get("network")
+    if not isinstance(network, str) or not network:
+        raise ValueError(f"{where}.network must be a network name")
+    if not _addon_network_re(name).match(network):
+        raise ValueError(
+            f"{where}.network {network!r} must be scoped to the add-on:"
+            f" ${{PAPAIA_PROJECT:-papaia}}-{name}-..."
+        )
+    resolved = _with_defaults(network)
+    if resolved in (core_networks or frozenset()) | _DOCKER_NETWORKS | {"papaia-net"}:
+        raise ValueError(f"{where}.network {network!r} is a core network")
+    others = [(networks.get("app_network"), "the add-on's app_network")]
+    egress = networks.get("egress")
+    if isinstance(egress, dict):
+        others.append((egress.get("network"), "the add-on's egress network"))
+    isolated = networks.get("isolated")
+    for index, other in enumerate(isolated if isinstance(isolated, list) else ()):
+        if isinstance(other, dict):
+            others.append((other.get("network"), f"networks.isolated[{index}]"))
+    for other, kind in others:
+        if isinstance(other, str) and _with_defaults(other) == resolved:
+            raise ValueError(f"{where}.network {network!r} is {kind}")
+    services = entry.get("services")
+    if not isinstance(services, list) or not services:
+        raise ValueError(f"{where}.services must list at least one service")
+    if not all(isinstance(service, str) and service for service in services):
+        raise ValueError(f"{where}.services must list service names")
+    twice = sorted({service for service in services if services.count(service) > 1})
+    if twice:
+        raise ValueError(f"{where}.services names {', '.join(twice)} twice")
+    attach = networks.get("attach")
+    if attach and not isinstance(attach, list):
+        # The render reads any other shape as a list of names, so it could still name
+        # AUDIT_SERVICE.
+        raise ValueError(f"networks.attach must be a list when {where} is set")
+    if isinstance(attach, list) and AUDIT_SERVICE in attach:
+        raise ValueError(
+            f"networks.attach must not name '{AUDIT_SERVICE}' when {where} is set: it"
+            " would put it on the app_network"
+        )
+    return network, list(services)
+
+
+def check_audit_network(entry: tuple[str, list[str]] | None, addon_path: Path) -> None:
+    """The add-on's own compose file must create the audit network with `internal: true`
+    (and not as `external`) and put exactly the services of the entry on it, so that
+    papaia-audit shares a network with nothing else. Raises ValueError."""
+    if entry is None:
+        return
+    network, listed = entry
+    compose = addon_path / "docker-compose.yml"
+    doc: object = None
+    if compose.is_file():
+        try:
+            doc = yaml.safe_load(compose.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise ValueError(f"{compose.name} is not valid YAML: {exc}") from None
+    declared = doc.get("networks") if isinstance(doc, dict) else None
+    services = doc.get("services") if isinstance(doc, dict) else None
+    declared = declared if isinstance(declared, dict) else {}
+    services = services if isinstance(services, dict) else {}
+    pulled = isinstance(doc, dict) and "include" in doc
+    if pulled or any(isinstance(body, dict) and "extends" in body for body in services.values()):
+        # Services of another file could join the network unseen.
+        raise ValueError(
+            "networks.audit: the add-on's docker-compose.yml must not use `include` or"
+            " `extends`: the services they pull in cannot be checked"
+        )
+    keys = {
+        key: config for key, config in declared.items()
+        if isinstance(config, dict) and isinstance(config.get("name"), str)
+        and _with_defaults(config["name"]) == _with_defaults(network)
+    }
+    if not keys or any(
+        config.get("internal") is not True or config.get("external") for config in keys.values()
+    ):
+        raise ValueError(
+            "networks.audit: the add-on's docker-compose.yml must create the network"
+            f" {network!r} (as its `name:`) with internal: true"
+        )
+    if "default" in keys:
+        # Every service that names no network joins `default`, so the list could not be
+        # told from what the compose file really puts there.
+        raise ValueError(
+            "networks.audit: the audit network must not be the compose network `default`"
+        )
+    listed_containers = {
+        body["container_name"]
+        for service, body in services.items()
+        if service in listed
+        and isinstance(body, dict)
+        and isinstance(body.get("container_name"), str)
+    }
+    joined, sharing = set(), []
+    for service, body in services.items():
+        body = body if isinstance(body, dict) else {}
+        on = body.get("networks")
+        if isinstance(on, (list, dict)) and any(key in on for key in keys):
+            joined.add(service)
+        # A service in the network namespace of a listed one is on the network as well,
+        # named by its service or by its container.
+        mode = body.get("network_mode")
+        if isinstance(mode, str) and (
+            mode.removeprefix("service:") in listed
+            or (mode.startswith("container:") and mode[len("container:"):] in listed_containers)
+        ):
+            sharing.append(str(service))
+    missing = [service for service in listed if service not in joined]
+    if missing:
+        raise ValueError(
+            "networks.audit.services names " + ", ".join(f"'{s}'" for s in missing)
+            + ", which the add-on's docker-compose.yml does not put on the network"
+        )
+    extra = sorted(str(service) for service in joined.difference(listed))
+    extra += sorted(sharing)
+    if extra:
+        raise ValueError(
+            "networks.audit: only the services it names may be on the network, but the"
+            " add-on's docker-compose.yml also puts " + ", ".join(f"'{s}'" for s in extra)
+            + " there"
+        )
 
 
 def check_isolated_internal(
@@ -624,6 +836,12 @@ def check_join_offer(
         ):
             raise ValueError(f"{where}.network {join.network!r} is an isolated network of"
                              f" '{join.addon}'")
+    audit = networks.get("audit")
+    if isinstance(audit, dict) and isinstance(audit.get("network"), str) and (
+        _with_defaults(audit["network"]) == wanted
+    ):
+        raise ValueError(f"{where}.network {join.network!r} is the audit network of"
+                         f" '{join.addon}'")
     compose = target_path / "docker-compose.yml"
     doc: object = None
     if compose.is_file():
@@ -793,13 +1011,27 @@ def _validate_ingress_entries(entries: list) -> None:
             raise ValueError(f"{where}.max_body must be a size such as 10m")
 
 
+def _lists_persons(exposes: object) -> bool:
+    """Whether a service account of `exposes[]` names the audience papaia-people."""
+    for entry in exposes if isinstance(exposes, list) else ():
+        accounts = entry.get("service_accounts") if isinstance(entry, dict) else None
+        for account in accounts if isinstance(accounts, list) else ():
+            audiences = account.get("audiences") if isinstance(account, dict) else None
+            if isinstance(audiences, list) and "papaia-people" in audiences:
+                return True
+    return False
+
+
 def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     """The generation-gated keys a manifest uses, as (key, generation) in
     GENERATION_FEATURES order. Raises ValueError for a malformed
     `integration.nginx`; the other keys are only detected here, their schema
     is checked where they are rendered."""
     used: list[tuple[str, int]] = []
-    for key in ("exposes", "personal_settings", "pki", "volumes", "events"):
+    for key in (
+        "exposes", "personal_settings", "pki", "volumes", "events", "checks", "revocations",
+        "module_members",
+    ):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
     networks = manifest.get("networks")
@@ -826,6 +1058,8 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
                 used.append((f"actions.{name}", GENERATION_FEATURES[f"actions.{name}"]))
     if isinstance(networks, dict) and networks.get("isolated") is not None:
         used.append(("networks.isolated", GENERATION_FEATURES["networks.isolated"]))
+    if isinstance(networks, dict) and networks.get("audit") is not None:
+        used.append(("networks.audit", GENERATION_FEATURES["networks.audit"]))
     joins = networks.get("join_addons") if isinstance(networks, dict) else None
     for index, entry in enumerate(joins if isinstance(joins, list) else ()):
         # Named per entry, so the generation gate names the entry it refuses.
@@ -841,6 +1075,11 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
             ))
     if manifest.get(client_addresses.KEY) is not None:
         used.append((client_addresses.KEY, GENERATION_FEATURES[client_addresses.KEY]))
+    if _lists_persons(manifest.get("exposes")):
+        used.append((
+            "a service account with the audience papaia-people",
+            GENERATION_FEATURES["exposes.service_accounts.audiences.papaia-people"],
+        ))
     if isinstance(actions, dict):
         for name, spec in actions.items():
             # Named per action, so the generation gate names the action it refuses.
@@ -973,6 +1212,15 @@ def evaluate_addon(
     except ValueError as exc:
         return CompatResult(name, STATUS_ERROR, axis=ISOLATED_AXIS, reason=str(exc))
 
+    # The audit network (generation 29): as strict, since it decides what papaia-audit
+    # can reach of the add-on.
+    try:
+        audit = audit_network(manifest, core.networks)
+        if addon_path is not None:
+            check_audit_network(audit, addon_path)
+    except ValueError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=AUDIT_AXIS, reason=str(exc))
+
     # Offered networks (generation 17): an entry that names a core network, a network not
     # scoped to its target, or a manifest an older core would read as a join of the
     # target's app_network is malformed. Whether the target offers the network is checked
@@ -990,6 +1238,18 @@ def evaluate_addon(
         events.check_manifest(manifest, name, addon_path)
     except events.EventsError as exc:
         return CompatResult(name, STATUS_ERROR, axis=EVENTS_AXIS, reason=str(exc))
+
+    # Declared checks (generation 25): a declaration the core cannot run (an unknown field,
+    # a `schedule:` instead of `every:`, an interval out of range) or a check on a service
+    # the add-on's compose file does not have is malformed, whatever the core serves.
+    from . import checks  # checks reaches deployment, which imports this module
+
+    try:
+        checks.check_manifest(
+            manifest, name, checks.compose_services(addon_path) if addon_path else None
+        )
+    except checks.ChecksError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=CHECKS_AXIS, reason=str(exc))
 
     # Sign-in addresses (generation 18): a client the add-on does not own, a core client, a
     # client that signs nobody in through the browser, an unknown host key or a path that
@@ -1017,10 +1277,45 @@ def evaluate_addon(
                 + "; ".join(mounts),
             )
 
+    # The revocation list (ADR 0043): a declaration that does not parse or names a service
+    # the compose file does not have is malformed, and only the core mounts the volumes of
+    # the list, so not even --force lets a compose file in that does.
+    try:
+        revocations.declared_services(manifest)
+        if addon_path is not None:
+            unknown = revocations.unknown_services(manifest, addon_path)
+            if unknown:
+                raise revocations.RevocationsError(
+                    f"{revocations.MANIFEST_KEY}: the add-on's compose file has no service "
+                    + ", ".join(f"'{service}'" for service in unknown)
+                )
+            own = revocations.compose_problems(addon_path)
+            if own:
+                raise revocations.RevocationsError(
+                    "the volumes of the revocation list are mounted by the core only"
+                    f" (declare the service under {revocations.MANIFEST_KEY}:): "
+                    + "; ".join(own)
+                )
+    except revocations.RevocationsError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
+
     warnings: list[str] = []
+    # ADR 0043, 6: an entry that accepts persons is served by a server that runs the kit's check
+    # chain, whose revocation step has no list without the mount `revocations:` asks for.
+    persons = revocations.person_entries(manifest)
+    if persons and manifest.get(revocations.MANIFEST_KEY) is None:
+        warnings.append(
+            f"exposes: {', '.join(persons)} accept(s) persons, but the add-on declares no"
+            f" `{revocations.MANIFEST_KEY}:`; its server then checks tokens without the"
+            " revocation list of papaia-lifecycle (addon_api 27)"
+        )
     if isolated and addon_path is None:
         warnings.append(
             "networks.isolated: internal: true not checked without the add-on's directory"
+        )
+    if audit and addon_path is None:
+        warnings.append(
+            "networks.audit: the add-on's compose file not checked without its directory"
         )
     if features and generations is not None:
         for key, generation in features:
@@ -1053,6 +1348,8 @@ def evaluate_addon(
     attach = (manifest.get("networks") or {}).get("attach") or []
     if attach and not isinstance(attach, list):
         return CompatResult(name, STATUS_ERROR, reason="networks.attach must be a list")
+    if audit:
+        attach = [*attach, AUDIT_SERVICE]
     if attach and core.services is not None and status in (STATUS_OK, STATUS_UNKNOWN):
         unknown = [service for service in attach if service not in core.services]
         sealed = [service for service in attach if service in NEVER_ATTACHABLE]

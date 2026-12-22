@@ -56,7 +56,16 @@ TEST_BACKEND_CEILING = "internal"
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096
 MAX_CONTEXT = 16_777_216
-ALIAS_RE = re.compile(r"papaia-[a-z0-9-]{1,40}")
+# A model name of the gateway: any `model_name` of LiteLLM's model list, the shipped
+# `papaia-<purpose>` aliases as well as names the operator adds (kit exposes.v1
+# `models.needs[].alias`). No `*`: a wildcard route would reach any model of a provider.
+# src/ai/litellm/papaia_hooks.py carries the same pattern.
+ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# The model names the catalog lists. A reader of kit 0.4.0 or older refuses the whole
+# catalog when it meets a model name without the prefix, so the core lists only the
+# prefixed names until every module of a suite reads the catalog with a kit that takes any
+# model name. The route file, the class guard and the module needs take every name.
+CATALOG_ALIAS_RE = re.compile(r"papaia-[a-z0-9-]{1,40}")
 # The features of an alias the overlay names none for, by its purpose.
 PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
     "papaia-chat": ("chat", "tools", "stream"),
@@ -291,8 +300,9 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
 
 
 def routes_of(config: object) -> dict[str, str]:
-    """Alias -> class of a rendered configuration, sorted; every alias entry must carry a
-    class of the scale (the lowest counts when an alias has several entries)."""
+    """Model name -> class of a rendered configuration, sorted; every entry with a model
+    name must carry a class of the scale (the lowest counts when a name has several
+    entries)."""
     found: dict[str, list[str]] = {}
     for entry in _entries(config):
         name = entry["model_name"]
@@ -358,7 +368,7 @@ def read_route_file(config_dir: Path) -> dict[str, str]:
         raise ModelRoutesError(f"{where}: routes must be a mapping")
     for alias, value in routes.items():
         if not ALIAS_RE.fullmatch(alias):
-            raise ModelRoutesError(f"{where}: {shown(alias)} is not an alias")
+            raise ModelRoutesError(f"{where}: {shown(alias)} is not a model name")
         check_class(value, f"{where}: routes[{alias}]")
     return dict(routes)
 
@@ -486,11 +496,25 @@ def _entry_context(alias: str, entry: dict, info: dict, shipped: dict[str, int])
     return DEFAULT_CONTEXT
 
 
+def embedding_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration that serve embeddings, sorted: a name with
+    at least one deployment whose features name `embeddings` (`papaia-embed`, a LocalAI
+    model with `embeddings: true`, an entry with `model_info.mode: embedding` or with
+    `model_info.papaia_features` naming it). ModelRoutesError for malformed features."""
+    found: set[str] = set()
+    for entry in _entries(config):
+        name = entry["model_name"]
+        if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
+            found.add(name)
+    return sorted(found)
+
+
 def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
-    """The `models` block of the platform catalog: one kit `ModelAlias` per alias of the
-    rendered configuration, sorted by alias; empty without the gateway profile or before
-    the first render. An alias with several deployments shows what all of them offer: the
-    common features, the smallest context and the lowest class."""
+    """The `models` block of the platform catalog: one kit `ModelAlias` per model name of
+    the rendered configuration the catalog lists (CATALOG_ALIAS_RE), sorted by name; empty
+    without the gateway profile or before the first render. A name with several deployments
+    shows what all of them offer: the common features, the smallest context and the lowest
+    class."""
     config_dir = Path(config_dir)
     if not gateway_on(config_dir) or not (config_dir / LITELLM_CONFIG).is_file():
         return []
@@ -499,7 +523,7 @@ def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
     shipped = _shipped_contexts((Path(repo_root) / _SHIPPED_MODELS).resolve())
     grouped: dict[str, list[dict]] = {}
     for entry in _entries(config):
-        if ALIAS_RE.fullmatch(entry["model_name"]):
+        if CATALOG_ALIAS_RE.fullmatch(entry["model_name"]):
             grouped.setdefault(entry["model_name"], []).append(entry)
     models = []
     for alias in sorted(grouped):

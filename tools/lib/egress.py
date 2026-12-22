@@ -368,6 +368,10 @@ def claims_of(manifest: dict, fallback: str, config_dir: Path) -> list[tuple[str
             found.append(
                 (gen_override.resolve_app_network(raw, config_dir), name, "isolated network")
             )
+    audit = networks.get("audit")
+    if isinstance(audit, dict) and isinstance(audit.get("network"), str):
+        raw = audit["network"]
+        found.append((gen_override.resolve_app_network(raw, config_dir), name, "audit network"))
     return found
 
 
@@ -487,7 +491,8 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         }
         for d in declarations(config_dir, repo_root)
     ]
-    # The test stack's hosted model: LiteLLM is one more source, allowed to its one host.
+    # A model outside the stack (a declared inference host, or the test stack's hosted
+    # model): LiteLLM is one more source, allowed to exactly those hosts.
     try:
         gateway = hosted_model.egress_source(config_dir, repo_root)
     except hosted_model.HostedModelError as exc:
@@ -496,9 +501,12 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == gateway["name"] for s in sources):
             raise EgressError(
                 f"add-on '{gateway['name']}': networks.egress: the name is the source of the"
-                " model gateway while the hosted test model is on"
+                " model gateway while it has a route outside the stack"
             )
-        sources.append(gateway)
+        # The ranges the operator opened for the gateway, next to the declared addresses.
+        _refuse_targets_in_pool(env, {gateway["name"]: gateway["internal"]})
+        ranges = {*gateway["internal"], *opened.get(gateway["name"], [])}
+        sources.append({**gateway, "internal": sorted(ranges)})
     # papaia-audit to its SIEM target, while one is set (lib/audit.py).
     from . import audit
 
@@ -574,8 +582,6 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             },
             "networks": {network: {"external": True}},
         }
-        common.atomic_write(
-            out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
-        )
+        common.atomic_write(out, common.generated_override_text(override))
         written.append(out)
     return written

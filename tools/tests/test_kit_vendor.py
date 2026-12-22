@@ -53,19 +53,19 @@ def _suite_kit() -> dict:
 # one commit; only commit and checksums tell the published build from superseded ones, so the
 # record is pinned here in full and `kit.lock` and the vendored files must equal it.
 KIT_RELEASE = {
-    "version": "0.3.1",
-    "commit": "b2fbce57f766bf0b65737d66efe33b65fc0d5741",
-    "source_date_epoch": 1796974643,
+    "version": "0.4.1",
+    "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd",
+    "source_date_epoch": 1797486069,
 }
 KIT_RELEASE_SHA256 = {
-    "papaia-kit-0.3.1.tgz": "b6a8620efe6676be6d2a8f8a1a763626a09f874dac805152ca4faaecddd53e36",
-    "papaia-kit-refimg-0.3.1.tar.gz": (
-        "81983094cfe36c76839d0a92190f600336644379f5d1e63b3fbbe070deabce82"
+    "papaia-kit-0.4.1.tgz": "a08be3efc8299c11011943ba2186f06d0e43e339d18a93f5e0e73f043a2767df",
+    "papaia-kit-refimg-0.4.1.tar.gz": (
+        "56a6590b466380de62da7a86821d6167a5b85082247c9fede32705a5ac45e52e"
     ),
-    "papaia_kit-0.3.1-py3-none-any.whl": (
-        "cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c"
+    "papaia_kit-0.4.1-py3-none-any.whl": (
+        "53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2"
     ),
-    "papaia_kit-0.3.1.tar.gz": "fb6e8b43fcd8ee0eca31fb4d829024cfddfe5fee8964b06f4c3001de9163c6d9",
+    "papaia_kit-0.4.1.tar.gz": "ba0d826012c27c22ab7218e0657bd8091952c7fc89121b87fe495f1ec99f9728",
 }
 # The release build records the other repos of the suite may vendor (version, commit and
 # sha256 of the wheel). A repo keeps the kit release it was built with until it vendors a
@@ -86,14 +86,24 @@ KIT_BUILDS = {
         "commit": "99bf55e9e26c980d6761af03b6ad1d4f91d9931d",
         "wheel_sha256": "0c84ad9eadac4ca28047cac21774c18a47c9642eee5e9ad47fa5f1dc2547bb7d",
     },
+    "0.3.1": {
+        "version": "0.3.1",
+        "commit": "b2fbce57f766bf0b65737d66efe33b65fc0d5741",
+        "wheel_sha256": "cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c",
+    },
+    "0.4.0": {
+        "version": "0.4.0",
+        "commit": "0327a36243ff414018b6253446c5c4c343dc2729",
+        "wheel_sha256": "b303b52b9d0cb2f4fc4def2f4f2800a23052d6a0c710dff00981b714a5d6fc68",
+    },
     KIT_RELEASE["version"]: {
         "version": KIT_RELEASE["version"],
         "commit": KIT_RELEASE["commit"],
-        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.3.1-py3-none-any.whl"],
+        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.4.1-py3-none-any.whl"],
     },
 }
 # The files of the release the core vendors: the wheel it installs and its source tarball.
-VENDORED = ("papaia_kit-0.3.1-py3-none-any.whl", "papaia_kit-0.3.1.tar.gz")
+VENDORED = ("papaia_kit-0.4.1-py3-none-any.whl", "papaia_kit-0.4.1.tar.gz")
 VENDOR = TOOLS / "vendor" / "papaia-kit"
 
 
@@ -216,7 +226,7 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 # dependency at their release tag. Their entry carries neither `kit` nor `kit_build`, so
 # `pk-check bom` counts them out and nothing names a kit build for them. A repo that
 # starts to vendor the kit leaves this set and names the release build record.
-VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac"}
+VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac", "espocrm-mcp-rbac"}
 
 # Repos of the suite whose release tag vendors an earlier build of the kit release instead
 # of its release build record, as their kit.lock names it. None in suite 1.10.1:
@@ -284,9 +294,10 @@ def test_the_candidate_suite_names_every_component_of_the_candidate_row():
     matrix = yaml.safe_load((REPO / "compat" / "suite.yaml").read_text(encoding="utf-8"))
     candidate = _suite_row(matrix)
     # Components that are not their repo's name: the manager and the Paperless add-on.
-    # The Qdrant add-ons ship in papaia-addons as well (ADR 0004).
+    # The Qdrant and EspoCRM add-ons ship in papaia-addons as well (ADR 0004).
     repo_of = {"manager": "papaia-manager", "paperless": "papaia-addons",
-               "qdrant": "papaia-addons", "qdrant-connect": "papaia-addons"}
+               "qdrant": "papaia-addons", "qdrant-connect": "papaia-addons",
+               "espocrm": "papaia-addons"}
     names = {repo["name"] for repo in _suite_kit()["repos"]}
     missing = {repo_of.get(c, c) for c in candidate["versions"]} - names
     assert missing == set()

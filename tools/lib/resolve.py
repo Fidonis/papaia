@@ -58,6 +58,8 @@ class SetupArgs:
     localai_runtime: str | None = None
     enable_manager: bool | None = None  # None = sticky / no change
     enable_rag: bool | None = None  # None = sticky / no change
+    # The layout extractor docling-serve of the profile rag (rag-docling); None = sticky.
+    enable_rag_docling: bool | None = None
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
@@ -441,6 +443,79 @@ def _resolve_external_oidc_issuer(args: SetupArgs) -> str:
     )
 
 
+COOKIE_DOMAIN_KEY = "PAPAIA_COOKIE_DOMAIN"
+# The modules a person moves between: each sets the frame cookies pk_ui (language,
+# appearance, etag of prefs) and pk_sidebar for this domain (papaia-kit shell.md section 7).
+_COOKIE_HOSTS = ("MANAGER_PUBLIC_URL", "ME_PUBLIC_URL", "WORK_PUBLIC_URL")
+_COOKIE_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# Parents under which unrelated parties register names. A browser drops a cookie whose
+# domain is on its public suffix list, also for the host that sets it, so a change of the
+# language would be lost everywhere. The core ships no copy of that list: these are the
+# second-level registries of country domains (`co.uk`, `or.at`) and common dynamic DNS
+# zones. A shared zone that is missing here costs the same, never more: no secret is in
+# the cookies.
+_REGISTRY_LABELS = frozenset(
+    "ac co com edu gob gouv gov govt gv mil ne net nom or org sch".split()
+)
+_SHARED_ZONES = frozenset(
+    "ddns.net dedyn.io duckdns.org dyndns.org myfritz.net nip.io no-ip.org sslip.io "
+    "synology.me traefik.me".split()
+)
+
+
+def _registry_suffix(domain: str) -> bool:
+    """Whether names directly below `domain` belong to unrelated parties."""
+    labels = domain.split(".")
+    return domain in _SHARED_ZONES or (
+        len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _REGISTRY_LABELS
+    )
+
+
+def _apps_share_the_site(root: dict[str, str]) -> bool:
+    """Whether Studio's app host is `apps.<domain>` on the platform's own site. Host values
+    the edge refuses count as such: no cookie domain until they are corrected."""
+    try:
+        return ingress.host_scheme(root).single_site
+    except ingress.IngressError:
+        return True
+
+
+def cookie_domain(root: dict[str, str]) -> str:
+    """PAPAIA_COOKIE_DOMAIN: the common parent domain of the person-facing modules, so a
+    change of language, appearance or sidebar in one of them reaches the others at their
+    next page (Fidonis/papaia#716). Always derived, never asked.
+
+    Empty, and every module keeps a cookie for its own host, when fewer than two different
+    host names serve the modules, when their parents differ, when the parent is a single
+    label (`localhost`, a top-level domain), an address or a registry suffix
+    (`_registry_suffix`), or when Studio's app hosts would receive the cookies: the parent
+    is the app domain (INGRESS_APP_DOMAIN) or lies inside it, or the apps share the
+    platform's site (INGRESS_APP_SINGLE_SITE without an app domain, `apps.<domain>`), where
+    every platform cookie stays host-only (lib/edge_guard.py). The cookies carry no person
+    and no secret."""
+    hosts = set()
+    for key in _COOKIE_HOSTS:
+        value = root.get(key, "")
+        if not value or common.is_placeholder(value):
+            continue
+        hosts.add((urlsplit(value).hostname or "").lower())
+    parents = {host.partition(".")[2] for host in hosts}
+    if len(hosts) < 2 or len(parents) != 1:
+        return ""
+    (parent,) = parents
+    labels = parent.split(".")
+    if len(labels) < 2 or not all(_COOKIE_LABEL.fullmatch(label) for label in labels):
+        return ""
+    if labels[-1].isdigit() or _registry_suffix(parent):
+        return ""
+    app_domain = root.get(ingress.APP_DOMAIN_KEY, "").strip().lower().rstrip(".")
+    if app_domain and (parent == app_domain or parent.endswith("." + app_domain)):
+        return ""
+    if _apps_share_the_site(root):
+        return ""
+    return parent
+
+
 def _me_public_url(
     root: dict[str, str],
     args: SetupArgs,
@@ -505,7 +580,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
         # Already sticky from a prior run -- advanced user manages their own
         # IdP config by hand. Never clobber it, regardless of what
         # args.auth_provider says this run (re-passing the same value is a
-        # no-op; nothing to prompt for).
+        # no-op; nothing to prompt for). The cookie domain is none of it: it follows the
+        # stored addresses, also for an installation from before the key existed.
+        root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
         return tree
 
     root["AUTH_PROVIDER"] = auth_provider
@@ -753,6 +830,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Workplace public URL (host name only, see _work_public_url) ---
     root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- Domain of the frame cookies pk_ui and pk_sidebar (see cookie_domain) ---
+    root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
 
     # --- NPM admin public URL ---
     # Always derived regardless of REVERSE_PROXY_PROVIDER: resolve_reverse_proxy
@@ -1340,6 +1420,34 @@ def resolve_rag(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_rag:
         _refuse_conflicting_rag_addons(args.config_dir)
     return _toggle_profile(tree, "rag", args.enable_rag)
+
+
+# The optional layout extractor of the profile rag (src/ai/rag/docker-compose.yml) and
+# the address the ingester reads it from, in ai/rag/.env (its env_file).
+RAG_DOCLING_PROFILE = "rag-docling"
+RAG_DOCLING_URL = ("ai/rag", "QI_DOCLING_URL", "http://qdrant-ingest-docling:5001")
+
+
+def resolve_rag_docling(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the profile `rag-docling` (docling-serve beside Tika, docs/rag.md) and
+    the ingester's QI_DOCLING_URL with it. Sticky when `enable_rag_docling` is None; it
+    needs the profile rag and goes when rag is switched off."""
+    profiles = [p for p in tree.setdefault("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
+    enabled = args.enable_rag_docling
+    if enabled is None:
+        if RAG_DOCLING_PROFILE not in profiles or "rag" in profiles:
+            return tree
+        enabled = False
+    if enabled and "rag" not in profiles:
+        raise SetupError("--rag-docling needs the RAG system: add --rag.")
+    tree = _toggle_profile(tree, RAG_DOCLING_PROFILE, enabled)
+    directory, key, url = RAG_DOCLING_URL
+    rag_env = tree.setdefault(directory, {})
+    if enabled:
+        rag_env[key] = url
+    else:
+        rag_env.pop(key, None)
+    return tree
 
 
 def resolve_voice(tree: EnvTree, args: SetupArgs) -> EnvTree:

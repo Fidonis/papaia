@@ -115,6 +115,17 @@ and overrides). As with the other add-on networks, `papaia-ctl start` starts the
 when given `--addons` and skips an override whose network is missing. In a distributed
 installation the attachment is picked up by the next `papaia-ctl start` of the controller.
 
+`addon upgrade` and `addon rollback` do the same for the version the add-on runs afterwards,
+once its containers are recreated and before the core services, proxy hosts and realm are
+connected: `papaia-egress` joins the egress network of a version that declares `egress`, and
+leaves the one it was on when the version has none (the render removes the attachment, and the
+proxy is recreated without it). This happens only on a single host, with the core and
+`papaia-egress` running, and for an add-on that was recreated; with `--no-restart`, for an
+add-on that does not run, with the core down or in a distributed installation nothing of the core
+is touched, and the next `papaia-ctl start` sets it. A step that fails warns and names
+`papaia-ctl start`; the upgrade or rollback stays completed. After a rollback the network the
+newer version created stays until it is removed by hand (`docker network rm`).
+
 ## Protected hosts (operators)
 
 `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` is created empty on the first render. Each
@@ -157,10 +168,12 @@ render it; the running proxy applies it within five seconds of the render.
 
 `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml` is created empty on the first
 render. An entry opens address ranges inside the company network for the add-ons it names.
-Two services of the stack are sources of their own and are named the same way: `papaia-audit`
-for an internal SIEM target ([audit.md](audit.md)) and `lifecycle` for a directory at a
-private address in the status sync of the federation
-([federation.md](federation.md#the-directory-at-a-private-address)):
+Three services of the stack are sources of their own and are named the same way: `papaia-audit`
+for an internal SIEM target ([audit.md](audit.md)), `lifecycle` for a directory at a private
+address in the status sync of the federation
+([federation.md](federation.md#the-directory-at-a-private-address)) and `litellm` for a declared
+inference host whose name resolves to a private address
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)):
 
 ```yaml
 - name: company-llm
@@ -172,7 +185,7 @@ private address in the status sync of the federation
 |---|---|
 | `name` | Short name, lower case (`a-z`, `0-9`, `-`, `_`, `.`) |
 | `ranges` | IP addresses or address ranges (CIDR). Required, not empty |
-| `addons` | The add-ons, or the sources `papaia-audit` and `lifecycle`, that may reach them. Required, not empty |
+| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle` and `litellm`, that may reach them. Required, not empty |
 
 The add-on still needs the host on its allow list, the protected hosts still win, and the
 proxy itself, its gateways and the egress networks of the add-ons stay unreachable whatever

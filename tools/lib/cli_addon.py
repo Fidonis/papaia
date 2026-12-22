@@ -20,6 +20,8 @@ import yaml
 
 from . import (
     addon_core_env,
+    addon_data,
+    addon_image_pins,
     addon_upgrade,
     addons,
     audit,
@@ -43,7 +45,9 @@ from . import (
     module_actions,
     module_offer,
     npm_provision,
+    pairing_approval,
     paperless_gate,
+    people_members,
     pki,
     realm_sync,
     render_core,
@@ -444,6 +448,16 @@ def _bom_withholds(name: str, repo_root: Path,
     return True
 
 
+def _anchored(args: argparse.Namespace) -> tuple[Path, str, str | None] | None:
+    """The test trust anchor `_gate_refuses` reads the bill of materials with, or None for
+    the pinned release key. The option is checked where it is used: a release core refuses
+    it (lib/prerelease_anchor.py)."""
+    key_file = getattr(args, "test_trust_anchor", None)
+    if key_file is None:
+        return None
+    return Path(args.config_dir), key_file, getattr(args, "correlation_id", None)
+
+
 def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
                   anchored: tuple[Path, str, str | None] | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
@@ -452,6 +466,23 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
     Not forcible."""
     return _paperless_gate_missing(name, addon_path) or _bom_withholds(
         name, repo_root, anchored
+    )
+
+
+def _data_refusal(
+    name: str, current_path: Path, new_path: Path, config_dir: Path, repo_root: Path,
+    command: str,
+) -> tuple[list[addon_data.Folder], str | None]:
+    """The data folders that registering `new_path` would leave behind in the directory of
+    the installed version, and the refusal with the steps (lib/addon_data.py). Not
+    forcible: the new version would start without the data, and whoever deletes the old
+    directory later would delete it."""
+    folders = addon_data.blocking(name, current_path, new_path, config_dir)
+    if not folders:
+        return [], None
+    return folders, addon_data.refusal(
+        name, folders, new_path, config_dir, repo_root,
+        again=f"papaia-ctl {command} {name} --path={new_path}",
     )
 
 
@@ -805,9 +836,18 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    anchor = getattr(args, "test_trust_anchor", None)
-    anchored = (config_dir, anchor, getattr(args, "correlation_id", None)) if anchor else None
-    if _gate_refuses(name, addon_path, repo_root, anchored):
+    if existing is not None and args.path:
+        # Registering another directory is an upgrade or a rollback by another route: the
+        # data in the registered one stays there (`addon upgrade` refuses it as well).
+        _, refusal = _data_refusal(
+            name, deployment.resolve_addon_path(existing, repo_root), addon_path,
+            config_dir, repo_root, "addon install",
+        )
+        if refusal:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+            return 2
+
+    if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
         return 2
 
     node = getattr(args, "node", None)
@@ -853,6 +893,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         print(f"WARNING: addon '{name}': {exc} -- continuing due to --force", file=sys.stderr)
         addon_defaults = {}
 
+    # Registering another version of an installed add-on moves the images its `.env` names,
+    # as `addon upgrade` does (lib/addon_image_pins.py).
+    pins = _moved_image_pins(existing, addon_path, config_dir, repo_root)
     if existing:
         # The Compose project stays the one the add-on runs under: for an entry of an
         # earlier core the name of the directory it was registered at, kept from now on
@@ -905,6 +948,12 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
     # After the bundle .env: a UI surface's public host may be set there.
     if _catalog_refuses(config_dir, repo_root, deployed, name):
         return 2
+    addon_image_pins.apply(bundle_env_path, pins)
+    _print_image_pins(pins)
+    for pin in pins.kept:
+        warning = addon_image_pins.kept_warning(
+            pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
+        print(f"WARNING: {warning}", file=sys.stderr)
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
     # The add-on is registered; `addon start` tries again after a failure here.
@@ -1023,11 +1072,21 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         if not args.no_keycloak:
             tree = envtree.load_config_dir_tree(config_dir, repo_root)
             if not _sync_addon_clients(tree, config_dir, repo_root, {name}):
-                print(
-                    f"WARNING: the Keycloak clients of '{name}' are not in place yet. "
-                    "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up.",
-                    file=sys.stderr,
-                )
+                elsewhere = topology.off_keycloak_node(deployed, name)
+                if elsewhere:
+                    # `keycloak-role-sync` runs on Keycloak's node with that node's bundle:
+                    # it would not create the clients of this add-on either.
+                    print(
+                        f"WARNING: the Keycloak clients of '{name}' are not in place. "
+                        + _by_hand_clients(config_dir, name, addon_path, manifest, elsewhere),
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"WARNING: the Keycloak clients of '{name}' are not in place yet. "
+                        "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up.",
+                        file=sys.stderr,
+                    )
     if _ensure_model_key(config_dir, repo_root, name, manifest):
         return 2
     # Before `up` (bash, after this command): the add-on's audit client certificate.
@@ -1047,6 +1106,27 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
     report_route_classes(config_dir, name, manifest)
     return 0
+
+
+def _by_hand_clients(
+    config_dir: Path, name: str, addon_path: Path, manifest: dict, elsewhere: tuple[str, str]
+) -> str:
+    """What to do for the managed Keycloak clients of an add-on that does not run on
+    Keycloak's node (`topology.off_keycloak_node`), where neither `start` nor
+    `keycloak-role-sync` creates them: import the client files, then enter the secrets
+    Keycloak shows in the bundle `.env`. Names the files and keys, never a value."""
+    node, keycloak = elsewhere
+    entries = keycloak_role_sync.managed_clients(manifest)
+    files = ", ".join(str(addon_path / c["path"]) for c in entries)
+    keys = ", ".join(c["secret_env"] for c in entries)
+    return (
+        f"'{name}' runs on node '{node}', Keycloak on node '{keycloak}', and "
+        "'papaia-ctl start' and 'papaia-ctl keycloak-role-sync' create the clients of "
+        f"add-ons on Keycloak's node only. Import {files} in the Keycloak Admin UI (Clients "
+        f"-> Import client), enter the client secrets (Clients -> <client> -> Credentials) "
+        f"in {config_dir / 'addons' / name / '.env'} ({keys}) and run "
+        f"'papaia-ctl addon start {name}' again."
+    )
 
 
 def route_class_findings(config_dir: Path, name: str, manifest: dict
@@ -1105,9 +1185,8 @@ def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
         return
     for module in model_gateway.active_core_modules(config_dir):
         try:
-            manifest = model_gateway.core_manifest(
-                Path(repo_root), model_gateway.CORE_MODULES[module][1]
-            )
+            manifest = model_gateway.core_manifest_for(config_dir, Path(repo_root), module,
+                                                       judged=True)
             aliases, classes, settings = model_gateway.core_module_judged(
                 config_dir, repo_root, module
             )
@@ -1374,7 +1453,7 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root)):
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
         return None
     return deployed, candidate
 
@@ -1412,13 +1491,35 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     if images_status:
         plan["images"] = {"status": images_status}
     images_refused = images_status == addon_upgrade.IMAGES_REFUSED
-    plan["blocked"] = bool(exit_code) or images_refused
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    folders, data_refusal = _data_refusal(
+        args.name, candidate.current_path, candidate.new_path, config_dir, repo_root,
+        "addon upgrade",
+    )
+    data_warnings = addon_data.warnings(
+        args.name,
+        candidate.entry,
+        candidate.current_path,
+        candidate.previous_path,
+        config_dir,
+        blocked=folders,
+    )
+    plan["data"] = {
+        "blocking": [folder.to_json() for folder in folders],
+        "message": data_refusal,
+        "warnings": data_warnings,
+    }
+    plan["blocked"] = bool(exit_code) or images_refused or bool(folders)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
-    if exit_code or images_refused:
+    for warning in [*data_warnings, *plan["image_pins"]["warnings"]]:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    if data_refusal:
+        print(f"ERROR: {data_refusal}", file=sys.stderr)
+    if plan["blocked"]:
         return 2
 
     if args.answers_out:
@@ -1439,26 +1540,45 @@ def _print_upgrade_followups(
     *,
     clients_synced: bool,
     chat_on: bool = True,
+    elsewhere: tuple[str, str] | None = None,
 ) -> None:
     """What the operator still has to do by hand after the new version is in place.
     `clients_synced` is False when the managed clients could not be created or aligned
-    during the upgrade (Keycloak not reachable). While the chat is off (`chat_on` False,
-    addon_api 21) new mappers on its client are named for the day it is switched on."""
+    during the upgrade (Keycloak not reachable). `elsewhere` (topology.off_keycloak_node):
+    the add-on runs on another node than Keycloak, where `keycloak-role-sync` does not
+    reach its clients, so what it did not create is imported by hand. While the chat is
+    off (`chat_on` False, addon_api 21) new mappers on its client are named for the day it
+    is switched on."""
     steps: list[str] = []
     keycloak = plan["manifest"]["keycloak"]
     entries = keycloak_role_sync.managed_clients(new_manifest)
     managed = {c["path"] for c in entries}
     # Generated by the upgrade (fill_client_secrets), not copied from the Admin UI.
     generated = {c["secret_env"] for c in entries}
+    by_hand = elsewhere is not None and not clients_synced
+    if by_hand:
+        # Created by no one: the manual import every other client has.
+        managed, generated = set(), set()
     for client in keycloak["clients_added"]:
         # A client named under `client_secrets` is created by the sync.
         if client not in managed:
             steps.append(f"Import the Keycloak client {client} (Keycloak Admin UI -> Clients).")
-    if managed and not clients_synced:
-        steps.append(
-            "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up, so the Keycloak "
-            f"clients {', '.join(sorted(managed))} are in place ('papaia-ctl start' does it too)."
-        )
+    if entries and not clients_synced:
+        if elsewhere:
+            node, keycloak_node = elsewhere
+            steps.append(
+                f"The Keycloak clients {', '.join(sorted(c['path'] for c in entries))} are not "
+                f"created for this add-on: it runs on node '{node}', Keycloak on node "
+                f"'{keycloak_node}', and 'papaia-ctl start' and 'papaia-ctl "
+                "keycloak-role-sync' reach the add-ons on Keycloak's node only. Import or "
+                "adjust them in the Keycloak Admin UI."
+            )
+        else:
+            steps.append(
+                "Run 'papaia-ctl keycloak-role-sync' once Keycloak is up, so the Keycloak "
+                f"clients {', '.join(sorted(managed))} are in place ('papaia-ctl start' does "
+                "it too)."
+            )
     for client, paths in keycloak["mappers_added"].items():
         if client == chat_servers.LIBRECHAT_CLIENT and not chat_on:
             steps.append(
@@ -1473,10 +1593,59 @@ def _print_upgrade_followups(
             hint = (hints.get(item["key"]) or {}).get("hint")
             suffix = f" ({hint})." if hint else "."
             steps.append(f"Set {item['key']} in {bundle_env_path}{suffix}")
+    if by_hand:
+        # An imported client has its own secret, whatever class its key has in the plan
+        # (a generated value is not the one the client holds).
+        listed = {
+            item["key"] for item in plan["env"]["new"]
+            if item["class"] == addon_upgrade.KEY_REPLACE_SECRET
+        }
+        for entry in entries:
+            if entry["path"] in keycloak["clients_added"] and entry["secret_env"] not in listed:
+                steps.append(
+                    f"Enter the secret of the imported client {entry['path']} in "
+                    f"{bundle_env_path} as {entry['secret_env']}."
+                )
+    # A note the new version adds (`install_notes`): what `addon install` would have listed
+    # for it. A plan of an earlier shape has none.
+    for note in plan["manifest"].get("install_notes_added") or []:
+        steps.append(note.replace("\n", "\n    "))
     if steps:
         print("\nStill to do by hand for this version:")
         for step in steps:
             print(f"  - {step}")
+
+
+def _bundle_env_text(config_dir: Path, name: str) -> str | None:
+    path = config_dir / "addons" / name / ".env"
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _moved_image_pins(
+    entry: dict | None, new_path: Path, config_dir: Path, repo_root: Path
+) -> addon_image_pins.Pins:
+    """What registering `new_path` does to the images the `.env` of the add-on `entry`
+    names; nothing for one that is not registered."""
+    if entry is None:
+        return addon_image_pins.Pins()
+    return addon_image_pins.plan(
+        deployment.resolve_addon_path(entry, repo_root), new_path,
+        common.parse_env_file(config_dir / "addons" / entry["name"] / ".env"),
+        addon_upgrade.previous_path(entry, repo_root),
+    )
+
+
+def _put_bundle_env_back(config_dir: Path, name: str, text: str | None) -> None:
+    """After a refusal that leaves the registration as it was: the bundle `.env` as it was,
+    too. With the image values of the other version the registered one would start that
+    version's images."""
+    if text is not None:
+        common.write_env_text(config_dir / "addons" / name / ".env", text)
+
+
+def _print_image_pins(pins: addon_image_pins.Pins) -> None:
+    for line in addon_image_pins.describe(pins.changes):
+        print(f"Image in the .env: {line}")
 
 
 def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
@@ -1495,6 +1664,13 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         addon_path=candidate.new_path,
     ):
         return 2
+    # Once more, as the gate: a restore point was taken in between.
+    _, refusal = _data_refusal(
+        name, candidate.current_path, candidate.new_path, config_dir, repo_root, "addon upgrade"
+    )
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 2
     plan = addon_upgrade.build_plan(candidate, config_dir)
     try:
         given = addon_upgrade.read_answers(Path(args.answers_file)) if args.answers_file else {}
@@ -1503,10 +1679,12 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    env_before = _bundle_env_text(config_dir, name)
     addon_upgrade.apply_upgrade(
         candidate, plan, answers, config_dir=config_dir, restore_point=args.restore_point
     )
     if _catalog_refuses(config_dir, repo_root, deployed, name):
+        _put_bundle_env_back(config_dir, name, env_before)
         return 2
     deployment.save(config_dir, deployed)
     # The switch itself, before anything that may still fail after it: the configuration
@@ -1538,6 +1716,7 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         config_dir / "addons" / name / ".env",
         clients_synced=clients_synced,
         chat_on=chat_servers.chat_on(common.parse_env_file(config_dir / ".env")),
+        elsewhere=topology.off_keycloak_node(deployed, name),
     )
     print(
         f"Addon upgraded: {name} {plan['current']['version'] or 'unknown'}"
@@ -1596,7 +1775,7 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, target, repo_root):
+    if _gate_refuses(args.name, target, repo_root, _anchored(args)):
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
@@ -1613,9 +1792,17 @@ def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     if found is None:
         return 2
     _, entry, target, manifest = found
-    current, _ = deployment.load_addon_manifest(
-        deployment.resolve_addon_path(entry, Path(args.repo_root))
-    )
+    current_path = deployment.resolve_addon_path(entry, Path(args.repo_root))
+    current, _ = deployment.load_addon_manifest(current_path)
+    # A way back must stay open while the newer version does not work, so this only warns.
+    # The folders stay where they are; nothing is registered there afterwards.
+    left = addon_data.left_behind(args.name, current_path, target, Path(args.config_dir))
+    if left:
+        print(f"WARNING: {addon_data.rollback_warning(args.name, left)}", file=sys.stderr)
+    env_file = Path(args.config_dir) / "addons" / args.name / ".env"
+    pins = addon_upgrade.rollback_image_pins(entry, current_path, target, Path(args.config_dir))
+    for pin in pins.kept:
+        print(f"WARNING: {addon_image_pins.kept_back_warning(pin, env_file)}", file=sys.stderr)
     print(f"FROM\t{addon_upgrade.manifest_version(current or {}) or entry.get('version', '')}")
     print(f"TO\t{addon_upgrade.manifest_version(manifest) or ''}")
     print(f"PATH\t{target}")
@@ -1631,11 +1818,18 @@ def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     old_version = entry.get("version") or "unknown"
 
-    addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir)
-    if _catalog_refuses(config_dir, Path(args.repo_root), deployed, args.name):
+    repo_root = Path(args.repo_root)
+    pins = addon_upgrade.rollback_image_pins(
+        entry, deployment.resolve_addon_path(entry, repo_root), target, config_dir
+    )
+    env_before = _bundle_env_text(config_dir, args.name)
+    addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir, pins=pins)
+    if _catalog_refuses(config_dir, repo_root, deployed, args.name):
+        _put_bundle_env_back(config_dir, args.name, env_before)
         return 2
     deployment.save(config_dir, deployed)
-    _render_integration(config_dir, Path(args.repo_root))
+    _render_integration(config_dir, repo_root)
+    _print_image_pins(pins)
     print(f"Addon rolled back: {args.name} {old_version} -> {entry.get('version') or 'unknown'}")
     return 0
 
@@ -2019,6 +2213,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}': its opt-in for the chat cannot be removed: {exc}. "
               "Nothing was uninstalled.", file=sys.stderr)
         return 2
+    # Likewise the confirmation that it may list persons (lib/people_members.py).
+    try:
+        people_members.forget(config_dir, name)
+    except (people_members.MembersError, pairing_approval.PairingError,
+            realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': its confirmation to list persons cannot be removed: "
+              f"{exc}. Nothing was uninstalled.", file=sys.stderr)
+        return 2
     hostnames = npm_provision.uninstalled_hostnames(
         manifest or {},
         name,
@@ -2052,6 +2254,15 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
             host=True,
         )
 
+    # Read before the bundle goes; said at the end, after the data was really kept.
+    kept_folders = [
+        folder
+        for folder in addon_data.kept_in_version(
+            name, deployment.resolve_addon_path(entry, repo_root), config_dir
+        )
+        if folder.files
+    ]
+
     override_file = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
     override_file.unlink(missing_ok=True)
 
@@ -2078,13 +2289,17 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     _render_integration(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
+    if kept_folders:
+        print(f"WARNING: {addon_data.uninstall_warning(name, kept_folders)}", file=sys.stderr)
     return 0
 
 
 def cmd_addon_networks(args: argparse.Namespace) -> int:
     """Print, one per line, every network of an active add-on that a core override joins
     and the add-on's own compose file creates: its app network, its front network, its
-    isolated networks (addon_api 16) and its egress network.
+    isolated networks (addon_api 16), its audit network (addon_api 29), its egress
+    network, the network of a paired core server (gen_override.PAIRED_SERVER_NETWORKS)
+    and the ones a core event sender docks onto.
 
     `papaia-ctl start` chooses the core's overrides before the add-ons are up and counts
     these networks as present, so the core joins all of them in the same start and the
@@ -2097,6 +2312,7 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     deployed = deployment.load(config_dir)
+    docked = gen_override.core_event_dockings(config_dir, repo_root)
     for addon in deployment.active_addons(deployed):
         addon_path = deployment.resolve_addon_path(addon, repo_root)
         manifest, _ = deployment.load_addon_manifest(addon_path)
@@ -2106,10 +2322,17 @@ def cmd_addon_networks(args: argparse.Namespace) -> int:
         if net:
             print(gen_override.resolve_app_network(net, config_dir))
         name = str(addon.get("name") or "")
+        for network in gen_override.paired_server_networks(name, config_dir, addon_path).values():
+            print(network)
+        for _, network in docked.get(name, ()):
+            print(network)
         if gen_override.has_front_network(name, addon_path):
             print(gen_override.front_network_name(name, config_dir))
         for isolated in gen_override.isolated_network_names(manifest, config_dir, addon_path):
             print(isolated)
+        audit_net = gen_override.audit_network_name(manifest, config_dir, addon_path)
+        if audit_net is not None:
+            print(audit_net)
         try:
             declaration = egress.addon_egress(manifest, config_dir, addon_path)
         except egress.EgressError:
@@ -2158,7 +2381,9 @@ _STAND_IN_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{0,31}\Z")
 def cmd_addon_image_env(args: argparse.Namespace) -> int:
     """Write the add-on env the image check lists with to --out, mode 0600 (it may hold the
     add-on's secrets). `--for=install`: the bundle .env completed with the keys of the
-    checkout's .env.example, each value set later replaced by --stand-in. `--for=start`:
+    checkout's .env.example, each value set later replaced by --stand-in, and for an
+    installed add-on the images its .env names moved to the version at --path, as the
+    upgrade or the install will leave them (lib/addon_image_pins.py). `--for=start`:
     the env `up` uses, a key the core fills after `up` and that is still empty replaced by
     --stand-in."""
     if not _STAND_IN_RE.match(args.stand_in):
@@ -2168,12 +2393,17 @@ def cmd_addon_image_env(args: argparse.Namespace) -> int:
     if not (addon_path / "docker-compose.yml").is_file():
         print(f"ERROR: {addon_path}/docker-compose.yml not found", file=sys.stderr)
         return 2
-    if getattr(args, "purpose", "install") == "start":
-        listing = addons.start_listing_env
-    else:
-        listing = addons.image_listing_env
+    config_dir = Path(args.config_dir)
     stand_in = f"papaia-listing-{args.stand_in}"
-    text = listing(addon_path, Path(args.config_dir), args.name, stand_in)
+    if getattr(args, "purpose", "install") == "start":
+        text = addons.start_listing_env(addon_path, config_dir, args.name, stand_in)
+    else:
+        deployed = deployment.load(config_dir) or {}
+        entry = next((a for a in deployed.get("addons") or [] if a.get("name") == args.name), None)
+        pins = _moved_image_pins(entry, addon_path, config_dir, Path(args.repo_root))
+        text = addons.image_listing_env(
+            addon_path, config_dir, args.name, stand_in, image_values=pins.values()
+        )
     common.atomic_write_private(Path(args.out), text)
     return 0
 

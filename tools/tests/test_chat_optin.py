@@ -25,7 +25,7 @@ import yaml
 from install_helpers import REPO, Installation
 from jsonschema import Draft202012Validator
 
-from lib import catalog, chat_optin, cli, cli_addon, render_core
+from lib import catalog, chat_optin, cli, cli_addon, common, render_core
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
 from tests.test_ctl_standalone_commands import BASH, needs_bash
@@ -223,9 +223,39 @@ def test_a_read_only_opt_in_takes_effect_at_once_without_four_eyes(tmp_path):
     assert len(_decisions(inst)) == 1
 
 
-def test_a_write_opt_in_waits_for_a_second_host_account(tmp_path):
+def test_without_four_eyes_a_write_opt_in_takes_effect_at_once_as_a_self_approval(tmp_path):
     inst = _installation(tmp_path)
     _install(inst, _probe(tmp_path))
+
+    assert _allow(inst, ANNA) == "allowed"
+    [pairing] = _relay_pairings(inst)
+    assert (pairing.effects, pairing.confirmed, pairing.requested_by, pairing.confirmed_by) == (
+        ("r", "w"), True, ANNA, ANNA
+    )
+    assert AUDIENCE in _listed(inst)
+    [row] = _decisions(inst)
+    assert (row["operation"], row["result"], row["detail"]) == (
+        "chat_relay.allow", "allowed", {"selbstfreigabe": True}
+    )
+    assert list(SUBMISSION.iter_errors(row)) == []
+
+    # Once four eyes is on, the self-approval waits for a second host account again: the
+    # next render drops it from the chat (the next realm sync takes the relay's scope).
+    _four_eyes_on(inst)
+    _render(inst)
+    assert AUDIENCE not in _chat_entries(inst)
+    [pairing] = _relay_pairings(inst)
+    with pytest.raises(chat_optin.OptInError, match="second"):
+        _allow(inst, ANNA)
+    assert _allow(inst, BEN) == "allowed"
+    [pairing] = _relay_pairings(inst)
+    assert (pairing.confirmed, pairing.confirmed_by) == (True, BEN)
+
+
+def test_with_four_eyes_a_write_opt_in_waits_for_a_second_host_account(tmp_path):
+    inst = _installation(tmp_path)
+    _install(inst, _probe(tmp_path))
+    _four_eyes_on(inst)
 
     assert _allow(inst, ANNA) == "waiting"
     [pairing] = _relay_pairings(inst)
@@ -287,6 +317,7 @@ def test_revoke_removes_the_opt_in_and_the_relay_list_at_once(tmp_path):
 def test_revoke_also_removes_a_waiting_opt_in(tmp_path):
     inst = _installation(tmp_path)
     _install(inst, _probe(tmp_path))
+    _four_eyes_on(inst)
     assert _allow(inst, ANNA) == "waiting"
 
     assert _revoke(inst) == [AUDIENCE]
@@ -402,6 +433,7 @@ def test_show_names_the_audience_the_operations_and_the_data_class_cap(tmp_path)
 def test_only_an_allowed_add_on_gets_a_chat_entry_that_points_to_the_relay(tmp_path):
     inst = _installation(tmp_path)
     _install(inst, _probe(tmp_path))
+    _four_eyes_on(inst)
     suite_entries = dict(_chat_entries(inst))
     hashes = _content_hashes(inst)
 
@@ -538,7 +570,9 @@ def test_the_relay_joins_the_app_network_of_a_served_add_on_only(tmp_path):
 
     _allow(inst, ANNA)
     gen_override.generate_overrides(inst.config, inst.repo)
-    doc = yaml.safe_load((inst.config / OVERRIDE).read_text(encoding="utf-8"))
+    text = (inst.config / OVERRIDE).read_text(encoding="utf-8")
+    assert text.startswith(common.GENERATED_MARKER + "\n")
+    doc = yaml.safe_load(text)
     assert doc == {
         "services": {RELAY: {"networks": ["papaia-probe-net"]}},
         "networks": {"papaia-probe-net": {"external": True}},

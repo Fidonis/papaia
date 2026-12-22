@@ -20,11 +20,13 @@ setup/render commands.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -35,6 +37,7 @@ import yaml
 
 from . import (
     access_report,
+    addon_data,
     audit,
     backup,
     backup_crypt,
@@ -45,6 +48,7 @@ from . import (
     cli_addon,
     cli_changes,
     cli_node,
+    cli_overlay,
     cli_pki,
     cli_setup_round,
     cluster,
@@ -57,9 +61,10 @@ from . import (
     deployment,
     direct_ports,
     doctor,
+    edge_pki,
     envtree,
     erasure_journal,
-    erasure_mirror,
+    erasure_targetless,
     events,
     external_proxy,
     federation,
@@ -82,8 +87,10 @@ from . import (
     pairing_approval,
     paperless_gate,
     paperless_gate_services,
+    people_members,
     person,
     person_request,
+    pki,
     post_restore,
     prerelease_anchor,
     privacy_pack,
@@ -464,6 +471,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         localai_runtime=args.localai_runtime or None,
         enable_manager=common.tristate(args.enable_manager),
         enable_rag=common.tristate(args.enable_rag),
+        enable_rag_docling=common.tristate(args.enable_rag_docling),
         enable_voice=common.tristate(args.enable_voice),
         enable_knowledge_map=common.tristate(args.enable_knowledge_map),
         enable_me=common.tristate(args.enable_me),
@@ -518,6 +526,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_manager(tree, setup_args)
         tree = resolve.resolve_rag_hosts(tree, setup_args)
         tree = resolve.resolve_rag(tree, setup_args)
+        tree = resolve.resolve_rag_docling(tree, setup_args)
         tree = resolve.resolve_voice(tree, setup_args)
         tree = resolve.resolve_voice_variant(tree, setup_args)
         tree = resolve.resolve_knowledge_map(tree, setup_args)
@@ -588,7 +597,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     backup_override = args.backup_dir
     if round_record is not None and not backup_override:
         backup_override = round_record["answers"]["backup_target"]
-    tree = envtree.stamp_backup_dir(tree, override=backup_override)
+    # A root .env an earlier setup wrote (PAPAIA_VERSION) keeps its backup target whatever
+    # path it names; only a first setup derives the default.
+    tree = envtree.stamp_backup_dir(
+        tree, override=backup_override, configured=bool(stored_before.get("PAPAIA_VERSION"))
+    )
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
     # The first writes. The root .env goes last: until it is there, the next setup is still
@@ -680,7 +693,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if setup_args.enable_smtp and not smtp_was_enabled:
         reporting.print_smtp_next_steps(tree)
     if effective_auth_provider == "external_oidc":
-        reporting.print_external_oidc_checklist(config_dir, tree)
+        reporting.print_external_oidc_checklist(config_dir, tree, repo_root)
     return 0
 
 
@@ -881,6 +894,19 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
         )
         return 1
     try:
+        # A job of this installation that runs holds the port legitimately; with none, a
+        # listener on the port is somebody else's and the job would only restart in a loop
+        # on "address already in use" while `start` waits for a download.
+        current = localai_native.state(label)
+        conflict = localai_native.port_conflict(
+            root, own_pid=current.pid if current.running else None
+        )
+        if conflict:
+            print(
+                f"ERROR: native LocalAI not started: {conflict}. The launchd job was not loaded.",
+                file=sys.stderr,
+            )
+            return 1
         result = localai_native.start_job(
             home, label, localai_native.plist_path(label), restart=args.restart
         )
@@ -899,13 +925,31 @@ def cmd_localai_native_start(args: argparse.Namespace) -> int:
     if localai_native.wait_ready(url, timeout):
         print(f"LocalAI answers on {url}")
         return 0
-    print(
-        f"WARNING: LocalAI does not answer on {url} after {timeout:g} s. It keeps starting in"
-        " the background (the first start downloads the Metal backend). Log: "
-        f"{result.log}; state: launchctl print {localai_native.service_target(label)}",
-        file=sys.stderr,
-    )
+    print(_not_ready_message(url, timeout, home, label, result.log), file=sys.stderr)
     return 0
+
+
+def _not_ready_message(url: str, timeout: float, home: Path, label: str, log: Path) -> str:
+    """What to tell the operator when /readyz stayed silent: the last lines of the job's log,
+    which show a refused bind or a failing download, instead of a guess. The first start's
+    backend download is named only while no backend is on disk."""
+    tail = localai_native.log_tail(home)
+    lines = [f"WARNING: LocalAI does not answer on {url} after {timeout:g} s."]
+    if tail:
+        lines.append(f"Last lines of {log}:")
+        lines.extend(f"    {line}" for line in tail)
+    else:
+        lines.append(f"The log {log} is empty or missing.")
+    if not localai_native.backend_downloaded(home):
+        lines.append(
+            "No backend is installed yet: the first start downloads the Metal backend, which"
+            " needs internet access and can take a while."
+        )
+    lines.append(
+        f"The job keeps retrying in the background; state: launchctl print"
+        f" {localai_native.service_target(label)}"
+    )
+    return "\n".join(lines)
 
 
 def _launchd_or_skip(root: dict[str, str], verb: str) -> bool:
@@ -1704,7 +1748,9 @@ def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
     shown with what the add-on would bring and refused, or, with
     --accept-unlisted-images, handed to --pending-file. Nothing is accepted here:
     addon.sh records the acceptance with `image-accept` once the add-on is
-    registered, so a failed install leaves nothing accepted. Exit code."""
+    registered, so a failed install leaves nothing accepted. At `addon upgrade` it is the
+    same, with the new version's directory: recorded once the add-on is switched to it,
+    in addition to what the version before was accepted with. Exit code."""
     addon_path = Path(args.addon_path or ".")
     manifest, error = deployment.load_addon_manifest(addon_path)
     if manifest is None or not isinstance(manifest, dict):
@@ -1725,8 +1771,10 @@ def _addon_unlisted(args: argparse.Namespace, problems: list[images.Problem],
     for line in images.addon_disclosure(args.addon, addon_path, manifest, refs):
         print(line)
     _write_pending(Path(args.pending_file), refs)
+    when = ("switched to the new version" if args.command == "addon-upgrade"
+            else "registered")
     print(f"{len(refs)} image(s) of add-on {args.addon} outside the bill of materials are "
-          "accepted once the add-on is registered.")
+          f"accepted once the add-on is {when}.")
     return 0
 
 
@@ -1773,12 +1821,18 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
         print("ERROR: --from-checkout checks every pin of the tree, --as-installed what the "
               "installation runs; pass one of them", file=sys.stderr)
         return 2
-    if (args.command == "addon-install") != bool(args.addon and args.addon_path):
-        print("ERROR: --addon and --addon-path go with --command=addon-install, and only "
-              "there", file=sys.stderr)
+    # `addon upgrade --accept-unlisted-images` names its add-on and the new version's
+    # directory like `addon install` does; any other check of an add-on takes neither.
+    names_addon = (args.command == "addon-install"
+                   or (args.command == "addon-upgrade" and args.accept_unlisted_images))
+    if names_addon != bool(args.addon and args.addon_path):
+        print("ERROR: --addon and --addon-path go with --command=addon-install, and with "
+              "--command=addon-upgrade and --accept-unlisted-images, and only there",
+              file=sys.stderr)
         return 2
-    if args.accept_unlisted_images and args.command != "addon-install":
-        print("ERROR: --accept-unlisted-images is for addon install", file=sys.stderr)
+    if args.accept_unlisted_images and args.command not in ("addon-install", "addon-upgrade"):
+        print("ERROR: --accept-unlisted-images is for addon install and addon upgrade",
+              file=sys.stderr)
         return 2
     if args.accept_unlisted_images != bool(args.pending_file):
         print("ERROR: --accept-unlisted-images and --pending-file go together",
@@ -1845,7 +1899,7 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"ERROR: image check: {exc}", file=sys.stderr)
         return 2
-    if (args.command == "addon-install" and problems
+    if (args.command in ("addon-install", "addon-upgrade") and args.addon and problems
             and all(p.unlisted for p in problems)
             and all(owner == args.addon for owner in owners)):
         return _addon_unlisted(args, problems, mirror)
@@ -1857,6 +1911,11 @@ def cmd_image_verify(args: argparse.Namespace) -> int:
         _print_refusal(problems, total)
         if args.command == "upgrade":
             _unlisted_hint(problems, owners)
+        elif args.command == "addon-upgrade" and all(p.unlisted for p in problems):
+            print("The new version brings images whose repositories the bill of materials does "
+                  "not list. If you trust it, re-run 'papaia-ctl addon upgrade' with "
+                  "--accept-unlisted-images: exactly these digests are then accepted for this "
+                  "add-on and the decision is audited.", file=sys.stderr)
         print(f"Nothing was started. To start anyway for this one command, re-run "
               f"'{_retry_hint(args.command)}' with --insecure-images.", file=sys.stderr)
         return 2
@@ -1919,18 +1978,33 @@ def cmd_image_accept(args: argparse.Namespace) -> int:
         refs = _read_image_lines(args.pending_file)
         for ref in refs:
             images.parse_ref(ref)
-        upgrade = getattr(args, "command", "addon-install") == "upgrade"
-        # At an upgrade this tree is the target, vouched for by the installed release key.
-        bom = images.load_trusted_bom(repo_root,
-                                      anchor=getattr(args, "anchor_fingerprint", None))
+        command = getattr(args, "command", "addon-install")
+        # An upgrade (of the core or of one add-on) adds to what was accepted before.
+        upgrade = command in ("upgrade", "addon-upgrade")
+        test_anchor_file = getattr(args, "test_trust_anchor", None)
+        if test_anchor_file is not None:
+            # A pre-release core, this one command: the bill of materials of scope `test`
+            # under the key of the anchor, as the image check before it read it.
+            if getattr(args, "anchor_fingerprint", None) is not None:
+                print("ERROR: --test-trust-anchor takes no --anchor-fingerprint",
+                      file=sys.stderr)
+                return 2
+            anchor = prerelease_anchor.open_anchor(repo_root, test_anchor_file)
+            bom = prerelease_anchor.verified_bom(
+                repo_root, config_dir, anchor, command, correlation)
+        else:
+            # At an upgrade this tree is the target, vouched for by the installed release key.
+            bom = images.load_trusted_bom(repo_root,
+                                          anchor=getattr(args, "anchor_fingerprint", None))
         images.accept_images(config_dir, args.addon, refs, bom, keep=upgrade)
-    except (images.ImageError, suite.SuiteError, OSError) as exc:
+    except (images.ImageError, suite.SuiteError, prerelease_anchor.AnchorError,
+            OSError) as exc:
         print(f"ERROR: image accept: {exc}", file=sys.stderr)
         return 2
     if upgrade:
         target = getattr(args, "target_version", None)
         row = images.append_audit(config_dir, images.acceptance_row(
-            args.addon, refs, correlation, command="upgrade", target=target))
+            args.addon, refs, correlation, command=command, target=target))
     else:
         row = images.append_audit(config_dir,
                                   images.acceptance_row(args.addon, refs, correlation))
@@ -2054,11 +2128,45 @@ def cmd_override_services(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_addon_core_joins(args: argparse.Namespace) -> int:
+    """Write the core override of every active add-on again, with the services of the
+    confirmed pairings, and print the core services named in one before or after (one per
+    line), for the realm sync's commands to bring the running ones onto their networks."""
+    try:
+        services = gen_override.refresh_addon_joins(
+            Path(args.config_dir), Path(args.repo_root)
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for service in services:
+        print(service)
+    return 0
+
+
+def cmd_me_module_ca_due(args: argparse.Namespace) -> int:
+    """Exit 0 when a `me-web` that started at --started-at (`State.StartedAt` of `docker
+    inspect`) has to start again to trust the module CAs as they are now, 1 when not, 2
+    when the time cannot be read (lib/me_area.py)."""
+    from . import me_area  # it imports realm_sync, which imports the render path
+
+    due = me_area.reload_due(Path(args.config_dir), args.started_at)
+    if due is None:
+        print(f"ERROR: not a start time of a container: {args.started_at!r}", file=sys.stderr)
+        return 2
+    return 0 if due else 1
+
+
 def cmd_npm_provision(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
-    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root):
+    # The profiles of a partial `start` (--profiles=LIST); without them, every profile of
+    # the installation counts.
+    started = (
+        {p.strip() for p in args.profiles.split(",") if p.strip()} if args.profiles else None
+    )
+    if not npm_provision.provision_npm_hosts(tree, config_dir, repo_root, started):
         return 1
     return 0
 
@@ -2344,9 +2452,37 @@ def _loss_warning(folder: Path, module: str, recorded: int) -> list[str]:
     return lines
 
 
+def _confirm_not_applied(config_dir: Path, module: str, records: list[dict],
+                         confirmed: bool) -> int:
+    """The operator repeated the deletions a restore without an erasure journal could not
+    apply, or accepts that they are back: one audit row, then `doctor` stops warning."""
+    for record in records:
+        print(f"WARNING: {erasure_targetless.describe(module, record)}.")
+    if not confirmed:
+        print(f"{erasure_targetless.advice(module, [r['reason'] for r in records])}.")
+        print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
+              file=sys.stderr)
+        return 2
+    try:
+        with realm_sync.AuditLog(realm_sync.audit_path(config_dir),
+                                 realm_sync.new_correlation_id(),
+                                 writer="papaia-ctl/erasure-journal") as log:
+            log.write(
+                realm_sync.Change("erasure_journal", module, "loss accepted", "accept_loss"),
+                "allowed", host=True, detail={"count": len(records)},
+            )
+        erasure_targetless.confirm(config_dir, module)
+    except (realm_sync.RealmSyncError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}; doctor still warns.", file=sys.stderr)
+        return 1
+    print(f"Confirmed for '{module}': doctor no longer warns about these deletions.")
+    return 0
+
+
 def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     """The operator accepts that an add-on's lost erasure journal is not coming back
-    (journal_missing with neither mirror nor local copy). Fail-closed: only with
+    (journal_missing with neither mirror nor local copy); without such a loss, confirms
+    the deletions a restore could not apply (_confirm_not_applied). Fail-closed: only with
     --confirm, with papaia-lifecycle and the add-on stopped, and with the audit row written
     first; then the empty journal is created. `epoch` stays papaia-lifecycle's. What it
     means is said first: persons erased in the lost entries may reappear and the start
@@ -2357,10 +2493,24 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
     try:
         folder, recorded = erasure_journal.loss_to_accept(config_dir, module)
     except erasure_journal.ErasureJournalError as exc:
+        try:
+            not_applied = erasure_targetless.load(config_dir).get(module)
+        except ValueError as damaged:
+            print(f"ERROR: {damaged}", file=sys.stderr)
+            return 2
+        if not_applied:
+            return _confirm_not_applied(config_dir, module, not_applied, args.confirm)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     for line in _loss_warning(folder, module, recorded):
         print(line)
+    try:
+        other_cases = erasure_targetless.load(config_dir).get(module, [])
+    except ValueError:
+        other_cases = []
+    for record in other_cases:
+        print(f"Another case is open for '{module}' and is confirmed on its own: "
+              f"{erasure_targetless.describe(module, record)}.")
     if not args.confirm:
         print("ERROR: accept-loss needs --confirm; nothing was changed (docs/lifecycle.md).",
               file=sys.stderr)  # fmt: skip
@@ -2411,6 +2561,9 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
           f"the add-on again ('{module}' opens), then re-run the erasures above that came "
           "after the restored backup (docs/lifecycle.md).")  # fmt: skip
+    if other_cases:
+        print(f"This did not confirm the other case of '{module}' above: run accept-loss "
+              "again for it once its deletions are repeated.")
     return 0
 
 
@@ -2488,6 +2641,21 @@ def cmd_halt(args: argparse.Namespace) -> int:
     return halt.main(Path(args.config_dir), args.action, args.reason, as_json=args.json)
 
 
+def cmd_checks(args: argparse.Namespace) -> int:
+    """Operator alerting (lib/checks.py): run the checks that are due, list them, or keep
+    the timer of the host that runs them."""
+    from . import checks
+
+    return checks.main(
+        Path(args.config_dir),
+        Path(args.repo_root),
+        args.action,
+        as_json=args.json,
+        mail=not args.no_mail,
+        every_check=args.all,
+    )
+
+
 def cmd_delegation_lifetime(args: argparse.Namespace) -> int:
     """The delegation lifetime of the installation (lib/delegation_lifetime.py): shown
     without values, set with them. Reads the root .env and the settings file only, so it
@@ -2550,6 +2718,24 @@ def cmd_breakglass(args: argparse.Namespace) -> int:
     return breakglass.main(
         args.action, tree, config_dir, address=args.address,
         test_password_file=args.test_password_file, repo_root=Path(args.repo_root),
+    )
+
+
+def cmd_breakglass_step(args: argparse.Namespace) -> int:
+    """The step of `breakglass create|rotate|status` that runs in the one-shot container
+    (lib/breakglass.py `_run_in_container`). The password of `create` and `rotate` is read
+    from standard input, one line; a terminal on standard input is refused."""
+    config_dir = Path(args.config_dir)
+    password = None
+    if args.action != "status":
+        if sys.stdin is None or sys.stdin.isatty():
+            print("Refused: the password is read from a pipe, not a terminal", file=sys.stderr)
+            return 2
+        password = sys.stdin.readline().strip()
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    return breakglass.run_step(
+        args.action, tree, config_dir, address=args.address,
+        correlation=args.correlation_id, password=password,
     )
 
 
@@ -2669,6 +2855,8 @@ def cmd_backup_dir(args: argparse.Namespace) -> int:
 
 
 def cmd_backup_plan(args: argparse.Namespace) -> int:
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
     config_dir = Path(args.config_dir)
     try:
         backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
@@ -2703,6 +2891,7 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
             backup.read_volume_sizes(Path(args.volume_sizes) if args.volume_sizes else None),
             shutil.disk_usage(backup_dir).free,
         )
+        plan.journal = startgate_seed.mark(config_dir, Path(args.repo_root), backup_dir)
         common.ensure_dir(plan.snapshot / "volumes")
         common.ensure_dir(plan.snapshot / "binds")
         backup.write_plan(plan)
@@ -2717,6 +2906,9 @@ def cmd_backup_plan(args: argparse.Namespace) -> int:
         return _fail(exc)
     for name in plan.skipped:
         print(f"WARNING: declared volume does not exist, skipping: {name}", file=sys.stderr)
+    workspace = common.parse_env_file(config_dir / ".env").get("PAPAIA_WORKSPACE_DIR", "")
+    for addon, paths in backup.missing_by_addon(plan.missing_dirs).items():
+        print(f"WARNING: {addon_data.missing_warning(addon, paths, workspace)}", file=sys.stderr)
     for entry in plan.excluded:
         if entry["reason"] == backup.OPERATOR_EXCLUSION:
             print(
@@ -2793,6 +2985,8 @@ def cmd_rollback_key(args: argparse.Namespace) -> int:
 
 
 def cmd_backup_finish(args: argparse.Namespace) -> int:
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
     snapshot = Path(args.snapshot)
     try:
         backup_dir = _resolve_backup_dir(Path(args.config_dir), args.backup_dir)
@@ -2802,6 +2996,8 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
             plan,
             backup.read_results(snapshot),
             papaia_version=envtree.resolve_platform_version(Path(args.repo_root)),
+            sign_journal=functools.partial(
+                startgate_seed.sign, Path(args.config_dir), Path(args.repo_root)),
         )
         # Unencrypted, next to the archives: the release to check out on a new host (RE-88).
         host_restore.write_release(
@@ -2824,6 +3020,8 @@ def cmd_backup_finish(args: argparse.Namespace) -> int:
     print(f"ID\t{entry['id']}")
     print(f"SIZE_MB\t{entry['size_mb']}")
     print(f"ARTIFACTS\t{entry['artifacts']}")
+    for missing in plan.missing_dirs:
+        print(f"MISSING_DIR\t{missing['path']} ({missing['addon']})")
     return 0
 
 
@@ -3073,13 +3271,16 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
             warnings.extend(backup.operator_exclusion_notes(manifest, entry.get("id")))
         # The release and the installation of the point, before the key is asked for and
         # before anything is touched (BE-18a, RE-88).
-        # `restore` asks for the comparison; the key check of `rollback` runs before the
-        # rollback moves the checkout back and does not.
+        # `restore` asks for the comparison; the key checks of `rollback` and `addon
+        # rollback` run before the version is moved back and do not.
         release = host_restore.point_release(snapshot)
         host_restore.check_point_target(backup_dir, release, required=args.host_loss)
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        if selection is not None and args.check_release:
+            warnings.extend(backup.moved_dir_notes(
+                selection.artifacts, config_dir, Path(args.repo_root)))
         identities = backup_crypt.read_identities(args.identity) if args.identity else None
         encrypted = backup_crypt.require_key(manifest, identities)
         if encrypted:
@@ -3224,36 +3425,141 @@ def cmd_module_actions_mark(args: argparse.Namespace) -> int:
 def cmd_module_actions_pending(args: argparse.Namespace) -> int:
     """What is due before add-on --name starts: `TRIGGER\t<trigger>\t<cid>`, then one
     `ACTION\t<action>\t<service>\t<arg>...` line per action; nothing when nothing is due.
-    Exit 3 when the pending file or the manifest cannot be read: the add-on stays down."""
+    Exit 3 when the pending file or the manifest cannot be read: the add-on stays down.
+
+    `TARGET\tnone` comes before the actions when no journal of the add-on was ever at the
+    backup target (lib/erasure_targetless.py); exit 4 when there is, or may be, one that
+    is not read now."""
+    config_dir = Path(args.config_dir)
+    target = None
     try:
-        trigger, cid, steps = module_actions.pending(
-            Path(args.config_dir), Path(args.repo_root), args.name
-        )
+        trigger, cid, steps = module_actions.pending(config_dir, Path(args.repo_root), args.name)
+        if any(action == "erasure-replay" for action, _service, _arguments in steps):
+            target = erasure_targetless.find_target(config_dir, args.name)
     except module_actions.ModuleActionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    except erasure_targetless.TargetRefused as exc:
+        print(f"ERROR: {erasure_targetless.refusal(config_dir, args.name, exc)}.",
+              file=sys.stderr)
+        return 4
     if steps:
         print(f"TRIGGER\t{trigger}\t{cid}")
+        if target == erasure_targetless.NONE:
+            print(f"TARGET\t{target}")
         for action, service, arguments in steps:
             print("\t".join(["ACTION", action, service, *arguments]))
     return 0
 
 
 def cmd_module_actions_done(args: argparse.Namespace) -> int:
-    """Record one run; after a successful `erasure-replay` print `COUNT\t<summary>`."""
+    """Record one run; after a successful `erasure-replay` print `COUNT\t<summary>`.
+
+    With --target=none (lib/erasure_targetless.py) `WARN\t<text>` lines follow when
+    deletions may be back, and `SETTLED` when the add-on starts although the step failed.
+    Exit 4: exit code 0 without the proof; the step stays due."""
+    config_dir = Path(args.config_dir)
+    lost = None
     try:
-        counts = module_actions.done(Path(args.config_dir), args.name, args.action,
-                                     args.exit_code, args.output)
-    except (module_actions.ModuleActionError, OSError) as exc:
+        without = None
+        replay = args.action == "erasure-replay"
+        if args.target == erasure_targetless.NONE and replay:
+            without = module_actions.replay_knows_no_target(
+                config_dir, Path(args.repo_root), args.name)
+        due = module_actions.load(config_dir)
+        counts = module_actions.done(config_dir, args.name, args.action, args.exit_code,
+                                     args.output, without_target=without)
+        # Without a target a step can end in a loss with any exit code; with the journal at
+        # the target only a run that ended well (its row said `journal_behind`) can.
+        if due is not None and replay and (without is not None or args.exit_code == 0):
+            lost = erasure_targetless.of_run(config_dir, due["correlation_id"]).get(args.name)
+    except module_actions.ReplayUnproven as exc:
+        print(f"ERROR: {exc}.", file=sys.stderr)
+        return 4
+    except (module_actions.ModuleActionError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
     if args.action == "erasure-replay" and args.exit_code == 0:
         print(f"COUNT\t{module_actions.summary(counts)}")
+    if lost is not None:
+        print(f"WARN\t{erasure_targetless.describe(args.name, lost)}.")
+        print(f"WARN\t{erasure_targetless.advice(args.name, [lost['reason']])}.")
+        print("SETTLED")
+    return 0
+
+
+def _journal_volumes(
+    config_dir: Path, repo_root: Path, name: str, path: Path
+) -> erasure_targetless.Volumes | None:
+    """The volumes of the add-on `name` when it names the copy of its erasure journal."""
+    manifest, _problem = deployment.load_addon_manifest(path)
+    service = None
+    if manifest is not None:
+        try:
+            action = compat.addon_actions(manifest).get("erasure-replay")
+        except ValueError:
+            pass  # which service it names is unknown, as with no manifest at all
+        else:
+            if action is None:
+                return None
+            service = action["service"]
+    project = deployment.addon_project_of(config_dir, repo_root, name) or name
+    return erasure_targetless.journal_volumes(path, service, project)
+
+
+def cmd_erasure_volumes(args: argparse.Namespace) -> int:
+    """What `restore --restart-clean` does with the volumes of the add-on --name: nothing
+    printed for one that names no copy of its erasure journal (all of them are deleted);
+    else `PROJECT`, `KEEP key volume` and one `DROP key volume` per other volume, or `ALL`
+    when the named one cannot be told apart. With --unnamed, the active add-ons that keep
+    no copy, one per line."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if args.unnamed:
+        for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+            name = str(entry.get("name"))
+            plan = _journal_volumes(
+                config_dir, repo_root, name, deployment.resolve_addon_path(entry, repo_root))
+            if plan is None or plan.keep is None:
+                print(name)
+        return 0
+    if args.name is None or args.path is None:
+        print("ERROR: erasure-volumes needs --name and --path, or --unnamed", file=sys.stderr)
+        return 2
+    plan = _journal_volumes(config_dir, repo_root, args.name, Path(args.path))
+    if plan is None:
+        return 0
+    if plan.problem is not None or plan.keep is None:
+        print(f"WARNING: add-on {args.name}: {plan.problem}", file=sys.stderr)
+        print("ALL")
+        return 0
+    project = deployment.addon_project_of(config_dir, repo_root, args.name) or args.name
+    print(f"PROJECT\t{project}")
+    print("\t".join(("KEEP", *plan.keep)))
+    for volume in plan.drop:
+        print("\t".join(("DROP", *volume)))
+    return 0
+
+
+def cmd_erasure_journal_kept(args: argparse.Namespace) -> int:
+    """`yes`, or `no` when this installation never had an erasure journal folder."""
+    print("yes" if erasure_targetless.ever_kept(Path(args.config_dir)) else "no")
+    return 0
+
+
+def cmd_erasure_not_applied(args: argparse.Namespace) -> int:
+    """How many add-ons of this run (PAPAIA_CORRELATION_ID) started although deletions may
+    be back (lib/erasure_targetless.py)."""
+    try:
+        print(len(erasure_targetless.of_run(Path(args.config_dir),
+                                            module_actions.env_correlation())))
+    except (images.ImageError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
     return 0
 
 
 def _journal_target(config_dir: Path, override: str | None) -> Path:
-    return _resolve_backup_dir(config_dir, override) / erasure_mirror.JOURNAL_FOLDER
+    return _resolve_backup_dir(config_dir, override) / erasure_journal.JOURNAL_FOLDER
 
 
 def cmd_erasure_mirror(args: argparse.Namespace) -> int:
@@ -3265,6 +3571,10 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
     sync       after a backup: copy to the mirror, then its retention run;
                `NONE`, or `COPIED`/`REMOVED\t<module>\t<n>` lines
     Exit 3 when a place cannot be read or written (the message names it)."""
+    # Imported here: it needs papaia-kit, and the hooks of lib.node_shell run lib.cli on a
+    # node, which has PyYAML only.
+    from . import erasure_mirror
+
     config_dir = Path(args.config_dir)
     try:
         if args.action == "configure":
@@ -3312,6 +3622,8 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
 def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
     """Record the generation of `epoch` at the target (lib/erasure_mirror.py); prints it,
     or nothing when the target has no epoch yet."""
+    from . import erasure_mirror  # needs papaia-kit, see cmd_erasure_mirror
+
     config_dir = Path(args.config_dir)
     try:
         generation = erasure_mirror.confirm_generation(
@@ -3322,6 +3634,90 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
         return 3
     if generation is not None:
         print(generation)
+    return 0
+
+
+def cmd_startgate_seed(args: argparse.Namespace) -> int:
+    """The start gate's state for a restore into an empty volume (lib/startgate_seed.py):
+    `VOLUME` with the name, nothing without the lifecycle profile. With --output also
+    `SEED`, the entries still due and those the point holds; exit 4 with the reason when
+    the state cannot be prepared."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    config_dir = Path(args.config_dir)
+    try:
+        volume = startgate_seed.volume_name(config_dir)
+        if volume is None:
+            return 0
+        print(f"VOLUME\t{volume}")
+        if args.output is None:
+            return 0
+        seed = startgate_seed.prepare(
+            config_dir, Path(args.repo_root),
+            _resolve_backup_dir(config_dir, args.backup_dir), args.restore_point,
+        )
+        startgate_seed.write(seed, Path(args.output))
+        startgate_seed.record(
+            config_dir, args.restore_point, seed, module_actions.env_correlation())
+    except startgate_seed.SeedError as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
+        return 4
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    print(f"SEED\t{seed.due}\t{seed.contained}")
+    return 0
+
+
+def cmd_startgate_rewind(args: argparse.Namespace) -> int:
+    """The start gate taken back after a restore replaced Keycloak's database under its state
+    (lib/startgate_seed.py): `--mark` records that the whole journal is due, `--plan` narrows
+    that to what the restore point does not hold, neither prints anything else than `VOLUME`
+    with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
+    With --state and --output the archive for the volume and `DONE`, the entries due and the
+    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
+    the plan could not be applied to a state that reads."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        volume = startgate_seed.volume_name(config_dir)
+        if volume is None:
+            return 0
+        if args.mark or args.plan:
+            if args.restore_point is None:
+                print("ERROR: --mark and --plan need --restore-point", file=sys.stderr)
+                return 2
+            backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+            if args.mark:
+                plan = startgate_seed.strict_plan(repo_root, backup_dir, args.restore_point)
+            else:
+                plan, reason = startgate_seed.plan_rewind(
+                    config_dir, repo_root, backup_dir, args.restore_point)
+                if reason is not None:
+                    print(f"WARNING: {reason}", file=sys.stderr)
+                    print(f"STRICT\t{reason}")
+            startgate_seed.write_plan(config_dir, plan)
+            print(f"VOLUME\t{volume}")
+            return 0
+        plan = startgate_seed.read_plan(config_dir)
+        if plan is None:
+            return 0
+        if args.state is None:
+            print(f"VOLUME\t{volume}")
+            return 0
+        rewind = startgate_seed.apply_rewind(
+            config_dir, repo_root, plan, Path(args.state).read_bytes())
+        startgate_seed.write(rewind, Path(args.output))
+        startgate_seed.record_rewind(config_dir, plan, rewind, module_actions.env_correlation())
+    except startgate_seed.StateUnreadable as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
+        return 4
+    except startgate_seed.SeedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    except (backup.BackupError, images.ImageError, OSError) as exc:
+        return _fail(exc)
+    print(f"DONE\t{rewind.due}\t{rewind.seq}")
     return 0
 
 
@@ -3441,6 +3837,30 @@ def cmd_upgrade_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _due_module_step_warnings(config_dir: Path) -> list[str]:
+    """One warning per add-on with a step due in `module-actions.pending` (left by `restore`,
+    `rollback` or `recover-snapshot`): such an add-on does not start until the step ran,
+    and the final start of the upgrade runs the step again. An add-on whose version does
+    not know the trigger fails it and stays down; `start` then ends with status 4 and the
+    upgrade goes on without it. The way out is named before anything is stopped."""
+    try:
+        due = module_actions.load(config_dir)
+    except module_actions.ModuleActionError as exc:
+        return [
+            f"the steps still due for add-ons cannot be read ({exc}); no add-on with a step "
+            "due starts until the file is repaired or removed"
+        ]
+    if due is None:
+        return []
+    return [
+        f"add-on {name} has a step due before it starts ({', '.join(actions)}, trigger "
+        f"{due['trigger']}). Settle it first with 'papaia-ctl addon start {name}', or "
+        f"upgrade {name} to a version that knows the trigger {due['trigger']}; otherwise "
+        f"{name} stays down after the upgrade"
+        for name, actions in sorted(due["modules"].items())
+    ]
+
+
 def upgrade_preflight_findings(
     config_dir: Path,
     repo_root: Path,
@@ -3471,6 +3891,7 @@ def upgrade_preflight_findings(
         reason = None
     if reason:
         findings.append(reason)
+    warnings.extend(_due_module_step_warnings(config_dir))
     try:
         layers = render_core._active_layers(config_dir)
     except (render_core.RenderError, OSError, ValueError) as exc:
@@ -3612,16 +4033,20 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             state = us.load_state(config_dir)
             if state is None or state["finished"] is not None or state["abandoned"] is not None:
                 raise us.StageError("No upgrade is in progress; nothing to resume.")
-            if state["stages"]["core"]["status"] != "ok":
-                raise us.StageError(
-                    f"The core stage of the upgrade to {state['to']} has not completed; run "
-                    f"'papaia-ctl upgrade --version={state['to']}' again."
-                )
+            # A core stage that did not complete after the checkout moved is run again by
+            # `upgrade --resume` (CORE_DUE 1); before the move there is nothing to run
+            # again, and the first phase has to be repeated.
+            core_due = state["stages"]["core"]["status"] != "ok"
             checkout = envtree.resolve_platform_version(repo_root)
             if checkout != state["to"]:
+                hint = (
+                    f" The core stage has not completed: run 'papaia-ctl upgrade "
+                    f"--version={state['to']}' again."
+                    if core_due else ""
+                )
                 raise us.StageError(
                     f"The checkout is at {checkout}, the upgrade in progress goes to "
-                    f"{state['to']}."
+                    f"{state['to']}.{hint}"
                 )
             print(f"FROM\t{state['from']}")
             print(f"TO\t{state['to']}")
@@ -3629,6 +4054,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             print(f"ROLLBACK_KEY\t{int(rollback_key.exists(config_dir, state['id']))}")
             plain = us.restore_point_is_plain(config_dir, state["restore_point"])
             print(f"R0_PLAIN\t{int(plain)}")
+            print(f"CORE_DUE\t{int(core_due)}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -3636,8 +4062,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             )
             if "core" in stages:
                 raise us.StageError(
-                    f"The core stage is still due; run 'papaia-ctl upgrade "
-                    f"--version={state['to']}'."
+                    "The core stage is still due; run 'papaia-ctl upgrade --resume'."
                 )
             by_stage = {s["stage"]: s for s in state["steps"] if s["stage"] != "finish"}
             for stage in stages:
@@ -3835,6 +4260,8 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
     except (audit.AuditError, OSError) as exc:
         print(f"ERROR: audit source certificates: {exc}", file=sys.stderr)
         return 2
+    finally:
+        audit.give_back(config_dir)
     for entry in result.issued:
         if entry.reason == "wrong_owner":
             uid = audit.source_reader(config_dir, entry.source)
@@ -3878,16 +4305,32 @@ def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object
 _REALM_PATH = "/realms/papaia"
 
 
+def _public_ssl_context(config_dir: Path) -> ssl.SSLContext:
+    """TLS to a public address of the installation, as a browser of the house trusts it: the
+    system's store and the installation's own anchors, which are the platform CA, the edge CA
+    (lib/edge_pki.py) and the trust bundle with an imported company CA (lib/pki.py)."""
+    context = ssl.create_default_context()
+    for path in (
+        config_dir / "certs" / "local-ca.crt",
+        edge_pki.ca_paths(config_dir)[0],
+        pki.trust_bundle_path(config_dir),
+    ):
+        if path.is_file() and path.stat().st_size:
+            context.load_verify_locations(cafile=str(path))
+    return context
+
+
 def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object, object]:
     """The same documents from the realm's public address (OIDC_ISSUER): discovery and key
     set need no account. For a distributed installation, whose controller (where
-    papaia-audit runs) does not reach Keycloak's admin port on another node."""
+    papaia-audit runs) does not reach Keycloak's admin port on another node. The edge
+    serves that address, so its certificate need not come from the CA of Keycloak's own."""
     issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
     parts = urllib.parse.urlsplit(issuer)
     if parts.scheme != "https" or not parts.netloc or not issuer.endswith(_REALM_PATH):
         raise audit.AuditError(f"OIDC_ISSUER is no https address of the realm: {issuer!r}")
     base_url = issuer[: -len(_REALM_PATH)]
-    return audit.fetch_token_keys(base_url, keycloak_role_sync._ssl_context(config_dir))
+    return audit.fetch_token_keys(base_url, _public_ssl_context(config_dir))
 
 
 def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
@@ -4087,10 +4530,13 @@ def cmd_audit_quarantine(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_deliver(args: argparse.Namespace) -> int:
-    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). With
-    --wait=SECONDS a papaia-audit that is still starting is asked again (after `up`).
-    --quiet: say nothing and exit 0 whatever happened (`start`). Exit 1 when rows wait."""
-    from . import audit_delivery
+    """Deliver papaia-ctl's audit outbox to papaia-audit (lib/audit_delivery.py). In a
+    distributed installation the rows that wait in the outbox of another node are taken
+    over first and released on the node once papaia-audit acknowledged them
+    (lib/audit_nodes.py). With --wait=SECONDS a papaia-audit that is still starting is
+    asked again (after `up`). --quiet: say nothing and exit 0 whatever happened (`start`).
+    Exit 1 when rows wait."""
+    from . import audit_delivery, audit_nodes
 
     config_dir = Path(args.config_dir)
     if not audit_delivery.enabled(config_dir):
@@ -4099,15 +4545,25 @@ def cmd_audit_deliver(args: argparse.Namespace) -> int:
                   "certificate of the source papaia-ctl is missing ('papaia-ctl start' "
                   "issues it). The rows wait in the outbox.")  # fmt: skip
         return 0
-    result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    try:
+        found = cluster.load(config_dir, Path(args.repo_root))
+    except cluster.ClusterError:
+        found = None  # one host: the outbox of this host is the only one
+    reports: list = []
+    if found is None:
+        result = audit_delivery.deliver(config_dir, wait=max(0.0, args.wait))
+    else:
+        result, reports = audit_nodes.deliver_all(found, wait=max(0.0, args.wait))
     if args.quiet:
         return 0
     print(f"papaia-ctl: {result.acknowledged} audit rows delivered"
           + (f", {result.quarantined} quarantined" if result.quarantined else ""))
+    for report in reports:
+        print(report.text(), file=sys.stderr if report.error else sys.stdout)
     if result.error:
         print(f"ERROR: rows wait in the outbox: {result.error}", file=sys.stderr)
         return 1
-    return 0
+    return 1 if any(report.error for report in reports) else 0
 
 
 def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
@@ -4240,9 +4696,13 @@ def cmd_cluster_start(args: argparse.Namespace) -> int:
     if found is None:
         return 2
     try:
-        return cluster.start(
+        code = cluster.start(
             found, node=args.node, profiles=_csv(args.profiles) or None, addons=args.addons
         )
+        # As `model-keys-sync` on one host: the workplace's key is judged by the classes
+        # it declares, so a route below them refuses every request.
+        cli_addon.report_core_route_classes(found.config_dir, found.repo_root)
+        return code
     except (cluster.ClusterError, nodes.NodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
@@ -4465,6 +4925,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--localai-runtime", choices=list(localai_native.RUNTIMES), default=None)
     p_setup.add_argument("--enable-manager", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-rag", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-rag-docling", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
@@ -4517,10 +4978,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_topology_project.set_defaults(func=cmd_topology_project)
 
     cli_node.add_parsers(sub)
+    cli_overlay.add_parsers(sub)
     pairing_approval.add_parsers(sub)
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)
     chat_optin.add_parsers(sub)
+    people_members.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)
@@ -4666,7 +5129,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_image_accept.add_argument("--correlation-id", default=None)
     # upgrade: added to what the add-on was accepted with, checked against this tree
     # (the target) under the installed release key, audited with the target version.
-    p_image_accept.add_argument("--command", choices=("addon-install", "upgrade"),
+    p_image_accept.add_argument("--test-trust-anchor", default=None)
+    p_image_accept.add_argument("--command",
+                                choices=("addon-install", "upgrade", "addon-upgrade"),
                                 default="addon-install")
     p_image_accept.add_argument("--target-version", default=None)
     p_image_accept.add_argument("--anchor-fingerprint", default=None)
@@ -4693,6 +5158,10 @@ def build_parser() -> argparse.ArgumentParser:
     # The result of the image check of the new version that bash ran for a dry run.
     p_addon_upgrade_plan.add_argument("--images", default=None,
                                       choices=("verified", "refused", "not-checked"))
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_upgrade_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                      default=None)
+    p_addon_upgrade_plan.add_argument("--correlation-id", default=None)
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -4702,6 +5171,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--answers-file", default=None)
     p_addon_upgrade_apply.add_argument("--restore-point", default=None)
     p_addon_upgrade_apply.add_argument("--correlation-id", default=None)
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_upgrade_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                       default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
 
     p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
@@ -4716,11 +5188,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
     p_addon_rollback_plan.add_argument("--force", action="store_true")
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_rollback_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                       default=None)
+    p_addon_rollback_plan.add_argument("--correlation-id", default=None)
     p_addon_rollback_plan.set_defaults(func=cli_addon.cmd_addon_rollback_plan)
 
     p_addon_rollback_apply = sub.add_parser("addon-rollback-apply")
     p_addon_rollback_apply.add_argument("--name", required=True)
     p_addon_rollback_apply.add_argument("--force", action="store_true")
+    # The offer check of a pre-release core with a test trust anchor (ADR 0030).
+    p_addon_rollback_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
+                                        default=None)
+    p_addon_rollback_apply.add_argument("--correlation-id", default=None)
     p_addon_rollback_apply.set_defaults(func=cli_addon.cmd_addon_rollback_apply)
 
     p_addon_list = sub.add_parser("addon-list")
@@ -4846,6 +5326,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy_list.set_defaults(func=cmd_proxy_list)
 
     p_npm = sub.add_parser("npm-provision")
+    p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
 
     p_secrets_rotate = sub.add_parser("secrets-rotate")
@@ -4921,6 +5402,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_halt.add_argument("--json", action="store_true")
     p_halt.set_defaults(func=cmd_halt)
 
+    p_checks = sub.add_parser("checks")
+    p_checks.add_argument(
+        "--action",
+        required=True,
+        choices=(
+            "run", "list", "timer-enable", "timer-disable", "timer-status", "offer", "uninstall",
+        ),
+    )
+    p_checks.add_argument("--json", action="store_true")
+    p_checks.add_argument("--no-mail", action="store_true")
+    p_checks.add_argument("--all", action="store_true")
+    p_checks.set_defaults(func=cmd_checks)
+
     p_lifetime = sub.add_parser("delegation-lifetime")
     p_lifetime.add_argument("--idle-days", default=None)
     p_lifetime.add_argument("--max-days", default=None)
@@ -4949,6 +5443,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_breakglass.add_argument("--address", default=None)
     p_breakglass.add_argument("--test-password-file", default=None)
     p_breakglass.set_defaults(func=cmd_breakglass)
+
+    # What the one-shot container runs for `breakglass` (lib/keycloak_admin_path.py).
+    p_breakglass_step = sub.add_parser("breakglass-step")
+    p_breakglass_step.add_argument(
+        "--action", choices=("create", "rotate", "status"), required=True
+    )
+    p_breakglass_step.add_argument("--address", default=None)
+    p_breakglass_step.add_argument("--correlation-id", default=None)
+    p_breakglass_step.set_defaults(func=cmd_breakglass_step)
 
     p_kc_console = sub.add_parser("keycloak-console")
     p_kc_console.add_argument("--action", choices=("open", "close", "status"), required=True)
@@ -4981,6 +5484,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_override_services.add_argument("--file", required=True)
     p_override_services.set_defaults(func=cmd_override_services)
 
+    p_addon_core_joins = sub.add_parser("addon-core-joins")
+    p_addon_core_joins.set_defaults(func=cmd_addon_core_joins)
+
+    p_me_module_ca_due = sub.add_parser("me-module-ca-due")
+    p_me_module_ca_due.add_argument("--started-at", required=True)
+    p_me_module_ca_due.set_defaults(func=cmd_me_module_ca_due)
+
     p_addon_path = sub.add_parser("addon-path")
     p_addon_path.add_argument("--name", required=True)
     p_addon_path.set_defaults(func=cli_addon.cmd_addon_path)
@@ -4996,6 +5506,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_image_env.add_argument("--for", dest="purpose", choices=("install", "start"),
                                    default="install")
     p_addon_image_env.set_defaults(func=cli_addon.cmd_addon_image_env)
+
+    p_erasure_volumes = sub.add_parser("erasure-volumes")
+    p_erasure_volumes.add_argument("--name", default=None)
+    p_erasure_volumes.add_argument("--path", default=None)
+    p_erasure_volumes.add_argument("--unnamed", action="store_true")
+    p_erasure_volumes.set_defaults(func=cmd_erasure_volumes)
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
@@ -5194,7 +5710,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ma_done.add_argument("--action", required=True)
     p_ma_done.add_argument("--exit-code", type=int, required=True)
     p_ma_done.add_argument("--output", default=None)
+    p_ma_done.add_argument("--target", choices=[erasure_targetless.NONE], default=None)
     p_ma_done.set_defaults(func=cmd_module_actions_done)
+
+    p_journal_kept = sub.add_parser("erasure-journal-kept")
+    p_journal_kept.set_defaults(func=cmd_erasure_journal_kept)
+
+    p_not_applied = sub.add_parser("erasure-not-applied")
+    p_not_applied.set_defaults(func=cmd_erasure_not_applied)
 
     p_mirror = sub.add_parser("erasure-mirror")
     p_mirror.add_argument("action", choices=["show", "configure", "union", "sync"])
@@ -5207,6 +5730,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_epoch_confirm.add_argument("--backup-dir", default=None)
     p_epoch_confirm.add_argument("--by", choices=["recover-snapshot", "restore"], required=True)
     p_epoch_confirm.set_defaults(func=cmd_state_epoch_confirm)
+
+    p_seed = sub.add_parser("startgate-seed")
+    p_seed.add_argument("--backup-dir", default=None)
+    p_seed.add_argument("--restore-point", required=True)
+    p_seed.add_argument("--output", default=None)
+    p_seed.set_defaults(func=cmd_startgate_seed)
+    p_rewind = sub.add_parser("startgate-rewind")
+    p_rewind.add_argument("--backup-dir", default=None)
+    p_rewind.add_argument("--restore-point", default=None)
+    p_rewind.add_argument("--mark", action="store_true")
+    p_rewind.add_argument("--plan", action="store_true")
+    p_rewind.add_argument("--state", default=None)
+    p_rewind.add_argument("--output", default=None)
+    p_rewind.set_defaults(func=cmd_startgate_rewind)
 
     p_recover_record = sub.add_parser("recover-snapshot-record")
     p_recover_record.add_argument("--result", choices=["ok", "failed"], required=True)
@@ -5377,8 +5914,14 @@ def _deliver_quietly(args: argparse.Namespace) -> None:
     (lib/audit_delivery.py), best effort, silent and within END_OF_COMMAND_SECONDS, so it
     never stalls the command. Rows that do not go now wait for the next command, `start`
     or `papaia-ctl audit deliver`; `doctor audit_outbox` warns when they wait long. An
-    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays."""
-    from . import audit_delivery
+    interrupt (Ctrl-C) here ends the delivery quietly; the command's exit code stays. Without
+    papaia-kit (a hook on a node, whose Python has PyYAML only) nothing is delivered."""
+    try:
+        from . import audit_delivery
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "papaia_kit":
+            raise
+        return
 
     if os.environ.get(audit_delivery.NO_DELIVERY_ENV) or args.func is cmd_audit_deliver:
         return

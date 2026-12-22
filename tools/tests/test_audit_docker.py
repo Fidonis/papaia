@@ -310,6 +310,47 @@ def test_invalid_rows_are_refused_and_only_the_valid_prefix_is_stored(stack: Sta
     assert foreign_writer["status"] == 422
 
 
+# Runs in the service's container: every page of a person's own operations, two rows each,
+# with the page token the route would hand out. argv: the `sub`.
+_OWN_OPERATIONS = r"""
+import json, sys
+from papaia_audit import read
+from papaia_audit.__main__ import PgReadStore
+store, seen, before = PgReadStore(), [], None
+while rows := store.operations_of(sys.argv[1], before, 2):
+    seen += [[row.source, row.seq] for row in rows]
+    token = read._page_token(rows[-1])
+    before = read.parse_search({"page_token": token}, read.PAGE_FIELDS).after
+print(json.dumps(seen))
+"""
+
+
+def test_the_store_pages_a_persons_own_changes_newest_first(stack: Stack):
+    """The statement behind `/v1/me/operations`, against the real table: the server's rows
+    of the person's own changes over every source, also across rows of the same time."""
+    sub = json.loads(_event(1))["sub"]
+    (delivered,) = stack.deliver(
+        ("flow", _batch(
+            _event(5, effect="read"),
+            _event(6, role="caller"),
+            _event(7, sub="7d1e2f3a-4b5c-4d6e-8f70-112233445566"),
+            _event(8, effect="send", time="2026-11-22T08:00:00.000Z"),
+        )),
+    )  # fmt: skip
+    assert delivered["status"] == 200
+
+    result = stack.compose(
+        "exec", "-T", "papaia-audit", "python3", "-I", "-c", _OWN_OPERATIONS, sub, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        ["papaia-flow", 8],
+        *(["papaia-flow", seq] for seq in (4, 3, 2, 1)),
+        ["papaia-data", 1],
+    ]
+
+
 def test_an_unknown_source_is_refused(stack: Stack):
     unlisted, foreign_ca, without_certificate = stack.deliver(
         ("me", _batch(_event(1, writer="papaia-me"))),
@@ -343,6 +384,56 @@ def test_the_schema_step_runs_again_without_touching_the_store(stack: Stack):
     assert tables.returncode == 0, tables.stderr
 
 
+def test_the_store_takes_one_person_alone_only_as_a_named_self_approval(stack: Stack):
+    # ADR 0047: papaia-audit names a self-approval; the database refuses an unnamed one.
+    query = "a7d0c5e2-1b3f-4c8e-9d2a-6f5e4d3c2b1a"
+    added = stack.psql("ingest", (
+        f"SELECT audit.person_query_add('{query}', 'dana', 'anna', now() - interval '1 day',"
+        " now(), 'Prüfung eines Hinweises auf Missbrauch', now())"
+    ))
+    assert added.returncode == 0, added.stderr
+    unnamed = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'dana', now(), false)"
+    ))
+    assert unnamed.returncode != 0 and "person_query_two_persons" in unnamed.stderr
+    other = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'emil', now(), true)"
+    ))
+    assert other.returncode != 0 and "only the requester confirms alone" in other.stderr
+    named = stack.psql("ingest", (
+        f"SELECT audit.person_query_decide('{query}', 'confirmed', 'dana', now(), true)"
+    ))
+    assert named.returncode == 0, named.stderr
+    row = stack.psql("read", f"SELECT self_approved FROM audit.person_query WHERE id = '{query}'")
+    assert row.stdout.split()[2] == "t"
+
+    digest = "sha256:" + "0" * 64
+    own = stack.psql("ingest", (
+        f"SELECT audit.access_confirmation_add('person:dana', '{digest}', 'dana', now(), false)"
+    ))
+    assert own.returncode != 0 and "access_confirmation_two_persons" in own.stderr
+    alone = stack.psql("ingest", (
+        f"SELECT audit.access_confirmation_add('person:dana', '{digest}', 'dana', now(), true)"
+    ))
+    assert alone.returncode == 0, alone.stderr
+    # The checks without names that said "two persons" are gone, the named ones stand.
+    checks = stack.psql("read", (
+        "SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND conname LIKE"
+        " '%two_persons'"
+    ))
+    assert checks.stdout.split()[2] == "6"
+    left = stack.psql("read", (
+        "SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND connamespace ="
+        " 'audit'::regnamespace AND conname NOT LIKE '%two_persons' AND"
+        " (pg_get_constraintdef(oid) LIKE '%requested_by <> %'"
+        "  OR pg_get_constraintdef(oid) LIKE '%<> requested_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%set_confirmed_by <> set_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%lift_confirmed_by <> lifted_by%'"
+        "  OR pg_get_constraintdef(oid) LIKE '%''person:''::text || confirmed_by%')"
+    ))
+    assert left.stdout.split()[2] == "0"
+
+
 def test_service_credentials_cannot_change_or_remove_rows(stack: Stack):
     for role in ("ingest", "read", "hold"):
         for sql in (
@@ -366,8 +457,8 @@ def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack)
     assert reports["papaia-flow"] == {
         "source": "papaia-flow",
         "valid": True,
-        "count": 4,
-        "head_seq": 4,
+        "count": 8,
+        "head_seq": 8,
         "broken_at": None,
         "reason": None,
         "anchor_seq": 0,
@@ -403,7 +494,7 @@ def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack)
         ).stdout
     )
 
-    forged = heads.replace('"seq":4', '"seq":5')
+    forged = heads.replace('"seq":8', '"seq":9')
     rejected = stack.service("verify", "--against", "-", stdin=forged)
     assert rejected.returncode != 0
     assert "not signed by this installation" in rejected.stderr

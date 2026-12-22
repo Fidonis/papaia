@@ -1,6 +1,6 @@
 # Accepted vulnerability findings of the core's images (tools/scan-images,
-# lib/image_scan.py; CI workflow images.yml). The rule, the report and the monthly
-# review: docs/compatibility.md, section "Image scan rule".
+# lib/image_scan.py; CI workflows images.yml and image-scan.yml). The rule, the report
+# and the monthly review: docs/compatibility.md, section "Image scan rule".
 #
 # A CRITICAL or HIGH finding with a fix fails the scan unless an entry below covers
 # it. A finding without a fix passes and is reported (no-fix.txt); it gets no entry,
@@ -19,7 +19,9 @@
 #     approved_by: security officer  # countersignature of the security officer
 #
 # Third-party image whose distribution ships the fix but whose upstream image is not
-# rebuilt yet (scoped to a pinned digest, at most 14 days):
+# rebuilt yet, or an image under ghcr.io/fidonis/ that the core pins and does not build
+# and whose repository has not rebuilt it yet (HIGH only). Scoped to a pinned digest, at
+# most 14 days:
 #
 #   - image: docker.io/library/example@sha256:<digest>  # pinned digest, no tag
 #     id: CVE-2026-12345
@@ -33,4 +35,150 @@
 #
 # Every entry is added in a pull request the security officer reviews.
 version: 1
-exceptions: []
+exceptions:
+  # papaia-manager 1.12.1 until a rebuilt image is pinned (Fidonis/papaia-manager).
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-78661
+    package: golang.org/x/net
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97044
+    package: golang.org/x/net
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97044
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97047
+    package: golang.org/x/net
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97047
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97048
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97049
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97050
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-manager@sha256:4743b4214ef9e75785ed64175dc634f12c00143493f7d4e8df5cee7626602015
+    id: CVE-2026-97053
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.12.1 ships the Docker Compose plugin its image installs without a
+      pinned version; the fixed Go standard library and golang.org/x/net come with a rebuild
+      of the image in Fidonis/papaia-manager, which has not been published yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  # papaia-work-web 0.4.0 until a rebuilt image is pinned (Fidonis/papaia-work).
+  - image: ghcr.io/fidonis/papaia-work-web@sha256:b44c9007d64b84c20bdd310b7dba94b6f13a0ea2e1b7f3c496324b5fe08d8529
+    id: CVE-2026-124747
+    package: busybox
+    severity: HIGH
+    reason: >-
+      papaia-work-web 0.4.0 is built on alpine 3.24.2 with busybox 1.37.0-r31; the fixed
+      1.37.0-r35 comes with a rebuild of the image in Fidonis/papaia-work, which has not been
+      published yet. The flaw is in the FTP resume of the wget applet, which the image does
+      not call.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-work-web@sha256:b44c9007d64b84c20bdd310b7dba94b6f13a0ea2e1b7f3c496324b5fe08d8529
+    id: CVE-2026-124747
+    package: busybox-binsh
+    severity: HIGH
+    reason: >-
+      papaia-work-web 0.4.0 is built on alpine 3.24.2 with busybox 1.37.0-r31; the fixed
+      1.37.0-r35 comes with a rebuild of the image in Fidonis/papaia-work, which has not been
+      published yet. The flaw is in the FTP resume of the wget applet, which the image does
+      not call.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18
+  - image: ghcr.io/fidonis/papaia-work-web@sha256:b44c9007d64b84c20bdd310b7dba94b6f13a0ea2e1b7f3c496324b5fe08d8529
+    id: CVE-2026-124747
+    package: ssl_client
+    severity: HIGH
+    reason: >-
+      papaia-work-web 0.4.0 is built on alpine 3.24.2 with busybox 1.37.0-r31; the fixed
+      1.37.0-r35 comes with a rebuild of the image in Fidonis/papaia-work, which has not been
+      published yet. The flaw is in the FTP resume of the wget applet, which the image does
+      not call.
+    added: 2026-12-18
+    expires: 2027-01-01
+    approved_by: ISB, Fidonis GmbH, 2026-12-18

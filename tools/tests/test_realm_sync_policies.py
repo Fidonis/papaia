@@ -522,6 +522,70 @@ def test_a_malformed_identity_is_refused(identity):
         _plan([_flow(identity=identity)])
 
 
+def _flow_me(audience: str) -> dict:
+    return {"id": "flow.me", "kind": "me", "audience": audience, "identity": ["person"]}
+
+
+@pytest.mark.parametrize("me_first", [False, True])
+def test_a_personal_area_may_not_share_the_audience_of_tools_for_services(me_first):
+    flow = _flow(identity=["person", "service"])
+    flow.exposes.insert(0 if me_first else 1, _flow_me("flow"))
+
+    with pytest.raises(rs.RealmSyncError, match="audience of a personal area") as caught:
+        _plan([flow])
+
+    assert "entry flow.me" in str(caught.value) and "entry flow.runs" in str(caught.value)
+
+
+def test_a_personal_area_may_not_share_the_audience_of_a_server_of_the_core():
+    flow = _flow()
+    flow.exposes.append(_flow_me("mcp-qdrant"))
+
+    with pytest.raises(rs.RealmSyncError, match="a server of the core"):
+        rs.build_plan(
+            REGISTER,
+            [flow],
+            [],
+            profile_audiences={"mcp-qdrant": frozenset({"person", "service"})},
+        )
+
+
+def test_a_personal_area_with_its_own_audience_leaves_the_tools_open_to_services():
+    flow = _flow(identity=["person", "service"])
+    flow.exposes.append(_flow_me("papaia-flow-me"))
+
+    me = rs.Module("papaia-me", [{"id": "me.ui", "kind": "ui", "identity": ["person"]}], {})
+    realm = FakeRealm()
+    plan = _plan(
+        [_studio(), me, flow],
+        _pairings(
+            ("papaia-studio-gateway", "flow", ["x"], "confirmed"),
+            ("papaia-me", "papaia-flow-me", ["x"], "confirmed"),
+        ),
+    )
+    _run(realm, plan)
+
+    person = {n for n in _managed_policies(realm) if n.startswith("papaia-person-")}
+    assert person == {
+        "papaia-person-papaia-flow-me-client-credentials",
+        "papaia-person-papaia-flow-me-exchange",
+    }
+
+
+def test_a_personal_area_and_a_tool_for_persons_may_share_an_audience():
+    flow = _flow()
+    flow.exposes.append(_flow_me("flow"))
+
+    realm = FakeRealm()
+    plan = _plan(
+        [_studio(), flow],
+        _pairings(("papaia-studio-gateway", "flow", ["x"], "confirmed")),
+    )
+    _run(realm, plan)
+
+    assert "papaia-person-flow-client-credentials" in _managed_policies(realm)
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # mappers and audiences that must not exist
 # ─────────────────────────────────────────────────────────────────────────
@@ -553,7 +617,9 @@ def test_a_claims_parameter_mapper_on_a_managed_client_is_reported_and_removed(t
     (row,) = _rows(tmp_path / "audit.jsonl")
     assert row["event"] == "exchange_right_changed"
     assert row["effect"] == "delete"
-    assert not realm.by_client_id("papaia-studio-gateway")["protocolMappers"]
+    # only the person id mapper of a client that issues tokens for persons stays
+    mappers = realm.by_client_id("papaia-studio-gateway")["protocolMappers"]
+    assert [m["name"] for m in mappers] == [rs.PERSON_ID_CLAIM]
     assert _run(realm, plan, apply=False) == []
 
 

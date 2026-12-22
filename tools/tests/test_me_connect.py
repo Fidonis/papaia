@@ -202,6 +202,8 @@ def test_with_both_profiles_me_web_joins_the_registry_with_its_certificate(tmp_p
     path = gen_override.generate_overrides(config, REPO)
 
     assert config / "overrides" / me_connect.OVERRIDE in path
+    written = (config / "overrides" / me_connect.OVERRIDE).read_text(encoding="utf-8")
+    assert written.startswith(common.GENERATED_MARKER + "\n")
     services = _override(config)["services"]
     assert set(services) == {"me-web", "connect"}
     me_web = services["me-web"]
@@ -425,18 +427,26 @@ def _modules(*profiles: str) -> list[rs.Module]:
 
 
 def _exchange_scopes(config: Path, *profiles: str) -> dict[str, set[str]]:
-    plan = rs.build_plan(
-        REGISTER, _modules(*profiles), rs.load_pairings(rs.pairings_path(config), REGISTER)
-    )
+    # As the realm sync reads the file: a self-approval counts only while four eyes is off.
+    pairings, _ = rs.counted_pairings(config, REGISTER)
+    plan = rs.build_plan(REGISTER, _modules(*profiles), pairings)
     return {
         name: {s for s in spec.optional_scopes if s.startswith("aud-")}
         for name, spec in plan.clients.items()
     }
 
 
+def _four_eyes_on(config: Path) -> None:
+    """approvals.four_eyes on: the second person is needed (ADR 0042)."""
+    overlay = config / "overlay" / "platform"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "approvals.yaml").write_text('four_eyes: "on"\n', encoding="utf-8")
+
+
 def _bom_config(tmp_path: Path) -> tuple[Path, list[rs.Pairing]]:
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
+    _four_eyes_on(config)
     doc = _bom()
     doc["pairings"] = [ME_PAIRING]
     return config, pa.bom_pairings(doc, REGISTER)
@@ -535,6 +545,7 @@ def test_one_person_never_assigns_the_registry_scope(tmp_path, effects):
     config = tmp_path / "papaia-config"
     config.mkdir(mode=0o700)
     (config / "security").mkdir(mode=0o700)
+    _four_eyes_on(config)
 
     # approve on the host: refused before anything is written
     with pytest.raises(pa.PairingError, match="effects rd only"):
@@ -557,5 +568,59 @@ def test_one_person_never_assigns_the_registry_scope(tmp_path, effects):
         "pairings": [{**ME_PAIRING, "state": "confirmed", "requested_by": "host:anna",
                       "confirmed_by": "host:anna"}],
     }), encoding="utf-8")  # fmt: skip
-    with pytest.raises(rs.RealmSyncError, match="second person"):
-        _exchange_scopes(config, "me", "connect")
+    assert SCOPE not in _exchange_scopes(config, "me", "connect")["papaia-me"]
+
+
+# ── papaia-manager and the ingester's service account (Fidonis/papaia#879) ─────
+
+
+def test_the_manager_is_a_person_client_while_its_profile_is_on(tmp_path):
+    config = _config(tmp_path, "keycloak,me,manager,connect", "connect-web")
+    me_connect.generate_override(config)
+    environment = _override(config)["services"]["connect"]["environment"]
+    assert environment["CONNECT_PERSON_CLIENTS"] == "connect-web,papaia-me,papaia-manager"
+    (tmp_path / "off").mkdir()
+    off = _config(tmp_path / "off", "keycloak,connect", "papaia-manager,connect-web")
+    me_connect.generate_override(off)
+    assert _override(off)["services"]["connect"]["environment"] == {
+        "CONNECT_PERSON_CLIENTS": "connect-web",
+    }
+
+
+def test_the_core_register_does_not_list_the_ingester_yet():
+    # Until papaia-kit registers svc-rag-ingest for papaia-rag, the registry would refuse
+    # to start with it in CONNECT_SERVICE_CLIENTS; the override leaves both lists alone.
+    assert me_connect.rag_service_registered() is False
+
+
+def test_the_service_lists_are_left_alone_until_the_register_lists_the_ingester():
+    root = {"COMPOSE_PROFILES": "keycloak,rag,connect"}
+    doc = me_connect.override(root, {}, rag_registered=False)
+    assert set(doc["services"]["connect"]["environment"]) == {"CONNECT_PERSON_CLIENTS"}
+
+
+def test_once_registered_the_ingester_reads_only_the_accounts_it_owns():
+    root = {"COMPOSE_PROFILES": "keycloak,rag,connect"}
+    connect_env = {
+        "CONNECT_SERVICE_CLIENTS": "svc-flow-d1=flow",
+        "CONNECT_PERSON_TOKEN_SERVICES": "assist",
+    }
+    environment = me_connect.override(root, connect_env, rag_registered=True)[
+        "services"]["connect"]["environment"]
+    assert environment["CONNECT_SERVICE_CLIENTS"] == "svc-flow-d1=flow,svc-rag-ingest=rag"
+    assert environment["CONNECT_PERSON_TOKEN_SERVICES"] == "assist,rag"
+    without_rag = me_connect.override(
+        {"COMPOSE_PROFILES": "keycloak,connect"}, connect_env, rag_registered=True
+    )["services"]["connect"]["environment"]
+    assert set(without_rag) == {"CONNECT_PERSON_CLIENTS"}
+
+
+def test_a_register_entry_of_another_kind_or_owner_does_not_count(tmp_path):
+    snapshot = tmp_path / "register.json"
+    for entry, expected in (
+        ({"name": "svc-rag-ingest", "kind": "client", "owner": "papaia-rag"}, False),
+        ({"name": "svc-rag-ingest", "kind": "service-account", "owner": "papaia-flow"}, False),
+        ({"name": "svc-rag-ingest", "kind": "service-account", "owner": "papaia-rag"}, True),
+    ):
+        snapshot.write_text(json.dumps({"entries": [entry]}), encoding="utf-8")
+        assert me_connect.rag_service_registered(snapshot) is expected

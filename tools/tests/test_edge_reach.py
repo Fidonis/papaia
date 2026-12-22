@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import edge_pki, edge_reach, gen_override
+from lib import common, edge_pki, edge_reach, gen_override
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not available")
 
@@ -51,6 +51,7 @@ def test_a_local_issuer_is_mapped_to_the_host_and_the_bundle_is_trusted(tmp_path
     config = _config(tmp_path)
     path = edge_reach.generate_override(config)
     assert path == config / "overrides" / edge_reach.OVERRIDE
+    assert path.read_text(encoding="utf-8").startswith(common.GENERATED_MARKER + "\n")
     services = _written(config)
     assert set(services) == set(edge_reach.SERVICES)
     for name, (_, variable) in edge_reach.SERVICES.items():

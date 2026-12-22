@@ -261,6 +261,7 @@ def _doctor(config_dir: Path, tree=EXTERNAL, *, in_container=False) -> doctor.Ch
     ctx = types.SimpleNamespace(
         configured=True,
         config_dir=config_dir,
+        files_dir=config_dir,
         repo_root=config_dir,
         tree=tree,
         probes=types.SimpleNamespace(in_container=lambda: in_container),

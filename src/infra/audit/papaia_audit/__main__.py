@@ -85,6 +85,7 @@ SCHEMA_RETENTION_SQL = Path(__file__).with_name("schema_retention.sql")
 SCHEMA_ACCESS_SQL = Path(__file__).with_name("schema_access.sql")
 SCHEMA_SIEM_SQL = Path(__file__).with_name("schema_siem.sql")
 SCHEMA_PERSON_SQL = Path(__file__).with_name("schema_person.sql")
+SCHEMA_SELF_APPROVAL_SQL = Path(__file__).with_name("schema_self_approval.sql")
 SERVICE_ROLES = ("ingest", "read", "retention", "hold")
 HEADS_DIR = Path(os.environ.get("PAPAIA_AUDIT_HEADS_DIR", "/var/lib/papaia-audit/heads"))
 EXPORT_INTERVAL_SECONDS = 5
@@ -132,19 +133,18 @@ class PgStore:
 
 
 class Sources:
-    """sources.json, re-read whenever its modification time or size changes."""
+    """sources.json, re-read whenever its stamp (`read.file_stamp`) changes."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int, int] | None = None
         self._by_fingerprint: dict[str, str] = {}
         self._lock = threading.Lock()
 
     def source_of(self, certificate: bytes) -> str | None:
         with self._lock:
             try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
+                stamp = read.file_stamp(self.path.stat())
                 if stamp != self._stamp:
                     data = json.loads(self.path.read_text(encoding="utf-8"))
                     self._by_fingerprint = core.parse_sources(data)
@@ -158,20 +158,19 @@ class Sources:
 
 
 class TokenKeysFile:
-    """token-keys.json, re-read whenever its modification time or size changes; None while
+    """token-keys.json, re-read whenever its stamp (`read.file_stamp`) changes; None while
     it is missing or malformed, and then no token is accepted."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int, int] | None = None
         self._keys: read.TokenKeys | None = None
         self._lock = threading.Lock()
 
     def __call__(self) -> read.TokenKeys | None:
         with self._lock:
             try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
+                stamp = read.file_stamp(self.path.stat())
                 if stamp != self._stamp:
                     data = json.loads(self.path.read_text(encoding="utf-8"))
                     self._keys, self._stamp = read.TokenKeys.parse(data), stamp
@@ -325,12 +324,13 @@ class PgReadStore:
 
     @_guarded
     def decide_query(
-        self, query_id: str, state: str, decided_by: str, at: datetime, build: Any
+        self, query_id: str, state: str, decided_by: str, at: datetime, build: Any,
+        alone: bool = False,
     ) -> bool:
         with connect("ingest") as conn, conn.transaction():
             row = conn.execute(
-                "SELECT audit.person_query_decide(%s, %s, %s, %s)",
-                (query_id, state, decided_by, at),
+                "SELECT audit.person_query_decide(%s, %s, %s, %s, %s)",
+                (query_id, state, decided_by, at, alone),
             ).fetchone()
             if not (row and row[0]):
                 return False
@@ -360,12 +360,13 @@ class PgReadStore:
     def add_confirmation(self, confirmation: access.Confirmation, build: Any) -> None:
         with connect("ingest") as conn, conn.transaction():
             conn.execute(
-                "SELECT audit.access_confirmation_add(%s, %s, %s, %s)",
+                "SELECT audit.access_confirmation_add(%s, %s, %s, %s, %s)",
                 (
                     confirmation.key,
                     confirmation.digest,
                     confirmation.confirmed_by,
                     confirmation.confirmed_at,
+                    confirmation.self_approved,
                 ),
             )
             self._append_on(conn, build)
@@ -580,6 +581,32 @@ class PgReadStore:
             ).fetchall()
         return [(row[0], _query_row(row[1:])) for row in rows]
 
+    @_guarded
+    def operations_of(
+        self, sub: str, before: tuple[datetime, str, int] | None, limit: int
+    ) -> list[read.Row]:
+        where = [
+            sql.SQL("event = 'operation'"),
+            sql.SQL("sub = %s"),
+            sql.SQL("body ->> 'role' = 'server'"),
+            sql.SQL("body ->> 'identity_kind' = 'person'"),
+            sql.SQL("body ->> 'effect' = ANY(%s)"),
+        ]
+        params: list[Any] = [sub, list(read.ME_OPERATION_EFFECTS)]
+        if before is not None:
+            where.append(sql.SQL("(time, source, seq) < (%s, %s, %s)"))
+            params.extend(before)
+        statement = sql.SQL(
+            "SELECT source, seq, prev_hash, hash, time, body FROM audit.event WHERE {} "
+            "ORDER BY time DESC, source DESC, seq DESC LIMIT %s"
+        ).format(sql.SQL(" AND ").join(where))
+        with connect("read") as conn:
+            rows = conn.execute(statement, (*params, limit)).fetchall()
+        return [
+            read.Row(source, seq, bytes(prev), bytes(digest), moment, body)
+            for source, seq, prev, digest, moment, body in rows
+        ]
+
 
 class IngestServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
@@ -745,6 +772,7 @@ def serve() -> int:
         _pseudonym_key(),
         check,
         report_source=report_source,
+        four_eyes=read.ApprovalsFile(CONFIG_DIR / "approvals.json", log),
     )
     server = IngestServer(context, Sources(CONFIG_DIR / "sources.json"), api)
     Upkeep(settings).start()
@@ -798,6 +826,13 @@ def schema() -> int:
         if not (requests and requests[0]):
             conn.execute(SCHEMA_PERSON_SQL.read_text(encoding="utf-8"))
             log("requests for information and erasure without an account added")
+        self_approval = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema ="
+            " 'audit' AND table_name = 'person_query' AND column_name = 'self_approved')"
+        ).fetchone()
+        if not (self_approval and self_approval[0]):
+            conn.execute(SCHEMA_SELF_APPROVAL_SQL.read_text(encoding="utf-8"))
+            log("self-approval while the four-eyes setting is off added")
         for role, password in passwords.items():
             # ALTER ROLE takes no parameters; the literal is quoted by the driver and the
             # statement is never logged.
@@ -1305,6 +1340,7 @@ def access_call() -> int:
         _pseudonym_key(),
         core.SubmissionCheck(),
         report_source=report_source,
+        four_eyes=read.ApprovalsFile(CONFIG_DIR / "approvals.json", log),
     )
     response = api.handle(request)
     log(f"host request route={request.path} status={response.status}")
@@ -1336,6 +1372,7 @@ def person_call() -> int:
         TokenKeysFile(CONFIG_DIR / "token-keys.json"),
         _pseudonym_key(),
         core.SubmissionCheck(),
+        four_eyes=read.ApprovalsFile(CONFIG_DIR / "approvals.json", log),
     )
     response = api.host(request)
     log(f"host person request status={response.status}")

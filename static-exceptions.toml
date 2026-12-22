@@ -385,6 +385,16 @@ approved_by = "core maintainers; countersigned by the security officer (ISB, Fid
 
 [[exception]]
 rule = "code-exec"
+path = "tools/lib/checks.py"
+within = "_exec"
+subject = "subprocess.run"
+input = "operator-config"
+reason = "docker exec of operator alerting from an argument list without a shell, in two forms only: the argument list a check declares in the manifest of an add-on the operator installed (checked: 1 to 32 non-empty strings, no shell) inside the running container of that add-on's own service, found by its compose project and service labels; and the mail relay's sendmail with the relay's sender address and the ALERT_MAIL_TO addresses of the root .env (checked: plain addresses, no line breaks) as arguments and the alert mail on standard input. What a check prints is only read, cleaned and put into the mail body and the results file."
+expires = 2027-06-13
+approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-12-17"
+
+[[exception]]
+rule = "code-exec"
 path = "tools/migrations/1.5.0__librechat-tenant-indexes.py"
 within = "_docker"
 subject = "subprocess.run"
