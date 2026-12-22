@@ -516,7 +516,7 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert not any(" up " in c for c in calls)
     verbs = _verbs(calls)
     assert verbs[-2:] == ["py_cli addon-rollback-apply", "py_cli addon-upgrade-record"]
-    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-2] == "py_cli addon-rollback-apply --automatic --name=paperless"
     assert calls[-1].endswith("--outcome=rolled-back")
     assert "moved back" in done.stderr
     assert "OK: addon upgrade complete" not in done.stdout
@@ -588,7 +588,7 @@ def test_a_failed_acceptance_moves_the_registration_back(tmp_path: Path) -> None
 
     assert done.returncode == 3
     assert not any(" up " in c for c in calls)
-    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-2] == "py_cli addon-rollback-apply --automatic --name=paperless"
     assert calls[-1].endswith("--outcome=rolled-back")
 
 
@@ -666,7 +666,7 @@ def test_the_move_back_after_refused_images_reads_the_offer_with_the_anchor(
                        IMAGES_REFUSE="[2]")
 
     assert done.returncode == 3
-    assert calls[-2] == f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"
+    assert calls[-2] == f"py_cli addon-rollback-apply --automatic --name=paperless {_ANCHOR_FLAGS}"
 
 
 def test_rollback_hands_the_anchor_to_the_plan_and_the_switch(tmp_path: Path) -> None:
@@ -705,7 +705,7 @@ def test_a_failed_move_back_is_reported_as_a_failed_recreate(tmp_path: Path) -> 
                        IMAGES_REFUSE="[2]", ROLLBACK_RC="2")
 
     assert done.returncode == 3
-    assert "py_cli addon-rollback-apply --name=paperless --force" in calls
+    assert "py_cli addon-rollback-apply --automatic --name=paperless --force" in calls
     assert calls[-1].endswith("--outcome=recreate-failed")
     assert "papaia-ctl addon rollback paperless" in done.stderr
 

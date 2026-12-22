@@ -1840,9 +1840,9 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
         _put_bundle_env_back(config_dir, name, env_before)
         return 2
     previous = candidate.entry.get("previous")
-    if isinstance(previous, dict) and kept is not None:
+    if isinstance(previous, dict) and not plan["in_place"] and kept is not None:
         # What an automatic way back puts in place again; a retry keeps the first one.
-        previous.setdefault("names", kept)
+        previous["names"] = kept
     with _names_undo(config_dir, name, env_before):
         if confirmation is not None:
             addon_names.check_unchanged(
@@ -1992,12 +1992,30 @@ def _addon_rollback_plan(args: argparse.Namespace, held: contextlib.ExitStack) -
         _rollback_names(args, entry, target, manifest), getattr(args, "accept_names", None),
         command=f"papaia-ctl addon rollback {args.name}", interactive=_interactive(),
     )  # fmt: skip
-    print(f"NAMES\t{confirmation or ''}")
+    if confirmation:
+        print(f"NAMES\t{confirmation}")
     print(f"FROM\t{addon_upgrade.manifest_version(current or {}) or entry.get('version', '')}")
     print(f"TO\t{addon_upgrade.manifest_version(manifest) or ''}")
     print(f"PATH\t{target}")
     print(f"RESTORE_POINT\t{entry['previous'].get('restore_point', '')}")
     return 0
+
+
+def _record_way_back(
+    config_dir: Path, repo_root: Path, name: str, target: Path, manifest: dict,
+    kept: dict | None,
+) -> None:
+    """The record of the version an upgrade takes itself back to: what was confirmed of it
+    before, or a new record of it where nothing was. Never stops the way back."""
+    try:
+        with addon_names.writing(config_dir, required=False) as writer:
+            if kept is not None:
+                writer.restore(name, kept, "rollback")
+            else:
+                o = addon_names.offer(config_dir, repo_root, name, target, manifest)
+                writer.record(o, None, "rollback")
+    except addon_names.NamesError as exc:
+        print(f"WARNING: addon '{name}': {exc}", file=sys.stderr)
 
 
 def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
@@ -2041,12 +2059,8 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
             if confirmation is not None:
                 addon_names.check_unchanged(config_dir, repo_root, names.offer, target)
             writer.record(names.offer, confirmation, "rollback")
-    elif kept is not None:
-        try:
-            with addon_names.writing(config_dir, required=False) as restoring:
-                restoring.restore(args.name, kept, "rollback")
-        except addon_names.NamesError as exc:
-            print(f"WARNING: addon '{args.name}': {exc}", file=sys.stderr)
+    else:
+        _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
     _print_image_pins(pins)

@@ -432,10 +432,13 @@ def read_records(config_dir: Path) -> Records:
 
 
 def snapshot(records: Records | None, module: str) -> dict | None:
-    """What is recorded of `module`, in the form `addon upgrade` keeps for the way back."""
+    """What was confirmed of `module`, in the form `addon upgrade` keeps for the way back.
+    None where nothing was confirmed: the way back records the old version anew then."""
     if records is None:
         return None
     recorded = records.provenance.get(module)
+    if not records.register.of(module) and (recorded is None or recorded.confirmation is None):
+        return None
     if recorded is not None:
         recorded = {
             k: list(v) if isinstance(v, tuple) else v for k, v in asdict(recorded).items()
