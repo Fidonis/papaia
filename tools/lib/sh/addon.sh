@@ -1631,6 +1631,7 @@ cmd_addon_uninstall() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _addon_refuse_while_required "$addon_name" "$force"
     local leftover=0
     py_cli addon-leftover --name="$addon_name" || leftover=$?
     case "$leftover" in
@@ -1638,7 +1639,6 @@ cmd_addon_uninstall() {
         10) _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
         *) exit "$leftover" ;;
     esac
-    _addon_refuse_while_required "$addon_name" "$force"
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
     # The add-on's realm roles are listed and confirmed before anything is removed.
@@ -1680,7 +1680,7 @@ cmd_addon_uninstall() {
     fi
     _addon_uninstall_sync "$addon_name"
     _addon_settle_roles "$addon_name" "$roles_plan" "$delete_roles" \
-        || warn "Not every realm role of $addon_name is dealt with; see above."
+        || warn "Not everything of $addon_name in the realm is dealt with; see above."
     _addon_release_networks "$addon_name" "$addon_project"
     _docker_gate_refresh "$addon_name" uninstall
     if [ "$purge_data" -eq 0 ]; then
@@ -1711,8 +1711,8 @@ _addon_review_roles() {
     [ "$delete" -eq 1 ]
 }
 
-# After the realm sync: delete the confirmed roles, record the ones that stay and drop what the
-# core recorded about the add-on's names. $1 = addon name, $2 = plan file, $3 = 1 to delete
+# After the realm sync: remove the imported clients, delete the confirmed roles, record what
+# stays and drop what the core recorded about the add-on's names. $1 = addon name, $2 = plan file, $3 = 1 to delete
 _addon_settle_roles() {
     local -a settle_flags=(--name="$1" --plan-file="$2")
     local rc=0
@@ -1725,7 +1725,8 @@ _addon_settle_roles() {
     return "$rc"
 }
 
-# An uninstalled add-on whose name is still held: only its realm roles are left to delete.
+# An uninstalled add-on whose name is still held: only realm roles and imported clients can
+# be left to delete.
 # $1 = addon name, $2 = 1 with --delete-roles
 _addon_uninstall_leftover() {
     local addon_name="$1" delete="$2" plan

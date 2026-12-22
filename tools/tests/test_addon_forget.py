@@ -54,10 +54,18 @@ class Realm:
         self.roles[name] = _role(name, owner, managed=managed)
 
     def client(self, client_id: str, owner: str) -> None:
+        """A client the realm sync manages for `owner`."""
         self.clients.append(
-            {"clientId": client_id,
+            {"id": f"uid-{client_id}", "clientId": client_id,
              "attributes": {"papaia.managed": "true", "papaia.owner": owner}}
         )
+
+    def imported(self, *client_ids: str) -> None:
+        """Clients the core imported from export files: no mark."""
+        self.clients += [{"id": f"uid-{c}", "clientId": c} for c in client_ids]
+
+    def client_ids(self) -> list[str]:
+        return sorted(c["clientId"] for c in self.clients)
 
     def call(self, method: str, path: str, body: object = None):
         assert not self.down
@@ -65,8 +73,15 @@ class Realm:
         if method == "GET" and route == ["roles"]:
             return list(self.roles.values())
         if method == "GET" and route == ["clients"]:
-            return self.clients
+            return list(self.clients)
         name = urllib.parse.unquote(route[1])
+        if method == "DELETE" and route[0] == "clients":
+            if name in self.refuse:
+                raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+            (client,) = [c for c in self.clients if c["id"] == name]
+            self.clients.remove(client)
+            self.deleted.append(client["clientId"])
+            return None
         if method == "GET" and route[2:] == ["users"]:
             return [{"username": u} for u in self.users.get(name, [])]
         if method == "GET" and route[2:] == ["groups"]:
@@ -89,6 +104,12 @@ class World:
         self.config.mkdir()
         self.repo.mkdir()
         (self.config / ".env").write_text("COMPOSE_PROFILES=\n", encoding="utf-8")
+        template = self.repo / af._REALM_TEMPLATE
+        template.parent.mkdir(parents=True)
+        template.write_text(
+            '{"clients": [{"clientId": "librechat"}, {"clientId": "mcp-qdrant-ingest"}]}',
+            encoding="utf-8",
+        )
         self.entries: dict[str, dict] = {}
         self.realm = Realm()
         self.plan = tmp_path / "plan.json"
@@ -107,6 +128,22 @@ class World:
         self.entries[name] = {"name": name, "path": str(checkout), "active": active}
         self._save()
         return manifest
+
+    def export(self, name: str, *client_ids: str, by_hand: bool = False) -> None:
+        """Give the installed add-on export files: imported by the core, or by hand."""
+        checkout = self.tmp / "addons" / name
+        manifest = yaml.safe_load((checkout / "papaia-app.yaml").read_text(encoding="utf-8"))
+        integration = manifest.setdefault("integration", {}).setdefault("keycloak", {})
+        for client_id in client_ids:
+            (checkout / f"{client_id}.json").write_text(
+                json.dumps({"clientId": client_id}), encoding="utf-8"
+            )
+            integration.setdefault("clients", []).append(f"{client_id}.json")
+            if not by_hand:
+                integration.setdefault("client_secrets", {})[f"{client_id}.json"] = {
+                    "secret_env": "CLIENT_SECRET"
+                }
+        (checkout / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
     def uninstall(self, name: str) -> None:
         """What `addon-uninstall` does that matters here."""
@@ -440,21 +477,158 @@ def test_an_external_identity_provider_is_named_not_skipped(
     assert world.realm.deleted == []
 
 
-def test_exported_clients_are_named(world: World, capsys: pytest.CaptureFixture) -> None:
-    manifest = world.install("crm", _exposes())
-    checkout = world.tmp / "addons" / "crm"
-    (checkout / "client.json").write_text('{"clientId": "crm-web"}', encoding="utf-8")
-    manifest["integration"] = {
-        "keycloak": {
-            "clients": ["client.json"],
-            "client_secrets": {"client.json": {"secret_env": "CRM_SECRET"}},
-        }
-    }
-    (checkout / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+# ─── clients imported from export files ──────────────────────────────────
 
-    world.review("crm")
 
-    assert "'crm-web'" in capsys.readouterr().err
+def test_imported_clients_leave_with_the_module_without_consent(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    world.export("acme-crm", "acme-crm", "acme-crm-ui")
+    world.realm.imported("acme-crm", "acme-crm-ui", "librechat")
+
+    world.review("acme-crm")
+    assert "leave the realm with it: acme-crm, acme-crm-ui" in capsys.readouterr().out
+    world.uninstall("acme-crm")
+    world.synced("acme-crm")
+
+    assert world.settle("acme-crm", delete=False) == 0
+
+    assert world.realm.client_ids() == ["librechat"]
+    assert sorted(world.realm.roles) == ["acme-crm-admin", "acme-crm-user"]
+    assert af.pending_clients(world.config) == {}
+    rows = [r for r in world.audit() if r["operation"].endswith("delete_client")]
+    assert [r["object_ref"]["id"] for r in rows] == ["acme-crm", "acme-crm-ui"]
+
+
+@pytest.mark.parametrize(
+    ("client_id", "reason"),
+    [
+        ("librechat", "a client of the platform"),
+        ("mcp-qdrant-ingest", "a client of the platform"),
+        ("flow-cli", "the naming register gives it to papaia-flow"),
+        ("papaia-chat-relay", "the naming register gives it to papaia"),
+        ("admin-cli", "a client of Keycloak"),
+        ("billing", "not one of the module's"),
+        # The longest matching module name wins: the client belongs to the other add-on.
+        ("acme-crm-ui", "its name belongs to acme-crm"),
+    ],
+)
+def test_a_client_that_is_not_the_modules_own_stays(
+    world: World, capsys: pytest.CaptureFixture, client_id: str, reason: str
+) -> None:
+    world.install("acme", _exposes())
+    world.install("acme-crm", _exposes())
+    world.export("acme", client_id)
+    world.realm.imported(client_id)
+
+    world.review("acme")
+    assert reason in capsys.readouterr().err
+    world.uninstall("acme")
+    world.synced("acme")
+    assert world.settle("acme", delete=True) == 0
+
+    assert world.realm.client_ids() == [client_id]
+    assert af.pending_clients(world.config) == {}
+
+
+def test_a_client_another_addon_brings_stays(world: World) -> None:
+    world.install("acme", _exposes())
+    world.install("zeta", _exposes())
+    world.export("acme", "acme-shared")
+    world.export("zeta", "acme-shared", by_hand=True)
+    world.realm.imported("acme-shared")
+
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+    world.settle("acme", delete=True)
+
+    assert world.realm.client_ids() == ["acme-shared"]
+
+
+def test_an_unreadable_export_of_another_addon_keeps_every_client(world: World) -> None:
+    world.install("acme", _exposes())
+    world.install("zeta", _exposes())
+    world.export("acme", "acme")
+    world.export("zeta", "zeta")
+    (world.tmp / "addons" / "zeta" / "zeta.json").unlink()
+    world.realm.imported("acme")
+
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+
+    assert world.settle("acme", delete=False) == 1
+    assert world.realm.client_ids() == ["acme"]
+    assert af.pending_clients(world.config) == {"acme": ["acme"]}
+
+
+def test_a_client_the_core_manages_for_another_module_stays(world: World) -> None:
+    world.install("acme", _exposes())
+    world.export("acme", "acme")
+    world.realm.client("acme", "other")
+
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+
+    assert world.settle("acme", delete=False) == 0
+    assert world.realm.client_ids() == ["acme"]
+    assert af.pending_clients(world.config) == {}
+
+
+def test_keycloak_down_keeps_the_clients_pending_until_a_later_run(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.install("acme", _exposes())
+    world.export("acme", "acme")
+    world.realm.imported("acme")
+    world.realm.down = True
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+
+    assert world.settle("acme", delete=False) == 1
+    assert af.pending_clients(world.config) == {"acme": ["acme"]}
+    assert "papaia-ctl addon uninstall acme' to remove them" in capsys.readouterr().err
+
+    world.realm.down = False
+    assert world.forget("acme", apply=True) == af.REFUSED
+    assert world.review("acme") == af.DONE
+    assert world.settle("acme", delete=False) == 0
+    assert world.realm.client_ids() == []
+    assert world.forget("acme", apply=True) == af.DONE
+
+
+def test_a_refused_client_deletion_stays_pending(world: World) -> None:
+    world.install("acme", _exposes())
+    world.export("acme", "acme")
+    world.realm.imported("acme")
+    world.realm.refuse.add("uid-acme")
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+
+    assert world.settle("acme", delete=False) == 1
+    assert af.pending_clients(world.config) == {"acme": ["acme"]}
+
+
+def test_a_client_imported_by_hand_is_only_named(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.install("acme", _exposes())
+    world.export("acme", "acme", by_hand=True)
+    world.realm.imported("acme")
+
+    world.review("acme")
+    assert "'acme' was imported by hand" in capsys.readouterr().err
+    world.uninstall("acme")
+    world.synced("acme")
+    world.settle("acme", delete=True)
+
+    assert world.realm.client_ids() == ["acme"]
+    assert not af.clients_path(world.config).exists()
 
 
 def test_a_broken_state_file_stops_before_anything_is_removed(world: World) -> None:
@@ -617,7 +791,9 @@ def test_the_admin_step_reports_instead_of_failing(
     world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     world.realm.down = True
-    request = {"action": "list", "module": "acme-crm", "candidates": [], "needed": {}}
+    request = {
+        "action": "list", "module": "acme-crm", "candidates": [], "needed": {}, "exports": []
+    }
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
     args = type("Args", (), {"config_dir": str(world.config), "repo_root": str(world.repo)})
 

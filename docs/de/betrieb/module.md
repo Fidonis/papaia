@@ -420,19 +420,26 @@ Zusatzfunktion weiterläuft.
 ### Name und Rollen eines entfernten Moduls
 
 `addon uninstall` belegt den Modulnamen weiter für die Quelle, aus der das Modul installiert
-wurde. Bevor der Befehl etwas entfernt, listet er die Realm-Rollen des Moduls mit den
-Benutzern und Gruppen, die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und
-lässt sich nicht zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen
-stehen, solange nicht `--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der
-Core für genau dieses Modul angelegt hat und die kein anderes installiertes Modul (auch ein
-abgeschaltetes) und kein Kernprofil deklariert oder nennt. Von Hand angelegte Rollen bleiben
-immer. Ein Client, den der Core aus einer Export-Datei des Moduls importiert hat, bleibt
-ebenfalls und wird genannt.
+wurde.
 
-Was stehen bleibt, ist vorgemerkt, auch wenn Keycloak nicht erreichbar war. `addon uninstall
-<modul> --delete-roles` löscht diese Rollen später, auch wenn das Modul schon entfernt ist.
-Bei einem externen Identity Provider löscht der Core dort nichts und nennt, was zu entfernen
-ist.
+Die Clients und Dienstkonten des Moduls verlassen den Realm, mit und ohne Terminal: die vom
+Realm-Abgleich verwalteten und die, die der Core aus Export-Dateien des Moduls importiert hat
+(`client_secrets`). Einen importierten Client löscht er nur, wenn der Name zum Modul gehört
+(`<modul>`, `mcp-<modul>`, auch mit Anhang, oder laut Namensregister dem Modul zugeordnet), er
+kein Client der Plattform ist und kein anderes installiertes Modul ihn mitbringt oder bedient.
+Jeder andere bleibt und wird genannt, ebenso ein von Hand importierter.
+
+Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern und Gruppen,
+die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
+zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
+`--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
+Modul angelegt hat und die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
+Kernprofil deklariert oder nennt. Von Hand angelegte Rollen bleiben immer.
+
+Was stehen bleibt oder nicht entfernt werden konnte, ist vorgemerkt. War Keycloak nicht
+erreichbar, entfernt `addon uninstall <modul>` die Clients später, mit `--delete-roles` auch
+die Rollen, auch wenn das Modul schon entfernt ist. Bei einem externen Identity Provider
+löscht der Core dort nichts und nennt, was zu entfernen ist.
 
 `addon forget <modul>` gibt den Namen frei. Der Befehl lehnt ab, solange das Modul
 installiert ist oder der Realm noch Rollen oder Clients davon hat. Er löscht danach

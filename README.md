@@ -2100,19 +2100,25 @@ tools/papaia-ctl addon members list   [--json] [--config-dir=PATH]
 
 `addon uninstall` keeps the module name held for the source the add-on was installed from
 ([ADR 0049](docs/adr/0049-confirm-and-record-the-names-an-add-on-brings-outside-the-platform-register.md)).
-Before it removes anything it lists the realm roles of the add-on with the users and groups
-that hold them. Deleting a role removes every assignment and cannot be undone, so it asks;
-without a terminal the roles stay unless `--delete-roles` is given. A role is deleted only
-when the core created it for this module and no other installed add-on, switched off ones
-included, or core profile declares or refers to it. Roles without the mark of the core are
-never deleted. Clients and service accounts of the realm sync are removed as before. A client
-the core imported from an export file of the add-on (`integration.keycloak.client_secrets`)
-stays and is named.
 
-Roles that stay are recorded. That includes a Keycloak that cannot be reached: `papaia-ctl
-addon uninstall <name> --delete-roles` deletes them later, also for an add-on that is already
-uninstalled. With an external identity provider the core deletes nothing there and names what
-to remove.
+The clients and service accounts of the add-on leave the realm, with or without a terminal:
+those the realm sync manages and those the core imported from export files of the add-on
+(`integration.keycloak.client_secrets`). An imported client is deleted only when its name is
+the module's own (`<name>`, `mcp-<name>`, also with a suffix, or given to the module by the
+naming register), it is no client of the platform and no other installed add-on brings or
+serves it. Any other one stays and is named, as is a client that was imported by hand.
+
+The realm roles are listed before anything is removed, with the users and groups that hold
+them. Deleting a role removes every assignment and cannot be undone, so it asks; without a
+terminal the roles stay unless `--delete-roles` is given. A role is deleted only when the
+core created it for this module and no other installed add-on, switched off ones included,
+or core profile declares or refers to it. Roles without the mark of the core are never
+deleted.
+
+What stays or cannot be removed is recorded. When Keycloak cannot be reached, `papaia-ctl
+addon uninstall <name>` removes the clients later, and with `--delete-roles` also the roles,
+for an add-on that is already uninstalled. With an external identity provider the core
+deletes nothing there and names what to remove.
 
 `papaia-ctl addon forget <name>` releases the name. It refuses while the add-on is installed
 or the realm still holds roles or clients of it, then removes `addons/<name>/` with every

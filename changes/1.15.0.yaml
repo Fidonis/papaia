@@ -38,8 +38,10 @@ entries:
     title: Uninstalling an add-on keeps its name held and deletes its roles only after a confirmation
     explanation: >
       `papaia-ctl addon uninstall` keeps the module name held for the source it was
-      installed from and lists the realm roles of the module with their assignments before
-      anything is removed. On a terminal it asks before it deletes them. Without a terminal,
+      installed from and removes the clients and service accounts of the module from the
+      realm, also the clients imported from its export files. It lists the realm roles of
+      the module with their assignments before anything is removed. On a terminal it asks
+      before it deletes them. Without a terminal,
       for example from papaia-manager, the roles stay and are recorded unless
       `--delete-roles` is given; `papaia-ctl addon uninstall <name> --delete-roles` deletes
       them later. `papaia-ctl addon forget <name>` releases the name once the realm holds
