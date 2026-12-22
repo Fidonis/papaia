@@ -60,6 +60,23 @@ def open_config_dir(path: Path) -> tuple[int, tuple[int, int]]:
     return fd, owner_of(st)
 
 
+def refused_for_root(config_dir: Path, folder: str) -> bool:
+    """Whether a root run refuses state files below `folder` of the configuration
+    directory for how the directory is set up: it is a link, or group or others may write
+    it or `folder`, as `setup` leaves them under umask 002."""
+    if not hasattr(os, "geteuid") or os.geteuid() != _ROOT_UID:
+        return False
+    if os.path.islink(config_dir):
+        return True
+    for path in (Path(config_dir), Path(config_dir) / folder):
+        try:
+            if os.stat(path).st_mode & _WRITABLE:
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+
+
 def open_folder(
     parent: int, name: str, owner: tuple[int, int], label: object, *, create: bool
 ) -> int | None:

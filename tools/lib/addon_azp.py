@@ -124,7 +124,8 @@ def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
     A manifest that cannot be read, an entry without a well-formed audience, or one whose
     audience the naming register gives the core or another module
     (`realm_sync.audience_claim_refusal`), adds nothing here; the catalog and the add-on
-    commands refuse such a declaration themselves."""
+    commands refuse such a declaration themselves. An active add-on keeps the audiences the
+    installation register confirms for it, also where its manifest no longer names them."""
     found: dict[str, str] = {}
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     for profile, (module, directory) in CORE_PROFILES.items():
@@ -141,8 +142,12 @@ def audiences(config_dir: Path, repo_root: Path) -> dict[str, str]:
     from . import catalog  # it imports the render path
 
     deployed = deployment.load(config_dir) or {}
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     modules = catalog.module_names(repo_root, deployed)
+    active = {a.get("name") for a in deployment.active_addons(deployed) if a.get("path")}
+    for row in sorted(register.installed.values(), key=lambda r: r.name):
+        if row.kind == "audience" and row.owner in active:
+            found.setdefault(row.name, row.owner)
     for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not isinstance(name, str) or not addon.get("path"):
@@ -174,7 +179,10 @@ def released(
     try:
         scope = rs.exchange_scope(audience)
     except kit_names.UnknownAudience:
-        return {}
+        # The audience of an installed add-on (ADR 0049): the plan holds its scope.
+        scope = next((s for s, a in plan.exchange_scopes.items() if a == audience), None)
+        if scope is None:
+            return {}
     clients: dict[str, list[str]] = {}
     for pairing in pairings:
         if pairing.audience != audience or not pairing.confirmed:
