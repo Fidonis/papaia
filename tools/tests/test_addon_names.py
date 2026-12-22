@@ -16,7 +16,6 @@ from lib import addon_names, cli, cli_addon, client_bounds, envtree
 from lib import keycloak_role_sync as kcs
 from lib import name_layers as nl
 from lib import realm_sync as rs
-
 from tests.test_catalog_state import catalog
 
 FIXTURES = Path(__file__).parent / "fixtures"

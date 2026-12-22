@@ -855,7 +855,7 @@ def describe(review: Review) -> str:
         lines.append("  images:")
         lines += [f"    {image}" for image in o.images]
     lines.append(f"  confirmation: {o.confirmation}")
-    # A foreign manifest does not get to move the cursor or reorder what is shown.
+    # Control and direction characters of a foreign manifest are not printed.
     return "\n".join("".join(c if c.isprintable() else "?" for c in line) for line in lines)
 
 
