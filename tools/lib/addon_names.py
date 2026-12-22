@@ -122,6 +122,11 @@ def _file_digest(path: str) -> str:
     return digest.hexdigest()
 
 
+def _env_file(name: str) -> bool:
+    """Whether a file of this name holds the operator's values, which change at any time."""
+    return name.lower().startswith(".env") and name.lower() != ".env.example"
+
+
 def shipped_files(root: Path, skip: frozenset[str]) -> list[cf.Entry]:
     """The files and links an add-on ships: everything below `root` but the Git folder,
     `.env` files (`.env.example` counts) and the directories in `skip`. No link is
@@ -139,11 +144,11 @@ def shipped_files(root: Path, skip: frozenset[str]) -> list[cf.Entry]:
                 path = prefix + item.name
                 if lowered == ".git" or path in skip:
                     continue
-                if lowered.startswith(".env") and lowered != ".env.example":
-                    continue
                 info = item.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(f"{path}/")
+                    continue
+                if _env_file(lowered):
                     continue
                 if stat.S_ISLNK(info.st_mode):
                     target = os.fsencode(os.readlink(item.path))
@@ -168,6 +173,56 @@ def _tree_digest(entries: list[cf.Entry]) -> str:
         return cf.tree_digest(entries)
     except UnicodeError:
         raise NamesError("a file name of the add-on is not valid UTF-8") from None
+
+
+def uncovered(
+    addon_path: Path, config_dir: Path, module: str, manifest: Mapping
+) -> str | None:
+    """Why the content hash does not stand for the add-on: a file the core reads lies where
+    the hash does not look, or a link leads there or out of the add-on."""
+    root = Path(addon_path).resolve()
+    folders = data_folders(root, config_dir, module)
+
+    def left_out(path: str) -> bool:
+        try:
+            target = (root / path).resolve()
+        except (OSError, RuntimeError):  # RuntimeError: a loop of links
+            return True
+        if target == root:
+            return False
+        if root not in target.parents:
+            return True
+        relative = target.relative_to(root)
+        return (
+            _under(relative.as_posix(), folders)
+            or ".git" in (part.lower() for part in relative.parts)
+            or (_env_file(relative.name) and not target.is_dir())
+        )
+
+    read = ["papaia-app.yaml", "docker-compose.yml", ".env.example"]
+    read += client_bounds.export_paths(manifest)
+    links = []
+    for folder, directories, files in os.walk(root):  # follows no link
+        below = Path(folder).relative_to(root)
+        links += [
+            (below / name).as_posix()
+            for name in (*directories, *files)
+            if os.path.islink(os.path.join(folder, name))
+            and not (name in files and _env_file(name))
+        ]
+        directories[:] = [
+            name
+            for name in directories
+            if name.lower() != ".git" and (below / name).as_posix() not in folders
+        ]
+    found = sorted({path for path in [*read, *links] if left_out(path)})
+    if not found:
+        return None
+    return (
+        f"the content hash does not cover {', '.join(found[:5])}: a file the core reads lies "
+        "outside the data directories of the add-on, and no link leads into one or out of "
+        "the add-on"
+    )
 
 
 def content_digest(addon_path: Path, config_dir: Path, module: str) -> str:
@@ -658,7 +713,10 @@ def review(
         restricted=o.restricted,
     )  # fmt: skip
     refusals = tuple(
-        _refusals(config_dir, repo_root, o, manifest, records, previous, installed, way_back)
+        _refusals(
+            config_dir, repo_root, o, addon_path, manifest, records, previous, installed,
+            way_back,
+        )  # fmt: skip
     )
     return Review(o, previous, confirmed, refusals, tuple(exports), records)
 
@@ -711,6 +769,7 @@ def _refusals(
     config_dir: Path,
     repo_root: Path,
     o: Offer,
+    addon_path: Path,
     manifest: Mapping,
     records: Records | None,
     previous: str | None,
@@ -744,6 +803,8 @@ def _refusals(
             f"'{module}' brings names of its own, so its manifest declares "
             f"requires.addon_api: [{CONTRACT_GENERATION}]"
         )
+    if o.restricted and (gap := uncovered(addon_path, config_dir, module, manifest)):
+        yield gap
     platform = nl.platform(register_path(repo_root))
     if o.foreign and module in platform.modules | nl.core_reserved(repo_root):
         yield (
@@ -1008,13 +1069,21 @@ def unverified(
             content = content_digest(addon_path, config_dir, module)
         else:
             content = _catalog_content(config_dir, addon_path, module, origin)
+        if content != recorded.content:
+            return _CHANGED, recorded
+        # The data directories follow the installed `.env`: they may cover more by now.
+        if manifest is None:
+            manifest = deployment.load_addon_manifest(addon_path)[0] or {}
+        gap = None
+        if restricted(config_dir, module, addon_path, manifest):
+            gap = uncovered(addon_path, config_dir, module, manifest)
     except NamesError as exc:
         return str(exc), recorded
-    return None if content == recorded.content else (_CHANGED, recorded)
+    return None if gap is None else (gap, recorded)
 
 
 def start_refusal(
-    config_dir: Path, module: str, addon_path: Path, manifest: Mapping
+    config_dir: Path, module: str, addon_path: Path, manifest: Mapping | None = None
 ) -> str | None:
     """Why a confirmed add-on is not started: what lies there is not what was confirmed."""
     found = unverified(config_dir, module, addon_path, manifest)

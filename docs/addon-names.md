@@ -21,6 +21,8 @@ gets), the service accounts, the audiences with the effects of their tools, and 
   `--accept-names=<hash>`. For `papaia-ctl upgrade` the option is
   `--accept-names=<add-on>=<hash>`, once per add-on.
 - `-y` does not confirm names.
+- `papaia-ctl upgrade --resume` does not keep the confirmations of the add-on stages: it asks
+  again, and without a terminal needs `--accept-names` once more.
 
 ```bash
 papaia-ctl addon install acme --path=/srv/addons/acme --dry-run
@@ -50,16 +52,21 @@ Compose file names them. A new version of the same add-on is confirmed again.
 - An add-on with a name of its own that serves a platform audience the register does not give
   it by name, such as `mcp-wiki` or `mcp-mssql`.
 - A role, service account or audience the platform register gives to someone else.
-- `papaia-manager` and `papaia-rag` are modules of the core: no add-on takes one of these
-  names, declares a role, service account or audience the register gives them, or exports
-  one of their clients. This holds for every add-on.
+- `papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag` and `papaia-work` are modules
+  of the core: no add-on takes one of these names, declares a role, service account or
+  audience the register gives them, or exports one of their clients. This holds for every
+  add-on.
+- An add-on with names of its own, or from another catalog, whose manifest, Compose file,
+  `.env.example` or client export lies in a data directory, or that has a link leading into
+  a data directory or out of the add-on: the content hash would not cover it.
 
 ## Start
 
 A confirmed add-on starts only while its files are what was confirmed. Changed files are
-refused by `addon start` and `start`; `addon install` with the same directory shows the
-add-on again. `.env` files and the directories the Compose file mounts writable inside the
-add-on are not part of the content.
+refused by `addon start`, `start` and `restore`, which reports the add-on as failed and goes
+on with the others; `addon install` with the same directory shows the add-on again. `.env`
+files and the directories the Compose file mounts writable inside the add-on are not part of
+the content.
 
 Of a confirmed add-on whose files changed, the realm sync and the client sync take no role,
 service account, audience or client from the manifest: they plan its confirmed names only,
@@ -76,7 +83,8 @@ sync leaves it out.
 
 An add-on with names of its own, or from another catalog, exports a client only with
 `fullScopeAllowed: false` and without a service account, authorization services, token
-exchange, `papaia.*` attributes or client scopes beyond those Keycloak brings. Its protocol
+exchange, authentication flow overrides, `papaia.*` attributes or client scopes beyond those
+Keycloak brings. Its protocol
 mappers are of the types realm role, user property, user attribute, group membership or full
 name. No mapper writes `aud` or `azp`, and only the realm role mapper writes `realm_access`
 or `resource_access`.

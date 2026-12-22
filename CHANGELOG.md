@@ -21,7 +21,8 @@ based on merged pull requests; this file mirrors the published releases.
   out; rename it before the upgrade. From an installed add-on with a name of its own, or
   from an attached catalog, the sync also leaves a client out unless its export sets
   `fullScopeAllowed: false` and brings no service account, authorization services, token
-  exchange or further mappers and scopes. The add-ons of the platform meet the rules.
+  exchange, authentication flow overrides or further mappers and scopes. The add-ons of the
+  platform meet the rules.
 - **An add-on with names of its own is installed only after a confirmation.** Roles, service
   accounts and audiences the platform register does not list, and add-ons of attached
   catalogs, are shown and confirmed at `addon install`, `upgrade` and `rollback`
@@ -29,9 +30,11 @@ based on merged pull requests; this file mirrors the published releases.
   add-on with such a name keeps running; its next `install` or `upgrade` asks for the
   confirmation and refuses a name that is not formed from its module name
   (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`), and an
-  add-on with a name of its own that serves a platform audience such as `mcp-wiki`. No
-  add-on is named `papaia-manager` or `papaia-rag`, or declares a name the register gives
-  these modules of the core.
+  add-on with a name of its own that serves a platform audience such as `mcp-wiki`. Such an
+  add-on keeps the files the core reads outside its data directories, and no link in it
+  leads into one or out of the add-on. No add-on is named `papaia-connect`,
+  `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`, or declares a name the
+  register gives these modules of the core.
   `Fidonis/papaia-addons` attached as a catalog counts as the platform catalog only by its
   default branch, a branch or a tag, not by a commit hash. See `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The

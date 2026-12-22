@@ -5112,6 +5112,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_catalog_path.add_argument("--catalog", required=True)
     p_catalog_path.set_defaults(func=cli_addon.cmd_addon_catalog_path)
 
+    p_names_check = sub.add_parser("addon-names-check")
+    p_names_check.add_argument("--name", required=True)
+    p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
+
     p_names_stage = sub.add_parser("addon-names-stage")
     p_names_stage.add_argument("--addon-path", action="append", default=None)
     p_names_stage.add_argument("--accept-names", action="append", default=None)

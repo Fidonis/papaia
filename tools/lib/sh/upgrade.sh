@@ -1105,7 +1105,18 @@ _upgrade_awaiting() {
     warn "The upgrade is awaiting the required action(s) above before stage $3;"
     warn "the write lock stays on. Do their steps, then continue with:"
     warn "    papaia-ctl upgrade --resume"
+    _upgrade_names_hint warn
     _upgrade_log "$1" "$2" awaiting_action "stage=$3"
+}
+
+# The confirmations for the add-on stages (ADR 0049) are not part of the state of a run: the
+# command that continues it asks again, and without a terminal needs them repeated.
+# $1 = the function that prints
+_upgrade_names_hint() {
+    [ "${#UPGRADE_ACCEPT_NAMES[@]}" -gt 0 ] || return 0
+    local flags="" item
+    for item in "${UPGRADE_ACCEPT_NAMES[@]}"; do flags="$flags --accept-names=$item"; done
+    "$1" "  (without a terminal add:$flags)"
 }
 
 # Stages 3-8 of a run in progress: the module stages that are due (or the ones named in
@@ -1171,6 +1182,7 @@ _upgrade_module_stages() {
         warn "The write lock stays on until the remaining stages ran:"
         warn "    papaia-ctl upgrade --resume [--stage=NAME[,NAME]]"
         warn "  (with --identity=FILE when the upgrade has no rollback key)"
+        _upgrade_names_hint warn
         return 0
     fi
     _UPGRADE_STAGE="finish"
@@ -1291,6 +1303,7 @@ _upgrade_failed() {
         error "    papaia-ctl upgrade --resume --config-dir=$CONFIG_DIR"
         error "  (with --identity=FILE when the upgrade has no rollback key)"
     fi
+    _upgrade_names_hint error
     exit 3
 }
 

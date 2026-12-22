@@ -488,7 +488,15 @@ papaia-ctl addon install <addon> --catalog=<katalog> --accept-names=sha256:...
   Dienstkonten, Audiences mit den Wirkungen ihrer Werkzeuge und die Images.
 - Ein Add-on wechselt nicht von einem Katalog auf eine andere Quelle. Nach der Bestätigung
   geänderte Dateien starten nicht; `addon install` zeigt das Add-on erneut, und der
-  Realm-Sync liest das geänderte Manifest nicht.
+  Realm-Sync liest das geänderte Manifest nicht. Das gilt auch beim Start durch `restore`.
+- Kein Add-on heißt wie ein Modul des Cores (`papaia-connect`, `papaia-manager`, `papaia-me`,
+  `papaia-rag`, `papaia-work`), deklariert einen Namen, den das Register diesen Modulen gibt,
+  oder exportiert einen ihrer Clients.
+- Bei Add-ons mit eigenen Namen oder aus fremdem Katalog liegen Manifest, Compose-Datei,
+  `.env.example` und Client-Exporte außerhalb der Datenverzeichnisse, und kein Link führt in
+  ein Datenverzeichnis oder aus dem Add-on hinaus.
+- `papaia-ctl upgrade --resume` kennt die Bestätigungen der Add-on-Stufen nicht mehr: Er
+  fragt erneut; ohne Terminal ist `--accept-names` noch einmal anzugeben.
 - `Fidonis/papaia-addons` gilt nur über Standardzweig, Branch oder Tag als Plattform-Katalog.
   Mit einem Commit-Hash eingebunden ist er ein Katalog wie jeder andere: Seine Add-ons, die
   wie Plattformmodule heißen, werden abgelehnt.

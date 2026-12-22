@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,16 @@ def _mapper(kind: str, claim: str) -> dict:
         (_mapper("oidc-usermodel-realm-role-mapper", "aud"), True),
         (_mapper("oidc-usermodel-attribute-mapper", "resource_access.x.roles"), True),
         (_mapper("oidc-usermodel-attribute-mapper", "department"), False),
+        ({"authenticationFlowBindingOverrides": {"browser": "weak"}}, True),
+        ({"authenticationFlowBindingOverrides": {}}, False),
+        # What is not of the form Keycloak takes is refused, not tripped over.
+        ({"attributes": ["x"]}, True),
+        ({"defaultClientScopes": [{"name": "roles"}]}, True),
+        ({"optionalClientScopes": 1}, True),
+        ({"protocolMappers": 1}, True),
+        ({"protocolMappers": ["x"]}, True),
+        ({"protocolMappers": [{"protocolMapper": ["x"]}]}, True),
+        ({"protocolMappers": [{"protocolMapper": "oidc-full-name-mapper", "config": "x"}]}, True),
     ],
 )
 def test_what_a_client_of_an_add_on_with_own_names_may_grant(change, refused):
@@ -726,6 +737,12 @@ def _declaring(folder: Path, module: str, *, audience: str = "", account: str = 
         ("acme", {"account": "svc-rag-ingest"}, "papaia-rag"),
         ("papaia-manager", {"audience": "papaia-manager-api"}, "a module of the core"),
         ("papaia-rag", {"account": "svc-rag-ingest"}, "a module of the core"),
+        ("acme", {"audience": "papaia-prefs"}, "papaia-me"),
+        ("acme", {"audience": "papaia-work-me"}, "papaia-work"),
+        ("acme", {"audience": "papaia-connect"}, "papaia-connect"),
+        ("papaia-me", {}, "a module of the core"),
+        ("papaia-work", {"audience": "papaia-work-me"}, "a module of the core"),
+        ("papaia-connect", {}, "a module of the core"),
     ],
 )
 def test_no_add_on_takes_a_name_of_a_core_profile(
@@ -741,10 +758,16 @@ def test_no_add_on_takes_a_name_of_a_core_profile(
 
 
 def test_the_modules_of_the_core_profiles_are_reserved():
-    modules = {module for module, _ in addon_azp.CORE_PROFILES.values()}
-    assert {"papaia-manager", "papaia-rag"} <= modules
-    assert modules <= rs.CORE_OWNERS
-    assert {"papaia-manager", "papaia-rag"} <= nl.core_reserved(REAL_REPO)
+    modules = {
+        module
+        for table in (addon_azp.CORE_PROFILES, rs.CORE_PROFILE_MODULES)
+        for module, _ in table.values()
+    }
+    assert modules == set(rs.CORE_PROFILE_NAMES) >= {
+        "papaia-connect", "papaia-manager", "papaia-me", "papaia-rag", "papaia-work",
+    }  # fmt: skip
+    assert rs.CORE_OWNERS == modules | {"papaia"}
+    assert modules <= nl.core_reserved(REAL_REPO)
 
 
 def test_the_manager_profile_still_serves_its_audience(listed):
@@ -762,7 +785,136 @@ def test_the_manager_profile_still_serves_its_audience(listed):
         ("papaia-manager", "papaia-manager-ui"),
         ("papaia-rag", "papaia-rag"),
         ("papaia", "papaia-manager-api"),
+        ("acme", "papaia-prefs"),
+        ("papaia-me", "papaia-me-ui"),
+        ("papaia-work", "papaia-work-me"),
+        ("papaia-connect", "papaia-connect"),
+        ("papaia", "papaia-me-ui"),
     ],
 )
 def test_no_add_on_exports_a_client_of_a_core_profile(module, client):
     assert client_bounds.client_refusal(client, module, client_bounds.bounds(REAL_REPO))
+
+
+# ─── what the core reads is part of what is confirmed ────────────────────
+
+_EXPORT = {"clientId": "acme", "fullScopeAllowed": False}
+
+
+def _exporting(folder: Path, *, mount: str = "") -> None:
+    """`acme` with a client export below `integration/`, and `mount` as a volume."""
+    (folder / "integration").mkdir(exist_ok=True)
+    (folder / "integration" / "client.json").write_text(json.dumps(_EXPORT), encoding="utf-8")
+    manifest = yaml.safe_load((folder / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["integration"] = {"keycloak": {"clients": ["integration/client.json"]}}
+    (folder / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    if mount:
+        compose = yaml.safe_load((folder / "docker-compose.yml").read_text(encoding="utf-8"))
+        compose["services"]["acme-mcp"]["volumes"] = [mount]
+        (folder / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+
+
+def _link_out(world: dict, name: str) -> None:
+    outside = world["tmp"] / "outside"
+    outside.mkdir(exist_ok=True)
+    (world["acme"] / name).rename(outside / name)
+    (world["acme"] / name).symlink_to(outside / name)
+
+
+def _link_into_data(world: dict, name: str) -> None:
+    _exporting(world["acme"], mount="./data:/data")
+    (world["acme"] / "data").mkdir()
+    (world["acme"] / name).rename(world["acme"] / "data" / name)
+    (world["acme"] / name).symlink_to(Path("data") / name)
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        lambda world: _exporting(world["acme"], mount="./integration:/data"),
+        lambda world: _link_out(world, "papaia-app.yaml"),
+        lambda world: _link_out(world, "docker-compose.yml"),
+        lambda world: _link_into_data(world, "papaia-app.yaml"),
+    ],
+    ids=["export-in-data", "manifest-link-out", "compose-link-out", "manifest-link-data"],
+)
+def test_what_the_hash_does_not_cover_is_refused(world, capsys, arrange):
+    arrange(world)
+    assert cli_addon.cmd_addon_install(_args(world, dry_run=True)) == 2
+    assert "content hash does not cover" in capsys.readouterr().err
+    assert _installed(world) == []
+
+
+def test_a_data_directory_beside_what_the_core_reads_is_left_out(world, capsys):
+    _exporting(world["acme"], mount="./data:/data")
+    (world["acme"] / "data").mkdir()
+    assert _install(world, capsys) == 0
+    (world["acme"] / "data" / "written").write_text("at run time\n", encoding="utf-8")
+    assert _start(world) == 0
+
+
+def test_a_directory_named_like_an_env_file_is_part_of_the_content(world, capsys):
+    (world["acme"] / ".env.d").mkdir()
+    script = world["acme"] / ".env.d" / "entrypoint.sh"
+    script.write_text("true\n", encoding="utf-8")
+    assert _install(world, capsys) == 0
+    script.write_text("false\n", encoding="utf-8")
+    assert _start(world) == 2
+
+
+def test_a_start_outside_addon_start_asks_the_same(world, capsys):
+    """`restore` starts add-ons itself and asks before it does."""
+    assert _install(world, capsys) == 0
+    assert cli_addon.cmd_addon_names_check(_args(world)) == 0
+    compose = world["acme"] / "docker-compose.yml"
+    compose.write_text(compose.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_names_check(_args(world)) == 2
+    assert "was changed after it was confirmed" in capsys.readouterr().err
+    assert cli_addon.cmd_addon_names_check(_args(world, name="not-installed")) == 0
+
+
+def _shell(script: str, body: str, tmp_path: Path) -> str:
+    harness = (
+        "set -euo pipefail\n"
+        f'CONFIG_DIR="{tmp_path.as_posix()}"\n'
+        'info() { echo "INFO: $*"; }\n'
+        'warn() { echo "WARN: $*"; }\n'
+        'error() { echo "ERROR: $*"; }\n'
+        f'source "{(REAL_REPO / "tools" / "lib" / "sh" / script).as_posix()}"\n'
+    )
+    done = subprocess.run(
+        ["bash", "-c", harness + body], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_a_restore_does_not_start_a_changed_add_on(tmp_path):
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    out = _shell(
+        "backup.sh",
+        f'_addon_path() {{ echo "{tmp_path.as_posix()}"; }}\n'
+        '_split_list() { printf "%s\\n" ${1//,/ }; }\n'
+        "_post_restore_before_modules() { :; }\n"
+        '_verify_addon_images() { echo "verify $3"; }\n'
+        '_addon_compose_up() { echo "up $1"; }\n'
+        'py_cli() { [ "$*" != "addon-names-check --name=acme" ]; }\n'
+        '_restore_restart_scoped "" "acme,other"\n',
+        tmp_path,
+    )
+    assert "up acme" not in out and "verify acme" not in out and "up other" in out
+    assert "RESTORE-STEP\trestart\taddon:acme\tfailed" in out
+
+
+def test_a_run_that_is_continued_is_told_the_confirmations_again(tmp_path):
+    out = _shell(
+        "upgrade.sh",
+        "_upgrade_log() { :; }\n"
+        "UPGRADE_ACCEPT_NAMES=(acme=sha256:ab)\n"
+        "_upgrade_awaiting 1.14.0 1.15.0 me\n"
+        "UPGRADE_ACCEPT_NAMES=()\n"
+        "_upgrade_awaiting 1.14.0 1.15.0 me\n",
+        tmp_path,
+    )
+    assert out.count("--accept-names=acme=sha256:ab") == 1

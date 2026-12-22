@@ -43,16 +43,19 @@ entries:
       `-y` does not do it); such an add-on declares addon_api 30. An installed add-on with
       such a name keeps running until its next install or upgrade, which also refuses a name
       not formed from the module name (`mcp-<module>[-<surface>]`), as it refuses an add-on
-      with a name of its own that serves a platform audience. No add-on is named
-      `papaia-manager` or `papaia-rag`, or declares a name the register gives these modules
-      of the core. A Keycloak client an add-on
+      with a name of its own that serves a platform audience. Such an add-on keeps its
+      manifest, Compose file, `.env.example` and client exports outside its data
+      directories, and no link in it leads into one or out of the add-on. No add-on is
+      named `papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`,
+      or declares a name the register gives these modules of the core. A Keycloak client an add-on
       exports is one of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or the client
       of a platform audience it serves. An add-on of your own that exports another client is
       refused at its next install or upgrade, and the client sync leaves that client out:
       rename the client before the upgrade. An installed add-on with a name of its own, or
       from an attached catalog, also has a client left out of the sync unless its export sets
       `fullScopeAllowed: false` and brings no service account, authorization services, token
-      exchange or further mappers and scopes (docs/addon-names.md): correct the export before
+      exchange, authentication flow overrides or further mappers and scopes
+      (docs/addon-names.md): correct the export before
       the upgrade. The add-ons of the platform meet the rules.
       Fidonis/papaia-addons attached as a catalog counts as the platform catalog only by
       its default branch, a branch or a tag; with a commit hash it is a catalog like any

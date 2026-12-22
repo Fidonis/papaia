@@ -120,6 +120,8 @@ def grant_refusal(client: Mapping) -> str | None:
         return "it enables authorization services"
     if client.get("fullScopeAllowed") is not False:
         return "fullScopeAllowed is not false"
+    if client.get("authenticationFlowBindingOverrides"):
+        return "it overrides authentication flows"
     attributes = client.get("attributes") or {}
     if not isinstance(attributes, Mapping):
         return "its attributes are not a mapping"
@@ -130,16 +132,29 @@ def grant_refusal(client: Mapping) -> str | None:
         if "token.exchange" in lowered and str(value).strip().lower() != "false":
             return "it enables token exchange"
     for key in ("defaultClientScopes", "optionalClientScopes"):
-        for scope in client.get(key) or []:
-            if kit_names.has_exchange_prefix(str(scope)) or scope not in _SCOPES:
+        scopes = client.get(key) or []
+        if not isinstance(scopes, list):
+            return f"{key} is not a list"
+        for scope in scopes:
+            if (
+                not isinstance(scope, str)
+                or kit_names.has_exchange_prefix(scope)
+                or scope not in _SCOPES
+            ):
                 return f"it asks for the client scope {scope!r}"
-    for mapper in client.get("protocolMappers") or []:
+    mappers = client.get("protocolMappers") or []
+    if not isinstance(mappers, list):
+        return "protocolMappers is not a list"
+    for mapper in mappers:
         if not isinstance(mapper, Mapping):
             return "a protocol mapper is not a mapping"
         kind = mapper.get("protocolMapper")
-        if kind not in _MAPPERS:
+        if not isinstance(kind, str) or kind not in _MAPPERS:
             return f"it carries a protocol mapper of type {kind!r}"
-        claim = str((mapper.get("config") or {}).get("claim.name") or "")
+        config = mapper.get("config") or {}
+        if not isinstance(config, Mapping):
+            return "the configuration of a protocol mapper is not a mapping"
+        claim = str(config.get("claim.name") or "")
         head = claim.split(".")[0]
         if head in ("aud", "azp") or (kind != _REALM_ROLE_MAPPER and head in _CLAIMS):
             return f"a protocol mapper writes the claim {claim!r}"

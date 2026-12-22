@@ -2630,6 +2630,22 @@ def cmd_addon_catalog_path(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_addon_names_check(args: argparse.Namespace) -> int:
+    """Whether what lies at an installed add-on may still be started, for a start that does
+    not go through `addon start` (`restore`)."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        if entry.get("name") != args.name:
+            continue
+        refusal = addon_names.start_refusal(
+            config_dir, args.name, deployment.resolve_addon_path(entry, repo_root)
+        )
+        if refusal:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+            return 2
+    return 0
+
+
 def cmd_addon_names_stage(args: argparse.Namespace) -> int:
     """Stage 0 of `upgrade`: collect the confirmations the add-on stages need, before
     anything changes. Prints `ACCEPT<TAB>name=hash` for each; status 4 when one is missing."""

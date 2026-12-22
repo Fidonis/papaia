@@ -726,15 +726,17 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 PROFILE_BEARER_CLIENTS: dict[str, str] = {"papaia-manager-api": "papaia-manager"}
 
 
-# The modules of the profiles `manager` and `rag`, which have no row in
-# CORE_PROFILE_MODULES. No add-on takes one of these names.
-CORE_PROFILE_NAMES = ("papaia-manager", "papaia-rag")
+# The modules of the core's profiles: those above, and those of `manager` and `rag`, which
+# have no row there. No add-on takes one of these names.
+CORE_PROFILE_NAMES = (
+    *(name for name, _ in CORE_PROFILE_MODULES.values()),
+    "papaia-manager",
+    "papaia-rag",
+)
 
 # Owners in the register that are the core: the core itself and the modules of its
 # profiles. Their clients' addresses come from the core's own settings (realm_hardening).
-CORE_OWNERS = frozenset(
-    {"papaia", *CORE_PROFILE_NAMES, *(name for name, _ in CORE_PROFILE_MODULES.values())}
-)
+CORE_OWNERS = frozenset({"papaia", *CORE_PROFILE_NAMES})
 
 
 # The add-ons that serve the audience of a tool server whose owner in the register is a
