@@ -864,14 +864,13 @@ def installation_register(
 
 def _provenance_document(config_dir: Path, path: Path) -> object:
     """The provenance for the check for a lost register. It only ever makes a command
-    refuse, so a root run reads it also below folders it does not trust: an installation
-    without installed names behaves there as it did before."""
-    from . import config_owner  # POSIX only
-
+    refuse, so a root run reads it also where it takes no state file (a linked or
+    group-writable configuration directory): an installation without installed names
+    behaves there as it did before."""
     try:
         return _state_document(config_dir, path)
     except RealmSyncError:
-        if not config_owner.refused_for_root(config_dir, "security"):
+        if os.geteuid() != 0:
             raise
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -910,7 +909,7 @@ def _refuse_lost_names(config_dir: Path, register_file: Path, register_path: Pat
     if lost:
         raise RealmSyncError(
             f"{register_file} is missing although {path} records confirmed names of "
-            f"{', '.join(lost)}; restore the configuration or install the add-on(s) again"
+            f"{', '.join(lost)}; restore it from a backup of the configuration"
         )
 
 

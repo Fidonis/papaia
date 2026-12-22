@@ -748,3 +748,61 @@ def test_a_root_run_below_group_folders_still_makes_the_folder_for_connect(
 
     folder = nl.installation_register_path(config_dir).parent
     assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+
+
+@pytest.fixture
+def chowns(monkeypatch) -> list[tuple[str, int, int]]:
+    """papaia-ctl run through `sudo`, simulated as in test_pairing_approval_root.py: the
+    effective uid is 0 and `fchown` is recorded instead of called."""
+    given: list[tuple[str, int, int]] = []
+
+    def fchown(fd: int, uid: int, gid: int) -> None:
+        given.append((Path(os.readlink(f"/proc/self/fd/{fd}")).name, uid, gid))
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", fchown)
+    return given
+
+
+def test_the_folder_for_connect_hands_what_a_root_run_creates_to_the_owner(config_dir, chowns):
+    config_dir.chmod(0o775)
+    owner = config_dir.stat()
+
+    render_core.ensure_names_folder(config_dir)
+
+    security = config_dir / "security"
+    assert stat.S_IMODE(security.stat().st_mode) == 0o700
+    assert stat.S_IMODE((security / "names").stat().st_mode) == 0o755
+    assert chowns == [
+        ("security", owner.st_uid, owner.st_gid),
+        ("names", owner.st_uid, owner.st_gid),
+    ]
+
+
+def test_a_root_run_follows_no_link_in_place_of_security(config_dir, tmp_path, chowns):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (config_dir / "security").symlink_to(elsewhere)
+    config_dir.chmod(0o775)
+
+    with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
+        render_core.ensure_names_folder(config_dir)
+
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o700
+    assert not list(elsewhere.iterdir())
+    assert chowns == []
+
+
+def test_a_root_run_through_a_linked_configuration_directory_behaves_as_before(
+    config_dir, tmp_path, chowns
+):
+    _write_provenance(
+        config_dir, roles=("paperless-user",), service_accounts=(), audiences=("mcp-paperless",)
+    )
+    linked = tmp_path / "linked"
+    linked.symlink_to(config_dir)
+
+    assert _view(rs.load_register(config_dir=linked)) == _view(rs.load_register())
+    render_core.ensure_names_folder(linked)
+
+    assert stat.S_IMODE((config_dir / "security" / "names").stat().st_mode) == 0o755
