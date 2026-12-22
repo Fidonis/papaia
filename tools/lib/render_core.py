@@ -308,6 +308,30 @@ def unreadable_paths(config_dir: Path) -> list[str]:
     return found
 
 
+def ensure_names_folder(config_dir: Path) -> None:
+    """The folder of the installation register, which papaia-connect mounts: made before
+    Compose would create it as root. A link in its place would mount whatever it points
+    to. Where a root run does not trust the folders above it (writable by the group, as
+    `setup` leaves them under umask 002), it is made like every other folder of the render
+    and handed to the owner of the configuration directory."""
+    from . import config_owner  # POSIX only
+
+    folder = name_layers.installation_register_path(config_dir).parent
+    if folder.is_symlink():
+        raise RenderError(f"names of installed add-ons: {folder} is a link; remove it")
+    try:
+        name_layers.ensure_shared_folder(config_dir)
+    except (name_layers.StateError, OSError) as exc:
+        if not config_owner.refused_for_root(config_dir, "security"):
+            raise RenderError(f"names of installed add-ons: {exc}") from exc
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            folder.chmod(0o755)
+        except OSError as failed:
+            raise RenderError(f"names of installed add-ons: {failed}") from failed
+        config_owner.give_back(config_dir, ("security/names",))
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -401,16 +425,8 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
-    # papaia-connect mounts the folder of the installation register; Compose must not
-    # create it as root. A link in its place would mount whatever it points to.
     if "connect" in profiles:
-        folder = name_layers.installation_register_path(config_dir).parent
-        if folder.is_symlink():
-            raise RenderError(f"names of installed add-ons: {folder} is a link; remove it")
-        try:
-            name_layers.ensure_shared_folder(config_dir)
-        except (name_layers.StateError, OSError) as exc:
-            raise RenderError(f"names of installed add-ons: {exc}") from exc
+        ensure_names_folder(config_dir)
     # The knowledge map is a generated artifact like the baked realm, not a
     # merge target; it is rendered only while its profile is active so a lean
     # installation's output stays byte-identical.

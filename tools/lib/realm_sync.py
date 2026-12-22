@@ -862,6 +862,26 @@ def installation_register(
         raise RealmSyncError(f"{path}: {exc}") from None
 
 
+def _provenance_document(config_dir: Path, path: Path) -> object:
+    """The provenance for the check for a lost register. It only ever makes a command
+    refuse, so a root run reads it also below folders it does not trust: an installation
+    without installed names behaves there as it did before."""
+    from . import config_owner  # POSIX only
+
+    try:
+        return _state_document(config_dir, path)
+    except RealmSyncError:
+        if not config_owner.refused_for_root(config_dir, "security"):
+            raise
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(name_layers.MAX_STATE_BYTES + 1)
+    except OSError as exc:
+        raise RealmSyncError(f"{path} cannot be read: {exc.strerror}") from None
+    return name_layers.parse_json(raw, str(path))
+
+
 def _refuse_lost_names(config_dir: Path, register_file: Path, register_path: Path) -> None:
     """A register that is gone while the provenance names confirmed names outside the
     platform register: the sync would take them for undeclared and remove their objects."""
@@ -869,7 +889,7 @@ def _refuse_lost_names(config_dir: Path, register_file: Path, register_path: Pat
     if not _present(path):
         return
     try:
-        records = name_layers.load_provenance(_state_document(config_dir, path))
+        records = name_layers.load_provenance(_provenance_document(config_dir, path))
     except name_layers.InvalidRegister as exc:
         raise RealmSyncError(f"{path}: {exc}") from None
     platform = name_layers.platform(register_path)

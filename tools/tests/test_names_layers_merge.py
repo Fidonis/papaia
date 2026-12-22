@@ -696,3 +696,55 @@ def test_with_a_broken_register_no_add_on_takes_an_unregistered_audience(
     found = catalog.conflicts(config_dir, tmp_path, {"addons": [addon]}, "other")
 
     assert any("names-installation.json" in line for line in found) is refused
+
+
+# ─── a root run below folders that the group may write ────────────────────
+# `setup` under umask 002 leaves the configuration directory and security/ so.
+
+
+def test_without_a_register_a_root_run_below_group_folders_behaves_as_before(
+    config_dir, monkeypatch
+):
+    _write_provenance(
+        config_dir, roles=("paperless-user",), service_accounts=(), audiences=("mcp-paperless",)
+    )
+    for folder in (config_dir, config_dir / "security"):
+        folder.chmod(0o775)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert _view(rs.load_register(config_dir=config_dir)) == _view(rs.load_register())
+    assert rs.reading_register(config_dir).degraded is None
+
+
+def test_a_root_run_below_group_folders_still_sees_a_lost_register(config_dir, monkeypatch):
+    _write_provenance(config_dir)
+    for folder in (config_dir, config_dir / "security"):
+        folder.chmod(0o775)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    with pytest.raises(rs.RealmSyncError, match="missing although .* confirmed names of acme"):
+        rs.load_register(config_dir=config_dir)
+
+
+def test_a_root_run_below_group_folders_refuses_a_register_that_is_there(
+    config_dir, monkeypatch
+):
+    _write_register(config_dir, *_rows())
+    for folder in (config_dir, config_dir / "security"):
+        folder.chmod(0o775)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    with pytest.raises(rs.RealmSyncError, match="writable by group or others"):
+        rs.load_register(config_dir=config_dir)
+
+
+def test_a_root_run_below_group_folders_still_makes_the_folder_for_connect(
+    config_dir, monkeypatch
+):
+    config_dir.chmod(0o775)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    render_core.ensure_names_folder(config_dir)
+
+    folder = nl.installation_register_path(config_dir).parent
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
