@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import dataclasses
 import ipaddress
 import json
 import re
@@ -1531,3 +1533,231 @@ def test_an_egress_network_needs_a_core_of_generation_7():
 
     assert compat.manifest_generation_features(manifest) == [("networks.egress", 7)]
     assert compat.manifest_generation_features({"networks": {"app_network": "n"}}) == []
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# plain-HTTP requests to the `http` targets of a source
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _gateway_source(host: str, port: int, *, http: bool = True) -> dict:
+    source = {
+        "name": "litellm",
+        "alias": "egress-litellm",
+        "allow": [{"host": host, "ports": [port]}],
+        "internal": [],
+    }
+    if http:
+        source["http"] = [{"host": host, "ports": [port]}]
+    return source
+
+
+def test_the_http_targets_of_a_source_are_read_and_must_be_on_its_allow_list():
+    config = proxy.load_config(
+        {
+            "format": egress.CONFIG_FORMAT,
+            "sources": [_gateway_source("10.20.0.15", 8080)],
+            "protected": [],
+            "upstream": None,
+        }
+    )
+    assert config.plain_http == {"litellm": frozenset({("10.20.0.15", 8080)})}
+    source = _gateway_source("10.20.0.15", 8080)
+    source["http"] = [{"host": "10.20.0.16", "ports": [8080]}]
+    with pytest.raises(ValueError, match="not on its allow list"):
+        proxy.load_config(
+            {"format": egress.CONFIG_FORMAT, "sources": [source], "protected": [],
+             "upstream": None}
+        )
+
+
+def test_a_plain_http_request_goes_on_in_origin_form_without_proxy_headers():
+    head = (
+        b"POST http://10.20.0.15:8080/v1/embeddings?x=1 HTTP/1.1\r\n"
+        b"Host: 10.20.0.15:8080\r\n"
+        b"Proxy-Authorization: Basic c2VjcmV0\r\n"
+        b"Proxy-Connection: keep-alive\r\n"
+        b"Connection: keep-alive, X-Drop\r\n"
+        b"X-Drop: 1\r\n"
+        b"Expect: 100-continue\r\n"
+        b"Authorization: Bearer synthetic-0000\r\n"
+        b"Content-Length: 4\r\n"
+        b"X-Papaia-Correlation-Id: abc-1"
+    )
+
+    forward = proxy.parse_forward(head)
+
+    assert (forward.host, forward.port, forward.length) == ("10.20.0.15", 8080, 4)
+    assert forward.head.split(b"\r\n") == [
+        b"POST /v1/embeddings?x=1 HTTP/1.1",
+        b"Host: 10.20.0.15:8080",
+        b"Authorization: Bearer synthetic-0000",
+        b"Content-Length: 4",
+        b"X-Papaia-Correlation-Id: abc-1",
+        b"Connection: close",
+        b"",
+        b"",
+    ]
+    assert proxy.correlation_id(forward.headers) == "abc-1"
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("http://10.20.0.15/", ("10.20.0.15", 80, b"GET / HTTP/1.1")),
+        ("http://10.20.0.15", ("10.20.0.15", 80, b"GET / HTTP/1.1")),
+        ("http://[fd00::7]:8080/v1", ("fd00::7", 8080, b"GET /v1 HTTP/1.1")),
+    ],
+)
+def test_the_target_of_a_plain_http_request_is_parsed(target, expected):
+    forward = proxy.parse_forward(f"GET {target} HTTP/1.1".encode())
+
+    assert (forward.host, forward.port, forward.head.split(b"\r\n", 1)[0]) == expected
+
+
+@pytest.mark.parametrize(
+    ("head", "status"),
+    [
+        (b"POST http://10.20.0.15/ HTTP/1.1\r\nTransfer-Encoding: chunked", 411),
+        (b"POST http://10.20.0.15/ HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2", 400),
+        (b"POST http://10.20.0.15/ HTTP/1.1\r\nContent-Length: -1", 400),
+        (b"GET http://10.20.0.15/ HTTP/1.1\r\nX-A: 1\r\n folded", 400),
+        (b"GET http://10.20.0.15/ HTTP/1.1\r\nX-A: 1\nContent-Length: 5", 400),
+        (b"GET http://10.20.0.15/ HTTP/1.1\r\nX-A: 1\rX-B: 2", 400),
+        (b"GET http://user@10.20.0.15/ HTTP/1.1", 400),
+        (b"GET https://10.20.0.15/ HTTP/1.1", 400),
+        (b"GET /relative HTTP/1.1", 400),
+        (b"GET http://fd00::7/ HTTP/1.1", 400),
+        (b"GET http://10.20.0.15:/ HTTP/1.1", 400),
+        (b"GET http://10.20.0.15/ HTTP/2", 400),
+    ],
+)
+def test_an_unusable_plain_http_request_is_refused(head, status):
+    with pytest.raises(proxy.RequestError) as caught:
+        proxy.parse_forward(head)
+
+    assert caught.value.status == status
+
+
+def test_the_response_to_a_forwarded_request_closes_the_connection():
+    head = b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nX-A: 1"
+
+    assert proxy.response_head(head) == (
+        b"HTTP/1.1 200 OK\r\nX-A: 1\r\nConnection: close\r\n\r\n"
+    )
+
+
+def _forward_instance(tmp_path, monkeypatch, port: int, *, http: bool = True, upstream=None):
+    path = tmp_path / "egress.json"
+    data = {
+        "format": egress.CONFIG_FORMAT,
+        "sources": [_gateway_source("127.0.0.1", port, http=http)],
+        "protected": [],
+        "upstream": upstream,
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    instance = proxy.Proxy(path, proc=tmp_path)
+    instance.load()
+
+    async def stub_source(_address, _peer):
+        return "litellm"
+
+    async def fake_resolve(host):
+        return _ips(host)
+
+    instance.source_of = stub_source
+    # The loopback target stands for the LAN host: the address checks are tested above.
+    monkeypatch.setattr(proxy, "decide", lambda *_a, **_k: proxy.Decision(
+        "allowed", None, "operation"))
+    monkeypatch.setattr(proxy, "_resolve", fake_resolve)
+    return instance
+
+
+def test_one_plain_http_request_reaches_the_target_and_nothing_after_it(
+    tmp_path, monkeypatch, capsys
+):
+    received: list[bytes] = []
+
+    async def target(reader, writer):
+        received.append(await reader.read(65536))
+        await asyncio.sleep(0.2)  # anything sent after the body would arrive by now
+        with contextlib.suppress(asyncio.TimeoutError):
+            received.append(await asyncio.wait_for(reader.read(65536), 0.2))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+
+    async def scenario():
+        server = await asyncio.start_server(target, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        instance = _forward_instance(tmp_path, monkeypatch, port)
+        front, front_port = await _serve(instance)
+        reader, writer = await asyncio.open_connection("127.0.0.1", front_port)
+        writer.write(
+            f"POST http://127.0.0.1:{port}/v1/embeddings HTTP/1.1\r\nHost: x\r\n"
+            "Content-Length: 4\r\n\r\nbody"
+            "GET http://other.example.org/ HTTP/1.1\r\n\r\n".encode()
+        )
+        await writer.drain()
+        answer = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        front.close()
+        server.close()
+        return port, answer
+
+    port, answer = asyncio.run(scenario())
+
+    assert b"".join(received) == (
+        f"POST /v1/embeddings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\n"
+        "Connection: close\r\n\r\nbody".encode()
+    )
+    assert answer == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    rows = _audit_rows(capsys.readouterr().out)
+    assert [(r["result"], r["detail"]["host"], r["detail"]["port"]) for r in rows] == [
+        ("allowed", "127.0.0.1", port)
+    ]
+
+
+def test_plain_http_is_refused_to_a_target_that_is_only_allowed_for_tunnels(
+    tmp_path, monkeypatch, capsys
+):
+    instance = _forward_instance(tmp_path, monkeypatch, 8080)
+    instance.config = dataclasses.replace(
+        instance.config, plain_http={"litellm": frozenset({("127.0.0.1", 9090)})}
+    )
+
+    async def scenario():
+        server, port = await _serve(instance)
+        try:
+            return await _status(port, b"GET http://127.0.0.1:8080/ HTTP/1.1\r\n\r\n")
+        finally:
+            server.close()
+
+    assert asyncio.run(scenario()) == (403, "not_allowed")
+
+
+def test_a_source_without_http_targets_gets_405_for_plain_http(tmp_path, monkeypatch):
+    instance = _forward_instance(tmp_path, monkeypatch, 8080, http=False)
+
+    async def scenario():
+        server, port = await _serve(instance)
+        try:
+            return await _status(port, b"GET http://127.0.0.1:8080/ HTTP/1.1\r\n\r\n")
+        finally:
+            server.close()
+
+    assert asyncio.run(scenario()) == (405, "bad_request")
+
+
+def test_plain_http_never_goes_through_the_corporate_proxy(tmp_path, monkeypatch, capsys):
+    upstream = {"host": "proxy.example.org", "port": 3128, "user": "", "no_proxy": []}
+    instance = _forward_instance(tmp_path, monkeypatch, 8080, upstream=upstream)
+
+    async def scenario():
+        server, port = await _serve(instance)
+        try:
+            return await _status(port, b"GET http://127.0.0.1:8080/ HTTP/1.1\r\n\r\n")
+        finally:
+            server.close()
+
+    assert asyncio.run(scenario()) == (403, "plain_http_upstream")

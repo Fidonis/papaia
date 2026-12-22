@@ -377,3 +377,71 @@ aliases: a collection may name any embedding route of the gateway.
 servers' embeddings are judged and refused like those of any module (403 `class_exceeded`,
 one audit row each); the servers report the refusal of a query or a document as an embedding
 error.
+
+## Amendment 3 (2026-12-22): plain http to a declared inference host in the LAN
+
+The text above and amendments 1 and 2 stand unchanged; this amendment adds one kind of route
+and its class ceiling (Fidonis/papaia#916).
+
+**Context.** Since 1.15 the RAG servers embed only with routes of the rendered gateway
+configuration (amendment 2, Fidonis/papaia#915), and a model server outside the stack is a
+route only when the operator declares it in `PAPAIA_MODEL_TRUSTED_ENDPOINTS` and the overlay
+addresses it. That declaration took `https` only, because `papaia-egress` only tunnelled
+`CONNECT`. An installation of 1.14 that connected an embedding server in the LAN without TLS
+in LiteLLM's admin interface had no way to keep its collections after the upgrade. Its
+choices were to put the server behind TLS or to lose the collections.
+
+**Decision.**
+
+1. `PAPAIA_MODEL_TRUSTED_ENDPOINTS` also takes `http://address[:port]` (port 80 by default),
+   and only for an IP address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or
+   `fc00::/7`; an IPv4-mapped IPv6 address is judged by its IPv4 address. A host name is
+   refused for `http`: at render time nothing shows that it resolves, then and later, to a
+   private address, and `papaia-egress` resolves it only when it connects. Link-local,
+   loopback and every other address stay refused, link-local because `papaia-egress` never
+   reaches it. The scheme is part of the declaration: an overlay entry is a route only with
+   the declared scheme, host and port, and one address and port cannot be declared with both
+   schemes. Everything else keeps requiring `https` as before.
+2. The render marks such an entry `model_info.plain_http: true` (a mark from any layer is
+   dropped first, as `test_backend` is) and caps its class at `internal`. A higher class from
+   the overlay or `PAPAIA_MODEL_MAX_CLASS` is lowered with a report, not refused, as for the
+   hosted test backend; a missing class takes the default and then the cap, so it never ends
+   above `internal`. Aliases and fallbacks that reach the route get the lowest class as
+   before, and the gateway's class guard refuses requests above `internal` on it.
+3. Every render (`papaia-ctl start`, `config render`) warns once per such route that its
+   traffic crosses the LAN unencrypted and that it receives at most `internal`.
+   `papaia-ctl doctor model_endpoints` probes the host over plain http through the exit and
+   reports `warn`, naming the routes; an answer of `papaia-egress` itself counts as a refusal.
+4. The route leaves through `papaia-egress` like an `https` one (row K-20 stays `via: egress`).
+   An HTTP client sends a plain-http request to its proxy in absolute form, which a
+   `CONNECT`-only proxy refuses with `405`. The source `litellm` therefore gets `http` targets,
+   a subset of its allow list, and the proxy forwards a plain-http request of that source to
+   exactly those targets after the same checks as a tunnel: one request per connection, sent
+   on in origin form with `Connection: close`, without `Proxy-*` and hop-by-hop headers and
+   with exactly the bytes of its `Content-Length` (`Transfer-Encoding` is refused); the
+   response goes back with `Connection: close` and the connection ends. Such a request never
+   goes through a corporate proxy (`plain_http_upstream`). Every other source still gets `405`
+   for anything but `CONNECT`. The `http` field is written only while such a route exists.
+
+**Alternatives considered.**
+
+- *TLS in front of the server only* (reverse proxy with a company certificate). Stays the
+  recommendation and the only way above `internal`, but leaves an installation without such
+  a proxy no way through the upgrade.
+- *`NO_PROXY` for the address*, so that LiteLLM connects directly over `papaia-net`. Rejected:
+  it bypasses the protected hosts, the allow list and the audit of the exit, and contradicts
+  the communication matrix, where K-20 goes through the exit and direct routes are limited to
+  K-12, K-14 and K-15.
+- *Host names for `http`*. Rejected for now: the private address of a name cannot be shown at
+  render time.
+- *Refusing a class above `internal` instead of capping it.* Rejected for consistency with the
+  hosted test backend, and because an overlay that uses `PAPAIA_MODEL_MAX_CLASS` for local
+  routes would otherwise stop the render for a declared http route without a class of its own.
+
+**Consequences.** Requests and answers of such a route, prompts and embedded text included,
+cross the LAN in plain text, and `papaia-egress` sees them (it logs host and port only, as for
+every decision). Collections above `internal` cannot embed with such a route; they need the
+server behind TLS and an `https` declaration. The forwarding is new code in the image of
+`papaia-egress`: an installation whose exit still runs an image without it refuses the whole
+configuration of the exit while a plain-http route is rendered (it does not know the `http`
+field and fails closed), so the route needs the `papaia-egress` image of this release.

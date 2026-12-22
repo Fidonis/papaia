@@ -166,7 +166,14 @@ Overlay `overlay/ai/litellm/config.yaml` ihn anspricht:
 PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 ```
 
-Nur `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit einem Host.
+Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit
+einem Host. Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
+privaten IP-Adresse (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), nicht mit
+einem Namen, etwa `PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080`. Eine solche Route
+erhält höchstens die Klasse `internal` (das Rendern senkt eine höhere Klasse und meldet es),
+ihr Verkehr läuft unverschlüsselt durchs LAN, und `papaia-ctl start` sowie
+`papaia-ctl doctor model_endpoints` warnen, solange sie besteht. Mit Unternehmensproxy gehört
+die Adresse in `PAPAIA_EGRESS_NO_PROXY`.
 Der Schlüssel heißt `INFERENCE_HOST_<NAME>` und steht in `ai/litellm/.env`; ein Host ohne
 Anmeldung bekommt `api_key: none`. Löst der Name auf eine private Adresse auf, braucht es
 zusätzlich einen Eintrag für `litellm` in `security/egress-internal-targets.yaml`. Stammt das
