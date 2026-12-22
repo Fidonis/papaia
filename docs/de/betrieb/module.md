@@ -477,8 +477,8 @@ erst nach einer Bestätigung (Einzelheiten:
 Plattform-Namen aus einem Verzeichnis oder dem Plattform-Katalog laufen unverändert.
 
 ```bash
-papaia-ctl addon install acme --catalog=addons --dry-run
-papaia-ctl addon install acme --catalog=addons --accept-names=sha256:...
+papaia-ctl addon install <addon> --catalog=<katalog> --dry-run
+papaia-ctl addon install <addon> --catalog=<katalog> --accept-names=sha256:...
 ```
 
 - Auf dem Terminal fragt der Befehl. Ohne Terminal ändert er nichts, endet mit Rückgabewert 4

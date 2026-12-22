@@ -47,6 +47,8 @@ Compose file names them. A new version of the same add-on is confirmed again.
 - From a catalog other than the platform catalog: an add-on named like a module of the
   platform.
 - A name held for an uninstalled add-on of another source.
+- An add-on with a name of its own that serves a platform audience the register does not give
+  it by name, such as `mcp-wiki` or `mcp-mssql`.
 - A role, service account or audience the platform register gives to someone else.
 
 ## Start

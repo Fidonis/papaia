@@ -100,8 +100,25 @@ def _in_the_suite(repo: Path) -> None:
     (repo / "compat" / "suite.yaml").write_text(yaml.safe_dump(matrix, sort_keys=False))
 
 
+def _listed_in_the_register(repo: Path) -> None:
+    """The platform register of this installation lists the probe's names, so it installs
+    without a confirmation (ADR 0049). An add-on with names of its own serves no platform
+    audience such as mcp-wiki."""
+    register = json.loads(
+        (REPO / "tools" / "lib" / "names_register.json").read_text(encoding="utf-8")
+    )
+    register["entries"] += [
+        {"name": "probe-user", "kind": "role", "owner": "probe"},
+        {"name": "svc-probe-sync", "kind": "service-account", "owner": "probe"},
+    ]
+    path = repo / "tools" / "lib" / "names_register.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(register), encoding="utf-8")
+
+
 def _installation(tmp_path: Path, *, in_suite: bool = False) -> Installation:
     inst = Installation(tmp_path, ["--app-host=https://papaia.example.org"])
+    _listed_in_the_register(inst.repo)
     if in_suite:
         _in_the_suite(inst.repo)
     inst.setup(*inst.flags)

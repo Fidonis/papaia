@@ -236,7 +236,7 @@
 #   papaia-ctl node renew-link <name> [--config-dir=PATH]
 #   papaia-ctl node sync     <name>|--all [--checkout] [--config-dir=PATH]
 #   papaia-ctl node-shell    the forced command of a node's SSH key; never run by hand
-#   papaia-ctl addon install   <name> (--path=PATH | --catalog=NAME) [--version=VER] [--node=NAME]
+#   papaia-ctl addon install   <name> --path=PATH|--catalog=NAME [--version=VER] [--node=NAME]
 #                              [--accept-names=HASH] [--dry-run [--json]] [--force]
 #                              [--insecure-images] [--accept-unlisted-images]
 #                              [--config-dir=PATH]
@@ -245,7 +245,7 @@
 #                              [--target-addon-api=N [--target-min-addon-api=M]]
 #                              [--json] [--force] [--config-dir=PATH]
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
-#   papaia-ctl addon upgrade   <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]]
+#   papaia-ctl addon upgrade   <name> --path=DIR|--catalog=NAME [--dry-run [--json]]
 #                              [--no-backup] [--no-restart] [--answers-file=FILE]
 #                              [--accept-names=HASH] [--force]
 #                              [--insecure-images | --accept-unlisted-images] [-y]
