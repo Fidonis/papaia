@@ -680,6 +680,26 @@ names a service under `revocations:` that the file does not have, is refused, al
 `revocations:` can only be placed on the node of `papaia-lifecycle`: a volume does not
 reach another node.
 
+The refusal reads the compose file as it is written. A volume that Compose only resolves
+from a variable (`name: ${LIST_VOLUME}`), an `extends` or an `include` is not in that text,
+so `doctor lifecycle` also reads the mounts of the running containers (one `docker inspect`):
+`fail` for any container but `papaia-lifecycle` and its init that can write
+`<project>-revocations` or `<project>_papaia-security-state`; `warn` for a service that reads
+one without a claim to it, and for a declared service that runs without the list (the
+container was made before the override; `papaia-ctl addon start <add-on>` makes it again).
+`doctor revocations_age` probes the servers of add-ons like the core modules: it asks every
+running entry of the catalog, and an add-on's entry is one of them.
+
+The compatibility check warns for an add-on that has an entry of kind `mcp` or `rest`
+accepting persons (`identity: [person, ...]`) and declares no `revocations:`: the server
+behind it runs the check chain without the list. It is a line under the add-on in the table
+of `papaia-ctl addon check`, which `papaia-ctl start` and `upgrade` run first, and on stderr
+of `addon install`, `addon start` and `addon upgrade`. It stays until the add-on names its
+services under `revocations:`. It is a warning only: nothing is refused and nothing waits for
+it. A setting does not clear it; it ends with the release of the add-on that declares the key
+(ask the maintainer of the add-on). Until then that server accepts the token of a deactivated
+person until the token expires.
+
 The signing key is made on the first start in the volume `papaia-lifecycle-key`, which
 `papaia-ctl backup` leaves out, so an old key from a backup can never sign lists again. On a
 new host and after `restore --restart-clean` the service makes a new key, and modules that
