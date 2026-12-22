@@ -686,7 +686,7 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     if not clients and not any(p in profiles for p, _ in PAIRED_CORE_SERVERS.values()):
         return {}
     try:
-        register = rs.load_register()
+        register = rs.reading_register(config_dir)
         pairings, _ = rs.counted_pairings(config_dir, register)
     except (rs.RealmSyncError, OSError, ValueError) as exc:
         print(

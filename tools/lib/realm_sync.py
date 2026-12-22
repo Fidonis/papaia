@@ -2343,6 +2343,7 @@ def build_plan(
         relay_jwks,
         chat_clients,
         notes,
+        held_audiences,
     )
 
     exchange_scopes: dict[str, str] = {}
@@ -2612,6 +2613,7 @@ def _plan_chat_relay(
     jwks: list[dict] | None,
     chat_clients: tuple[str, ...],
     notes: list[str],
+    held: frozenset[str] = frozenset(),
 ) -> None:
     """The relay's client while at least one opt-in is confirmed and a chat runs (ADR
     0029). An opt-in is a pairing of the relay with an add-on's audience; one whose
@@ -2622,6 +2624,12 @@ def _plan_chat_relay(
     active = False
     for pairing in pairings:
         if pairing.client != relay:
+            continue
+        if pairing.audience in held and pairing.audience not in eligible:
+            notes.append(
+                f"pairing {relay} -> {pairing.audience}: its add-on differs from its confirmed "
+                "names and offers no tool server for the chat now"
+            )
             continue
         if pairing.audience in audiences and pairing.audience not in eligible:
             raise RealmSyncError(

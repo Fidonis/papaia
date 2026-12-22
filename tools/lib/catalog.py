@@ -851,6 +851,9 @@ def build(
     modules = module_names(
         repo_root, deployment.load(config_dir) if deployed is None else deployed
     )
+    from . import realm_sync as rs  # it imports the render path
+
+    register = rs.reading_register(config_dir)
     for source in sources:
         try:
             exposes.check(source.section, source.provider)
@@ -859,7 +862,7 @@ def build(
         # An add-on serves only audiences of its own (naming register owner).
         refused = (
             [] if source.provider.startswith("core:")
-            else audience_refusals(source.provider, source.section, modules)
+            else audience_refusals(source.provider, source.section, modules, register)
         )
         if refused:
             raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
@@ -1262,9 +1265,12 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
             continue
         claim_exposes(provider, manifest.get("exposes"))
         if provider == name:
+            from . import realm_sync as rs  # it imports the render path
+
             found.extend(
                 f"{provider}: {reason}" for reason in audience_refusals(
-                    provider, manifest.get("exposes"), module_names(repo_root, deployed)
+                    provider, manifest.get("exposes"), module_names(repo_root, deployed),
+                    rs.reading_register(config_dir),
                 )
             )
         for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
