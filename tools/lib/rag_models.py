@@ -43,7 +43,8 @@ Runner = Callable[[Sequence[str], float], status.CommandResult]
 # the container's environment; no proxy is used, so the key goes to Qdrant and nowhere
 # else. It pages through the meta collection and prints one JSON line: the pairs
 # [collection, model], or one fixed word for a failure, never a body or a traceback. A meta
-# collection that does not exist yet means that no collection was filled.
+# collection that does not exist yet means that no collection was filled. Only pairs of a
+# collection that exists are printed: one deleted in Qdrant itself leaves its record behind.
 _META_SCRIPT = (
     "import json,os,urllib.error,urllib.parse,urllib.request\n"
     "def out(**k):\n"
@@ -75,8 +76,18 @@ _META_SCRIPT = (
     " and isinstance(y.get('embedding_model'),str):\n"
     "            found.append([y['collection'],y['embedding_model']])\n"
     "    n=r.get('next_page_offset')\n"
-    "    if n is None: out(collections=found)\n"
-    "out(error='too_many')\n"
+    "    if n is None: break\n"
+    "else: out(error='too_many')\n"
+    "q=urllib.request.Request(u+'/collections',headers=h)\n"
+    "try:\n"
+    "    with o.open(q,timeout=20) as r: d=json.loads(r.read(8388608))\n"
+    "except urllib.error.HTTPError as e: out(error='http',code=e.code)\n"
+    "except (OSError,ValueError): out(error='unreachable')\n"
+    "r=d.get('result') if isinstance(d,dict) else None\n"
+    "if not isinstance(r,dict) or not isinstance(r.get('collections'),list):"
+    " out(error='answer')\n"
+    "k={str(x.get('name')) for x in r['collections'] if isinstance(x,dict)}\n"
+    "out(collections=[y for y in found if y[0] in k])\n"
 ).replace("MAX_PAGES", str(MAX_PAGES)).replace("PAGE_SIZE", str(PAGE_SIZE))
 
 _ERRORS = {

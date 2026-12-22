@@ -33,12 +33,18 @@ API_KEY = "synthetic-qdrant-api-key-0000"
 
 
 class Qdrant:
-    """Serves `points/scroll` of one collection in pages of two points."""
+    """Serves `points/scroll` of one collection in pages of two points, and the list of the
+    collections: `existing`, by default every collection a point names."""
 
-    def __init__(self, points: list[dict], status: int = 200):
+    def __init__(self, points: list[dict], status: int = 200,
+                 existing: list[str] | None = None):
         self.points = points
         self.status = status
         self.requests: list[tuple[str, dict, dict]] = []
+        self.listings: list[tuple[str, dict]] = []
+        if existing is None:
+            existing = [p["payload"]["collection"] for p in points]
+        self.existing = existing
 
     def __enter__(self) -> Qdrant:
         stand_in = self
@@ -58,6 +64,17 @@ class Qdrant:
                 following = start + 2 if start + 2 < len(stand_in.points) else None
                 answer = {"result": {"points": page, "next_page_offset": following}}
                 data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                stand_in.listings.append((self.path, headers))
+                names = [{"name": name} for name in stand_in.existing]
+                data = json.dumps({"result": {"collections": names}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -115,6 +132,15 @@ def test_the_script_pages_through_the_meta_collection_with_the_api_key():
         assert body["with_vector"] is False
         assert body["with_payload"] == ["collection", "embedding_model"]
     assert [body.get("offset") for _, _, body in qdrant.requests] == [None, 2, 4]
+    assert [(path, headers["api-key"]) for path, headers in qdrant.listings] == [
+        ("/collections", API_KEY)]
+
+
+def test_the_record_of_a_deleted_collection_is_left_out():
+    points = [_point("docs", "papaia-embed"), _point("deleted", "bge-m3")]
+    with Qdrant(points, existing=["docs", "_collection_meta"]) as qdrant:
+        answer = _run_script(qdrant)
+    assert answer == {"collections": [["docs", "papaia-embed"]]}
 
 
 def test_the_script_takes_the_meta_collection_of_the_environment():
