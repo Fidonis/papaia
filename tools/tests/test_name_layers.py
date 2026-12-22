@@ -308,7 +308,8 @@ def test_a_merge_after_a_restore_keeps_what_changed_last():
 
 
 def test_tombstones_and_provenance_are_read_back():
-    records = {"acme": held(CATALOG)}
+    full = replace(held(CATALOG), service_accounts=("svc-acme-sync",), audiences=("mcp-acme",))
+    records = {"acme": full, "beta": nl.Tombstone(OTHER, 1)}
     assert nl.load_tombstones(nl.tombstones_document(records)) == records
     origin = {"acme": nl.Provenance(CATALOG, "main", COMMIT, "1.0.0", roles=("acme-user",))}
     assert nl.load_provenance(nl.provenance_document(origin)) == origin
@@ -337,36 +338,75 @@ def test_only_the_installation_register_lies_in_the_folder_others_mount(tmp_path
         assert folder not in (other(tmp_path), *other(tmp_path).parents)
 
 
-def test_a_state_file_is_written_and_read(tmp_path):
-    path = nl.tombstones_path(tmp_path)
-    assert nl.read_state(tmp_path, path) is None
-    digest = nl.write_state(path, nl.tombstones_document({"acme": held(CATALOG)}))
-    assert digest.startswith("sha256:")
-    assert "acme" in nl.load_tombstones(nl.parse_json(nl.read_state(tmp_path, path), "t"))
+@pytest.fixture(params=["own account", "root"])
+def config_dir(request, tmp_path, monkeypatch):
+    """A configuration directory, written once as its owner and once through the branch of
+    a root run (which then hands the files to that owner, here the caller itself)."""
+    if os.name != "posix":
+        pytest.skip("POSIX modes, links and locks")
+    tmp_path.chmod(0o700)
+    if request.param == "root":
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+    old = os.umask(0o077)
+    yield tmp_path
+    os.umask(old)
 
 
-@posix
-def test_a_state_file_others_may_write_or_a_link_is_refused(tmp_path):
-    path = nl.provenance_path(tmp_path)
-    nl.write_state(path, nl.provenance_document({}))
-    assert path.stat().st_mode & 0o777 == 0o600
+def mode_of(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+def test_a_state_file_is_written_and_read(config_dir):
+    path = nl.tombstones_path(config_dir)
+    assert nl.read_state(config_dir, path) is None
+    digest = nl.write_state(config_dir, path, nl.tombstones_document({"acme": held(CATALOG)}))
+    assert digest.startswith("sha256:") and mode_of(path) == 0o600
+    assert "acme" in nl.load_tombstones(nl.parse_json(nl.read_state(config_dir, path), "t"))
+    nl.write_state(config_dir, path, nl.tombstones_document({}))
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+def test_the_shared_folder_and_register_are_readable_whatever_the_umask(config_dir):
+    path = nl.installation_register_path(config_dir)
+    nl.ensure_shared_folder(config_dir)
+    assert mode_of(path.parent) == 0o755 and mode_of(path.parent.parent) == 0o700
+    path.parent.chmod(0o700)
+    nl.write_state(config_dir, path, installation(), mode=0o644)
+    assert mode_of(path.parent) == 0o755 and mode_of(path) == 0o644
+
+
+def test_a_state_file_others_may_write_or_a_link_is_refused(config_dir):
+    path = nl.provenance_path(config_dir)
+    nl.write_state(config_dir, path, nl.provenance_document({}))
     path.chmod(0o620)
     with pytest.raises(nl.StateError, match="writable"):
-        nl.read_state(tmp_path, path)
-    link = tmp_path / "security" / "link.json"
+        nl.read_state(config_dir, path)
+    link = config_dir / "security" / "link.json"
     link.symlink_to(path)
     with pytest.raises(nl.StateError, match="link"):
-        nl.read_state(tmp_path, link)
+        nl.read_state(config_dir, link)
+
+
+def test_a_second_command_is_refused_while_one_holds_the_lock(config_dir):
+    with nl.lock(config_dir):
+        with pytest.raises(nl.StateError, match="another"):
+            with nl.lock(config_dir):
+                pass
+    with nl.lock(config_dir):
+        pass
 
 
 @posix
-def test_a_second_command_is_refused_while_one_holds_the_lock(tmp_path):
-    with nl.lock(tmp_path):
-        with pytest.raises(nl.StateError, match="another"):
-            with nl.lock(tmp_path):
-                pass
-    with nl.lock(tmp_path):
-        pass
+def test_a_root_run_refuses_a_linked_folder(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    (tmp_path / "elsewhere").mkdir()
+    config.mkdir(mode=0o700)
+    (config / "security").symlink_to(tmp_path / "elsewhere")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    with pytest.raises(nl.StateError):
+        with nl.lock(config):
+            pass
+    assert list((tmp_path / "elsewhere").iterdir()) == []
 
 
 # ─── the kit's reader ────────────────────────────────────────────────────
@@ -386,5 +426,21 @@ def test_the_kit_judges_names_and_registers_alike():
     assert [(e.name, e.kind, e.owner) for e in ours.entries] == [
         (e.name, e.kind.value, e.owner) for e in theirs.entries
     ]
+    # The serial rule: both take the same updates without asking or refusing.
+    base = register()
+    for changes in (
+        {},
+        {"serial": 2},
+        {"serial": 4},
+        {"entries": base["entries"][::-1]},
+        {"entries": base["entries"][::-1], "serial": 4},
+        {"publisher": "B"},
+        {"publisher": "B", "serial": 4},
+        {"contact": "b@example.org", "serial": 4},
+        {"namespaces": ["acme", "beta"], "serial": 4},
+    ):
+        update = nl.check_update(ours, nl.load_catalog_register(register(**changes), PLATFORM))
+        verdict = layers.accepts_update(theirs, layers.load_catalog_register(register(**changes)))
+        assert (update == nl.Update()) == (verdict is None), changes
     document = nl.load_installation_register(installation(installed()), PLATFORM).document()
     assert [e.name for e in layers.load_installation_register(document).entries] == ["acme-user"]

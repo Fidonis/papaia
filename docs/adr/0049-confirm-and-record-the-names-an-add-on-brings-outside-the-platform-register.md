@@ -55,6 +55,9 @@ the namespaces of other catalogs and installed add-ons, and the held names of un
 ones. A platform audience and the add-ons that may serve it never come from catalog or
 installation data.
 
+An add-on from a catalog with a register names only what that register gives its module.
+Without a register, and from a directory, its namespace is its module name.
+
 The core reads both formats itself (`tools/lib/name_layers.py`), because the vendored kit
 release does not carry the module yet. A test compares the two readers as soon as it does.
 Exchange scopes are still built by the kit's `exchange_scope()` only.
@@ -65,15 +68,18 @@ Exchange scopes are still built by the kit's `exchange_scope()` only.
 
 - The identity of a catalog is its normalised URL, or its directory for a local one, plus
   the fingerprint of its publisher key. It is never the display name. A directory is a
-  weak identity: it says nothing about who wrote its content.
+  weak identity: it says nothing about who wrote its content. An add-on whose names are all
+  platform names, from the platform catalog or a directory, has the identity `platform`.
 - The platform catalog is recognised by its URL, which the core holds.
 - A catalog register is accepted as a whole or not at all. Its `serial` never goes back.
-  Changed namespaces, publisher, contact or key need a new confirmation.
+  Changed namespaces, publisher, contact or key need a new confirmation; a confirmed new
+  key moves the records of the old identity to the new one.
 - The core fetches Git catalogs itself, over `https` or `ssh`, into a copy only it writes;
-  local catalogs are copied there and deployed from the copy. A URL with user information
-  and a value that starts with `-` are refused, arguments follow `--`, submodules and hooks
-  stay off, links that leave the tree are refused and size is limited. Credentials are
-  taken from the environment of the host and reach neither state, log nor audit.
+  local catalogs are copied there and deployed from the copy. A URL that carries a password
+  or a token (`https` takes no user information at all) and a value that starts with `-`
+  are refused, arguments follow `--`, submodules and hooks stay off, links that leave the
+  tree are refused and size is limited. Credentials are taken from the environment of the
+  host and reach neither state, log nor audit.
 - A signature is verified the way the suite's bill of materials is (ECDSA P-256 by
   `openssl`). A catalog accepted with a key stays signed. The signature says who published
   the names; it does not authenticate add-ons or images.
@@ -93,9 +99,14 @@ option the command stops before the first change and prints the hash. This appli
 `addon install`, `upgrade` and `rollback` and to the add-on stages of `papaia-ctl upgrade`,
 which collect it before anything changes.
 
-The content hash is the commit of a Git catalog, the hash of the core's copy of a local
-one, and for a directory given by path the hash of the files the core reads. It is never
-taken over a whole installed add-on directory, which changes at run time.
+The content hash covers what an add-on ships. For a Git catalog it is the commit, and the
+files that are deployed are checked against its tree; for a local catalog and a directory
+given by path it is taken over every shipped file. `.env` files and the data directories of
+the add-on, which change at run time, are left out. A change after the confirmation makes
+the deploy refuse.
+
+An upgrade or a rollback never moves an add-on from one strong identity to another.
+`platform` and a weak identity may change, with a confirmation.
 
 ### What no catalog or installation entry grants
 
@@ -103,9 +114,12 @@ Neither layer grants token exchange, chain-holder status, a platform role, a pla
 audience, realm-management roles or `trust: platform`. A service account of an add-on holds
 roles of its own module and `prefs-read` only and names audiences of its own namespace. An
 attached catalog other than the platform catalog may not bring an add-on with a platform
-module name. The Keycloak client exports of an add-on with names of its own are held to the
-same limits as its declarations: the client identifier belongs to the module, and no
-export turns on token exchange or a service account or adds roles or audiences to tokens.
+module name.
+
+The Keycloak client exports of every add-on name clients of its own module (`<module>`,
+`<module>-*`, `mcp-<module>`, `mcp-<module>-*`) or of a platform audience it serves, and no
+other. For an add-on with names of its own no export turns on token exchange or a service
+account or adds roles or audiences to tokens.
 
 These rules bound what names and declarations get in the realm. They do not contain the
 containers of an add-on: whoever installs one vouches for its Compose project.
@@ -149,12 +163,14 @@ without a terminal it keeps them unless `--delete-roles` is given. Only roles th
 manages for the module and no other installed module declares are touched, and a deletion
 that cannot run stays recorded. An upgrade that drops a role handles it the same way.
 
-The same strong identity may install the module again. Another identity, or a directory
-for an add-on with names of its own, needs `papaia-ctl addon forget <module>`, which also
-removes the module's configuration and its bindings in papaia-connect. The core never
-writes into the database of papaia-connect: until that service offers the removal, `forget`
-refuses a module that has a service account. A restore merges held names and the accepted
-catalog serials with the restored ones and keeps the newer record.
+The same strong identity may install the module again. Another identity, or a weak one (a
+directory), needs `papaia-ctl addon forget <module>`, which also removes the module's
+configuration and its bindings in papaia-connect, through the removal that service offers.
+The core never writes into its database. A release of papaia-connect that takes accounts of
+installed add-ons has to offer that removal; `forget` refuses a module with a service
+account only where papaia-connect takes such accounts and offers no removal. A restore
+merges held names and the accepted catalog serials with the restored ones and keeps the
+newer record.
 
 ### Contract generation
 
@@ -168,7 +184,9 @@ that an older core refuses it at the compatibility gate instead of in the realm 
   different add-on.
 - **Negative**: papaia-manager 1.14.0 cannot install an add-on with names of its own; the
   core carries a second reader of the two formats until the kit release does; an uninstall
-  without a terminal leaves roles behind until they are deleted explicitly.
+  without a terminal leaves roles behind until they are deleted explicitly. An installed
+  add-on with an audience the register does not list keeps running, but its next upgrade
+  needs the confirmation and fails if the name breaks the rules.
 - **Neutral**: `AUDIENCE_ADDONS` and the other platform lists stay in the core until the
   kit register carries them (Fidonis/papaia-kit#124).
 

@@ -35,8 +35,6 @@ from pathlib import Path
 
 import yaml
 
-from . import common
-
 CATALOG_FORMAT = "papaia.catalog-names/1"
 INSTALLATION_FORMAT = "papaia.names-installation/1"
 TOMBSTONES_FORMAT = "papaia.names-tombstones/1"
@@ -79,6 +77,8 @@ _HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co"})
 PLATFORM_IDENTITY = "platform"
 # An add-on with names of its own from a directory that belongs to no attached catalog.
 PATH_IDENTITY = "path"
+# The name lists of a tombstone and of a provenance record.
+_NAME_LISTS = ("roles", "service_accounts", "audiences")
 _CATALOG_PREFIX = "catalog:"
 _LOCAL_PREFIX = "local:"
 
@@ -603,6 +603,9 @@ class Tombstone:
     lifted: bool = False
     # Realm roles of the module that still wait to be deleted.
     roles: tuple[str, ...] = ()
+    # What `forget` has to check and remove beside the name; empty for a detached catalog.
+    service_accounts: tuple[str, ...] = ()
+    audiences: tuple[str, ...] = ()
 
 
 def load_tombstones(data: object) -> dict[str, Tombstone]:
@@ -619,14 +622,20 @@ def load_tombstones(data: object) -> dict[str, Tombstone]:
             _identity(row["identity"], where),
             _integer(row["changed_at"], where),
             row["lifted"],
-            _names(row["roles"], where),
+            *(_names(row[key], where) for key in _NAME_LISTS),
         )
     return records
 
 
 def tombstones_document(records: Mapping[str, Tombstone]) -> dict:
-    modules = {m: {**asdict(r), "roles": list(r.roles)} for m, r in records.items()}
-    return {"format": TOMBSTONES_FORMAT, "modules": modules}
+    return {"format": TOMBSTONES_FORMAT, "modules": _with_lists(records)}
+
+
+def _with_lists(records: Mapping[str, Tombstone] | Mapping[str, Provenance]) -> dict:
+    return {
+        module: {**asdict(r), **{key: list(getattr(r, key)) for key in _NAME_LISTS}}
+        for module, r in records.items()
+    }
 
 
 def merge_tombstones(
@@ -691,9 +700,6 @@ class Provenance:
     confirmation: str | None = None
 
 
-_PROVENANCE_NAMES = ("roles", "service_accounts", "audiences")
-
-
 def load_provenance(data: object) -> dict[str, Provenance]:
     top = _fields(data, {"format", "modules"}, "provenance")
     if top["format"] != PROVENANCE_FORMAT or not isinstance(top["modules"], Mapping):
@@ -709,18 +715,14 @@ def load_provenance(data: object) -> dict[str, Provenance]:
             _text(row["ref"], where, 512),
             _matching(row["content"], _CONTENT, where),
             _text(row["version"], where, 64),
-            *(_names(row[key], where) for key in _PROVENANCE_NAMES),
+            *(_names(row[key], where) for key in _NAME_LISTS),
             confirmation=row["confirmation"],
         )
     return records
 
 
 def provenance_document(records: Mapping[str, Provenance]) -> dict:
-    modules = {
-        module: {**asdict(r), **{key: list(getattr(r, key)) for key in _PROVENANCE_NAMES}}
-        for module, r in records.items()
-    }
-    return {"format": PROVENANCE_FORMAT, "modules": modules}
+    return {"format": PROVENANCE_FORMAT, "modules": _with_lists(records)}
 
 
 # ─── state files ─────────────────────────────────────────────────────────
@@ -748,63 +750,153 @@ def catalog_content_dir(config_dir: Path) -> Path:
     return Path(config_dir) / "catalogs"
 
 
+def _open_folder(
+    config_dir: Path, path: Path, *, create: bool
+) -> tuple[int, tuple[int, int] | None] | None:
+    """The descriptor of the folder `path` lies in, and for a root run the owner of the
+    configuration directory, who gets whatever is created (lib/config_owner.py, which also
+    refuses a link on the way). None when the folder is missing and `create` is off."""
+    from . import config_owner  # POSIX only
+
+    parts = path.relative_to(config_dir).parts[:-1]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = None
+    try:
+        if os.geteuid() == 0:
+            fd, owner = config_owner.open_config_dir(Path(config_dir))
+        else:
+            fd, owner = os.open(config_dir, flags), None
+        for depth, part in enumerate(parts, 1):
+            label = Path(config_dir, *parts[:depth])
+            if owner is not None:
+                below = config_owner.open_folder(fd, part, owner, label, create=create)
+            else:
+                if create:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                below = os.open(part, flags, dir_fd=fd)
+            if below is None:
+                raise FileNotFoundError(label)
+            os.close(fd)
+            fd = below
+            if owner is not None:
+                config_owner.check_folder(fd, (0, owner[0]), label)
+    except (OSError, config_owner.OwnerError) as exc:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(exc, FileNotFoundError) and not create:
+            return None
+        raise StateError(f"{path.parent} cannot be used: {exc}") from None
+    return fd, owner
+
+
+def _open_at(
+    folder: int, owner: tuple[int, int] | None, path: Path, flags: int, *, new: bool = False
+) -> int:
+    """Open the file of `path` in its `folder` for writing, never through a link; a missing
+    one is created 0600, and handed to `owner` when there is one."""
+    from . import config_owner
+
+    try:
+        if owner is not None:
+            return config_owner.open_file(folder, path.name, flags, owner, path, exclusive=new)
+        flags |= os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_EXCL if new else 0)
+        return os.open(path.name, flags, 0o600, dir_fd=folder)
+    except (OSError, config_owner.OwnerError) as exc:
+        raise StateError(f"{path} cannot be written: {exc}") from None
+
+
 def read_state(config_dir: Path, path: Path) -> bytes | None:
     """The content of a state file, None when it is missing. Refused: a link, a file that
     group or others may write, and one of another account than the caller, root or the
     owner of the configuration directory."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        if stat.S_ISLNK(os.lstat(path).st_mode):
-            raise StateError(f"{path} is a link")
-        fd = os.open(path, flags)
-    except FileNotFoundError:
+    found = _open_folder(config_dir, path, create=False)
+    if found is None:
         return None
-    except OSError as exc:
-        raise StateError(f"{path} cannot be read: {exc}") from None
-    with os.fdopen(fd, "rb") as handle:
-        st = os.fstat(handle.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise StateError(f"{path} is not a regular file")
-        if os.name == "posix":
+    folder = found[0]
+    try:
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise StateError(f"{path} cannot be read (a link is refused): {exc}") from None
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise StateError(f"{path} is not a regular file")
             if st.st_mode & 0o022:
                 raise StateError(f"{path} is writable by group or others")
             if st.st_uid not in (0, os.geteuid(), os.stat(config_dir).st_uid):
                 raise StateError(f"{path} belongs to another account")
-        data = handle.read(MAX_STATE_BYTES + 1)
+            data = handle.read(MAX_STATE_BYTES + 1)
+    finally:
+        os.close(folder)
     if len(data) > MAX_STATE_BYTES:
         raise StateError(f"{path} is larger than {MAX_STATE_BYTES} bytes")
     return data
 
 
-def write_state(path: Path, document: Mapping, *, mode: int = 0o600) -> str:
-    """Replace a state file atomically; returns `sha256:<hex>` of it, for the audit row.
-    The caller holds `lock`."""
+def write_state(config_dir: Path, path: Path, document: Mapping, *, mode: int = 0o600) -> str:
+    """Replace a state file below `config_dir` atomically; returns `sha256:<hex>` of it,
+    for the audit row. The caller holds `lock`."""
     text = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    if len(text.encode("utf-8")) > MAX_STATE_BYTES:
+    data = text.encode("utf-8")
+    if len(data) > MAX_STATE_BYTES:
         raise StateError(f"{path} would be larger than {MAX_STATE_BYTES} bytes")
-    common.atomic_write(path, text, mode=mode)
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if path == installation_register_path(config_dir):
+        ensure_shared_folder(config_dir)
+    folder, owner = _open_folder(config_dir, path, create=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary.name, dir_fd=folder)
+        fd = _open_at(folder, owner, temporary, os.O_WRONLY | os.O_CREAT, new=True)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(temporary.name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+    except OSError as exc:
+        raise StateError(f"{path} cannot be written: {exc}") from None
+    finally:
+        os.close(folder)
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def ensure_shared_folder(config_dir: Path) -> None:
+    """The folder of the installation register, readable for the service that mounts it,
+    whatever the umask says. Made before Compose would create it as root."""
+    path = installation_register_path(config_dir)
+    folder, _ = _open_folder(config_dir, path, create=True)
+    try:
+        os.fchmod(folder, 0o755)
+    except OSError as exc:
+        raise StateError(f"{path.parent} cannot be made readable: {exc}") from None
+    finally:
+        os.close(folder)
 
 
 @contextlib.contextmanager
 def lock(config_dir: Path) -> Iterator[None]:
     """One command at a time reads and rewrites the state files; a second one is refused."""
+    import fcntl  # POSIX only
+
     path = Path(config_dir) / "security" / "names.lock"
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    folder, owner = _open_folder(config_dir, path, create=True)
+    try:
+        fd = _open_at(folder, owner, path, os.O_RDWR | os.O_CREAT)
+    finally:
+        os.close(folder)
     try:
         try:
-            import fcntl
-        except ImportError:  # no POSIX locks on a Windows development host
-            fcntl = None
-        if fcntl is not None:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise StateError(
-                    "another papaia-ctl command is changing catalogs or add-on names; "
-                    "run this one again when it has ended"
-                ) from None
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise StateError(
+                "another papaia-ctl command is changing catalogs or add-on names; "
+                "run this one again when it has ended"
+            ) from None
         yield
     finally:
         os.close(fd)
