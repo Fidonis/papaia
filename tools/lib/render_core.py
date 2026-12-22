@@ -57,6 +57,7 @@ from . import (
     me_profile,
     model_gateway,
     model_routes,
+    name_layers,
     rag_chat,
     realm_hardening,
     replay_access,
@@ -397,6 +398,16 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
+    # papaia-connect mounts the folder of the installation register; Compose must not
+    # create it as root. A link in its place would mount whatever it points to.
+    if "connect" in profiles:
+        folder = name_layers.installation_register_path(config_dir).parent
+        if folder.is_symlink():
+            raise RenderError(f"names of installed add-ons: {folder} is a link; remove it")
+        try:
+            name_layers.ensure_shared_folder(config_dir)
+        except (name_layers.StateError, OSError) as exc:
+            raise RenderError(f"names of installed add-ons: {exc}") from exc
     # The knowledge map is a generated artifact like the baked realm, not a
     # merge target; it is rendered only while its profile is active so a lean
     # installation's output stays byte-identical.

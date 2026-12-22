@@ -4293,11 +4293,14 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
 def cmd_audit_cert(args: argparse.Namespace) -> int:
     """Issue a client certificate for one audit source. Exit 2 for an unknown source."""
     if args.source not in audit.SOURCES:
-        print(
-            f"ERROR: '{args.source}' is not an audit source. Known: {', '.join(audit.SOURCES)}.",
-            file=sys.stderr,
-        )
-        return 2
+        installed = audit.installed_audience_sources(Path(args.config_dir))
+        if args.source not in installed:
+            known = ", ".join(audit.SOURCES + installed)
+            print(
+                f"ERROR: '{args.source}' is not an audit source. Known: {known}.",
+                file=sys.stderr,
+            )
+            return 2
     try:
         out_dir = audit.issue_source_certificate(Path(args.config_dir), args.source)
     except (audit.AuditError, OSError) as exc:

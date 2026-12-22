@@ -8,12 +8,16 @@ The sync runs against the in-memory Admin API (tests/realm_fake.py).
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
+from install_helpers import Installation
 
+from lib import audit, cli_addon, common, render_core
 from lib import name_layers as nl
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
@@ -21,6 +25,7 @@ from tests.test_name_layers import CATALOG, COMMIT, DIGEST, installation
 from tests.test_realm_sync import _pairings, _studio
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX modes and links")
+REPO = Path(__file__).resolve().parents[2]
 needs_kit = pytest.mark.skipif(sys.version_info < (3, 12), reason="papaia-kit needs Python 3.12")
 
 ROLES = ("acme-user", "acme-admin")
@@ -469,3 +474,111 @@ def test_the_realm_sync_changes_nothing_with_a_register_it_cannot_use(
     error = capsys.readouterr().err
     assert "Realm sync refused" in error and "names-installation.json" in error
     assert "Nothing was changed" in error
+
+
+# ─── audit sources ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def manifests(monkeypatch) -> dict[str, dict]:
+    """The active add-ons and their manifests, as the certificate steps read them."""
+    found: dict[str, dict] = {}
+    monkeypatch.setattr(
+        cli_addon,
+        "_source_manifests",
+        lambda config_dir, repo_root, without=None: [
+            (name, doc) for name, doc in found.items() if name != without
+        ],
+    )
+    return found
+
+
+def test_the_audience_of_an_installed_add_on_is_an_audit_source_of_the_installation(config_dir):
+    assert audit.installed_audience_sources(config_dir) == ()
+    assert audit.audience_sources(config_dir) == audit.AUDIENCE_SOURCES
+
+    _write_register(config_dir, *_rows())
+
+    assert audit.installed_audience_sources(config_dir) == (AUDIENCE,)
+    assert audit.addon_sources(config_dir) == (*audit.ADDON_SOURCES, AUDIENCE)
+    assert AUDIENCE not in audit.SOURCES
+
+
+def test_its_certificate_is_issued_and_still_revocable_once_the_names_are_gone(config_dir):
+    audit.prepare(config_dir)
+    with pytest.raises(audit.AuditError, match="not an audit source"):
+        audit.issue_source_certificate(config_dir, AUDIENCE)
+    _write_register(config_dir, *_rows())
+
+    issued = audit.ensure_source_certificates(
+        config_dir, [], known_profiles=(), addons=[AUDIENCE]
+    ).issued
+    assert [entry.source for entry in issued] == [AUDIENCE]
+
+    _write_register(config_dir)
+    assert audit.revoke_source_certificate(config_dir, AUDIENCE)
+    assert AUDIENCE not in audit.load_sources(config_dir)
+
+
+def test_only_the_add_on_that_confirmed_an_audience_delivers_as_it(config_dir, manifests):
+    _write_register(config_dir, *_rows())
+    claim = {"exposes": [{"audience": AUDIENCE}]}
+    manifests.update({"other": claim, "acme": {"name": "acme", "exposes": []}})
+
+    owners = cli_addon.addon_source_owners(config_dir, config_dir)
+
+    assert owners == {AUDIENCE: "acme"}
+
+
+def test_a_certificate_of_names_that_are_gone_is_taken_back(config_dir, manifests):
+    audit.prepare(config_dir)
+    _write_register(config_dir, *_rows())
+    audit.issue_source_certificate(config_dir, AUDIENCE)
+    manifests["acme"] = {"name": "acme"}
+
+    assert cli_addon.prune_audience_sources(config_dir, config_dir) == 0
+    assert AUDIENCE in audit.load_sources(config_dir)
+
+    # A register that cannot be used takes nothing back.
+    path = _write_register(config_dir)
+    _break_not_json(path)
+    manifests.clear()
+    assert cli_addon.prune_audience_sources(config_dir, config_dir) == 0
+    assert AUDIENCE in audit.load_sources(config_dir)
+
+    _write_register(config_dir)
+    assert cli_addon.prune_audience_sources(config_dir, config_dir) == 0
+    assert AUDIENCE not in audit.load_sources(config_dir)
+
+
+# ─── papaia-connect ──────────────────────────────────────────────────────
+
+
+def test_connect_mounts_the_folder_of_the_register_read_only_and_nothing_else_of_security():
+    compose = yaml.safe_load(
+        (REPO / "src" / "infra" / "connect" / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    mounts = [
+        volume
+        for service in compose["services"].values()
+        for volume in service.get("volumes") or []
+        if "/security" in volume
+    ]
+
+    assert mounts == ["${PAPAIA_CONFIG_DIR}/security/names:/etc/papaia/names:ro"]
+
+
+def test_the_render_creates_the_folder_of_the_register_before_compose_would(tmp_path):
+    installation = Installation(tmp_path, [])
+    installation.setup("--app-host=https://papaia.example.org", "--enable-connect=true")
+    folder = installation.config / "security" / "names"
+    profiles = common.parse_env_file(installation.config / ".env")["COMPOSE_PROFILES"]
+
+    assert "connect" in profiles.split(",")
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    assert not list(folder.iterdir())
+
+    folder.rmdir()
+    folder.symlink_to(tmp_path)
+    with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
+        render_core.render(installation.config, installation.repo)
