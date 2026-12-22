@@ -60,8 +60,8 @@ every embedding: a route whose class is below `internal` (a hosted route the ope
 **Routes of the configuration only.** A route is what the gateway configuration lists: the
 shipped aliases, the models of LocalAI and the entries of
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`. A model added in LiteLLM's Admin UI is
-not one, and an overlay entry is an embedding route only with `model_info.mode: embedding`
-(or `embeddings` in `model_info.papaia_features`). Without an embedding route no key is made,
+not one, and an overlay entry under a name other than `papaia-embed` is an embedding route only
+with `model_info.mode: embedding` (or `embeddings` in `model_info.papaia_features`). Without an embedding route no key is made,
 `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY` stay empty and nothing is embedded or
 searched; `papaia-ctl start` and `papaia-ctl doctor rag` say so.
 

@@ -604,7 +604,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   mit `model_info.mode: embedding` in `overlay/ai/litellm/config.yaml` eintragen; ein
   Modellserver außerhalb des Stacks muss per `https` erreichbar und deklariert sein
   (`PAPAIA_MODEL_TRUSTED_ENDPOINTS`, siehe `docs/model-gateway.md`). Auch ein Eintrag, der
-  schon im Overlay steht, zählt nur mit `model_info.mode: embedding`. `start` und `doctor rag`
+  schon unter eigenem Namen im Overlay steht, zählt nur mit `model_info.mode: embedding`. `start` und `doctor rag`
   melden nur den Fall ganz ohne Embedding-Route; deshalb jedes Embedding-Modell prüfen, das die
   Sammlungen nennen.
 - **Routenklasse des Chats.** Der Chat gibt dem Suchserver im Kopf `X-Papaia-Route-Class` die
