@@ -856,7 +856,9 @@ add-on brings outside the platform register: roles, service accounts and audienc
 the allow lists, the pairing and chat commands, the platform catalog and the audit source
 certificates. An installed audience gets a bearer-only client without token exchange, and
 a service account of such an add-on gets roles of its own module and `prefs-read` and
-audiences of its own namespace only; the rest is left out and named in the output.
+audiences of its own namespace only; the rest is left out and named in the output. It serves
+no platform audience the register does not give it by name, neither in the realm nor as the
+source of an audit certificate.
 
 - The register is missing and nothing records a confirmation: the platform register alone
   counts.
