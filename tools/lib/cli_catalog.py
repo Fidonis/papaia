@@ -146,7 +146,10 @@ def _confirmed(args: argparse.Namespace, proposal: cs.Proposal, command: str) ->
             return None
         problem = "the hash given with --accept is not the one of what would be accepted now"
     elif not args.json and sys.stdin.isatty():
-        answer = input("Accept these names and this content? Type 'yes': ")
+        try:
+            answer = input("Accept these names and this content? Type 'yes': ")
+        except EOFError:
+            answer = ""
         if answer.strip() == "yes":
             return None
         print("Not confirmed; nothing was changed.", file=sys.stderr)

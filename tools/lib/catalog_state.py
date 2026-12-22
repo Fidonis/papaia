@@ -54,13 +54,15 @@ NAMES_FILE = "names.yaml"
 SIGNATURE_FILE = "names.yaml.sig"
 # The exit code of a command that stops because a confirmation is missing.
 EXIT_CONFIRMATION_REQUIRED = 4
-# The catalog of the platform's own add-ons, recognised by its address alone.
+# The catalog of the platform's own add-ons, recognised by its address and ref.
 PLATFORM_CATALOG_URLS = frozenset(
     {
         "https://github.com/Fidonis/papaia-addons",
         "https://github.com/Fidonis/papaia-addons.git",
     }
 )
+# A commit named by its hash: the address of a catalog can serve one of a fork under it.
+_OBJECT_ID = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 # A namespace shorter than this claims a lot of possible names; `catalog add` says so.
 SHORT_NAMESPACE = 4
 MAX_HANDLE_LENGTH = 40
@@ -96,7 +98,11 @@ class CatalogState:
 
     @property
     def platform(self) -> bool:
-        return not self.local and self.source in PLATFORM_CATALOG_URLS
+        return (
+            not self.local
+            and self.source in PLATFORM_CATALOG_URLS
+            and _publisher_ref(self.ref)
+        )
 
     @property
     def namespaces(self) -> frozenset[str]:
@@ -128,6 +134,19 @@ class CatalogState:
             "confirmation": self.confirmation,
             "updated_at": self.updated_at,
         }
+
+
+def _publisher_ref(ref: str | None) -> bool:
+    """Whether what `ref` names can only be put there by who publishes the repository: the
+    default branch, a branch or a tag. Not a commit hash and not the ref of a pull request,
+    under which the same address serves what others pushed."""
+    if ref is None:
+        return True
+    if _OBJECT_ID.fullmatch(ref):
+        return False
+    if ref.startswith("refs/"):
+        return ref.startswith(("refs/heads/", "refs/tags/"))
+    return not ref.startswith("pull/")
 
 
 def check_handle(handle: str) -> str:
@@ -216,10 +235,14 @@ def load(config_dir: Path, handle: str) -> CatalogState | None:
 def handles(config_dir: Path) -> list[str]:
     folder = nl.catalogs_state_dir(config_dir)
     try:
-        found = sorted(folder.glob("*.json"))
+        # Not glob(): it takes a folder that cannot be read for an empty one.
+        found = os.listdir(folder)
+    except FileNotFoundError:
+        return []
     except OSError as exc:
         raise CatalogError(f"{folder} cannot be read: {exc}") from None
-    return [p.stem for p in found if _HANDLE.fullmatch(p.stem)]
+    stems = (name.removesuffix(".json") for name in found if name.endswith(".json"))
+    return sorted(stem for stem in stems if _HANDLE.fullmatch(stem))
 
 
 def attached(config_dir: Path) -> dict[str, CatalogState]:
@@ -471,6 +494,16 @@ def _names_of(
     return document, register, warnings
 
 
+def _ref_warnings(state: CatalogState) -> list[str]:
+    if state.local or state.source not in PLATFORM_CATALOG_URLS or state.platform:
+        return []
+    return [
+        f"the ref '{state.ref}' is a commit hash or the ref of a pull request, which others "
+        "than the publisher of the platform catalog can supply: it is attached like any "
+        "other catalog; name a branch or a tag for the platform catalog"
+    ]
+
+
 def _claim_warnings(register: nl.CatalogRegister | None) -> list[str]:
     if register is None:
         return []
@@ -650,7 +683,7 @@ def _propose(
         changes.append(f"content: {current.content} -> {state.content}")
     return Proposal(
         action, current, state, fetched, register, tuple(reasons), tuple(changes),
-        tuple(warnings + _claim_warnings(register)), unchanged,
+        tuple(warnings + _ref_warnings(state) + _claim_warnings(register)), unchanged,
     )  # fmt: skip
 
 
@@ -747,8 +780,13 @@ def propose_change(
         except cf.CatalogSourceError as exc:
             raise CatalogError(str(exc)) from None
     source = cf.Source(current.source, current.local)
-    if source.local and not os.path.isdir(source.value):
-        raise CatalogError(f"the directory {source.value} of the catalog is gone")
+    if source.local:
+        # What held at `add` may not hold any more: the directory is someone else's.
+        if not os.path.isdir(source.value) or os.path.realpath(source.value) != source.value:
+            raise CatalogError(
+                f"the directory {source.value} of the catalog is gone or is a link by now"
+            )
+        _check_directory(config_dir, source.value)
     return _propose(
         config_dir, repo_root, action, handle, source, current, work,
         ref=ref if ref is not None else current.ref,

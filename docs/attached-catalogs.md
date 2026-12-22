@@ -50,9 +50,16 @@ token. Credentials come from the host: its Git credential helpers, its SSH keys 
 configuration, or a token in an environment variable named with `--token-env` (only the
 name of the variable is stored). `--ref` picks a branch, tag or commit.
 
+The catalog of the platform's own add-ons (`Fidonis/papaia-addons`) is recognised by its
+address. With a `--ref` that names a commit hash or the ref of a pull request it is
+attached like any other catalog, since others than its publisher can supply those under
+the same address.
+
 A directory is copied by the core and says nothing about who wrote its content, so it is
 a weak identity: after `detach`, or after an add-on of it was uninstalled, the names stay
-held until `papaia-ctl addon forget` releases them.
+held until `papaia-ctl addon forget` releases them. `refresh` and `confirm` check the
+directory again: one that became a link, or holds the configuration of the installation by
+now, is not read.
 
 ## Refresh and confirm
 

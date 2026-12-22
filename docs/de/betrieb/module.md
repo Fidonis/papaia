@@ -459,6 +459,9 @@ papaia-ctl catalog detach addons
 - Git-Kataloge holt der Core nur über `https` oder `ssh`. Die URL trägt weder Passwort noch
   Token; Zugangsdaten kommen aus dem Host (Credential-Helper, SSH) oder aus einer
   Umgebungsvariable (`--token-env`).
+- Den Katalog der Plattform-Add-ons erkennt der Core an seiner Adresse. Nennt `--ref` einen
+  Commit-Hash oder den Ref eines Pull Requests, wird er wie ein fremder Katalog angebunden:
+  Solche Stände kann unter derselben Adresse auch ein anderer als der Herausgeber liefern.
 - `refresh` übernimmt neue Inhalte von selbst. Ändern sich Namensräume, Herausgeber oder
   Kontakt, oder gilt ein neuer Schlüssel oder Ref, verlangt `confirm` eine Bestätigung. Eine
   niedrigere `serial` wird abgelehnt, ein signierter Katalog bleibt signiert.
