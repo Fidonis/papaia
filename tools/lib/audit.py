@@ -125,6 +125,48 @@ SOURCES = (
     "papaia-ctl",
 )
 
+
+# The add-on sources of an installation also hold the confirmed `mcp-*` audiences of its
+# installed add-ons (the installation register, ADR 0049). They are read when asked for,
+# never at import: the tuples above are the platform's alone.
+def installed_audience_sources(config_dir: Path) -> tuple[str, ...]:
+    """The audit sources of the MCP servers of installed add-ons; none while the
+    installation register cannot be used (realm_sync.reading_register warns)."""
+    from . import realm_sync as rs
+
+    register = rs.reading_register(Path(config_dir))
+    return tuple(
+        sorted(
+            name
+            for name, kind in register.installed
+            if kind == "audience"
+            and name.startswith(MCP_AUDIENCE_PREFIX)
+            and _SOURCE_NAME_RE.fullmatch(name)
+            and name not in SOURCES
+        )
+    )
+
+
+def audience_sources(config_dir: Path) -> tuple[str, ...]:
+    """AUDIENCE_SOURCES and those of the installed add-ons."""
+    return AUDIENCE_SOURCES + installed_audience_sources(config_dir)
+
+
+def addon_sources(config_dir: Path) -> tuple[str, ...]:
+    """ADDON_SOURCES and those of the installed add-ons."""
+    return ADDON_SOURCES + installed_audience_sources(config_dir)
+
+
+def former_addon_source(source: str) -> bool:
+    """Whether `source` can only be the source of an add-on's MCP server that the platform
+    does not know: its certificate may be taken back after its names are gone."""
+    return (
+        source.startswith(MCP_AUDIENCE_PREFIX)
+        and bool(_SOURCE_NAME_RE.fullmatch(source))
+        and source not in SOURCES
+    )
+
+
 # Secret file -> mode. Each is read by its owner only: the owner's password by the
 # database entrypoint (root) and by papaia-audit-schema, the role passwords and the
 # signing key by the service; both run as the user that owns the config dir.
@@ -548,7 +590,10 @@ def operations_mail(env: dict[str, str]) -> str:
 def issue_source_certificate(config_dir: Path, source: str) -> Path:
     """A new client certificate for `source`; it replaces the source's previous one."""
     if source not in SOURCES:
-        raise AuditError(f"'{source}' is not an audit source. Known: {', '.join(SOURCES)}.")
+        installed = installed_audience_sources(config_dir)
+        if source not in installed:
+            known = ", ".join(SOURCES + installed)
+            raise AuditError(f"'{source}' is not an audit source. Known: {known}.")
     prepare(config_dir)
     base = audit_dir(config_dir)
     out_dir = _client_dir(base / "clients" / source, source)
@@ -566,7 +611,7 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
     sources.json, which papaia-audit re-reads at once, and its client folder is removed.
     Returns the fingerprint that was listed, or None when nothing was. Only an add-on
     source: a core source is rotated with `audit cert`, never revoked here."""
-    if source not in ADDON_SOURCES:
+    if source not in ADDON_SOURCES and not former_addon_source(source):
         raise AuditError(f"'{source}' is not an add-on that is an audit source.")
     sources = load_sources(config_dir)
     _refuse_foreign_revocation(config_dir, source, source in sources)
@@ -948,12 +993,15 @@ def _certificate_problem(base: Path, source: str, listed: Sequence[str]) -> str 
 
 
 def _wanted_sources(
-    profiles: Sequence[str], known_profiles: Collection[str], addons: Sequence[str] = ()
+    profiles: Sequence[str],
+    known_profiles: Collection[str],
+    addons: Sequence[str] = (),
+    installed: Collection[str] = (),
 ) -> list[str]:
     """The sources of the enabled profiles, in the order of PROFILE_SOURCES and
     HOST_SOURCES, then the add-on sources `addons`. A malformed or unknown profile, a
     table entry for an unknown source and an add-on that is no add-on source
-    (ADDON_SOURCES) are refused."""
+    (ADDON_SOURCES or `installed`, the sources of installed add-ons) are refused."""
     known = set(known_profiles)
     enabled = set()
     for profile in profiles:
@@ -975,7 +1023,7 @@ def _wanted_sources(
                 if source not in wanted:
                     wanted.append(source)
     for name in addons:
-        if name not in ADDON_SOURCES or name not in SOURCES:
+        if name not in installed and (name not in ADDON_SOURCES or name not in SOURCES):
             raise AuditError(f"'{name}' is not an add-on that is an audit source.")
         if name not in wanted:
             wanted.append(name)
@@ -1013,7 +1061,10 @@ def ensure_source_certificates(
     Each issue or hand-over writes one `papaia.audit/1` row (source, reason, fingerprint)
     to the outbox of papaia-ctl; the outbox is opened at the first one, so a run with
     nothing to do writes nothing. Runs after `prepare`: without the ingest CA it refuses."""
-    wanted = _wanted_sources(profiles, known_profiles, addons)
+    installed: tuple[str, ...] = ()
+    if any(name not in ADDON_SOURCES for name in addons):
+        installed = installed_audience_sources(config_dir)
+    wanted = _wanted_sources(profiles, known_profiles, addons, installed)
     if not wanted:
         return SourceCertificates([], [])
     base = audit_dir(config_dir)

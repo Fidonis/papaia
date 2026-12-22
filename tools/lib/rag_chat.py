@@ -54,6 +54,20 @@ def _gateway_endpoint(entry: object) -> bool:
     return isinstance(base, str) and (base == GATEWAY_BASE or base.startswith(GATEWAY_BASE + "/"))
 
 
+def gateway_endpoints(librechat: object) -> set[str]:
+    """The custom endpoints of the chat configuration that lead to the gateway, by name; a
+    name with an entry that leads elsewhere is left out."""
+    endpoints = librechat.get("endpoints") if isinstance(librechat, dict) else None
+    custom = endpoints.get("custom") if isinstance(endpoints, dict) else None
+    inside: set[str] = set()
+    outside: set[str] = set()
+    for entry in custom if isinstance(custom, list) else ():
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str):
+            (inside if _gateway_endpoint(entry) else outside).add(name)
+    return inside - outside
+
+
 def outside_endpoints(librechat: object) -> list[str]:
     """The endpoints of the chat configuration that do not lead to the gateway, by name."""
     endpoints = librechat.get("endpoints") if isinstance(librechat, dict) else None

@@ -44,6 +44,7 @@ import re
 import stat
 import sys
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -263,7 +264,7 @@ def describe(config_dir: Path, repo_root: Path, addon: str) -> Candidate:
     """What `addon chat allow` would allow (shown before it asks)."""
     _check_name(addon)
     deployed, doc = _context(config_dir, repo_root)
-    return _assess(doc, deployed, repo_root, rs.load_register(), addon)
+    return _assess(doc, deployed, repo_root, rs.reading_register(config_dir), addon)
 
 
 def _by_audience(
@@ -341,7 +342,7 @@ def allowed(config_dir: Path, repo_root: Path) -> list[Candidate]:
     """The tool servers the relay serves: confirmed opt-ins of running add-ons whose
     declared effects still match, sorted by audience. Empty without any opt-in (the
     catalog is then not read)."""
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     confirmed = [p for p in _relay_pairings(config_dir, register, repo_root) if p.confirmed]
     if not confirmed:
         return []
@@ -372,7 +373,7 @@ def chat_entries(candidates: list[Candidate]) -> list[ChatServer]:
 
 def listing(config_dir: Path, repo_root: Path) -> list[dict]:
     """Every opt-in of the relay with its state, sorted by audience."""
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     pairings = _relay_pairings(config_dir, register, repo_root)
     if not pairings:
         return []
@@ -489,13 +490,13 @@ def _deny(
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _list_document(candidates: list[Candidate]) -> bytes:
+def _list_document(candidates: list[Candidate], scope_of: Callable[[str], str]) -> bytes:
     doc = {
         "format": chat_relay.SERVERS_FORMAT,
         "servers": [
             {
                 "audience": c.audience,
-                "scope": rs.exchange_scope(c.audience),
+                "scope": scope_of(c.audience),
                 "addon": c.addon,
                 "catalog_id": c.catalog_id,
                 "address": c.address,
@@ -549,7 +550,9 @@ def render_list(
     caller holds one)."""
     path = chat_relay.servers_path(config_dir)
     candidates = allowed(config_dir, repo_root)
-    data = _list_document(candidates) if candidates else None
+    data = None
+    if candidates:
+        data = _list_document(candidates, rs.reading_register(config_dir).exchange_scope)
     current = _current(path)
     if data == current or (data is None and current is None and not path.is_symlink()):
         return False
@@ -671,7 +674,7 @@ def allow(
     `approve` is the audience the operator saw and confirmed."""
     _check_name(addon)
     person = _person(person)
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     try:
         deployed, doc = _context(config_dir, repo_root)
         candidate = _assess(doc, deployed, repo_root, register, addon)
@@ -768,7 +771,7 @@ def revoke(config_dir: Path, repo_root: Path, addon: str, *, person: str) -> lis
     Returns the audiences whose opt-in was removed."""
     _check_name(addon)
     person = _person(person)
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     try:
         deployed, doc = _context(config_dir, repo_root)
     except OptInError:
@@ -801,7 +804,7 @@ def forget(config_dir: Path, addon: str, audiences: set[str]) -> list[str]:
     """Remove the opt-in of an add-on that is being uninstalled (`audiences`: those its
     manifest declares), so it never applies to another add-on with the same audience
     later. The list follows with the render of the uninstall."""
-    register = rs.load_register()
+    register = rs.reading_register(config_dir)
     with pa._locked(config_dir):
         current = _load(config_dir, register)
         removed = [p for p in current if p.client == RELAY and p.audience in audiences]

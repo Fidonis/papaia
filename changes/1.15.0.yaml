@@ -22,3 +22,15 @@ entries:
       such an entry; then run `papaia-ctl start`. `papaia-ctl doctor rag` names every
       collection whose model is no embedding route (docs/rag.md, "Embedding models at the
       upgrade").
+  - id: core.chat-default-tools
+    kind: info
+    title: New chats of a model spec start with web search and file search
+    applies_to:
+      profiles: [librechat]
+    explanation: >
+      Every LibreChat model spec (own specs in the overlay, specs of add-ons) now preselects
+      web search and file search in a new chat, unless the spec sets the flag itself. Web
+      search only while the profile librechat-websearch is on, and not by default in security
+      profile kritis. `papaia-ctl settings set chat.default_tools none` (or fileSearch)
+      changes it, effective with the next `papaia-ctl start`. An installation without model
+      specs does not change.
