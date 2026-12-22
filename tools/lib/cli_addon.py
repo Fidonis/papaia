@@ -752,7 +752,8 @@ def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
     candidates = audit.audience_sources(config_dir)
     # Sources of add-ons whose names are gone again. While the installation register
     # cannot be used nobody knows which those are, and they keep their certificates.
-    if not realm_sync.reading_register(config_dir).degraded:
+    register = realm_sync.reading_register(config_dir)
+    if register.layered and not register.degraded:
         folders = {p.name for p in clients.iterdir() if p.is_dir()} if clients.is_dir() else set()
         candidates += tuple(
             s for s in sorted(listed | folders)

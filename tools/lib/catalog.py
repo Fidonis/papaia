@@ -1198,6 +1198,19 @@ def audience_refusals(
     return found
 
 
+def _unchecked_audiences(provider: str, section: object, register) -> list[str]:
+    """While the names of installed add-ons cannot be used, nobody knows whose an audience
+    outside the platform register is: no add-on takes one."""
+    named = {
+        e["audience"] for e in (section if isinstance(section, list) else ())
+        if isinstance(e, dict) and isinstance(e.get("audience"), str)
+    }
+    return [
+        f"{provider}: audience '{audience}' cannot be checked: {register.degraded}"
+        for audience in sorted(named - register.audiences)
+    ]
+
+
 def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> list[str]:
     """What add-on `name` would duplicate in the installation `deployed` describes: a
     catalog `id` another provider declares, an audience another service serves or that
@@ -1267,12 +1280,15 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
         if provider == name:
             from . import realm_sync as rs  # it imports the render path
 
+            register = rs.reading_register(config_dir)
             found.extend(
                 f"{provider}: {reason}" for reason in audience_refusals(
                     provider, manifest.get("exposes"), module_names(repo_root, deployed),
-                    rs.reading_register(config_dir),
+                    register,
                 )
             )
+            if register.degraded:
+                found.extend(_unchecked_audiences(provider, manifest.get("exposes"), register))
         for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
             other = owners.setdefault(service, provider)
             if other != provider and name in (other, provider):

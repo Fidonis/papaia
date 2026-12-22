@@ -284,6 +284,19 @@ def _acme(**changes) -> rs.Module:
     return rs.Module("acme", [{k: v for k, v in entry.items() if v is not None}], {})
 
 
+def _paperless() -> rs.Module:
+    entry = {"id": "paperless.mcp", "audience": "mcp-paperless", "identity": ["person"]}
+    return rs.Module("paperless", [entry], {})
+
+
+def _row_pairing(audience: str) -> dict:
+    row = {
+        "client": "papaia-studio-gateway", "audience": audience, "effects": ["r"],
+        "state": "confirmed",
+    }  # fmt: skip
+    return {"format": rs.PAIRINGS_FORMAT, "pairings": [row]}
+
+
 @pytest.fixture
 def register(config_dir) -> rs.Register:
     _write_register(config_dir, *_rows())
@@ -582,3 +595,104 @@ def test_the_render_creates_the_folder_of_the_register_before_compose_would(tmp_
     folder.symlink_to(tmp_path)
     with pytest.raises(render_core.RenderError, match="names of installed add-ons"):
         render_core.render(installation.config, installation.repo)
+
+
+# ─── what the layers never give ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("audience", ["flow", "papaia-studio", "papaia-data", "mcp-wiki"])
+@pytest.mark.parametrize("installed", [False, True], ids=["alone", "beside-the-module"])
+def test_an_installed_add_on_claims_no_platform_audience(register, audience, installed):
+    others = []
+    if installed:
+        entry = {"id": "studio.x", "audience": audience, "identity": ["person"]}
+        owner = register.audience(audience).owner
+        others = [rs.Module(owner, [entry], {})] if owner.startswith("papaia-") else []
+    acme = _acme()
+    acme.exposes.append({"id": "acme.claim", "audience": audience, "identity": ["person"]})
+
+    plan = rs.build_plan(register, [*others, acme], [])
+
+    assert audience not in plan.clients or plan.clients[audience].owner != "acme"
+    assert any(audience in note and note.endswith("ignored") for note in plan.notes)
+    assert rs.audience_claim_refusal(register, "acme", audience, frozenset()) is not None
+
+
+def test_an_add_on_without_installed_names_is_judged_as_before(register):
+    platform = rs.load_register()
+    for audience in ("flow", "mcp-wiki", "mcp-paperless", "mcp-unknown"):
+        assert rs.audience_claim_refusal(register, "other", audience, frozenset()) == (
+            rs.audience_claim_refusal(platform, "other", audience, frozenset())
+        )
+
+
+@pytest.mark.parametrize("state", ["names-gone", "degraded"])
+def test_a_pairing_of_an_unknown_audience_joins_no_network(config_dir, state, monkeypatch):
+    from lib import addon_azp, gen_override
+
+    path = _write_register(config_dir)
+    if state == "degraded":
+        _break_not_json(path)
+    pairing = rs.Pairing("papaia-studio-gateway", AUDIENCE, ("r",), True)
+    monkeypatch.setattr(gen_override, "_paired_client_services", lambda _: {
+        "papaia-studio-gateway": "gateway",
+    })  # fmt: skip
+    monkeypatch.setattr(rs, "counted_pairings", lambda *a, **k: ([pairing], []))
+    monkeypatch.setattr(addon_azp, "audiences", lambda *a: {AUDIENCE: "other"})
+
+    assert gen_override.paired_services(config_dir, config_dir) == {}
+
+
+@needs_kit
+def test_a_drifted_add_on_holds_only_the_policies_of_its_own_scopes(config_dir, run, synced):
+    _write_register(config_dir, *_rows(), _row("mcp-acme-b", "audience"))
+    register = rs.load_register(config_dir=config_dir)
+    other = _row_pairing("mcp-paperless")
+
+    def modules(**changes):
+        acme = _acme(**changes)
+        entry = {"id": "acme.b", "audience": "mcp-acme-b", "identity": ["person"]}
+        acme.exposes.append(entry)
+        return [_studio(), acme, _paperless()]
+
+    kept = [*_gateway(register), *rs.parse_pairings(_row_pairing("mcp-acme-b"), register)]
+    both = [*kept, *rs.parse_pairings(other, register)]
+    realm = synced(rs.build_plan(register, modules(), both))
+    assert any("mcp-paperless" in p["name"] and AUDIENCE in p["name"] for p in realm.policies)
+
+    drifted = modules(roles=[])
+    changes = run(realm, rs.build_plan(register, drifted, kept))
+
+    assert "aud-mcp-paperless" not in {s["name"] for s in realm.scopes.values()}
+    assert not [p for p in realm.policies if "mcp-paperless" in p["name"]]
+    assert any("mcp-acme-b" in p["name"] for p in realm.policies)
+    assert changes
+    assert run(realm, rs.build_plan(register, drifted, kept)) == []
+
+
+def test_without_an_installation_register_no_certificate_is_taken_back_anew(config_dir, manifests):
+    audit.prepare(config_dir)
+    folder = audit.audit_dir(config_dir) / "clients" / "mcp-gone"
+    folder.mkdir(parents=True)
+
+    assert cli_addon.prune_audience_sources(config_dir, config_dir) == 0
+
+    assert folder.is_dir()
+
+
+@pytest.mark.parametrize("audience, refused", [(AUDIENCE, True), ("mcp-wiki", False)])
+def test_with_a_broken_register_no_add_on_takes_an_unregistered_audience(
+    config_dir, tmp_path, audience, refused, monkeypatch
+):
+    from lib import catalog, deployment
+
+    _break_not_json(_write_register(config_dir, *_rows()))
+    addon = {"name": "other", "path": "other", "enabled": True}
+    monkeypatch.setattr(deployment, "active_addons", lambda _: [addon])
+    monkeypatch.setattr(deployment, "resolve_addon_path", lambda *a: tmp_path)
+    manifest = {"name": "other", "exposes": [{"id": "other.mcp", "audience": audience}]}
+    monkeypatch.setattr(deployment, "load_addon_manifest", lambda _: (manifest, ""))
+
+    found = catalog.conflicts(config_dir, tmp_path, {"addons": [addon]}, "other")
+
+    assert any("names-installation.json" in line for line in found) is refused

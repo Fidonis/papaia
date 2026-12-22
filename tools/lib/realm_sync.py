@@ -757,10 +757,21 @@ def audience_claim_refusal(
     and no module, the entry's `modules` or else AUDIENCE_ADDONS names the add-ons; with
     neither (`mcp-mssql`, `mcp-wiki`) any add-on may declare it, and an audience the
     register does not list is left to the other checks (`catalog.conflicts` refuses a
-    second add-on that serves it)."""
+    second add-on that serves it).
+
+    An add-on with names of its own (ADR 0049) serves no platform audience the register
+    does not give it by name, installed or not."""
     if not isinstance(audience, str):
         return None
     entry = register.audience(audience)
+    if (
+        entry is not None
+        and addon in register.installed_modules()
+        and not register.is_installed(audience, "audience")
+        and not entry.declared_by(addon)
+    ):
+        return (f"audience '{audience}' belongs to {entry.owner}; an add-on with names of "
+                f"its own serves no platform audience, so not {addon}")
     if entry is None or not entry.modules:
         addons = AUDIENCE_ADDONS.get(audience)
         if addons is not None:
@@ -2558,7 +2569,7 @@ def _foreign_audience(
         return f"audience {audience!r} belongs to the add-on {row.owner}"
     if module not in installed:
         return None
-    return audience_claim_refusal(register, module, audience, frozenset())
+    return audience_claim_refusal(register, module, audience, register.owners)
 
 
 def _plan_scope_roles(
@@ -4056,9 +4067,16 @@ class _Reconciler(_Actions):
                     roles,
                 )
 
-    def _holds_policy(self, name: str) -> bool:
-        """A policy that restricts a held audience stays."""
-        return any(audience in name for audience in self.plan.held_audiences)
+    def _holds_policy(self, policy: dict) -> bool:
+        """A policy that restricts a held scope stays, as long as every scope it names
+        stays too: the identity provider refuses a policy that names a missing one."""
+        named = {
+            scope
+            for condition in policy.get("conditions") or []
+            for scope in (condition.get("configuration") or {}).get("scopes") or []
+        }
+        kept = self.plan.held_scopes | set(self.plan.exchange_scopes)
+        return bool(named & self.plan.held_scopes) and named <= kept
 
     def stale_exchange_scopes(self) -> None:
         """A managed `aud-*` scope without a confirmed pairing is removed; this runs after
@@ -5041,7 +5059,7 @@ class _Reconciler(_Actions):
 
         for item in list(items):
             name = item.get("name") or ""
-            if stale(name) and name not in wanted and not self._holds_policy(name):
+            if stale(name) and name not in wanted and not self._holds_policy(item):
                 change = Change(
                     label,
                     name,

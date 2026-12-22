@@ -704,6 +704,8 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
         addon = audiences.get(pairing.audience)
         if not pairing.confirmed or service is None or addon is None:
             continue
+        if pairing.audience not in register.audiences:
+            continue  # the audience of an add-on whose names are gone (ADR 0049)
         services = found.setdefault(addon, [])
         if service not in services:
             services.append(service)
