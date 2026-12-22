@@ -169,7 +169,6 @@ def installation(config_dir: Path, repo_root: Path) -> name_layers.InstallationR
 def _write_tombstones(config_dir: Path, records: dict[str, name_layers.Tombstone]) -> str:
     """The caller holds `name_layers.lock`."""
     document = name_layers.tombstones_document(records)
-    name_layers.load_tombstones(document)  # never write what no command could read again
     return name_layers.write_state(config_dir, name_layers.tombstones_path(config_dir), document)
 
 
@@ -576,9 +575,6 @@ def hold(
 ) -> None:
     """Record that `module` stays held for the identity it came from, before its deployment
     entry goes; its roles count as waiting until `settle` saw them deleted or kept."""
-    if len(module) > name_layers.MAX_NAME_LENGTH or not name_layers.MODULE_NAME.fullmatch(module):
-        _warn(f"'{module}' is not a module name; the name is not held")
-        return
     names = own_names(config_dir, repo_root, module, manifest)
     needed = others(config_dir, repo_root, module)
     identity = identity_of(config_dir, repo_root, module, names)
@@ -592,7 +588,12 @@ def hold(
             tuple(sorted(names.service_accounts - set(needed.service_accounts))),
             tuple(sorted(names.audiences - set(needed.audiences))),
         )
-        _write_tombstones(config_dir, {**records, module: record})
+        try:
+            _write_tombstones(config_dir, {**records, module: record})
+        except name_layers.InvalidRegister as exc:
+            # A name no state file can carry, such as one with a path separator.
+            _warn(f"the name '{module}' cannot be held: {exc}")
+            return
     audit.write(
         realm_sync.Change("module-name", module, "held after its uninstall", "hold_name"),
         "allowed",
@@ -783,11 +784,10 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         print(f"ERROR: addon '{module}': {text}. Nothing was changed.", file=sys.stderr)
         return REFUSED
 
-    if len(module) > name_layers.MAX_NAME_LENGTH or not name_layers.MODULE_NAME.fullmatch(module):
-        return refuse("not a module name")
     if module in _installed_entries(config_dir):
         return refuse(f"it is installed; run 'papaia-ctl addon uninstall {module}' first")
     try:
+        # A record's key is checked when it is read: it is never a path (name_layers).
         held = tombstones(config_dir).get(module)
         if held is None or held.lifted:
             print(f"Nothing is held for '{module}'.")

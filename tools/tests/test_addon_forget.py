@@ -450,6 +450,16 @@ def _uninstalled_acme(world: World, *, delete: bool = True) -> None:
     world.settle("acme-crm", delete=delete)
 
 
+def test_a_name_outside_the_naming_rule_is_held_and_released(world: World) -> None:
+    world.install("acme_tools", _exposes())
+    world.uninstall("acme_tools")
+
+    assert not world.tombstone("acme_tools").lifted
+    assert world.forget("acme_tools", apply=True) == af.DONE
+    assert world.tombstone("acme_tools").lifted
+    assert world.forget("../acme", apply=True) == af.DONE  # nothing is held under a path
+
+
 def test_forget_refuses_an_installed_addon(world: World) -> None:
     _acme(world)
 
