@@ -649,3 +649,65 @@ def test_doctor_skips_both_checks_before_setup(tmp_path):
     config_dir.mkdir()
     assert _check(config_dir, "approvals").status == doctor.SKIP
     assert _check(config_dir, "contact_point").status == doctor.SKIP
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# chat.default_tools
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_the_chat_tools_are_web_and_file_search_by_default(tmp_path):
+    config_dir = _config(tmp_path)
+
+    shown = settings.show(config_dir)
+
+    assert shown["chat"] == {"default_tools": ["webSearch", "fileSearch"], "default": True}
+    assert "chat.default_tools   webSearch,fileSearch (default)" in settings.format_table(shown)
+
+
+def test_setting_and_unsetting_the_chat_tools_is_stored_and_audited(tmp_path):
+    config_dir = _config(tmp_path)
+    services = config_dir / "platform" / "services.json"
+    catalog_before = services.read_bytes() if services.exists() else None
+
+    outcome = _set(config_dir, "chat.default_tools", "fileSearch, artifacts,fileSearch")
+
+    assert outcome == settings.Outcome(True, at_start=True)
+    assert settings.show(config_dir)["chat"] == {
+        "default_tools": ["fileSearch", "artifacts"], "default": False,
+    }
+    assert _set(config_dir, "chat.default_tools", "fileSearch,artifacts").changed is False
+    assert _set(config_dir, "chat.default_tools", "none").changed is True
+    assert settings.show(config_dir)["chat"]["default_tools"] == []
+    assert settings.unset(config_dir, REPO, "chat.default_tools").changed is True
+    assert not (config_dir / "overlay" / "platform" / "chat.yaml").exists()
+    assert settings.unset(config_dir, REPO, "chat.default_tools").changed is False
+
+    rows = _settings_rows(config_dir)
+    assert [r["operation"] for r in rows] == [
+        "settings.chat_tools_write", "settings.chat_tools_write", "settings.chat_tools_delete",
+    ]
+    for row in rows:
+        assert "fileSearch" not in json.dumps(row)
+    # Not a catalog setting: the catalog stays as it was.
+    assert (services.read_bytes() if services.exists() else None) == catalog_before
+
+
+@pytest.mark.parametrize("value", ["", " , ", "webSearch,codeRunner", "WebSearch"])
+def test_an_unknown_or_empty_chat_tool_is_refused(tmp_path, value):
+    config_dir = _config(tmp_path)
+
+    with pytest.raises(settings.SettingsError):
+        _set(config_dir, "chat.default_tools", value)
+
+    assert not (config_dir / "overlay" / "platform" / "chat.yaml").exists()
+    assert _settings_rows(config_dir) == []
+
+
+def test_the_settings_command_says_when_the_chat_tools_apply(tmp_path, capsys):
+    config_dir = _config(tmp_path)
+
+    assert _cli(config_dir, "settings-set", "--key", "chat.default_tools",
+                "--value", "fileSearch") == 0
+
+    assert "after the next 'papaia-ctl start'" in capsys.readouterr().out

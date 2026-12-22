@@ -1,8 +1,8 @@
 """The tools every LibreChat model spec preselects in a new chat.
 
-`render` gives every spec of the merged librechat.yaml the tool flags of
-LIBRECHAT_SPEC_TOOL_DEFAULTS (default: web search and file search), unless the spec
-sets the flag itself; web search only while its profile is on.
+`render` gives every spec of the merged librechat.yaml the tool flags of the installation
+setting chat.default_tools (default: web search and file search), unless the spec sets the
+flag itself; web search only while its profile is on.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import pytest
 import yaml
 from test_render_core import _set_profiles, _setup_minimal
 
-from lib import common, render_core
+from lib import chat_tools, render_core
 
 LIBRECHAT = "ai/librechat/librechat.yaml"
 WITH_WEB_SEARCH = "keycloak,librechat,litellm,librechat-websearch"
@@ -36,11 +36,10 @@ def _overlay(config_dir: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _set_env(config_dir: Path, key: str, value: str) -> None:
-    env_path = config_dir / ".env"
-    values = common.parse_env_file(env_path)
-    values[key] = value
-    env_path.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+def _choose(config_dir: Path, tools: list[str]) -> None:
+    path = config_dir / chat_tools.OVERLAY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(chat_tools.dump(tools))
 
 
 def _specs(config_dir: Path, repo_root: Path) -> dict[str, dict]:
@@ -90,33 +89,54 @@ def test_web_search_is_not_preselected_without_its_profile(
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
+    ("tools", "expected"),
     [
-        ("none", {}),
-        ("fileSearch", {"fileSearch": True}),
-        ("webSearch, artifacts", {"webSearch": True, "artifacts": True}),
+        ([], {}),
+        (["fileSearch"], {"fileSearch": True}),
+        (["webSearch", "artifacts"], {"webSearch": True, "artifacts": True}),
     ],
 )
 def test_the_setting_chooses_the_tools(
-    repo_root: Path, config_dir: Path, value: str, expected: dict
+    repo_root: Path, config_dir: Path, tools: list[str], expected: dict
 ) -> None:
     _setup_minimal(repo_root, config_dir)
     _set_profiles(config_dir, WITH_WEB_SEARCH)
-    _set_env(config_dir, render_core.SPEC_TOOL_DEFAULTS_KEY, value)
+    _choose(config_dir, tools)
     _overlay(config_dir, SPECS)
 
     local = _specs(config_dir, repo_root)["local"]
 
-    assert {k: v for k, v in local.items() if k in render_core.SPEC_TOOL_FLAGS} == expected
+    assert {k: v for k, v in local.items() if k in chat_tools.FLAGS} == expected
 
 
-def test_an_unknown_tool_stops_the_render(repo_root: Path, config_dir: Path) -> None:
+def test_a_stored_unknown_tool_stops_the_render(repo_root: Path, config_dir: Path) -> None:
     _setup_minimal(repo_root, config_dir)
-    _set_env(config_dir, render_core.SPEC_TOOL_DEFAULTS_KEY, "webSearch,codeRunner")
+    path = config_dir / chat_tools.OVERLAY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("default_tools: [webSearch, codeRunner]\n", encoding="utf-8")
     _overlay(config_dir, SPECS)
 
     with pytest.raises(render_core.RenderError, match="unknown tool\\(s\\) codeRunner"):
         render_core.render(config_dir, repo_root)
+
+
+def test_start_recreates_librechat_when_its_rendered_file_changes(
+    repo_root: Path, config_dir: Path
+) -> None:
+    _setup_minimal(repo_root, config_dir)
+    _set_profiles(config_dir, WITH_WEB_SEARCH)
+    _overlay(config_dir, SPECS)
+    label = config_dir / render_core.LIBRECHAT_CONFIG_OVERRIDE
+
+    render_core.render(config_dir, repo_root)
+    first = label.read_text(encoding="utf-8")
+    render_core.render(config_dir, repo_root)
+    assert label.read_text(encoding="utf-8") == first
+    _choose(config_dir, ["fileSearch"])
+    render_core.render(config_dir, repo_root)
+
+    assert "org.papaia.config-hash" in first
+    assert label.read_text(encoding="utf-8") != first
 
 
 def test_a_file_without_model_specs_is_left_alone(repo_root: Path, config_dir: Path) -> None:

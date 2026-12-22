@@ -1,4 +1,5 @@
-"""Installation settings: contact point, brand and the four-eyes rule (`papaia-ctl settings`).
+"""Installation settings: contact point, brand, the four-eyes rule and the tools of a new chat
+(`papaia-ctl settings`).
 
 The settings are kept in the operator overlay next to the configuration and published in
 the platform catalog (`platform/services.json`), which every module reads:
@@ -10,6 +11,7 @@ the platform catalog (`platform/services.json`), which every module reads:
 | `branding.logo`       | `overlay/platform/brand-logo`        | `branding.logo_sha256`     |
 | `contact.name`, `.mail`, `.phone` | `overlay/platform/branding.yaml` | `branding.contact` |
 | `approvals.four_eyes` | `overlay/platform/approvals.yaml`    | `approvals.four_eyes`      |
+| `chat.default_tools`  | `overlay/platform/chat.yaml`         | none (LibreChat at `start`) |
 
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
@@ -26,7 +28,9 @@ already in effect is no change and writes nothing. A change of `approvals.four_e
 the event `four_eyes_changed` with the old and the new value, a refused change in profile
 `kritis` is stored with result `denied`; there, setting `on` rewrites a stored `off` (left
 from before the profile changed). An unknown security profile stops every command, since
-the rule depends on it. Read, change and write run under a lock (`LOCK_FILE`). The rows
+the rule depends on it. `chat.default_tools` (lib/chat_tools.py) is not published in the
+catalog: the next `start` renders it into librechat.yaml and recreates LibreChat. Read,
+change and write run under a lock (`LOCK_FILE`). The rows
 name the setting, never its value (besides the four-eyes values). papaia-ctl acts as the
 host account (`sub` `host:<account>`); whoever may run it on the host may change the
 settings.
@@ -44,7 +48,7 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, common, exposes, schema_check
+from . import catalog, chat_tools, common, exposes, schema_check
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/settings"
@@ -57,8 +61,11 @@ BRANDING_KEYS = ("branding.name", "branding.suffix")
 CONTACT_KEYS = ("contact.name", "contact.mail", "contact.phone")
 LOGO_KEY = "branding.logo"
 FOUR_EYES_KEY = "approvals.four_eyes"
-KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY)
-UNSET_KEYS = (*BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone")
+CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
+KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, CHAT_TOOLS_KEY)
+UNSET_KEYS = (
+    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", CHAT_TOOLS_KEY
+)
 
 # Limits of the Branding definition of platform-services.v1.
 LENGTHS = {"branding.name": 60, "branding.suffix": 60, "contact.name": 120}
@@ -82,6 +89,8 @@ class Outcome:
     changed: bool
     # True/False: the catalog was (not) rewritten; None: the installation has no catalog.
     catalog_written: bool | None = None
+    # The setting is not in the catalog and takes effect at the next `start`.
+    at_start: bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -103,7 +112,8 @@ def show(config_dir: Path) -> dict:
     try:
         branding = catalog.current_branding(config_dir)
         stored = catalog.stored_four_eyes(config_dir)
-    except catalog.CatalogError as exc:
+        tools = chat_tools.stored(config_dir)
+    except (catalog.CatalogError, chat_tools.ChatToolsError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
     contact = branding.pop("contact", None)
@@ -114,6 +124,10 @@ def show(config_dir: Path) -> dict:
         "approvals": {
             "four_eyes": catalog.four_eyes_in_effect(profile, stored),
             "fixed": profile == catalog.FOUR_EYES_FIXED_PROFILE,
+        },
+        "chat": {
+            "default_tools": list(chat_tools.DEFAULT) if tools is None else tools,
+            "default": tools is None,
         },
     }
 
@@ -133,9 +147,15 @@ def format_table(shown: dict) -> str:
         ("contact.mail", contact.get("mail", "not set")),
         ("contact.phone", contact.get("phone", "not set")),
         (FOUR_EYES_KEY, four_eyes),
+        (CHAT_TOOLS_KEY, _tools_text(shown["chat"])),
     ]
     width = max(len(key) for key, _ in rows)
     return "\n".join(f"{key.ljust(width)}  {value}" for key, value in rows)
+
+
+def _tools_text(chat: dict) -> str:
+    text = ",".join(chat["default_tools"]) or chat_tools.NONE
+    return f"{text} (default)" if chat["default"] else text
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -323,6 +343,26 @@ def _tell_audit_store(config_dir: Path) -> None:
         audit_store.write_approvals(config_dir)
 
 
+def _store_chat_tools(config_dir: Path, tools: list[str] | None) -> bool:
+    """Write (a list) or remove (None) the chat tools; False when nothing changes."""
+    try:
+        old = chat_tools.stored(config_dir)
+    except chat_tools.ChatToolsError as exc:
+        raise SettingsError(f"{exc}; fix or remove the file first") from None
+    if old == tools:
+        return False
+    path = config_dir / chat_tools.OVERLAY
+    if tools is None:
+        change = rs.Change("setting", CHAT_TOOLS_KEY, f"{CHAT_TOOLS_KEY} removed",
+                           "chat_tools_delete", effect="delete")
+        _apply(config_dir, change, lambda: _remove(path))
+    else:
+        change = rs.Change("setting", CHAT_TOOLS_KEY, f"{CHAT_TOOLS_KEY} written",
+                           "chat_tools_write")
+        _apply(config_dir, change, lambda: _write(path, chat_tools.dump(tools)))
+    return True
+
+
 def set_value(config_dir: Path, repo_root: Path, key: str, value: str) -> Outcome:
     """Set one setting. Raises SettingsError for an invalid key or value and RefusedError
     for a change the security profile does not allow; catalog.CatalogError when the
@@ -340,6 +380,14 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         change = rs.Change("setting", key, f"{key} written", "branding_write")
         _apply(config_dir, change, lambda: _write(path, data))
         return Outcome(True, _render(config_dir, repo_root))
+    if key == CHAT_TOOLS_KEY:
+        if type(value) is not str:
+            raise SettingsError(f"{key}: the value must be a text")
+        try:
+            tools = chat_tools.parse(value)
+        except chat_tools.ChatToolsError as exc:
+            raise SettingsError(str(exc)) from None
+        return Outcome(_store_chat_tools(config_dir, tools), at_start=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -378,6 +426,8 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
         raise SettingsError("contact.name cannot be unset alone; unset contact instead")
     if key not in UNSET_KEYS:
         raise SettingsError(f"unknown setting {key!r}; can be unset: {', '.join(UNSET_KEYS)}")
+    if key == CHAT_TOOLS_KEY:
+        return Outcome(_store_chat_tools(config_dir, None), at_start=True)
     if key == LOGO_KEY:
         path = config_dir / catalog.LOGO_OVERLAY
         if not (path.exists() or path.is_symlink()):

@@ -1123,6 +1123,8 @@ def _settings_change(args: argparse.Namespace, change) -> int:
         return 3
     if not outcome.changed:
         print(f"{args.key} unchanged.")
+    elif outcome.at_start:
+        print(f"{args.key} stored; new chats start with it after the next 'papaia-ctl start'.")
     elif outcome.catalog_written is None:
         print(f"{args.key} stored; no platform catalog yet "
               f"({catalog.skip_reason(Path(args.config_dir), Path(args.repo_root))}).")

@@ -41,6 +41,7 @@ from . import (
     chat_optin,
     chat_relay,
     chat_servers,
+    chat_tools,
     common,
     delegation_lifetime,
     deployment,
@@ -341,6 +342,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(f"model gateway: {exc}") from exc
 
     render_litellm_config_label(config_dir)
+    render_librechat_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     for warning in render_docker_gate_projects(config_dir, repo_root):
         logger.warning("%s", warning)
@@ -847,6 +849,31 @@ def _dump_override(override: dict) -> str:
 LITELLM_CONFIG_OVERRIDE = "overrides/docker-compose.litellm-config.override.yml"
 
 
+# LibreChat reads librechat.yaml only at its start, and a running container keeps the file it
+# mounted. The hash label recreates it at the next `start` when the rendered file changed (an
+# overlay edit, the tools of chat.default_tools) and leaves it running otherwise.
+LIBRECHAT_CONFIG_OVERRIDE = "overrides/docker-compose.librechat-config.override.yml"
+
+
+def render_librechat_config_label(config_dir: Path) -> None:
+    """Write the override that labels `librechat` with a hash of its rendered configuration,
+    or remove it while there is no rendered configuration."""
+    override_path = config_dir / LIBRECHAT_CONFIG_OVERRIDE
+    try:
+        content = (config_dir / LIBRECHAT_CONFIG).read_bytes()
+    except FileNotFoundError:
+        override_path.unlink(missing_ok=True)
+        return
+    override = {
+        "services": {
+            "librechat": {
+                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
+            }
+        }
+    }
+    common.atomic_write(override_path, _dump_override(override))
+
+
 def render_litellm_config_label(config_dir: Path) -> None:
     """Write the override that labels `litellm` with a hash of its rendered configuration,
     or remove it while there is no rendered configuration."""
@@ -1115,56 +1142,6 @@ def _deep_merge(base, overlay):
 _ON_DISK = object()
 
 
-# The tools LibreChat switches on in every new chat of a model spec, as the spec's own
-# flags. Without them a user has to tick each tool in each new chat, and a question
-# that needs one is answered without it. The root .env setting lists the tools; absent,
-# the default applies, so an installation gets it without a step.
-SPEC_TOOL_DEFAULTS_KEY = "LIBRECHAT_SPEC_TOOL_DEFAULTS"
-SPEC_TOOL_DEFAULTS = ("webSearch", "fileSearch")
-SPEC_TOOL_FLAGS = ("webSearch", "fileSearch", "executeCode", "memory", "artifacts")
-# A tool whose service is a profile of its own; the others are part of LibreChat itself
-# (file search runs on its RAG API, which the `librechat` profile brings up).
-SPEC_TOOL_PROFILES = {"webSearch": "librechat-websearch"}
-CHAT_PROFILE = "librechat"
-
-
-def _spec_tool_defaults(root_env: dict[str, str]) -> list[str]:
-    """The tool flags every model spec gets unless it sets them itself."""
-    raw = root_env.get(SPEC_TOOL_DEFAULTS_KEY)
-    if raw is None:
-        tools = list(SPEC_TOOL_DEFAULTS)
-    elif raw.strip().lower() == "none":
-        tools = []
-    else:
-        tools = [t.strip() for t in raw.split(",") if t.strip()]
-    unknown = [t for t in tools if t not in SPEC_TOOL_FLAGS]
-    if unknown:
-        raise RenderError(
-            f"{SPEC_TOOL_DEFAULTS_KEY}: unknown tool(s) {', '.join(unknown)} "
-            f"(known: {', '.join(SPEC_TOOL_FLAGS)}, or none)"
-        )
-    # A tool whose service is not switched on for the installation would fail in every
-    # chat it is preselected in.
-    profiles = common.cluster_profiles(root_env)
-    return [t for t in tools if SPEC_TOOL_PROFILES.get(t, CHAT_PROFILE) in profiles]
-
-
-def _with_spec_tool_defaults(merged: object, tools: list[str]) -> object:
-    """Every model spec with the default tools it does not set itself. A spec that sets a
-    flag keeps it, `false` included."""
-    if not tools or not isinstance(merged, dict):
-        return merged
-    specs = merged.get("modelSpecs")
-    items = specs.get("list") if isinstance(specs, dict) else None
-    if not isinstance(items, list):
-        return merged
-    for spec in items:
-        if isinstance(spec, dict):
-            for tool in tools:
-                spec.setdefault(tool, True)
-    return merged
-
-
 def _model_spec_problems(merged: object) -> list[str]:
     """The model specs of the merged librechat.yaml that bind an MCP server it does not
     define: every name in `modelSpecs.list[].mcpServers` must be a key of `mcpServers`.
@@ -1263,9 +1240,11 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
-            merged = _with_spec_tool_defaults(
-                merged, _spec_tool_defaults(common.parse_env_file(config_dir / ".env"))
-            )
+            # The tools a new chat starts with (installation setting chat.default_tools).
+            try:
+                merged = chat_tools.apply(merged, chat_tools.for_specs(config_dir))
+            except chat_tools.ChatToolsError as exc:
+                raise RenderError(str(exc)) from exc
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.

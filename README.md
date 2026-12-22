@@ -1852,6 +1852,11 @@ catalog"), which modules read within 60 s:
 | `contact.name` | Contact point for users, 1 to 120 characters; named in every "no access" and "not allowed" message | none: modules show "Ansprechstelle nicht hinterlegt" |
 | `contact.mail`, `contact.phone` | Mail address or phone number of the contact point (needs `contact.name`) | none |
 | `approvals.four_eyes` | `on`: an approval in Studio, Data, Flow or the core needs a second person (role "Bestätigung" is enough), and the submitter cannot approve. `off`: the submitter may approve; the module marks the audit row `selbstfreigabe`. | `off`; always `on` in security profile `kritis` |
+| `chat.default_tools` | The tools every new chat in LibreChat starts with: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and `artifacts`, or `none` (see [render](#configuration--render-lifecycle)) | `webSearch,fileSearch`; web search only while its profile is on |
+
+`chat.default_tools` is kept in `overlay/platform/chat.yaml` and is not part of the catalog: the
+next `start` renders it into `ai/librechat/librechat.yaml` and recreates LibreChat, and new chats
+start with the tools from then on (chats begun earlier keep theirs).
 
 `approvals.four_eyes` is the only four-eyes setting of the platform; no module and no size
 profile has one of its own. In security profile `kritis` (`PAPAIA_SECURITY_PROFILE`) it is always
@@ -2716,14 +2721,13 @@ with the spec, the server and the servers that are defined. Rename the server in
 too.
 
 Every model spec of the merged `ai/librechat/librechat.yaml` also gets the tools a new chat
-starts with, so nobody has to tick them in each chat: by default web search (`webSearch`, only
-while the `librechat-websearch` profile is on) and file search (`fileSearch`). A spec that sets
-one of these flags itself keeps its value, so `webSearch: false` in the overlay switches web
-search off for that spec. `LIBRECHAT_SPEC_TOOL_DEFAULTS` in the root `.env` chooses the tools for
-all specs: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and
-`artifacts`, or `none`; an unknown name stops the render. Without the setting the default
-applies. The flags only take effect for model specs: a file without `modelSpecs` stays as it is,
-and a chat with a model picked outside the specs starts without them.
+starts with, so nobody has to tick them in each chat. The installation setting
+`chat.default_tools` (see [`settings`](#settings)) chooses them; by default web search
+(`webSearch`, only while the `librechat-websearch` profile is on) and file search (`fileSearch`).
+A spec that sets one of these flags itself keeps its value, so `webSearch: false` in the overlay
+switches web search off for that spec. The flags only take effect for model specs: a file
+without `modelSpecs` stays as it is, and a chat with a model picked outside the specs starts
+without them.
 
 To see what a draft overlay would render to without writing anything, papaia-manager calls the
 core's `render-preview` command (`python3 -m lib.cli --repo-root R --config-dir C render-preview
@@ -2737,8 +2741,9 @@ Render targets: `ai/librechat/librechat.yaml` · `ai/litellm/config.yaml` +
 The same pass also bakes the Keycloak realm (substituting secrets into
 `realm-import/papaia-realm.json`) and regenerates the Compose overrides in `overrides/` — one
 per active add-on, attaching the core containers to that add-on's isolated bridge network, and
-`docker-compose.litellm-config.override.yml`, which labels LiteLLM with a hash of its rendered
-configuration so that `start` recreates it when the configuration changes.
+`docker-compose.litellm-config.override.yml` and `docker-compose.librechat-config.override.yml`,
+which label LiteLLM and LibreChat with a hash of their rendered configuration so that `start`
+recreates them when the configuration changes.
 
 Every generated override starts with the line `# papaia-ctl: generated override, do not edit`
 (one header for all generators; a generator's own comment may follow it). Do not edit these
