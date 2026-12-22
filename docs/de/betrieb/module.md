@@ -436,6 +436,38 @@ Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Pro
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
 
+## Add-on-Kataloge anbinden
+
+Ein Add-on-Katalog ist ein Git-Repository oder ein Verzeichnis mit Add-ons. `papaia-ctl
+catalog` bindet Kataloge an die Installation an und führt sie als Zustand des Cores
+(Einzelheiten: [Attached add-on catalogs](../../attached-catalogs.md)). Das ist nicht der
+Dienstekatalog der Plattform aus dem nächsten Abschnitt.
+
+```bash
+papaia-ctl catalog add https://git.example.org/acme/addons.git --key=acme.pub
+papaia-ctl catalog list
+papaia-ctl catalog refresh
+papaia-ctl catalog confirm addons
+papaia-ctl catalog detach addons
+```
+
+- `add` zeigt Herausgeber, beanspruchte Namensräume, Namen und Schlüssel und verlangt eine
+  Bestätigung. Ohne Terminal endet der Befehl mit Rückgabewert 4 und nennt den Hash für
+  `--accept=<hash>`; `-y` bestätigt keine Namen.
+- Abgelehnt werden Namensräume, die sich mit Namen der Plattform, mit einem anderen
+  Katalog, einem installierten fremden Add-on oder einem vorgemerkten Namen überschneiden.
+- Git-Kataloge holt der Core nur über `https` oder `ssh`. Die URL trägt weder Passwort noch
+  Token; Zugangsdaten kommen aus dem Host (Credential-Helper, SSH) oder aus einer
+  Umgebungsvariable (`--token-env`).
+- Den Katalog der Plattform-Add-ons erkennt der Core an seiner Adresse. Nennt `--ref` einen
+  Commit-Hash oder den Ref eines Pull Requests, wird er wie ein fremder Katalog angebunden:
+  Solche Stände kann unter derselben Adresse auch ein anderer als der Herausgeber liefern.
+- `refresh` übernimmt neue Inhalte von selbst. Ändern sich Namensräume, Herausgeber oder
+  Kontakt, oder gilt ein neuer Schlüssel oder Ref, verlangt `confirm` eine Bestätigung. Eine
+  niedrigere `serial` wird abgelehnt, ein signierter Katalog bleibt signiert.
+- `detach` geht nur, wenn kein Add-on des Katalogs installiert ist. Die Kopien unter
+  `$PAPAIA_CONFIG_DIR/catalogs/` bleiben liegen, weil Add-ons dort Daten ablegen können.
+
 ## Datenklasse eines Katalogeintrags senken
 
 Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine

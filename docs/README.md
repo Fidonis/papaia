@@ -34,6 +34,8 @@ Welcome to the papAIa documentation.
   TLS, with a fixed chat role, counts only
 - [Federation with the company directory](./federation.md) — sign-in through an upstream
   OpenID Connect provider, groups mapped by immutable id, the status sync of locks
+- [Attached add-on catalogs](./attached-catalogs.md) — `papaia-ctl catalog add | confirm |
+  refresh | detach`: catalogs as core state, publisher name registers and their signature
 - [Model gateway](./model-gateway.md) — LiteLLM for the modules: aliases, the default model,
   one key per module, no stored contents
 - [RAG system: networks, keys and data classes](./rag.md) — the internal extraction network,
