@@ -47,7 +47,10 @@ py_cli() {
         addon-project) echo "${2#--name=}" ;;
         addon-upgrade-plan)
             for a in "$@"; do
-                case "$a" in --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;; esac
+                case "$a" in
+                    --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;;
+                    --names-out=*) printf '%s' "@NAMES@" > "${a#*=}" ;;
+                esac
             done
             echo "PLAN"
             return @PLAN_RC@
@@ -61,10 +64,12 @@ py_cli() {
             ;;
         addon-rollback-plan)
             printf 'FROM\\t1.1.0\\nTO\\t1.0.0\\nPATH\\t@ADDON_PATH@\\nRESTORE_POINT\\t@POINT@\\n'
+            [ -z "@NAMES@" ] || printf 'NAMES\\t%s\\n' "@NAMES@"
             return @PLAN_RC@
             ;;
         addon-rollback-apply) @APPLY_HOOK@; return @ROLLBACK_RC@ ;;
         image-accept) return @ACCEPT_RC@ ;;
+        addon-install) return @INSTALL_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
         pki-issue) return @PKI_RC@ ;;
@@ -136,6 +141,9 @@ _DEFAULTS = {
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
     "PKI_RC": "0",
+    "INSTALL_RC": "0",
+    # The confirmed hash of source and names, for an add-on that needs one (ADR 0049).
+    "NAMES": "",
     "ROLLBACK_RC": "0",
     "ACCEPT_RC": "0",
     "IMAGES_REFUSE": "",
@@ -984,3 +992,59 @@ def test_force_hands_the_override_on_and_continues(tmp_path: Path, verb: str) ->
     assert done.returncode == 0, done.stderr
     assert calls[0] == "py_cli addon-dependents --name=paperless --force"
     assert f"py_cli addon-{verb} --name=paperless" in [" ".join(c.split()[:3]) for c in calls]
+
+
+# ── confirmation of source and names (ADR 0049) ───────────────────────────────
+
+_HASH = "sha256:" + "a" * 64
+
+
+def _call(calls: list[str], verb: str) -> str:
+    return next(c for c in calls if c.startswith(f"py_cli {verb} "))
+
+
+def test_the_confirmed_hash_travels_from_the_plan_to_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, f"cmd_addon_upgrade paperless --path=@V2@ -y "
+                       f"--accept-names={_HASH}", NAMES=_HASH)
+
+    assert done.returncode == 0, done.stderr
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-upgrade-plan")
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-upgrade-apply")
+
+
+def test_an_upgrade_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", PLAN_RC="4")
+
+    assert done.returncode == 4
+    assert not any(c.startswith(("cmd_backup", "py_cli addon-upgrade-apply")) for c in calls)
+
+
+def test_the_hash_of_a_rollback_reaches_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_rollback paperless -y", NAMES=_HASH)
+
+    assert done.returncode == 0, done.stderr
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-rollback-apply")
+
+
+def test_a_rollback_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_rollback paperless -y", PLAN_RC="4")
+
+    assert done.returncode == 4
+    assert not any(c.startswith("py_cli addon-rollback-apply") for c in calls)
+
+
+def test_an_install_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_install paperless --path=@V2@", INSTALL_RC="4")
+
+    assert done.returncode == 4, done.stderr
+    assert _call(calls, "addon-install")
+
+
+def test_a_dry_run_of_an_install_checks_no_image(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, f"cmd_addon_install paperless --path=@V2@ --dry-run --json "
+                       f"--accept-names={_HASH}")
+
+    assert done.returncode == 0, done.stderr
+    install = _call(calls, "addon-install")
+    assert "--dry-run" in install and "--json" in install
+    assert not any(c.startswith(("image-verify", "docker ")) for c in calls)

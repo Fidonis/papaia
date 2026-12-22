@@ -1054,8 +1054,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
         print(f"WARNING: {warning}", file=sys.stderr)
     with _names_undo(config_dir, name, env_before):
-        if confirmation is not None:
-            addon_names.check_unchanged(config_dir, repo_root, names.offer, addon_path)
+        if confirmation is not None or names.offer.restricted:
+            addon_names.check_again(
+                config_dir, repo_root, names, addon_path, current_path=registered_at
+            )
         writer.record(names.offer, confirmation, "install")
     deployment.save(config_dir, deployed)
     held.close()  # recorded and registered
@@ -1844,10 +1846,11 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
         # What an automatic way back puts in place again; a retry keeps the first one.
         previous["names"] = kept
     with _names_undo(config_dir, name, env_before):
-        if confirmation is not None:
-            addon_names.check_unchanged(
-                config_dir, repo_root, names.offer, candidate.new_path
-            )
+        if confirmation is not None or names.offer.restricted:
+            addon_names.check_again(
+                config_dir, repo_root, names, candidate.new_path,
+                current_path=candidate.current_path,
+            )  # fmt: skip
         writer.record(names.offer, confirmation, "upgrade")
     deployment.save(config_dir, deployed)
     held.close()
@@ -1957,7 +1960,7 @@ def _rollback_names(
     repo_root = Path(args.repo_root)
     names = addon_names.review(
         Path(args.config_dir), repo_root, args.name, target, manifest,
-        current_path=deployment.resolve_addon_path(entry, repo_root),
+        current_path=deployment.resolve_addon_path(entry, repo_root), way_back=True,
     )  # fmt: skip
     for refusal in names.export_refusals:
         print(f"WARNING: addon '{args.name}': {refusal}", file=sys.stderr)
@@ -2050,14 +2053,18 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
         ))  # fmt: skip
 
     env_before = _bundle_env_text(config_dir, args.name)
+    registered_at = deployment.resolve_addon_path(entry, repo_root)
     addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir, pins=pins)
     if _catalog_refuses(config_dir, repo_root, deployed, args.name):
         _put_bundle_env_back(config_dir, args.name, env_before)
         return 2
     if names is not None:
         with _names_undo(config_dir, args.name, env_before):
-            if confirmation is not None:
-                addon_names.check_unchanged(config_dir, repo_root, names.offer, target)
+            if confirmation is not None or names.offer.restricted:
+                addon_names.check_again(
+                    config_dir, repo_root, names, target, current_path=registered_at,
+                    way_back=True,
+                )  # fmt: skip
             writer.record(names.offer, confirmation, "rollback")
     else:
         _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)

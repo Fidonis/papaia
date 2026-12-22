@@ -64,7 +64,10 @@ sync leaves it out.
 
 An add-on with names of its own, or from another catalog, exports a client only with
 `fullScopeAllowed: false` and without a service account, authorization services, token
-exchange or further client scopes.
+exchange, `papaia.*` attributes or client scopes beyond those Keycloak brings. Its protocol
+mappers are of the types realm role, user property, user attribute, group membership or full
+name. No mapper writes `aud` or `azp`, and only the realm role mapper writes `realm_access`
+or `resource_access`.
 
 ## For add-on publishers
 
@@ -82,9 +85,9 @@ exchange or further client scopes.
 | `security/addon-provenance.json` | source, content and names of each installed add-on |
 
 Both are written by `papaia-ctl` only, with a row in the audit log per write. The upgrade to
-1.15.0 records the installed add-ons; it asks for no confirmation. `papaia-ctl upgrade`
-stops in its checks when the new release registers or reserves a name an installed add-on
-holds.
+1.15.0 records the installed add-ons; it asks for no confirmation. From 1.15.0 on, `papaia-ctl
+upgrade` stops in its checks when the register or the compatibility matrix of the new release
+takes a name an installed add-on holds.
 
 A run as root does not write into a configuration folder that group or others can write to.
 An add-on that needs a confirmation is then refused until `chmod go-w` has been applied to

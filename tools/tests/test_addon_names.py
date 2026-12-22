@@ -17,6 +17,7 @@ from lib import keycloak_role_sync as kcs
 from lib import name_layers as nl
 from lib import realm_sync as rs
 from tests.test_catalog_state import catalog
+from tests.test_catalog_state import register as catalog_register
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REAL_REPO = Path(__file__).resolve().parents[2]
@@ -79,6 +80,10 @@ def test_the_longest_module_name_owns_a_client_id():
     assert client_bounds.client_refusal("acme-reports-ui", "acme", known)
 
 
+def _mapper(kind: str, claim: str) -> dict:
+    return {"protocolMappers": [{"protocolMapper": kind, "config": {"claim.name": claim}}]}
+
+
 @pytest.mark.parametrize(
     ("change", "refused"),
     [
@@ -90,6 +95,10 @@ def test_the_longest_module_name_owns_a_client_id():
         ({"attributes": {"papaia.module": "x"}}, True),
         ({"optionalClientScopes": ["aud-paperless"]}, True),
         ({"protocolMappers": [{"protocolMapper": "oidc-audience-mapper"}]}, True),
+        (_mapper("oidc-usermodel-realm-role-mapper", "realm_access.roles"), False),
+        (_mapper("oidc-usermodel-realm-role-mapper", "aud"), True),
+        (_mapper("oidc-usermodel-attribute-mapper", "resource_access.x.roles"), True),
+        (_mapper("oidc-usermodel-attribute-mapper", "department"), False),
     ],
 )
 def test_what_a_client_of_an_add_on_with_own_names_may_grant(change, refused):
@@ -223,15 +232,38 @@ def test_a_confirmed_add_on_that_was_changed_does_not_start(world, capsys):
 
 
 def test_a_change_between_confirmation_and_registration_refuses_it(world, capsys, monkeypatch):
-    real = addon_names.check_unchanged
+    real = addon_names.confirm
 
-    def change_first(config_dir, repo_root, offer, path):
+    def change_after(review, accept, **kwargs):
+        confirmed = real(review, accept, **kwargs)
         (world["acme"] / "added.txt").write_text("more\n", encoding="utf-8")
-        real(config_dir, repo_root, offer, path)
+        return confirmed
 
-    monkeypatch.setattr(addon_names, "check_unchanged", change_first)
+    monkeypatch.setattr(addon_names, "confirm", change_after)
     assert _install(world, capsys) == 2
+    assert "changed while it was being registered" in capsys.readouterr().err
     assert _installed(world) == []
+
+
+def test_what_came_up_during_the_confirmation_refuses_it(world, capsys, monkeypatch):
+    """A catalog attached while the operator is asked takes the namespace: the check under
+    the lock sees it."""
+    source = catalog(world["tmp"] / "source", catalog_register())
+    real = addon_names.confirm
+
+    def attach_first(review, accept, **kwargs):
+        confirmed = real(review, accept, **kwargs)
+        code, out = _ctl(world, capsys, "catalog-add", str(source), "--json")
+        accept = f"--accept={json.loads(out)['confirmation']}"
+        assert _ctl(world, capsys, "catalog-add", str(source), accept, "--json")[0] == 0
+        return confirmed
+
+    accepted = _hash(world, capsys)
+    monkeypatch.setattr(addon_names, "confirm", attach_first)
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    assert "belongs to the attached catalog 'source'" in capsys.readouterr().err
+    assert _installed(world) == []
+    assert not nl.installation_register_path(world["config"]).exists()
 
 
 @pytest.mark.parametrize(
@@ -259,7 +291,9 @@ def test_an_add_on_of_the_platform_installs_and_is_recorded_without_a_question(w
     record = _records(world).provenance["paperless"]
     assert record.identity == "platform" and record.confirmation is None
     assert not nl.installation_register_path(world["config"]).exists()
-    assert _start(world, "paperless") in (0, 2)  # 2: its placeholders are not filled
+    capsys.readouterr()
+    _start(world, "paperless")  # refused for its unfilled placeholders, not for its names
+    assert "confirmed" not in capsys.readouterr().err
 
 
 def test_an_add_on_of_the_platform_is_not_stopped_by_what_cannot_be_hashed(

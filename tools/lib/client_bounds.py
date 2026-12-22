@@ -137,7 +137,8 @@ def grant_refusal(client: Mapping) -> str | None:
         if kind not in _MAPPERS:
             return f"it carries a protocol mapper of type {kind!r}"
         claim = str((mapper.get("config") or {}).get("claim.name") or "")
-        if kind != _REALM_ROLE_MAPPER and claim.split(".")[0] in _CLAIMS:
+        head = claim.split(".")[0]
+        if head in ("aud", "azp") or (kind != _REALM_ROLE_MAPPER and head in _CLAIMS):
             return f"a protocol mapper writes the claim {claim!r}"
     return None
 

@@ -607,9 +607,11 @@ def review(
     manifest: Mapping,
     *,
     current_path: Path | None = None,
+    way_back: bool = False,
 ) -> Review:
     """What registering `addon_path` as `module` means. Changes nothing. `current_path`: the
-    directory the add-on is registered at, when it is installed."""
+    directory the add-on is registered at, when it is installed. `way_back`: a rollback to a
+    version that was installed before."""
     o = offer(config_dir, repo_root, module, addon_path, manifest)
     try:
         records = read_records(config_dir)
@@ -632,18 +634,36 @@ def review(
         addon_path, manifest, module, client_bounds.bounds(repo_root, installed),
         restricted=o.restricted,
     )  # fmt: skip
-    refusals = tuple(_refusals(config_dir, repo_root, o, manifest, records, previous, installed))
+    refusals = tuple(
+        _refusals(config_dir, repo_root, o, manifest, records, previous, installed, way_back)
+    )
     return Review(o, previous, confirmed, refusals, tuple(exports), records)
 
 
-def check_unchanged(config_dir: Path, repo_root: Path, o: Offer, addon_path: Path) -> None:
-    """The confirmed content once more, right before it is registered."""
-    manifest, _ = deployment.load_addon_manifest(addon_path)
-    again = None
-    if manifest is not None:
-        again = offer(config_dir, repo_root, o.module, addon_path, manifest)
-    if again is None or again.confirmation != o.confirmation:
+def check_again(
+    config_dir: Path,
+    repo_root: Path,
+    before: Review,
+    addon_path: Path,
+    *,
+    current_path: Path | None = None,
+    way_back: bool = False,
+) -> None:
+    """The review once more, under the lock and right before the add-on is registered: it
+    is still what was confirmed, and nothing that came up since refuses it. An export the
+    sync would leave out does not close a way back."""
+    manifest, reason = deployment.load_addon_manifest(addon_path)
+    if manifest is None:
+        raise NamesError(reason)
+    again = review(
+        config_dir, repo_root, before.offer.module, addon_path, manifest,
+        current_path=current_path, way_back=way_back,
+    )  # fmt: skip
+    if again.offer.confirmation != before.offer.confirmation:
         raise NamesError(f"{addon_path} changed while it was being registered; run this again")
+    refusals = [*again.refusals, *(() if way_back else again.export_refusals)]
+    if refusals:
+        raise NamesError("; ".join(refusals))
 
 
 def _declares_generation(manifest: Mapping) -> bool:
@@ -672,6 +692,7 @@ def _refusals(
     records: Records | None,
     previous: str | None,
     installed: list[str],
+    way_back: bool,
 ) -> Iterator[str]:
     module = o.module
     strong = previous not in (None, nl.PLATFORM_IDENTITY) and not nl.is_weak(previous)
@@ -690,7 +711,8 @@ def _refusals(
             yield refusal
     if not o.restricted:
         return
-    if o.own and not _declares_generation(manifest):
+    # A version from before the contract generation cannot declare it.
+    if o.own and not way_back and not _declares_generation(manifest):
         yield (
             f"'{module}' brings names of its own, so its manifest declares "
             f"requires.addon_api: [{CONTRACT_GENERATION}]"

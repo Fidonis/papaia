@@ -122,7 +122,20 @@ module of the platform register, a component of the compatibility matrix or an a
 serves a platform audience.
 
 The Keycloak client exports of an add-on name only clients of its own module or of a
-platform audience it serves, and grant nothing this record keeps from the two layers.
+platform audience it serves, and grant nothing this record keeps from the two layers:
+
+- For every add-on, also one without `exposes`, and for managed and manual exports alike, the
+  `clientId` of an export of module `<m>` is `<m>`, `<m>-*`, `mcp-<m>` or `mcp-<m>-*`, where the
+  longest matching module name wins, or is the client of a platform audience the core lists
+  the add-on as serving. It is otherwise never a client of the core or of Keycloak, a `svc-`
+  name or a client the platform register gives to another module. `addon install` and
+  `upgrade` refuse another export, a rollback warns, and the client sync leaves it out.
+- An add-on with names of its own, or from a catalog other than the platform catalog, exports
+  a client only with `fullScopeAllowed: false`, without a service account, authorization
+  services, token exchange, `papaia.*` attributes or client scopes beyond those Keycloak
+  brings, and with no protocol mapper other than the realm role, user property, user
+  attribute, group membership and full name mappers. No mapper writes `aud` or `azp`, and only
+  the realm role mapper writes `realm_access` or `resource_access`.
 
 These rules bound what names and declarations get in the realm. They do not contain the
 containers of an add-on: whoever installs one vouches for its Compose project.
@@ -156,8 +169,10 @@ A migration records where each installed add-on came from. It runs in the apply 
 the new version, also on `--resume`, and the first command that needs a missing record
 writes it. A missing record never stops an add-on whose names are all platform names. The
 upgrade preflight only reads; it refuses a target release that registers or reserves a name
-(a kit name, a service, a profile or a matrix component) an installed add-on already holds,
-which would otherwise make the sync refuse the installation register.
+an installed add-on already holds, which would otherwise make the sync refuse the
+installation register. It runs in the installed release, so it reads the register and the
+matrix of the target; a service or profile name that only the target adds is refused by the
+realm sync after the upgrade.
 
 ### Uninstall, held names and forget
 
