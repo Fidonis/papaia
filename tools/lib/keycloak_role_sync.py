@@ -606,9 +606,14 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     or those in `names`), each with the secret from the add-on's `.env`.
 
     A client whose export cannot be read, or whose secret is not generated yet, is left out
-    with a warning: the next run picks it up once it is in place."""
+    with a warning: the next run picks it up once it is in place. So is a client the add-on
+    may not export (lib/client_bounds.py, ADR 0049)."""
+    from . import addon_names, client_bounds  # they import this module
+
     clients: list[dict] = []
-    for addon in deployment.active_addons(deployment.load(config_dir)):
+    deployed = deployment.load(config_dir)
+    known = None
+    for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not name or (names is not None and name not in names):
             continue
@@ -619,12 +624,22 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
             continue
         env_path = config_dir / "addons" / name / ".env"
         env = common.parse_env_file(env_path)
+        if known is None:
+            installed = [a["name"] for a in deployed.get("addons") or [] if a.get("name")]
+            known = client_bounds.bounds(repo_root, installed)
+        restricted = addon_names.restricted(config_dir, name, addon_path, manifest)
         for entry in entries:
-            export = addon_path / entry["path"]
             try:
-                client = json.loads(export.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                print(f"  client of add-on {name} skipped: {export}: {exc}", file=sys.stderr)
+                client = client_bounds.read_export(addon_path, entry["path"])
+            except ValueError as exc:
+                print(f"  client of add-on {name} skipped: {exc}", file=sys.stderr)
+                continue
+            refusal = client_bounds.client_refusal(client.get("clientId"), name, known)
+            if refusal is None and restricted:
+                refusal = client_bounds.grant_refusal(client)
+            if refusal:
+                print(f"  client of add-on {name} skipped: {entry['path']}: {refusal}",
+                      file=sys.stderr)
                 continue
             if entry["secret_env"] not in env:
                 print(

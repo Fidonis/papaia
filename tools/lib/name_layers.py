@@ -95,6 +95,10 @@ class StateError(Exception):
     """A state file cannot be used, or another command holds the lock."""
 
 
+class LockHeld(StateError):
+    """Another command holds the lock."""
+
+
 # ─── the platform register ───────────────────────────────────────────────
 
 
@@ -934,7 +938,7 @@ def lock(config_dir: Path) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise StateError(
+            raise LockHeld(
                 "another papaia-ctl command is changing catalogs or add-on names; "
                 "run this one again when it has ended"
             ) from None
