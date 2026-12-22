@@ -46,6 +46,7 @@ from . import (
     chat_optin,
     class_ceiling,
     cli_addon,
+    cli_catalog,
     cli_changes,
     cli_node,
     cli_overlay,
@@ -5005,6 +5006,7 @@ def build_parser() -> argparse.ArgumentParser:
     pairing_approval.add_parsers(sub)
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)
+    cli_catalog.add_parsers(sub)
     chat_optin.add_parsers(sub)
     people_members.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
