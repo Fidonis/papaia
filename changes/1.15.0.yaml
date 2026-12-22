@@ -1,0 +1,23 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.15.0
+entries:
+  - id: core.rag-embedding-routes
+    kind: info
+    title: RAG collections embed only with embedding routes of the gateway configuration
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      From this release on, the search server and the ingester embed with module keys
+      that hold the embedding routes of the gateway configuration only, no longer with the
+      gateway's master key. A collection that embeds with a model added in LiteLLM's Admin
+      UI, or with an overlay entry under a name of its own without model_info.mode:
+      embedding, is no longer searched or filled after the upgrade; its vectors stay as
+      they are. The upgrade from 1.14 does not check this. Before it, give such an overlay
+      entry model_info.mode: embedding. A model of the Admin UI on a server outside the
+      stack goes into $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml after the upgrade,
+      under the same name with model_info.mode: embedding and declared in
+      PAPAIA_MODEL_TRUSTED_ENDPOINTS (https only, single host only), because 1.14 refuses
+      such an entry; then run `papaia-ctl start`. `papaia-ctl doctor rag` names every
+      collection whose model is no embedding route (docs/rag.md, "Embedding models at the
+      upgrade").

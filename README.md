@@ -53,7 +53,6 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
-| `rag_encryption` | With the `rag` profile on a Linux host: Docker's data root, where the volumes of Qdrant and the ingester lie, is on dm-crypt/LUKS (`lsblk` shows a `crypt` device below it) or on an encrypted ZFS dataset. | `warn` when it is neither; `skip` off Linux, when it cannot be told (Docker's data root or its device unreadable), while the profile is off or runs on another node |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
@@ -399,7 +398,9 @@ then cover `*.apps.<base domain>` as well.
 
 Row 8 is asked for both profiles without a local model. Its URL is checked and recorded in
 `setup-answers.yaml`, but the model gateway (LiteLLM) does not use it as its upstream yet:
-after `setup`, add your model server in the LiteLLM admin UI.
+after `setup`, add your model server in the LiteLLM admin UI. The embedding model of the `rag`
+profile is the exception: it has to be a route of the gateway configuration
+([docs/rag.md](docs/rag.md#model-keys)).
 
 `doctor` measures the host in its check `profile_size`: before `setup` against the smallest
 profile, afterwards against the one in `PAPAIA_SIZE_PROFILE`. CPU and memory are what Docker
@@ -2501,6 +2502,7 @@ raw values behind its summary in `details`.
 | `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. The realm import holds client secrets, so the folder `infra/keycloak` around it is 700; `.env` files are 600, no container reads them. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
 | `env_files` | The `.env` files of the core and of every active add-on, in `PAPAIA_CONFIG_DIR` and in the checkouts, and the folder `infra/keycloak`: they hold passwords and keys, and no container reads them (Compose passes the values as environment), so each file is 600 and the folder 700. | `fail` for a file or the folder the group or others may read or write, with `papaia-ctl start` (which narrows them) as the fix; `warn` for a file another account than the owner of its folder owns, which a run with sudo before 1.14.0 left to root (`sudo tools/papaia-ctl start` hands it back); `skip` on Windows |
 | `rag` | The [RAG system](#rag-system) while its profile is on ([docs/rag.md](docs/rag.md)): its text extractors (Tika) sit on internal networks only, so they cannot open a connection out of the host (read with `docker inspect` and `docker network inspect`), and the search server and the ingester call the model gateway with module keys of their own, not with its master key. | `fail` for an extractor on a network that is not internal, with `papaia-ctl start` as the fix; `warn` when the networks cannot be read and while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY` still holds the master key (`papaia-ctl start` replaces it); `skip` while the profile is off or runs on another node |
+| `rag_encryption` | With the `rag` profile on a Linux host: Docker's data root, where the volumes of Qdrant and the ingester lie, is on dm-crypt/LUKS (`lsblk` shows a `crypt` device below it) or on an encrypted ZFS dataset. | `warn` when it is neither; `skip` off Linux, when it cannot be told (Docker's data root or its device unreadable), while the profile is off or runs on another node |
 | `approvals` | The four-eyes rule `approvals.four_eyes` as the platform catalog publishes it (see [`settings`](#settings)): `on` or `off`, and whether it is the default, set, or fixed by security profile `kritis`. | `fail` for a malformed `overlay/platform/approvals.yaml` and for a stored `off` in profile `kritis` (the catalog states `on` all the same) |
 | `contact_point` | A contact point for users is set (`contact.name`, see [`settings`](#settings)); without one every module shows "Ansprechstelle nicht hinterlegt". | `warn` while none is set or while it is still the one `setup` derived (`Verwaltung von <domain>`), `fail` for a malformed `overlay/platform/branding.yaml` |
 
@@ -4172,7 +4174,9 @@ external OIDC provider, create the same objects there yourself.
 
 1. Make the embedding model available in LiteLLM under the name in `RAG_EMBEDDINGS_MODEL`
    (default `nomic-embed-text`). With LocalAI, activate its line in the LocalAI `models.txt`
-   ([LocalAI models in LiteLLM](#localai-models-in-litellm)); otherwise add a model in LiteLLM.
+   ([LocalAI models in LiteLLM](#localai-models-in-litellm)); otherwise add it as a route in
+   `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` ([docs/rag.md](docs/rag.md#model-keys)).
+   A model added in LiteLLM's Admin UI is not on the keys of the search server and the ingester.
    Nothing can be embedded or searched before that. `setup` leaves this step out when the
    rendered LiteLLM configuration already lists the model.
 2. Give the people who run ingestion through the MCP tools the `qdrant-ingest-operator` realm
