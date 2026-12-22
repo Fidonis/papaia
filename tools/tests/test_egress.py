@@ -1761,3 +1761,35 @@ def test_plain_http_never_goes_through_the_corporate_proxy(tmp_path, monkeypatch
             server.close()
 
     assert asyncio.run(scenario()) == (403, "plain_http_upstream")
+
+
+def test_an_address_in_the_no_proxy_list_takes_plain_http_past_the_corporate_proxy(
+    tmp_path, monkeypatch
+):
+    # docs/model-gateway.md: with a corporate proxy, the operator lists the address of the
+    # plain-http host in PAPAIA_EGRESS_NO_PROXY; the render keeps it as an address and the
+    # proxy then connects directly.
+    rendered = egress.upstream_proxy(
+        {egress.UPSTREAM_KEY: "http://proxy.example.org:3128",
+         egress.NO_PROXY_KEY: "10.20.0.15, 127.0.0.1"},
+        tmp_path,
+    )
+    assert rendered["no_proxy"] == ["10.20.0.15", "127.0.0.1"]
+    instance = _forward_instance(tmp_path, monkeypatch, 8080, upstream=rendered)
+    opened: list = []
+
+    async def fake_open(addresses, port):
+        opened.append((addresses, port))
+        raise OSError("not in tests")
+
+    monkeypatch.setattr(proxy, "_open_direct", fake_open)
+
+    async def scenario():
+        server, port = await _serve(instance)
+        try:
+            return await _status(port, b"GET http://127.0.0.1:8080/ HTTP/1.1\r\n\r\n")
+        finally:
+            server.close()
+
+    assert asyncio.run(scenario()) == (502, "upstream_failed")
+    assert opened == [(_ips("127.0.0.1"), 8080)]

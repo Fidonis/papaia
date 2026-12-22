@@ -145,7 +145,7 @@ and the two servers of `rag` call with module keys of their own.
 A model server outside the stack, for example a GPU host in the company network, is a
 production route once the operator declares it. The declaration is the root variable, a
 comma-separated list of at most eight `https://host[:port]` addresses (an `http://` address
-is possible only in the LAN, see [Plain http in the LAN](#plain-http-in-the-lan)):
+is possible only in the LAN, see **Plain http in the LAN** below):
 
 ```
 # $PAPAIA_CONFIG_DIR/.env
@@ -231,7 +231,8 @@ cannot reach, one the exit refuses, or one whose certificate it does not trust; 
 with the scheme `http://`, under these conditions:
 
 - the host is written as an IP address in a private range of the LAN: `10.0.0.0/8`,
-  `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `fc00::/7` (RFC 4193). A name is refused
+  `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `fc00::/7` (RFC 4193), not in its
+  IPv4-mapped IPv6 form (`::ffff:…`), which the exit never reaches. A name is refused
   for `http`: the render cannot show that it keeps resolving to a private address, and the
   exit resolves it only later. Loopback and link-local addresses stay refused as for `https`,
   and so does every other address, public, shared (`100.64.0.0/10`) or benchmark
@@ -266,7 +267,7 @@ at most `internal`: the render lowers a higher class of the overlay or of
 (`PAPAIA_DEFAULT_MODEL`, a fallback) gets the lower class too. The gateway then refuses a
 request above `internal` on it ([Refusal above the route class](#refusal-above-the-route-class)),
 and a RAG collection above `internal` cannot embed with it. Every render (`papaia-ctl start`,
-`config render`) warns while such a route exists:
+`papaia-ctl render`) warns while such a route exists:
 
 ```
 model 'lan-embed': its route goes to a declared inference host over plain http; its traffic

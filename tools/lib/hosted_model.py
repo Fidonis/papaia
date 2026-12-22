@@ -80,7 +80,8 @@ MAX_TRUSTED = 8
 PLAIN_HTTP = "plain_http"
 # Where a declared host may be reached over plain http: private ranges of the LAN, as an
 # address literal. Not `is_private`, which also takes loopback, benchmark and reserved
-# ranges. Link-local stays refused: papaia-egress never reaches it.
+# ranges. Link-local and IPv4-mapped IPv6 addresses stay refused: papaia-egress never
+# reaches them.
 _PLAIN_HTTP_RANGES = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
@@ -389,12 +390,12 @@ def trusted_endpoints(env: dict[str, str]) -> frozenset[tuple[str, int]]:
 def _plain_http_address(
     address: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
 ) -> bool:
-    """True for an address of a private range of the LAN; an IPv4-mapped IPv6 address is
-    judged by its IPv4 address."""
+    """True for an address of a private range of the LAN, never an IPv4-mapped IPv6
+    address (papaia-egress blocks ::ffff:0:0/96)."""
     if address is None:
         return False
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
+        return False
     return any(address.version == n.version and address in n for n in _PLAIN_HTTP_RANGES)
 
 

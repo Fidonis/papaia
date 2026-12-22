@@ -395,7 +395,8 @@ choices were to put the server behind TLS or to lose the collections.
 
 1. `PAPAIA_MODEL_TRUSTED_ENDPOINTS` also takes `http://address[:port]` (port 80 by default),
    and only for an IP address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or
-   `fc00::/7`; an IPv4-mapped IPv6 address is judged by its IPv4 address. A host name is
+   `fc00::/7`; an IPv4-mapped IPv6 address is refused, as `papaia-egress` never reaches
+   one. A host name is
    refused for `http`: at render time nothing shows that it resolves, then and later, to a
    private address, and `papaia-egress` resolves it only when it connects. Link-local,
    loopback and every other address stay refused, link-local because `papaia-egress` never
@@ -408,7 +409,7 @@ choices were to put the server behind TLS or to lose the collections.
    hosted test backend; a missing class takes the default and then the cap, so it never ends
    above `internal`. Aliases and fallbacks that reach the route get the lowest class as
    before, and the gateway's class guard refuses requests above `internal` on it.
-3. Every render (`papaia-ctl start`, `config render`) warns once per such route that its
+3. Every render (`papaia-ctl start`, `papaia-ctl render`) warns once per such route that its
    traffic crosses the LAN unencrypted and that it receives at most `internal`.
    `papaia-ctl doctor model_endpoints` probes the host over plain http through the exit and
    reports `warn`, naming the routes; an answer of `papaia-egress` itself counts as a refusal.

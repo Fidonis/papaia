@@ -649,6 +649,7 @@ def test_only_the_declared_scheme_host_and_port_is_a_route(repo_root, config_dir
         ("http://198.18.0.9", "plain http is allowed only for a private address"),
         ("http://[2001:db8::9]", "plain http is allowed only for a private address"),
         ("http://[::ffff:16.0.0.5]", "plain http is allowed only for a private address"),
+        ("http://[::ffff:10.20.0.15]", "plain http is allowed only for a private address"),
         ("http://127.0.0.1", "not the address of an inference host"),
         ("http://169.254.10.10", "not the address of an inference host"),
         ("http://[fe80::1]", "not the address of an inference host"),
