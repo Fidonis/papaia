@@ -395,10 +395,13 @@ def _store_chat(config_dir: Path, key: str, values: list[str] | None) -> bool:
 def _chat_values(config_dir: Path, repo_root: Path, key: str, value: str) -> list[str]:
     if key == CHAT_TOOLS_KEY:
         return chat_tools.parse(value)
+    # A server stored before stays allowed while its add-on is away, so saving the other
+    # servers does not drop it.
     available = chat_tools.available_servers(config_dir, repo_root)
-    return chat_tools.parse_servers(
-        value, None if available is None else [a.name for a in available]
-    )
+    known = None if available is None else [a.name for a in available]
+    if known is not None:
+        known += [s for s in chat_tools.stored_servers(config_dir) or [] if s not in known]
+    return chat_tools.parse_servers(value, known)
 
 
 def set_value(config_dir: Path, repo_root: Path, key: str, value: str) -> Outcome:

@@ -760,3 +760,16 @@ def test_a_server_the_chat_does_not_define_is_refused(tmp_path):
         _set(config_dir, "chat.default_mcp_servers", "mcp-gone")
 
     assert _settings_rows(config_dir) == []
+
+
+def test_a_stored_server_whose_add_on_is_away_can_be_saved_again(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki", "mcp-paperless"])
+    _set(config_dir, "chat.default_mcp_servers", "mcp-paperless")
+    _rendered_chat(config_dir, ["mcp-wiki"])
+
+    assert _set(config_dir, "chat.default_mcp_servers", "mcp-paperless,mcp-wiki").changed
+
+    assert settings.show(config_dir)["chat"]["default_mcp_servers"] == [
+        "mcp-paperless", "mcp-wiki",
+    ]
