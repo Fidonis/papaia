@@ -598,15 +598,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert
   in `ai/rag/.env` und startet beide Dienste neu; `doctor rag` warnt, solange noch der
   Hauptschlüssel eingetragen ist. Die Schlüssel umfassen nur Embedding-Routen der
-  Gateway-Konfiguration (Aliase, LocalAI-Modelle, Overlay). **Vor dem Upgrade prüfen:** Ein
-  Embedding-Modell, das nur in der Admin-Oberfläche von LiteLLM angelegt ist, steht auf keinem
-  Schlüssel; dann wird nichts mehr eingebettet oder gesucht. Das Modell unter demselben Namen
-  mit `model_info.mode: embedding` in `overlay/ai/litellm/config.yaml` eintragen; ein
-  Modellserver außerhalb des Stacks muss per `https` erreichbar und deklariert sein
-  (`PAPAIA_MODEL_TRUSTED_ENDPOINTS`, siehe `docs/model-gateway.md`). Auch ein Eintrag, der
-  schon unter eigenem Namen im Overlay steht, zählt nur mit `model_info.mode: embedding`. `start` und `doctor rag`
-  melden nur den Fall ganz ohne Embedding-Route; deshalb jedes Embedding-Modell prüfen, das die
-  Sammlungen nennen.
+  Gateway-Konfiguration (Aliase, LocalAI-Modelle, Overlay). Ein Embedding-Modell, das nur in
+  der Admin-Oberfläche von LiteLLM angelegt ist, steht auf keinem Schlüssel; die Sammlungen
+  dieses Modells werden dann weder durchsucht noch befüllt. `doctor rag` meldet dafür einen
+  Fehler und nennt Modell und Sammlungen; `papaia-ctl upgrade` hält ab 1.15 vor jeder Änderung
+  an. Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
+  Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
+  Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der
+  Admin-Oberfläche auf einem Server außerhalb des Stacks kommt erst nach dem Upgrade ins
+  Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` und in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` deklariert), denn 1.14 lehnt einen solchen Eintrag ab;
+  danach `papaia-ctl start` und `doctor rag`. Ein Job, der noch nie lief, wird nicht erfasst.
+  Beispiel und Grenzen: [docs/rag.md](../../rag.md#embedding-models-at-the-upgrade).
 - **Routenklasse des Chats.** Der Chat gibt dem Suchserver im Kopf `X-Papaia-Route-Class` die
   niedrigste Klasse aller Modellrouten mit. Eine gehostete Route mit `public` senkt die Klasse
   für den ganzen Chat: Er findet dann nur noch Sammlungen der Klasse `public`. Der Betreiber

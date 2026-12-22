@@ -12,6 +12,23 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The
+  search server and the ingester embed with module keys that hold the embedding routes of the
+  gateway configuration only, no longer with the gateway's master key. A collection that
+  embeds with any other model is no longer searched or filled; its vectors stay as they are.
+  `papaia-ctl doctor rag` now fails and names such models and their collections, and from
+  1.15 on `papaia-ctl upgrade` stops before it changes anything. The upgrade from 1.14 runs
+  the checks of 1.14 and only shows the note. Before it, give an overlay entry that serves
+  embeddings under a name of its own `model_info.mode: embedding`. A model of the Admin UI on
+  a server outside the stack goes into `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
+  after the upgrade, under the same name with `model_info.mode: embedding` and declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` (`https` only, single host only), since 1.14 refuses such
+  an entry; then run `papaia-ctl start` and `papaia-ctl doctor rag`. See `docs/rag.md`,
+  "Embedding models at the upgrade", for an example
+  ([#915](https://github.com/Fidonis/papaia/issues/915)).
+
 ## [1.14.0] - 2026-12-17
 
 Release of suite 1.14.0: the EspoCRM and Paperless add-ons get roles of their own (add-on
