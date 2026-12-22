@@ -27,6 +27,8 @@ PKI, the service catalog) asks it, and modules read the same variable from the r
 | Admin console window at the edge         | up to the operator's | refused               |
 |                                          | maximum (default 0:  |                       |
 |                                          | off)                 |                       |
+| Web search preselected in a new chat     | yes, while its       | no, unless the        |
+| (model specs, `chat.default_tools`)      | profile is on        | operator sets it      |
 | `doctor overlay_drift`: a key of your    | warns                | fails                 |
 | files conflicts with the standard or     |                      |                       |
 | names what the standard lost             |                      |                       |
@@ -69,6 +71,9 @@ class Profile:
     # `doctor overlay_drift` fails, not warns, for a conflicting or orphaned key of the
     # operator's overlay and override files (lib/overlay_drift.py, ADR 0039).
     overlay_drift_fails: bool
+    # The default of chat.default_tools holds web search (lib/chat_tools.py). Queries the
+    # model builds from a chat leave the installation; an explicit setting still decides.
+    chat_web_search_default: bool
 
 
 PROFILES = {
@@ -84,6 +89,7 @@ PROFILES = {
         module_tls=False,
         idp_console_window=True,
         overlay_drift_fails=False,
+        chat_web_search_default=True,
     ),
     "kritis": Profile(
         name="kritis",
@@ -97,6 +103,7 @@ PROFILES = {
         module_tls=True,
         idp_console_window=False,
         overlay_drift_fails=True,
+        chat_web_search_default=False,
     ),
 }
 
@@ -128,6 +135,11 @@ TABLE = (
         " the standard lost (`papaia-ctl doctor overlay_drift`)",
         "warns",
         "fails",
+    ),
+    (
+        "Web search preselected in a new chat (model specs, `chat.default_tools`)",
+        "by default, while its profile is on",
+        "only if the operator sets it",
     ),
 )
 
