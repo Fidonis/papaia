@@ -345,7 +345,7 @@ def test_a_model_of_an_endpoint_outside_the_gateway_is_kept_low(
     _choose_servers(tmp_path, ["mcp-wiki"])
     merged = _merged(
         {"name": "elsewhere", "preset": {"endpoint": "Elsewhere", "model": "local"}},
-        {"name": "agent", "preset": {"endpoint": "agents", "model": "local"}},
+        {"name": "builtin", "preset": {"endpoint": "assistants", "model": "local"}},
         {"name": "no-endpoint", "preset": {"model": "local"}},
     )
 
