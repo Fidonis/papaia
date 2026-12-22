@@ -118,6 +118,18 @@
 #                            — a second host account confirms the request
 #   papaia-ctl catalog ceiling revoke --entry=ID [--operation=NAME] [--config-dir=PATH]
 #                            — back to the declared class
+#   The add-on catalogs attached to the installation (not the platform catalog of services
+#   above); exit 4 when a confirmation is missing, -y never confirms names:
+#   papaia-ctl catalog add <url|dir> [--name=NAME] [--ref=REF] [--key=FILE]
+#                            [--token-env=VAR] [--accept=HASH] [--json] [--config-dir=PATH]
+#                            — attach an https or ssh Git repository or a directory
+#   papaia-ctl catalog confirm <name> [--ref=REF] [--key=FILE] [--token-env=VAR]
+#                            [--accept=HASH] [--json] [--config-dir=PATH] — accept a change
+#                            of namespaces, publisher or contact, a new key or ref
+#   papaia-ctl catalog refresh [<name>] [--json] [--config-dir=PATH] — fetch again
+#   papaia-ctl catalog detach <name> [--config-dir=PATH] — refused while add-ons of the
+#                            catalog are installed
+#   papaia-ctl catalog list [--json] [--config-dir=PATH]
 #   papaia-ctl settings show [--json] [--config-dir=PATH] — contact point, brand, four eyes
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
@@ -310,7 +322,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,303p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,315p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -357,6 +369,8 @@ source "$SH_LIB/checks.sh"
 source "$SH_LIB/settings.sh"
 # shellcheck source=lib/sh/overlay.sh
 source "$SH_LIB/overlay.sh"
+# shellcheck source=lib/sh/catalog.sh
+source "$SH_LIB/catalog.sh"
 # shellcheck source=lib/sh/audit.sh
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
@@ -481,7 +495,8 @@ case "$cmd" in
         case "$sub" in
             render)    cmd_catalog_render "$@" ;;
             ceiling)   cmd_catalog_ceiling "$@" ;;
-            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling."; exit 2 ;;
+            add|confirm|refresh|detach|list) cmd_catalog_attached "$sub" "$@" ;;
+            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling, add, confirm, refresh, detach, list."; exit 2 ;;
         esac
         ;;
     settings)      cmd_settings "$@" ;;

@@ -235,6 +235,38 @@ def _read_limited(path: Path, limit: int, what: str) -> bytes:
     return b"".join(chunks)
 
 
+def decode_signature(raw: bytes) -> bytes:
+    """The DER signature in the base64 text `cosign sign-blob` writes."""
+    try:
+        signature = base64.b64decode(raw.strip(), validate=True)
+    except binascii.Error as exc:
+        raise SuiteError("signature: not base64 (cosign sign-blob output expected)") from exc
+    if not signature:
+        raise SuiteError("signature: empty")
+    return signature
+
+
+def load_public_key(path: Path) -> str:
+    """The PEM of an ECDSA P-256 public key file, with LF line endings."""
+    raw = _read_limited(Path(path), 4096, "public key")
+    # A key file copied on Windows has CRLF line endings; it is the same key.
+    pem = raw.decode("ascii", "replace").replace("\r\n", "\n")
+    _key_der(pem)
+    return pem
+
+
+def verify_blob(data: bytes, raw_signature: bytes, pem: str) -> str:
+    """Check the detached signature of `data` (base64, as for the bill of materials)
+    against the public key `pem`; returns the fingerprint of the key."""
+    fingerprint = key_fingerprint(pem)
+    if len(raw_signature) > MAX_SIGNATURE_BYTES:
+        raise SuiteError("signature: too large")
+    if not _signature_valid(data, decode_signature(raw_signature), pem):
+        raise SuiteError("signature: verification failed; the file is altered or not signed "
+                         "with the registered key")
+    return fingerprint
+
+
 def _parse_yaml(data: bytes, what: str) -> object:
     """safe_load that turns every parser failure (deep nesting, bad encoding)
     into SuiteError instead of a traceback."""
@@ -466,17 +498,10 @@ def verify_bom_with_digest(
         _text(expected_suite, "expected suite", _VERSION_RE)
     data = _read_limited(Path(bom_path), MAX_BOM_BYTES, "bill of materials")
     raw_signature = _read_limited(Path(signature_path), MAX_SIGNATURE_BYTES, "signature")
-    try:
-        signature = base64.b64decode(raw_signature.strip(), validate=True)
-    except binascii.Error as exc:
-        raise SuiteError("signature: not base64 (cosign sign-blob output expected)") from exc
-    if not signature:
-        raise SuiteError("signature: empty")
+    signature = decode_signature(raw_signature)
 
     if key_path is not None:
-        raw_key = _read_limited(Path(key_path), 4096, "public key")
-        # A key file copied on Windows has CRLF line endings; it is the same key.
-        trusted_pem = raw_key.decode("ascii", "replace").replace("\r\n", "\n")
+        trusted_pem = load_public_key(key_path)
         trusted = key_fingerprint(trusted_pem)
     else:
         if not isinstance(fingerprint, str) or not _DIGEST_RE.match(fingerprint):

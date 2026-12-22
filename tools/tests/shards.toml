@@ -39,6 +39,8 @@ files = [
   "test_setup_test_trust_anchor.py",
   "test_name_layers.py",
   "test_names_layers_merge.py",
+  "test_catalog_fetch.py",
+  "test_catalog_state.py",
 ]
 
 # 297 s
