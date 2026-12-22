@@ -65,14 +65,8 @@ with `model_info.mode: embedding` (or `embeddings` in `model_info.papaia_feature
 `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY` stay empty and nothing is embedded or
 searched; `papaia-ctl start` and `papaia-ctl doctor rag` say so.
 
-> **Upgrading:** an installation whose embedding model was added in LiteLLM's Admin UI embedded
-> with the gateway's master key. Add that model to the overlay under the same name, with
-> `model_info.mode: embedding`, before the upgrade. A model server outside the stack must be
-> reachable over `https` and declared
-> ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)).
-> An embedding model already in the overlay needs `model_info.mode: embedding` too.
-> `start` and `doctor rag` notice only the lack of any embedding route: check every
-> embedding model the collections name.
+See [Embedding models at the upgrade](#embedding-models-at-the-upgrade) for an installation
+whose collections embed with a model of the Admin UI.
 
 Up to search server 0.6 and ingester 1.1 the images send no class per request, so every
 request counts as `internal`, the default class of a collection. From search server 0.7.0
@@ -104,6 +98,74 @@ model_list:
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
+
+### Embedding models at the upgrade
+
+Up to 1.14 the search server and the ingester embedded with the gateway's master key, which
+reaches every model of the gateway, also one added in LiteLLM's Admin UI. From 1.15 their
+module keys hold the embedding routes of the configuration only. A collection whose model is
+none of them can no longer be searched or filled; its vectors are not changed.
+
+What notices it:
+
+- `papaia-ctl doctor rag` reads the model each collection records (the meta collection,
+  `EMBEDDING_META_COLLECTION`) inside the running search server and fails when one is no
+  embedding route of the rendered gateway configuration. The message names the models and
+  their collections.
+- `papaia-ctl upgrade` from 1.15 on makes the same check against the target release's
+  configuration before it changes anything, and stops. While migrations of the core are due
+  it only warns, as it does for a refused render, since a migration may change the overlay.
+- Both only warn when the search server does not run or cannot read Qdrant, so a stopped
+  installation can still be upgraded; check the models by hand then. A distributed
+  installation is not checked by `upgrade`.
+- In a distributed installation `doctor rag` compares only where the host of the search
+  server also holds the rendered gateway configuration. With the search server on a node
+  other than the controller and LiteLLM elsewhere it makes no comparison and does not say
+  so: check the models by hand.
+- A job that never ran has no entry in the meta collection and is not checked: compare the
+  embedding model of every job in the manager with the routes as well.
+- `papaia-ctl start` still notices only the lack of any embedding route.
+
+**From 1.14.** The upgrade from 1.14 runs the checks of 1.14, which do not know this one; it
+shows the note of the change manifest and asks for an acknowledgement. Before the upgrade,
+compare the embedding model of every job in the manager with the models added in LiteLLM's
+Admin UI and with the entries of the overlay:
+
+- An overlay entry that serves embeddings under a name of its own, on a model server inside
+  the stack, needs `model_info.mode: embedding`. Add it before the upgrade.
+- A model of the Admin UI on a server outside the stack can go into the overlay only after
+  the upgrade: 1.14 refuses an overlay entry that leaves the stack, also in the upgrade's
+  own check. Upgrade, add the entry as below, run `papaia-ctl start` and then
+  `papaia-ctl doctor rag`. Until then the collections of that model are not searched or
+  filled.
+
+**The overlay entry.** Add the model under the name the collection records, with
+`model_info.mode: embedding`. A model server outside the stack must be reachable over `https`
+and declared ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own);
+single-host installations only). For a model `bge-m3` that the Admin UI sent to a vLLM
+server:
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
+```
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: bge-m3
+    litellm_params:
+      model: hosted_vllm/bge-m3
+      api_base: https://inference.example.lan:8443/v1
+      api_key: os.environ/INFERENCE_HOST_EMBED_KEY
+    model_info:
+      mode: embedding
+```
+
+The key goes into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as `INFERENCE_HOST_EMBED_KEY=...`; a
+server without authentication takes `api_key: none`. Take `model` and `api_base` from the
+entry in the Admin UI, then remove that entry so that the overlay is the only definition of
+the name. `papaia-ctl doctor rag` shows whether every collection has its route again.
 
 ## Route class of the chat
 

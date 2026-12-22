@@ -14,7 +14,8 @@ STARTTLS and a login -- no mail is sent) and `postqueue -p` in the mail relay's 
 `iptables -S` of the SQL uplink's chain and of `DOCKER-USER`, `docker network inspect`,
 `GET /healthz` and `GET /metrics` of the catalog's modules from a short-lived probe
 container on each module's network (lib/module_health.py), the `selftest` of a SQL Server
-source, plus everything `status` reads. Inside a container,
+source, the embedding models of the RAG collections read inside the search server's
+container (lib/rag_models.py), plus everything `status` reads. Inside a container,
 where the host's driver tools and `timedatectl` are out of reach, the NVIDIA GPU
 is read with a `docker exec` of `nvidia-smi` into the LocalAI container and the
 clock with `adjtimex(2)`, which only reads.
@@ -4876,6 +4877,43 @@ def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     return warns, {"master_key_held_by": held}
 
 
+def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every RAG collection embeds with a model that is an
+    embedding route of the rendered gateway configuration, the only models the module keys
+    of the search server and the ingester hold (lib/rag_models.py, Fidonis/papaia#915).
+    Read inside the search server's container; a search server this host does not run is
+    not looked at, one that is stopped or cannot read Qdrant is a warning."""
+    from . import model_routes, rag_models
+
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if not model_routes.gateway_on(ctx.files_dir) or not path.is_file():
+        return [], [], {}
+    try:
+        routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+    except model_routes.ModelRoutesError:
+        return [], [], {}  # doctor model_gateway_classes names the fault
+    found = _core_container(ctx, rag_models.SEARCH_SERVICE)
+    if found is None:
+        return [], [], {}
+    container, state = found
+    if container is None or state != "running":
+        reason = f"{rag_models.SEARCH_SERVICE} is {state or 'not created'}"
+        return [], [rag_models.unread_message(reason)], {}
+    models, reason = rag_models.read_collection_models(container, ctx.run)
+    if models is None:
+        return [], [rag_models.unread_message(reason)], {}
+    missing = rag_models.unrouted(models, routes)
+    details: dict[str, Any] = {
+        "collection_models": {rag_models.shown(c): rag_models.shown(m)
+                              for c, m in sorted(models.items())},
+        "unrouted_embedding_models": {rag_models.shown(m): [rag_models.shown(c) for c in cs]
+                                      for m, cs in missing.items()},
+    }
+    if missing:
+        return [rag_models.unrouted_message(missing, "the gateway configuration")], [], details
+    return [], [], details
+
+
 def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     """(warnings, details): the route class the chat hands to the search server
     (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
@@ -4922,7 +4960,8 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
 
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
-    of the host, and its servers call the gateway with keys of their own."""
+    of the host, its servers call the gateway with keys of their own, and every collection
+    embeds with a model those keys hold."""
     name = "rag"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4931,6 +4970,10 @@ def check_rag(ctx: Context) -> CheckResult:
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
+    collection_fails, collection_warns, collection_details = _rag_collection_findings(ctx)
+    fails += collection_fails
+    warns += collection_warns
+    details.update(collection_details)
     for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
         warns += more_warns
         details.update(more_details)
@@ -4938,11 +4981,10 @@ def check_rag(ctx: Context) -> CheckResult:
         return CheckResult(name, FAIL, "; ".join(fails + warns), details)
     if warns:
         return CheckResult(name, WARN, "; ".join(warns), details)
-    return CheckResult(
-        name, PASS,
-        "the text extractors have no route out of the host; the servers hold no master key",
-        details,
-    )
+    summary = "the text extractors have no route out of the host; the servers hold no master key"
+    if "collection_models" in details:
+        summary += "; every collection embeds with an embedding route of the gateway"
+    return CheckResult(name, PASS, summary, details)
 
 
 def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:

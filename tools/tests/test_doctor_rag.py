@@ -155,6 +155,94 @@ def test_a_gateway_without_an_embedding_route_is_a_warning(tmp_path, containers,
     assert ("no embedding route" in result.summary) is (status == doctor.WARN)
 
 
+# ── the embedding models of the collections (#915) ────────────────────────
+
+
+class Search(Docker):
+    """Docker with the search server's `docker exec` answering `answer`."""
+
+    def __init__(self, answer: object, exec_code: int = 0):
+        super().__init__({}, {})
+        self.answer = answer
+        self.exec_code = exec_code
+
+    def __call__(self, cmd, timeout):
+        if list(cmd)[:3] == ["docker", "exec", "papaia-qdrant-mcp-1"]:
+            self.calls.append(list(cmd))
+            return CommandResult(self.exec_code, json.dumps(self.answer) + "\n", "")
+        return super().__call__(cmd, timeout)
+
+
+def _routes(config: Path, *names: str) -> None:
+    rendered = config / "ai" / "litellm" / "config.yaml"
+    rendered.parent.mkdir(parents=True)
+    models = [{"model_name": "papaia-embed"}] + [
+        {"model_name": n, "model_info": {"mode": "embedding"}} for n in names
+    ]
+    rendered.write_text(json.dumps({"model_list": models}), encoding="utf-8")
+
+
+def test_a_collection_on_a_model_without_a_route_fails(tmp_path, containers):
+    config = _config(tmp_path)
+    _routes(config)
+    containers["qdrant-mcp"] = ("papaia-qdrant-mcp-1", "running")
+    docker = Search({"collections": [["docs", "bge-m3"], ["wiki", "papaia-embed"]]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.FAIL
+    assert ("the RAG collections embed with a model that is no embedding route of the "
+            "gateway configuration: bge-m3 (collection docs)") in result.summary
+    assert "docs/rag.md#embedding-models-at-the-upgrade" in result.summary
+    assert result.details["unrouted_embedding_models"] == {"bge-m3": ["docs"]}
+    [exec_call] = docker.calls
+    assert exec_call[3:6] == ["python", "-I", "-c"]
+
+
+def test_collections_on_routes_pass(tmp_path, containers):
+    config = _config(tmp_path)
+    _routes(config, "bge-m3")
+    containers["qdrant-mcp"] = ("papaia-qdrant-mcp-1", "running")
+    docker = Search({"collections": [["docs", "bge-m3"], ["wiki", "papaia-embed"]]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert "every collection embeds with an embedding route" in result.summary
+    assert result.details["collection_models"] == {"docs": "bge-m3", "wiki": "papaia-embed"}
+
+
+@pytest.mark.parametrize(
+    ("state", "answer", "reason"),
+    [
+        ("exited", {}, "qdrant-mcp is exited"),
+        ("running", {"error": "http", "code": 401}, "Qdrant answered with HTTP 401"),
+        ("running", {"error": "unreachable"}, "Qdrant did not answer the search server"),
+    ],
+)
+def test_models_that_cannot_be_read_are_a_warning(tmp_path, containers, state, answer, reason):
+    config = _config(tmp_path)
+    _routes(config)
+    containers["qdrant-mcp"] = ("papaia-qdrant-mcp-1", state)
+    result = doctor.check_rag(_ctx(config, Search(answer)))
+    assert result.status == doctor.WARN
+    assert f"could not be read ({reason})" in result.summary
+
+
+def test_a_search_server_this_host_does_not_run_is_not_asked(tmp_path, containers):
+    config = _config(tmp_path)
+    _routes(config)
+    docker = Search({"collections": [["docs", "bge-m3"]]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert docker.calls == []
+
+
+def test_without_the_gateway_the_collections_are_not_asked(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag")
+    containers["qdrant-mcp"] = ("papaia-qdrant-mcp-1", "running")
+    docker = Search({"collections": [["docs", "bge-m3"]]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert docker.calls == []
+
+
 # ── rag_encryption ─────────────────────────────────────────────────────────
 
 
