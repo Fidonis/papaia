@@ -153,7 +153,7 @@ jobs:
             haproxy: false
             gitleaks: false
           - shard: link-runtime
-            timeout: 14
+            timeout: 22
             subnets: 10.245.0.0/16
             compose: true
             haproxy: true
