@@ -196,11 +196,25 @@ def test_a_namespace_taken_elsewhere_refuses_the_register():
         b"[" * 100_000,
         b"#" * (nl.MAX_CATALOG_BYTES + 1),
         b"a: !!python/name:os.system\n",
+        b"a: !!bool foo\n",
+        b"a: !!timestamp foo\n",
+        b'a: !!int ""\n',
+        b"!!map [a]\n",
     ],
 )
 def test_a_register_file_is_parsed_strictly(raw):
     with pytest.raises(nl.InvalidRegister):
         nl.parse_yaml(raw)
+
+
+def test_what_a_foreign_file_says_is_quoted_without_control_characters():
+    hostile = "\x1b[2J\u202eevil"
+    with pytest.raises(nl.InvalidRegister) as unknown:
+        nl.load_catalog_register(register(**{hostile: 1}), PLATFORM)
+    with pytest.raises(nl.InvalidRegister) as unreadable:
+        nl.parse_yaml("a: !\u202eevil x\n".encode())
+    for raised in (unknown, unreadable):
+        assert "\x1b" not in str(raised.value) and "\u202e" not in str(raised.value)
 
 
 def test_a_register_file_is_read_as_yaml():
@@ -248,6 +262,12 @@ def test_the_installation_register_is_read_and_written_back():
 def test_an_installation_register_is_refused_as_a_whole(rows):
     with pytest.raises(nl.InvalidRegister):
         nl.load_installation_register(installation(*rows), PLATFORM)
+
+
+def test_a_register_the_reader_refuses_is_not_written():
+    entry = nl.InstalledName(**installed(ref="x" * 600))
+    with pytest.raises(nl.InvalidRegister):
+        nl.InstallationRegister((entry,)).document()
 
 
 def test_a_json_key_given_twice_is_refused():
@@ -301,10 +321,24 @@ def test_a_merge_after_a_restore_keeps_what_changed_last():
     restored = {"beta": held(OTHER, 10), "gamma": held(CATALOG, 5)}
     merged = nl.merge_tombstones(current, restored)
     assert merged["acme"].changed_at == 20 and merged["gamma"].changed_at == 5
-    assert merged["beta"].lifted
-    lifted = {"acme": held(CATALOG, 20, lifted=True)}
-    tied = nl.merge_tombstones(lifted, {"acme": held(CATALOG, 20)})
-    assert not tied["acme"].lifted
+    released = {"acme": held(CATALOG, 20, lifted=True)}
+    assert nl.merge_tombstones(released, {"acme": held(CATALOG, 10, lifted=True)}) == released
+    older = {"acme": held(CATALOG, 10)}
+    released_later = {"acme": held(CATALOG, 30, lifted=True)}
+    assert nl.merge_tombstones(older, released_later) == released_later
+    newer = {"acme": held(CATALOG, 40)}
+    assert nl.merge_tombstones(newer, {"acme": held(CATALOG, 30, lifted=True)}) == newer
+
+
+def test_a_restore_holds_again_what_the_restore_point_held():
+    # Released since, or held by somebody else since: the realm of the point comes back.
+    point = {"acme": replace(held(CATALOG, 10), audiences=("mcp-acme",))}
+    released = {"acme": nl.Tombstone(CATALOG, 20, True)}
+    taken_over = {"acme": nl.Tombstone(OTHER, 30, False, ("acme-admin",))}
+    for current, roles in ((released, ("acme-user",)), (taken_over, ("acme-user", "acme-admin"))):
+        found = nl.merge_tombstones(current, point)["acme"]
+        assert (found.identity, found.lifted, found.roles) == (CATALOG, False, roles)
+        assert found.audiences == ("mcp-acme",) and found.changed_at == current["acme"].changed_at
 
 
 def test_tombstones_and_provenance_are_read_back():
@@ -313,6 +347,20 @@ def test_tombstones_and_provenance_are_read_back():
     assert nl.load_tombstones(nl.tombstones_document(records)) == records
     origin = {"acme": nl.Provenance(CATALOG, "main", COMMIT, "1.0.0", roles=("acme-user",))}
     assert nl.load_provenance(nl.provenance_document(origin)) == origin
+
+
+@pytest.mark.parametrize("name", ["acme_tools", "Acme.tools"])
+def test_an_add_on_that_is_no_module_name_is_recorded_and_held(name):
+    records = {name: nl.Tombstone(nl.PATH_IDENTITY, 1)}
+    assert nl.load_tombstones(nl.tombstones_document(records)) == records
+    origin = {name: nl.Provenance(nl.PATH_IDENTITY, "path:/srv/x", DIGEST, "")}
+    assert nl.load_provenance(nl.provenance_document(origin)) == origin
+
+
+@pytest.mark.parametrize("name", ["..", "../acme", "a/b", "a\\b", ".hidden", ""])
+def test_a_record_never_names_a_path(name):
+    with pytest.raises(nl.InvalidRegister):
+        nl.tombstones_document({name: nl.Tombstone(nl.PATH_IDENTITY, 1)})
 
 
 @pytest.mark.parametrize(

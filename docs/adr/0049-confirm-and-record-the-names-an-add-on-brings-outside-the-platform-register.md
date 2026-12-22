@@ -73,7 +73,11 @@ Exchange scopes are still built by the kit's `exchange_scope()` only.
 - The platform catalog is recognised by its URL, which the core holds.
 - A catalog register is accepted as a whole or not at all. Its `serial` never goes back.
   Changed namespaces, publisher, contact or key need a new confirmation; a confirmed new
-  key moves the records of the old identity to the new one.
+  key moves the records of the old identity to the new one. For a catalog without a key a
+  refresh records the commit and shows every change of its entries. A refresh and an
+  `addon install` or `upgrade` exclude each other.
+- `detach` is refused while an add-on of the catalog is installed; afterwards its
+  namespaces stay held for that identity.
 - The core fetches Git catalogs itself, over `https` or `ssh`, into a copy only it writes;
   local catalogs are copied there and deployed from the copy. A URL that carries a password
   or a token (`https` takes no user information at all) and a value that starts with `-`
@@ -91,13 +95,13 @@ it declares none, and it comes from the platform catalog or from a directory. Ex
 installations and papaia-manager 1.14.0 keep working.
 
 Any other add-on shows its source, its content hash and its names (roles, including what
-`<ns>-admin` adds to `papaia-admin`, service accounts with roles and audiences, audiences)
-and images. The operator confirms them interactively or with `--accept-names=<hash>`. The
-hash covers all of that and the commit of the catalog register, and it is computed again
-right before deploying. `-y` does not confirm names. Without a terminal and without the
-option the command stops before the first change and prints the hash. This applies to
-`addon install`, `upgrade` and `rollback` and to the add-on stages of `papaia-ctl upgrade`,
-which collect it before anything changes.
+`<ns>-admin` adds to `papaia-admin`, service accounts with roles and audiences, audiences
+with the effects of their tools) and images. The operator confirms them interactively or
+with `--accept-names=<hash>`. The hash covers all of that and the commit of the catalog
+register, and it is computed again right before deploying. `-y` does not confirm names.
+Without a terminal and without the option the command stops before the first change and
+prints the hash. This applies to `addon install`, `upgrade` and `rollback` and to the
+add-on stages of `papaia-ctl upgrade`, which collect it before anything changes.
 
 The content hash covers what an add-on ships. For a Git catalog it is the commit, and the
 files that are deployed are checked against its tree; for a local catalog and a directory
@@ -113,13 +117,12 @@ An upgrade or a rollback never moves an add-on from one strong identity to anoth
 Neither layer grants token exchange, chain-holder status, a platform role, a platform
 audience, realm-management roles or `trust: platform`. A service account of an add-on holds
 roles of its own module and `prefs-read` only and names audiences of its own namespace. An
-attached catalog other than the platform catalog may not bring an add-on with a platform
-module name.
+attached catalog other than the platform catalog may not bring an add-on named like a
+module of the platform register, a component of the compatibility matrix or an add-on that
+serves a platform audience.
 
-The Keycloak client exports of every add-on name clients of its own module (`<module>`,
-`<module>-*`, `mcp-<module>`, `mcp-<module>-*`) or of a platform audience it serves, and no
-other. For an add-on with names of its own no export turns on token exchange or a service
-account or adds roles or audiences to tokens.
+The Keycloak client exports of an add-on name only clients of its own module or of a
+platform audience it serves, and grant nothing this record keeps from the two layers.
 
 These rules bound what names and declarations get in the realm. They do not contain the
 containers of an add-on: whoever installs one vouches for its Compose project.
@@ -152,36 +155,58 @@ sync.
 A migration records where each installed add-on came from. It runs in the apply phase of
 the new version, also on `--resume`, and the first command that needs a missing record
 writes it. A missing record never stops an add-on whose names are all platform names. The
-upgrade preflight only reads; it refuses a name a new kit release registers that an add-on
-already holds.
+upgrade preflight only reads; it refuses a target release that registers or reserves a name
+(a kit name, a service, a profile or a matrix component) an installed add-on already holds,
+which would otherwise make the sync refuse the installation register.
 
 ### Uninstall, held names and forget
 
-Uninstall keeps the module name held for the identity it was installed from. It lists the
-realm roles of the module with their assignments and deletes them after confirmation;
-without a terminal it keeps them unless `--delete-roles` is given. Only roles the core
-manages for the module and no other installed module declares are touched, and a deletion
-that cannot run stays recorded. An upgrade that drops a role handles it the same way.
+Uninstall leaves no client or service account of the add-on in the realm and keeps the
+module name held for the identity it was installed from. It lists the realm roles of the
+module with their assignments and deletes them after confirmation; without a terminal it
+keeps them unless `--delete-roles` is given. Only roles the core manages for the module
+and no other installed module declares are touched, and a deletion that cannot run stays
+recorded. An upgrade that drops a role handles it the same way.
 
 The same strong identity may install the module again. Another identity, or a weak one (a
-directory), needs `papaia-ctl addon forget <module>`, which also removes the module's
-configuration and its bindings in papaia-connect, through the removal that service offers.
-The core never writes into its database. A release of papaia-connect that takes accounts of
-installed add-ons has to offer that removal; `forget` refuses a module with a service
-account only where papaia-connect takes such accounts and offers no removal. A restore
-merges held names and the accepted catalog serials with the restored ones and keeps the
-newer record.
+directory), needs `papaia-ctl addon forget <module>`. It first checks that the realm holds
+nothing of the module, then removes the module's configuration and its bindings in
+papaia-connect, through the removal that service offers, marks the hold as lifted and
+leaves an audit row. The core never writes into the database of papaia-connect. A release
+of papaia-connect that takes accounts of installed add-ons has to offer that removal;
+`forget` refuses a module with a service account only where papaia-connect takes such
+accounts and offers no removal.
+
+A restore brings the realm back as it was at the restore point, so a name held there is
+held again, also when it was released since. Otherwise the newer record counts, as does the
+higher accepted catalog serial. The first sync afterwards reports where the confirmed
+register and the realm differ.
 
 ### Contract generation
 
 Bringing names of its own is contract generation 30. An add-on that does so declares it, so
 that an older core refuses it at the compatibility gate instead of in the realm sync.
 
+### Where this differs from the issues
+
+- The record is 0049; the issues say 0048, which is taken.
+- A migration writes the provenance of existing installations, not the preflight (#902).
+- Drift keeps the realm objects of an add-on instead of skipping the add-on (#902).
+- The installation register lies at `security/names/names-installation.json`, and
+  papaia-connect mounts `security/names/` only, not `security/` (#902).
+- The lists of add-ons that serve a platform audience stay in the core until the kit
+  register carries them (#902).
+- Without a terminal an uninstall keeps the realm roles unless `--delete-roles` is given
+  (#903).
+- `forget` removes bindings in papaia-connect only through a removal that service offers,
+  and keeps the lifted hold as a record (#903).
+
 ## Consequences
 
 - **Positive**: any publisher can ship add-ons without a kit or core release, names are
-  seen and confirmed by the operator, and an uninstalled module's roles cannot pass to a
-  different add-on.
+  seen and confirmed by the operator, and the module name of an uninstalled add-on that has
+  names of its own, or comes from another catalog than the platform's, stays with its
+  source until the operator releases it.
 - **Negative**: papaia-manager 1.14.0 cannot install an add-on with names of its own; the
   core carries a second reader of the two formats until the kit release does; an uninstall
   without a terminal leaves roles behind until they are deleted explicitly. An installed
