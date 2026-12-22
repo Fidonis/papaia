@@ -122,9 +122,12 @@
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
 #                            contact.name, contact.mail, contact.phone, approvals.four_eyes
-#                            (on|off; always on in security profile kritis)
+#                            (on|off; always on in security profile kritis),
+#                            chat.default_tools (webSearch,fileSearch,... or none),
+#                            chat.default_mcp_servers (servers of the chat, or none)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
-#                            branding.logo, contact, contact.mail, contact.phone
+#                            branding.logo, contact, contact.mail, contact.phone,
+#                            chat.default_tools, chat.default_mcp_servers
 #   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
 #                            the Compose overrides you added are from the standard:
 #                            redundant, overriding, conflicting, additive, orphaned;
@@ -307,7 +310,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,300p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,303p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
