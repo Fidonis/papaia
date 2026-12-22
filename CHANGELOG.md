@@ -19,7 +19,9 @@ based on merged pull requests; this file mirrors the published releases.
   gateway configuration only, no longer with the gateway's master key. A collection that
   embeds with any other model is no longer searched or filled; its vectors stay as they are.
   `papaia-ctl doctor rag` now fails and names such models and their collections, and from
-  1.15 on `papaia-ctl upgrade` stops before it changes anything. The upgrade from 1.14 runs
+  1.15 on `papaia-ctl upgrade` stops before it changes anything when the upgrade itself would
+  take away the embedding route of a collection's model, or when the state before it is not
+  known; a model that had no route before is a warning only. The upgrade from 1.14 runs
   the checks of 1.14 and only shows the note. Before it, give an overlay entry that serves
   embeddings under a name of its own `model_info.mode: embedding`. A model of the Admin UI on
   a server outside the stack goes into `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
