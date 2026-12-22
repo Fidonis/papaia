@@ -180,5 +180,8 @@ def apply(
             messages.append(f"{rel}: not archived: {exc}")
             continue
         what = "moved" if result.moved else f"{result.units} redundant key(s) taken out"
-        messages.append(f"{rel}: {what}; the original is in {result.archive}")
+        note = ""
+        if result.audit_error:
+            note = f" (the audit row was not written: {result.audit_error})"
+        messages.append(f"{rel}: {what}; the original is in {result.archive}{note}")
     return messages

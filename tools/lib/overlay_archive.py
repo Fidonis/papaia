@@ -2,7 +2,9 @@
 write it without the units that do nothing (ADR 0039, section 3).
 
 Nothing is deleted. The original goes to `$PAPAIA_CONFIG_DIR/overlay-archive/<timestamp>/<path>`
-with the mode it had, in directories only the owner reads. A whole file is moved there; with
+with the mode it had, in directories only the owner reads (a run as root hands them to the owner
+of the configuration directory, as every other folder it makes there). A whole file is moved
+there; with
 only its redundant units the file is written again without them (its comments are not kept,
 the archived original has them) and the original is copied. One row of the host's audit
 journal says what was archived and where.
@@ -44,6 +46,8 @@ class Result:
     archive: str  # where the original is, relative to the configuration directory
     moved: bool  # the whole file went; otherwise the file stays without `units` units
     units: int = 0
+    # Why the audit row is missing, when the file is archived and the journal did not take it.
+    audit_error: str | None = None
 
 
 # ─── the file ────────────────────────────────────────────────────────────
@@ -185,16 +189,27 @@ def _plain_null(text: str) -> str:
 # ─── archiving ───────────────────────────────────────────────────────────
 
 
+def _hand_over(path: Path, like: os.stat_result) -> None:
+    """A run as root (`sudo papaia-ctl overlay archive`) gives what it made to the owner of the
+    configuration directory (`common.ensure_owned_dir` does the same for folders): the account
+    that runs the stack must read the archived originals, and archive again."""
+    if os.name != "nt" and os.geteuid() == 0:
+        os.chown(path, like.st_uid, like.st_gid, follow_symlinks=False)
+
+
 def _private_dirs(root: Path, target: Path) -> None:
-    """Create `target` below `root`, every directory made for it readable by its owner only."""
+    """Create `target` below `root`, every directory made for it readable by its owner only,
+    and owned by the owner of `root`."""
     missing = []
     here = target
     while here != root and not here.exists():
         missing.append(here)
         here = here.parent
+    owner = root.stat()
     for folder in reversed(missing):
         folder.mkdir(mode=0o700)
         os.chmod(folder, 0o700)
+        _hand_over(folder, owner)
 
 
 def _place(config_dir: Path, rel: str, stamp: str) -> tuple[Path, str]:
@@ -252,13 +267,7 @@ def archive_file(
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     dest, shown = _place(config_dir, rel, stamp)
     before = src.stat()
-    if new_text is None:
-        shutil.move(str(src), str(dest))
-        moved = True
-    else:
-        shutil.copy2(src, dest)
-        _write_like(src, new_text, before)
-        moved = False
+    moved = new_text is None
     result = Result(rel, shown, moved, 0 if paths is None else len(paths))
     row = images._row(
         _AUDIT_OPERATION, _AUDIT_EVENT,
@@ -266,5 +275,17 @@ def archive_file(
          "upgrade_id": upgrade_id},
         correlation,
     )
-    images.append_audit(config_dir, row)
+    if moved:
+        shutil.move(str(src), str(dest))
+    else:
+        shutil.copy2(src, dest)
+    _hand_over(dest, config_dir.stat())
+    if not moved:
+        _write_like(src, new_text, before)
+    # The file is archived by now: a journal that cannot take the row must not make the
+    # command say it failed (the original is in the archive either way).
+    try:
+        images.append_audit(config_dir, row)
+    except (OSError, images.ImageError) as exc:
+        result.audit_error = getattr(exc, "strerror", None) or str(exc)
     return result

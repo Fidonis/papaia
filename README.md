@@ -2793,8 +2793,11 @@ file as `overlay drift` names it (`overlay/ai/litellm/config.yaml`,
 kept) and a file with nothing left is moved. Nothing is deleted: the original goes to
 `$PAPAIA_CONFIG_DIR/overlay-archive/<timestamp>/<path>` with the mode it had, in directories
 only its owner reads, and one row of the host's audit journal (event `overlay_archive`) says
-what and where. It asks for a yes on a terminal; without one it needs `-y`. A generated file is
-refused. The services that read the file are recreated at the next `setup` or `start`.
+what and where. Run with `sudo`, the folders and the archived file belong to the owner of the
+configuration directory, not to root. A journal that cannot take the row does not undo the
+archive: the command prints the warning and exits 0. It asks for a yes on a terminal; without
+one it needs `-y`. A generated file is refused. The services that read the file are recreated
+at the next `setup` or `start`.
 
 **At an upgrade.** Stage 0 compares the files with the standard of the target release (the
 installed release's code against the target's tree, as the rest of stage 0) and adds to the
