@@ -16,8 +16,9 @@ import pytest
 
 from lib import name_layers as nl
 from lib import realm_sync as rs
+from tests.realm_fake import FakeRealm
 from tests.test_name_layers import CATALOG, COMMIT, DIGEST, installation
-from tests.test_realm_sync import _pairings
+from tests.test_realm_sync import _pairings, _studio
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX modes and links")
 needs_kit = pytest.mark.skipif(sys.version_info < (3, 12), reason="papaia-kit needs Python 3.12")
@@ -243,3 +244,228 @@ def test_only_the_form_of_an_add_on_audience_may_be_dormant(config_dir, audience
     register = rs.load_register(config_dir=config_dir)
 
     assert not register.dormant_audience(audience)
+
+
+# ─── the realm ───────────────────────────────────────────────────────────
+
+
+def _account(**changes) -> dict:
+    account = {
+        "id": ACCOUNT,
+        "purpose": {"de": "Abgleich", "en": "Synchronisation"},
+        "owner_sub": "dora",
+        "deputy_sub": "anna",
+        "roles": ["acme-user"],
+        "audiences": [AUDIENCE],
+        "effects": ["read"],
+        "realm_management_roles": [],
+        "credential": "private_key_jwt",
+    }
+    account.update(changes)
+    return account
+
+
+def _acme(**changes) -> rs.Module:
+    entry = {
+        "id": "acme.mcp",
+        "kind": "mcp",
+        "audience": AUDIENCE,
+        "identity": ["person", "service"],
+        "roles": [{"name": role} for role in ROLES],
+        "ui": [{"id": "acme", "visible_for_roles": ["acme-user"]}],
+        "service_accounts": [_account()],
+    }
+    entry.update(changes)
+    return rs.Module("acme", [{k: v for k, v in entry.items() if v is not None}], {})
+
+
+@pytest.fixture
+def register(config_dir) -> rs.Register:
+    _write_register(config_dir, *_rows())
+    return rs.load_register(config_dir=config_dir)
+
+
+def _gateway(register: rs.Register) -> list[rs.Pairing]:
+    row = {
+        "client": "papaia-studio-gateway", "audience": AUDIENCE, "effects": ["r"],
+        "state": "confirmed",
+    }  # fmt: skip
+    return rs.parse_pairings({"format": rs.PAIRINGS_FORMAT, "pairings": [row]}, register)
+
+
+@pytest.fixture
+def run(tmp_path):
+    """The reconcile with the key folder and the master admin service accounts need."""
+    keys = rs.keystore(tmp_path / "keys")
+
+    def reconcile(realm: FakeRealm, plan: rs.Plan) -> list[rs.Change]:
+        return rs.reconcile(realm.call, plan, apply=True, keys=keys, master=realm.call)
+
+    return reconcile
+
+
+@pytest.fixture
+def synced(run):
+    def first(plan: rs.Plan) -> FakeRealm:
+        realm = FakeRealm()
+        run(realm, plan)
+        assert run(realm, plan) == []
+        return realm
+
+    return first
+
+
+def _deletes(changes: list[rs.Change]) -> list[str]:
+    return [f"{c.kind} {c.name}" for c in changes if c.effect == "delete"]
+
+
+@needs_kit
+def test_the_sync_creates_the_confirmed_names_of_an_installed_add_on(register, synced):
+    plan = rs.build_plan(register, [_studio(), _acme()], _gateway(register))
+    realm = synced(plan)
+
+    assert not plan.warnings and not plan.held_accounts
+    assert set(ROLES) <= set(realm.roles)
+    assert plan.admin_members >= {"acme-admin"}
+    assert plan.clients[AUDIENCE].kind == "bearer"
+    assert not plan.clients[AUDIENCE].token_exchange
+    scope = f"aud-{AUDIENCE}"
+    assert plan.exchange_scopes[scope] == AUDIENCE
+    assert plan.clients[ACCOUNT].optional_scopes == {scope}
+    assert plan.clients[ACCOUNT].role_scope == {"acme-user"}
+    assert scope in plan.clients["papaia-studio-gateway"].optional_scopes
+
+
+@needs_kit
+def test_an_account_of_an_installed_add_on_keeps_its_own_roles_and_audiences(register):
+    wanted = _account(
+        roles=["acme-user", "prefs-read", "studio-member"],
+        audiences=[AUDIENCE, "papaia-prefs", "mcp-paperless"],
+    )
+    plan = rs.build_plan(register, [_studio(), _acme(service_accounts=[wanted])], [])
+
+    assert plan.clients[ACCOUNT].role_scope == {"acme-user", "prefs-read"}
+    assert plan.clients[ACCOUNT].optional_scopes == {f"aud-{AUDIENCE}"}
+    notes = "\n".join(plan.notes)
+    assert "role 'studio-member' is not assigned" in notes
+    assert "audience 'papaia-prefs' is not assigned" in notes
+    assert "audience 'mcp-paperless' is not assigned" in notes
+
+
+def test_a_platform_add_on_does_not_serve_the_audience_of_an_installed_one(register):
+    flow = rs.Module("papaia-flow", [{"id": "x", "audience": AUDIENCE}], {})
+    plan = rs.build_plan(register, [flow], [])
+
+    assert AUDIENCE not in plan.clients
+    assert any("belongs to the add-on acme" in note for note in plan.notes)
+
+
+@needs_kit
+def test_an_installed_add_on_does_not_serve_a_platform_audience(register):
+    acme = _acme()
+    acme.exposes.append({"id": "acme.gate", "audience": "mcp-paperless"})
+    plan = rs.build_plan(register, [acme], [])
+
+    assert plan.paperless_roles is None
+    assert any("mcp-paperless" in n and n.endswith("ignored") for n in plan.notes)
+
+
+@needs_kit
+def test_an_installed_add_on_puts_only_its_own_roles_into_the_token_scope(register):
+    ui = [{"id": "acme", "visible_for_roles": ["acme-user", "studio-member", "nowhere-user"]}]
+    plan = rs.build_plan(register, [_studio(), _acme(ui=ui)], _gateway(register))
+
+    scope = plan.clients["papaia-studio-gateway"].role_scope
+    assert "acme-user" in scope
+    assert "nowhere-user" not in scope
+    assert sum("visible_for_roles" in note for note in plan.notes) == 2
+
+
+DRIFT = {
+    "new-role": lambda: {"roles": [{"name": r} for r in (*ROLES, "acme-boss")]},
+    "new-account": lambda: {"service_accounts": [_account(), _account(id="svc-acme-more")]},
+    "lost-account": lambda: {"service_accounts": []},
+    "lost-audience": lambda: {"audience": None, "identity": None},
+    "lost-everything": lambda: {
+        "audience": None, "identity": None, "roles": [], "service_accounts": [],
+    },
+    "platform-only": lambda: {
+        "audience": "mcp-paperless", "roles": [], "service_accounts": [],
+    },
+    "other-audience": lambda: {"audience": "mcp-acme-new"},
+    "broken-identity": lambda: {"identity": "everyone", "service_accounts": []},
+}  # fmt: skip
+
+
+@needs_kit
+@pytest.mark.parametrize("paired", [True, False], ids=["paired", "unpaired"])
+@pytest.mark.parametrize("change", sorted(DRIFT))
+def test_an_add_on_that_drifted_keeps_its_realm_objects_and_gets_nothing_new(
+    register, change, paired, run, synced
+):
+    pairings = _gateway(register) if paired else []
+    realm = synced(rs.build_plan(register, [_studio(), _acme()], pairings))
+    before = set(realm.roles)
+
+    plan = rs.build_plan(register, [_studio(), _acme(**DRIFT[change]())], pairings)
+    changes = run(realm, plan)
+
+    assert len(plan.warnings) == 1 and plan.warnings[0].startswith("add-on acme differs")
+    assert plan.held_accounts == {ACCOUNT}
+    assert _deletes(changes) == []
+    assert not [c for c in changes if c.action.startswith("create")]
+    assert set(realm.roles) == before
+    assert ACCOUNT not in plan.clients and "svc-acme-more" not in plan.clients
+    assert run(realm, plan) == []
+
+
+@needs_kit
+def test_a_drifted_add_on_leaves_the_others_to_the_sync(register, run, synced):
+    realm = synced(rs.build_plan(register, [_acme()], []))
+    changes = run(realm, rs.build_plan(register, [_studio(), _acme(service_accounts=[])], []))
+
+    assert "studio-member" in realm.roles
+    assert _deletes(changes) == []
+
+
+@needs_kit
+def test_a_person_policy_of_a_drifted_audience_stays(register, run, synced):
+    person = _acme(identity=["person"], service_accounts=[])
+    realm = synced(rs.build_plan(register, [_studio(), person], _gateway(register)))
+    policies = {p["name"] for p in realm.policies}
+    assert any(AUDIENCE in name for name in policies)
+
+    # Drifted and relaxed: the manifest now admits services for the audience.
+    relaxed = _acme(identity=["person", "service"], service_accounts=[], roles=[])
+    changes = run(realm, rs.build_plan(register, [_studio(), relaxed], _gateway(register)))
+
+    assert _deletes(changes) == []
+    assert {p["name"] for p in realm.policies} == policies
+
+
+def test_an_add_on_with_confirmed_names_is_loaded_without_a_declaration(config_dir, monkeypatch):
+    addon = {"name": "acme", "path": "acme"}
+    monkeypatch.setattr(rs.deployment, "load", lambda _: {"addons": [addon]})
+    monkeypatch.setattr(rs.deployment, "active_addons", lambda doc: doc["addons"])
+    monkeypatch.setattr(rs.deployment, "resolve_addon_path", lambda *a: config_dir)
+    monkeypatch.setattr(rs.deployment, "load_addon_manifest", lambda _: ({"name": "acme"}, ""))
+    monkeypatch.setattr(rs, "core_profile_modules", lambda *a: [])
+
+    assert rs.load_modules(config_dir, config_dir) == []
+    loaded = rs.load_modules(config_dir, config_dir, None, frozenset({"acme"}))
+    assert [(m.name, m.exposes) for m in loaded] == [("acme", [])]
+
+
+@pytest.mark.parametrize("damage", BROKEN, ids=lambda f: f.__name__[7:])
+def test_the_realm_sync_changes_nothing_with_a_register_it_cannot_use(
+    config_dir, damage, monkeypatch, capsys
+):
+    damage(_write_register(config_dir, *_rows()))
+    monkeypatch.setattr(
+        rs.kcs, "_admin_connection", lambda *a: pytest.fail("the realm was reached")
+    )
+
+    assert rs.sync({"": {}}, config_dir, config_dir) == 2
+    error = capsys.readouterr().err
+    assert "Realm sync refused" in error and "names-installation.json" in error
+    assert "Nothing was changed" in error
