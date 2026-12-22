@@ -192,7 +192,7 @@ If you believe an exception is justified, please open an issue first to discuss 
 
 ## Trademarks
 
-"Fidonis" and "papAIa" are trademarks of Fidonis GmbH (in Gruendung). See [TRADEMARK.md](TRADEMARK.md) for the rules on how you may and may not use them. The MIT license grants you broad rights to the code; the trademark notice governs the project's name and identity.
+"Fidonis" and "papAIa" are trademarks of Fidonis GmbH. See [TRADEMARK.md](TRADEMARK.md) for the rules on how you may and may not use them. The MIT license grants you broad rights to the code; the trademark notice governs the project's name and identity.
 
 ---
 
