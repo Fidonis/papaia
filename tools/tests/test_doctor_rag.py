@@ -162,7 +162,10 @@ class Search(Docker):
     """Docker with the search server's `docker exec` answering `answer`."""
 
     def __init__(self, answer: object, exec_code: int = 0):
-        super().__init__({}, {})
+        # The search server sits on an internal network only, so the network check of the
+        # profile passes and only the collections decide.
+        super().__init__({"papaia-qdrant-mcp-1": ["papaia_papaia-rag-net"]},
+                         {"papaia_papaia-rag-net": True})  # fmt: skip
         self.answer = answer
         self.exec_code = exec_code
 
@@ -193,7 +196,7 @@ def test_a_collection_on_a_model_without_a_route_fails(tmp_path, containers):
             "gateway configuration: bge-m3 (collection docs)") in result.summary
     assert "docs/rag.md#embedding-models-at-the-upgrade" in result.summary
     assert result.details["unrouted_embedding_models"] == {"bge-m3": ["docs"]}
-    [exec_call] = docker.calls
+    [exec_call] = [c for c in docker.calls if c[:2] == ["docker", "exec"]]
     assert exec_call[3:6] == ["python", "-I", "-c"]
 
 
@@ -231,7 +234,7 @@ def test_a_search_server_this_host_does_not_run_is_not_asked(tmp_path, container
     docker = Search({"collections": [["docs", "bge-m3"]]})
     result = doctor.check_rag(_ctx(config, docker))
     assert result.status == doctor.PASS, result.summary
-    assert docker.calls == []
+    assert [c for c in docker.calls if c[:2] == ["docker", "exec"]] == []
 
 
 def test_without_the_gateway_the_collections_are_not_asked(tmp_path, containers):
@@ -240,7 +243,7 @@ def test_without_the_gateway_the_collections_are_not_asked(tmp_path, containers)
     docker = Search({"collections": [["docs", "bge-m3"]]})
     result = doctor.check_rag(_ctx(config, docker))
     assert result.status == doctor.PASS, result.summary
-    assert docker.calls == []
+    assert [c for c in docker.calls if c[:2] == ["docker", "exec"]] == []
 
 
 # ── rag_encryption ─────────────────────────────────────────────────────────
