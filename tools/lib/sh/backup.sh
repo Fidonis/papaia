@@ -960,6 +960,14 @@ cmd_restore() {
         fi
     fi
 
+    # The names uninstalled add-ons hold outlive the replacement of the configuration
+    # directory: kept in state/ and merged after the last archive (lib/addon_forget.py). A
+    # run cut off in between is completed by the next start.
+    if [ "$has_configdir" -eq 1 ]; then
+        py_cli names-restore-stash \
+            || warn "Names held by uninstalled add-ons may not survive this restore."
+    fi
+
     local i failed=0 keycloak_restored=0
     for i in "${!kinds[@]}"; do
         _restore_step artifact "${targets[$i]}" begin
@@ -1009,6 +1017,11 @@ cmd_restore() {
 
     # The key is not needed after the last archive.
     _RESTORE_IDENTITIES=""
+
+    if [ "$has_configdir" -eq 1 ]; then
+        py_cli names-restore-merge \
+            || warn "Names held by uninstalled add-ons are merged at the next start."
+    fi
 
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"

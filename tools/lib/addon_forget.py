@@ -68,6 +68,10 @@ CONNECT_ADDON_ACCOUNTS: tuple[int, int, int] | None = None
 _CONNECT_COMPOSE = Path("src") / "infra" / "connect" / "docker-compose.yml"
 _CONNECT_IMAGE = re.compile(r"papaia-connect:(\d+)\.(\d+)\.(\d+)")
 
+# Where a restore on one host keeps the held names while it replaces the configuration
+# directory: below state/, which it leaves alone (lib/sh/backup.sh).
+_RESTORE_COPY = Path("state") / "names-restore" / "names-tombstones.json"
+
 # What a state file that cannot be used raises.
 STATE_ERRORS = (name_layers.StateError, name_layers.InvalidRegister, OSError)
 
@@ -539,7 +543,11 @@ def review(
                 f"the client '{client_id}', imported from the add-on's export, stays in the "
                 "realm; delete it in Keycloak if nothing else uses it"
             )
-    if not names.roles and not (manifest or {}).get("exposes"):
+    # An installed add-on that never declared anything has no roles to look for. Once it is
+    # gone the realm is always asked: a role it dropped earlier is only known there.
+    if entry and not names.roles and not (manifest or {}).get("exposes"):
+        # An empty list, so that `settle` does not ask Keycloak either.
+        plan_file.write_text(json.dumps({"roles": []}), encoding="utf-8")
         return DONE
     if _external(config_dir):
         if names:
@@ -656,14 +664,15 @@ def settle(
     shown = _read_plan(plan_file)
     waiting, asked, complete = set(held.roles), True, True
     external = _external(config_dir)
-    if not external and (names.roles or shown):
+    # `shown` is None when the roles could not be listed: then the realm is asked here.
+    if not external and (names.roles or shown is None or shown):
         if needed.unreadable:
             _warn(
                 f"no realm role of '{module}' is deleted: what other modules need cannot be "
                 f"read ({'; '.join(needed.unreadable)})"
             )
             waiting |= set(shown or ())
-            complete = False
+            asked = complete = False
         else:
             try:
                 if delete and shown is None:
@@ -716,6 +725,8 @@ def settle(
             f"realm role(s) of '{module}' stay: {', '.join(sorted(waiting))}. To delete them "
             f"with their assignments, run 'papaia-ctl addon uninstall {module} --delete-roles'"
         )
+    elif delete and not complete:
+        _warn(f"run 'papaia-ctl addon uninstall {module} --delete-roles' again later")
     if owed:
         _warn(
             f"the realm sync has not removed everything of '{module}' yet; it does so on the "
@@ -884,6 +895,62 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
     return DONE
 
 
+# ─── restore ─────────────────────────────────────────────────────────────
+
+
+def _restore_copy(config_dir: Path) -> dict[str, name_layers.Tombstone]:
+    doc = _document(config_dir, config_dir / _RESTORE_COPY)
+    return {} if doc is None else name_layers.load_tombstones(doc)
+
+
+def held_before_restore(config_dir: Path) -> dict[str, name_layers.Tombstone]:
+    """The tombstones a restore must not lose: the current ones and those of a copy left by a
+    run that was cut off. A file that cannot be read is named and counts as empty; it never
+    stops a restore."""
+    if not config_dir.is_dir():
+        return {}
+    found: list[dict[str, name_layers.Tombstone]] = []
+    for load in (_restore_copy, tombstones):
+        try:
+            found.append(load(config_dir))
+        except STATE_ERRORS as exc:
+            _warn(f"held add-on names cannot be read and may be lost by the restore: {exc}")
+            found.append({})
+    # The copy is the state before the cut-off run; the file may be its restore point already.
+    before, on_disk = found
+    return name_layers.merge_tombstones(before, on_disk)
+
+
+def keep_for_restore(config_dir: Path) -> None:
+    """`names-restore-stash`: write the copy before the configuration directory is replaced."""
+    held = held_before_restore(config_dir)
+    if not held:
+        return
+    with name_layers.lock(config_dir):
+        name_layers.write_state(
+            config_dir, config_dir / _RESTORE_COPY, name_layers.tombstones_document(held)
+        )
+
+
+def merge_after_restore(
+    config_dir: Path, held: dict[str, name_layers.Tombstone] | None = None
+) -> None:
+    """Merge the tombstones from before a restore (`held`, or the copy on disk) into the
+    restored ones, keeping what name_layers.merge_tombstones keeps, and drop the copy."""
+    copy = config_dir / _RESTORE_COPY
+    if held is None:
+        if not copy.is_file():
+            return
+        held = _restore_copy(config_dir)
+    if held:
+        with name_layers.lock(config_dir):
+            restored = tombstones(config_dir)
+            merged = name_layers.merge_tombstones(held, restored)
+            if merged != restored:
+                _write_tombstones(config_dir, merged)
+    copy.unlink(missing_ok=True)
+
+
 # ─── commands (lib/cli.py) ───────────────────────────────────────────────
 
 
@@ -937,3 +1004,23 @@ def cmd_step(args: argparse.Namespace) -> int:
         answer = {"format": FORMAT, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(answer))
     return 0
+
+
+def cmd_restore_stash(args: argparse.Namespace) -> int:
+    config_dir, _ = _paths(args)
+    try:
+        keep_for_restore(config_dir)
+    except STATE_ERRORS as exc:
+        print(f"ERROR: the held add-on names cannot be kept: {exc}", file=sys.stderr)
+        return 1
+    return DONE
+
+
+def cmd_restore_merge(args: argparse.Namespace) -> int:
+    config_dir, _ = _paths(args)
+    try:
+        merge_after_restore(config_dir)
+    except STATE_ERRORS as exc:
+        print(f"ERROR: the held add-on names are not merged yet: {exc}", file=sys.stderr)
+        return 1
+    return DONE

@@ -5348,6 +5348,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_forget.add_argument("--apply", action="store_true")
     p_addon_forget.set_defaults(func=addon_forget.cmd_forget)
 
+    # A restore keeps the held names across the replacement of the configuration directory.
+    p_names_stash = sub.add_parser("names-restore-stash")
+    p_names_stash.set_defaults(func=addon_forget.cmd_restore_stash)
+    p_names_merge = sub.add_parser("names-restore-merge")
+    p_names_merge.set_defaults(func=addon_forget.cmd_restore_merge)
+
     # The admin step of the two above; its request comes on standard input.
     p_roles_step = sub.add_parser(addon_forget.STEP)
     p_roles_step.set_defaults(func=addon_forget.cmd_step)

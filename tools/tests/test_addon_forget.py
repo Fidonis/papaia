@@ -380,6 +380,33 @@ def test_keycloak_down_records_the_roles_and_the_next_run_deletes_them(world: Wo
     assert af.provenance(world.config) == {}
 
 
+def test_a_realm_that_was_never_asked_counts_as_not_done(world: World) -> None:
+    world.install("acme", _exposes())  # no role declared: the realm may still hold one
+    record = name_layers.Provenance(name_layers.PATH_IDENTITY, "v1", "b" * 40, "1.0.0")
+    world.state(
+        name_layers.provenance_path(world.config),
+        name_layers.provenance_document({"acme": record}),
+    )
+    world.realm.down = True
+    assert world.review("acme") == af.UNLISTED
+    world.uninstall("acme")
+    world.synced("acme")
+
+    assert world.settle("acme", delete=True) == 1
+
+    assert "acme" in af.provenance(world.config)
+
+
+def test_an_addon_that_declares_nothing_does_not_need_keycloak(world: World) -> None:
+    world.install("plain")
+    world.realm.down = True  # the fake admin path refuses every call
+    assert world.review("plain") == af.DONE
+    world.uninstall("plain")
+    world.synced("plain")
+
+    assert world.settle("plain", delete=True) == 0
+
+
 def test_the_installation_register_is_emptied_and_kept(world: World) -> None:
     _acme(world)
     row = name_layers.InstalledName(
@@ -458,6 +485,25 @@ def test_a_name_outside_the_naming_rule_is_held_and_released(world: World) -> No
     assert world.forget("acme_tools", apply=True) == af.DONE
     assert world.tombstone("acme_tools").lifted
     assert world.forget("../acme", apply=True) == af.DONE  # nothing is held under a path
+
+
+def test_a_role_only_the_realm_knows_can_still_be_deleted(world: World) -> None:
+    world.install("acme", _exposes())
+    world.realm.down = True
+    world.review("acme")
+    world.uninstall("acme")
+    world.synced("acme")
+    world.settle("acme", delete=False)
+    world.realm.down = False
+    # Dropped by an upgrade before the uninstall: neither the tombstone nor a record has it.
+    world.realm.add("acme-old", "acme")
+    assert world.forget("acme", apply=True) == af.REFUSED
+
+    assert world.review("acme") == af.CONFIRM
+    assert world.settle("acme", delete=True) == 0
+
+    assert world.realm.deleted == ["acme-old"]
+    assert world.forget("acme", apply=True) == af.DONE
 
 
 def test_forget_refuses_an_installed_addon(world: World) -> None:
@@ -583,6 +629,122 @@ def test_the_admin_step_reports_instead_of_failing(
 
 def test_the_step_is_an_admin_command() -> None:
     assert af.STEP in af.keycloak_admin_path.ADMIN_COMMANDS
+
+
+# ─── restore ─────────────────────────────────────────────────────────────
+
+
+def _held(world: World, name: str, changed_at: int, *, lifted: bool = False) -> None:
+    records = af.tombstones(world.config)
+    records[name] = name_layers.Tombstone(name_layers.PATH_IDENTITY, changed_at, lifted)
+    world.state(
+        name_layers.tombstones_path(world.config), name_layers.tombstones_document(records)
+    )
+
+
+def _replace_config(world: World, *held: tuple[str, int]) -> None:
+    """What unpacking a restore point does to the state: everything but state/ goes."""
+    name_layers.tombstones_path(world.config).unlink()
+    for name, changed_at in held:
+        _held(world, name, changed_at)
+
+
+def test_a_restore_keeps_the_names_held_since_the_restore_point(world: World) -> None:
+    _held(world, "newer", 200)
+    af.keep_for_restore(world.config)
+    _replace_config(world, ("older", 100))
+
+    af.merge_after_restore(world.config)
+
+    assert set(af.tombstones(world.config)) == {"older", "newer"}
+    assert not (world.config / "state" / "names-restore" / "names-tombstones.json").exists()
+    af.merge_after_restore(world.config)  # no copy: nothing to do
+    assert set(af.tombstones(world.config)) == {"older", "newer"}
+
+
+def test_a_repeated_restore_keeps_the_copy_of_the_cut_off_one(world: World) -> None:
+    _held(world, "newer", 200)
+    af.keep_for_restore(world.config)
+    _replace_config(world, ("older", 100))
+    # Cut off before the merge; the second run keeps what both know.
+    af.keep_for_restore(world.config)
+    _replace_config(world, ("older", 100))
+
+    af.merge_after_restore(world.config)
+
+    assert set(af.tombstones(world.config)) == {"older", "newer"}
+
+
+def test_the_cut_off_copy_counts_as_the_state_before_the_restore(world: World) -> None:
+    _held(world, "acme", 200, lifted=True)  # released after the restore point was taken
+    af.keep_for_restore(world.config)
+    _replace_config(world, ("acme", 100))  # unpacked, then cut off
+    af.keep_for_restore(world.config)
+    _replace_config(world, ("acme", 100))
+
+    af.merge_after_restore(world.config)
+
+    # The realm of the restore point is back, so the name is held again.
+    assert not af.tombstones(world.config)["acme"].lifted
+
+
+def test_an_unreadable_file_does_not_stop_a_restore(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    path = name_layers.tombstones_path(world.config)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+
+    af.keep_for_restore(world.config)
+
+    assert "may be lost by the restore" in capsys.readouterr().err
+
+
+def test_a_restore_onto_a_new_host_has_nothing_to_keep(tmp_path: Path) -> None:
+    af.keep_for_restore(tmp_path / "missing")
+
+    assert not (tmp_path / "missing").exists()
+
+
+# A whole restore point: its first artifact is the configuration directory.
+_WHOLE_POINT = """
+base="$(declare -f py_cli)"
+eval "base_$base"
+py_cli() {
+    if [ "$1" = restore-resolve ]; then
+        printf 'SNAPSHOT\\t%s\\nID\\tp1\\n' "$CONFIG_DIR/../backups/p1"
+        printf 'configdir\\tc.tar.gz\\t%s\\tcore\\n' "$CONFIG_DIR"
+    else
+        base_py_cli "$@"
+    fi
+}
+cmd_restore -y
+"""
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+def test_a_whole_restore_keeps_the_names_before_the_first_archive(tmp_path: Path) -> None:
+    from test_post_restore import _bash
+
+    done, calls = _bash(tmp_path, _WHOLE_POINT)
+
+    assert done.returncode == 0, done.stderr
+    assert (
+        _at(calls, "py_cli names-restore-stash")
+        < _at(calls, "artifact c.tar.gz")
+        < _at(calls, "py_cli names-restore-merge")
+        < _at(calls, "cmd_start")
+    )
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+def test_a_restore_without_the_configuration_leaves_the_names_alone(tmp_path: Path) -> None:
+    from test_post_restore import _bash
+
+    done, calls = _bash(tmp_path, "cmd_restore -y --only=volume:papaia_v")
+
+    assert done.returncode == 0, done.stderr
+    assert not any("names-restore" in c for c in calls)
 
 
 # ─── the shell ───────────────────────────────────────────────────────────

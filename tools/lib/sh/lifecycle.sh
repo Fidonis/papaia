@@ -420,6 +420,11 @@ cmd_start() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # Left by a restore that was cut off before it merged the held add-on names.
+    if [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ]; then
+        py_cli names-restore-merge \
+            || warn "Names held by uninstalled add-ons are not merged yet; see above."
+    fi
 
     local mode
     mode="$(_topology_mode)" || exit 3

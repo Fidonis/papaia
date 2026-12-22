@@ -2120,6 +2120,9 @@ generated secret, the allow-lists of its audiences and the keys of its service a
 Volumes that were kept cannot be used with newly generated secrets. papaia-connect offers no
 removal of the bindings and keys of a service; those stay, and `forget` says so.
 
+A restore of the configuration keeps the names held since the restore point. A name released
+after that point is held again, because the realm of the restore point comes back with it.
+
 #### Tool servers outside the suite in the chat
 
 The chat reaches the tool server of a module of the suite directly. An add-on outside the
