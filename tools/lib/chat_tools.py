@@ -9,32 +9,36 @@ it. The render gives every spec of the merged librechat.yaml
 - the built-in tools of `chat.default_tools`, unless the spec sets the flag itself
   (`webSearch: false` in the overlay keeps web search off for that spec). A tool whose
   service is a profile of its own (web search) is only set while that profile is on for the
-  installation: it would fail in every chat it is preselected in;
+  installation: it would fail in every chat it is preselected in. The default holds no web
+  search where the security profile says so (lib/security_profile.py, `kritis`); a value
+  the operator sets does;
 - the tool servers of `chat.default_mcp_servers`, after the servers the spec names itself,
   but only where the spec's model may receive what the server returns: the highest data
   class of the server's operations (platform catalog, after the operator's ceilings) must
-  not be above the class of the model's route (`max_class` of the alias in the catalog's
-  `models`). LibreChat sends no class with a request, so the gateway cannot tell a tool
+  not be above the class of the model's route in the gateway configuration this render
+  writes. LibreChat sends no class with a request, so the gateway cannot tell a tool
   result from what a person typed; the preselection is where the rule can hold. A server
-  the catalog does not describe counts as `professional_secret`, a model the catalog does
-  not list as the lowest class. A named server the merged file does not define (its add-on
-  was removed) is left out and reported; it is preselected again once it is back.
+  the catalog does not describe counts as `professional_secret`. A model without a route,
+  and a spec whose endpoint does not lead to the gateway, count as the lowest class. A
+  named server the merged file does not define (its add-on was removed) is left out and
+  reported; it is preselected again once it is back.
 
 Both settings are kept in `overlay/platform/chat.yaml` and changed with `papaia-ctl settings
 set|unset` (lib/settings.py), which the manager's Installation tab calls. Without a value the
-default applies: web search and file search, no tool server.
+default applies: web search (see above) and file search, no tool server.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from . import catalog, common, model_routes
+from . import catalog, common, model_routes, rag_chat, security_profile
 
 logger = logging.getLogger(__name__)
 
@@ -144,9 +148,37 @@ def stored_servers(config_dir: Path) -> list[str] | None:
     return None if SERVERS_FIELD not in data else _checked_servers(data[SERVERS_FIELD])
 
 
+def web_search_by_default(config_dir: Path) -> bool:
+    """Whether the default holds web search. An unknown security profile reads as no: the
+    render and `settings` report the value itself."""
+    try:
+        profile = security_profile.load(common.parse_env_file(config_dir / ".env"))
+    except security_profile.ProfileError:
+        return False
+    return profile.chat_web_search_default
+
+
+def default_tools(config_dir: Path) -> list[str]:
+    """The tools in effect while the operator chose none."""
+    web = web_search_by_default(config_dir)
+    return [t for t in DEFAULT if web or t != "webSearch"]
+
+
 def in_effect(config_dir: Path) -> list[str]:
     chosen = stored(config_dir)
-    return list(DEFAULT) if chosen is None else chosen
+    return default_tools(config_dir) if chosen is None else chosen
+
+
+def web_search_notice(config_dir: Path) -> str | None:
+    """A note for the operator whose setting preselects web search where the security
+    profile's default does not."""
+    if "webSearch" not in (stored(config_dir) or []) or web_search_by_default(config_dir):
+        return None
+    return (
+        f"{SETTING_KEY} preselects web search, which this security profile leaves out by "
+        "default: queries the model builds from a chat leave the installation. "
+        f"'papaia-ctl settings unset {SETTING_KEY}' returns to the default."
+    )
 
 
 def updated(config_dir: Path, key: str, values: list[str] | None) -> bytes | None:
@@ -192,13 +224,17 @@ def _norm(url: object) -> str:
     return str(url).rstrip("/") if isinstance(url, str) else ""
 
 
-def _classes(doc: dict | None) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """From the catalog: class by audience, class by address, class by model alias."""
+def _raise_to(classes: dict[str, str], key: str, cls: str) -> None:
+    classes[key] = model_routes.highest([cls, classes.get(key, cls)])
+
+
+def _classes(doc: dict | None) -> tuple[dict[str, str], dict[str, str]]:
+    """From the catalog: class by audience and class by address, the highest of several
+    entries."""
     by_audience: dict[str, str] = {}
     by_address: dict[str, str] = {}
-    models: dict[str, str] = {}
     if doc is None:
-        return by_audience, by_address, models
+        return by_audience, by_address
     for entry in doc.get("services") or []:
         if not isinstance(entry, dict) or entry.get("kind") != "mcp":
             continue
@@ -206,17 +242,14 @@ def _classes(doc: dict | None) -> tuple[dict[str, str], dict[str, str], dict[str
         if cls is None:
             continue
         if entry.get("audience"):
-            by_audience[str(entry["audience"])] = cls
+            _raise_to(by_audience, str(entry["audience"]), cls)
         if entry.get("address"):
-            by_address[_norm(entry["address"])] = cls
-    for model in doc.get("models") or []:
-        if isinstance(model, dict) and model.get("alias") and model.get("max_class"):
-            models[str(model["alias"])] = str(model["max_class"])
-    return by_audience, by_address, models
+            _raise_to(by_address, _norm(entry["address"]), cls)
+    return by_audience, by_address
 
 
 def _servers_of(merged: dict, doc: dict | None) -> list[Server]:
-    by_audience, by_address, _models = _classes(doc)
+    by_audience, by_address = _classes(doc)
     servers = merged.get("mcpServers")
     if not isinstance(servers, dict):
         return []
@@ -269,6 +302,10 @@ def _specs(merged: object) -> list[dict]:
     return [s for s in items if isinstance(s, dict)] if isinstance(items, list) else []
 
 
+def has_specs(merged: object) -> bool:
+    return bool(_specs(merged))
+
+
 def apply(merged: object, tools: list[str]) -> object:
     """Every model spec with the tools it does not set itself. A spec that sets a flag keeps
     it, `false` included; a file without model specs stays as it is."""
@@ -278,8 +315,12 @@ def apply(merged: object, tools: list[str]) -> object:
     return merged
 
 
-def apply_servers(merged: object, config_dir: Path, repo_root: Path) -> object:
-    """Every model spec with the chosen tool servers its model may receive (see above)."""
+def apply_servers(
+    merged: object, config_dir: Path, repo_root: Path, routes: Callable[[], dict[str, str]]
+) -> object:
+    """Every model spec with the chosen tool servers its model may receive (see above).
+    `routes` gives model name -> class of the gateway configuration this render writes;
+    it is only asked while servers are chosen."""
     chosen = stored_servers(config_dir)
     specs = _specs(merged)
     if not chosen or not specs or not isinstance(merged, dict):
@@ -292,11 +333,14 @@ def apply_servers(merged: object, config_dir: Path, repo_root: Path) -> object:
             "%s: the chat has no MCP server %s; left out until it is back",
             SERVERS_KEY, ", ".join(missing),
         )
-    _a, _b, models = _classes(doc)
+    models = routes()
+    gateway = rag_chat.gateway_endpoints(merged)
     lowest = model_routes.scale()[0]
     for spec in specs:
         preset = spec.get("preset") if isinstance(spec.get("preset"), dict) else {}
-        route = models.get(str(preset.get("model")), lowest)
+        # The route's class holds only where the spec's requests reach that route.
+        inside = str(preset.get("endpoint")) in gateway
+        route = models.get(str(preset.get("model")), lowest) if inside else lowest
         own = spec.get("mcpServers")
         names = list(own) if isinstance(own, list) else []
         for name in chosen:

@@ -1855,7 +1855,7 @@ catalog"), which modules read within 60 s:
 | `contact.name` | Contact point for users, 1 to 120 characters; named in every "no access" and "not allowed" message | none: modules show "Ansprechstelle nicht hinterlegt" |
 | `contact.mail`, `contact.phone` | Mail address or phone number of the contact point (needs `contact.name`) | none |
 | `approvals.four_eyes` | `on`: an approval in Studio, Data, Flow or the core needs a second person (role "Bestätigung" is enough), and the submitter cannot approve. `off`: the submitter may approve; the module marks the audit row `selbstfreigabe`. | `off`; always `on` in security profile `kritis` |
-| `chat.default_tools` | The tools every new chat in LibreChat starts with: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and `artifacts`, or `none` (see [render](#configuration--render-lifecycle)) | `webSearch,fileSearch`; web search only while its profile is on |
+| `chat.default_tools` | The tools every new chat in LibreChat starts with: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and `artifacts`, or `none` (see [render](#configuration--render-lifecycle)) | `webSearch,fileSearch`; web search only while its profile is on, and not in security profile `kritis` |
 | `chat.default_mcp_servers` | The MCP servers every new chat starts with: a comma-separated list of servers the rendered `librechat.yaml` defines (`settings show --json` lists them with their data class), or `none`; each only for the models whose route may receive what the server returns | none |
 
 `chat.default_tools` and `chat.default_mcp_servers` are kept in `overlay/platform/chat.yaml` and
@@ -2733,14 +2733,22 @@ starts with, so nobody has to tick them in each chat. The installation setting
 A spec that sets one of these flags itself keeps its value, so `webSearch: false` in the overlay
 switches web search off for that spec.
 
+In security profile `kritis` (`PAPAIA_SECURITY_PROFILE`) the default holds no web search, because
+the queries a model builds from a chat leave the installation; file search stays. A value the
+operator sets decides all the same: `papaia-ctl settings set chat.default_tools
+webSearch,fileSearch` preselects web search there too, and `settings` and the render say so. A
+spec of the overlay with `webSearch: true` keeps it. Users can still tick web search in a chat.
+`papaia-ctl settings set chat.default_tools none` preselects no tool in any profile.
+
 The installation setting `chat.default_mcp_servers` adds tool servers to the `mcpServers` of every
 spec, after the ones the spec names itself, but only where the spec's model may receive what the
 server returns: the highest data class of the server's operations in the platform catalog (after
 the operator's ceilings) must not be above the class of the route of the spec's `preset.model`
-(the alias's `max_class` in the catalog's `models`, see [model gateway](docs/model-gateway.md)).
+in the gateway configuration the same render writes (see [model gateway](docs/model-gateway.md)).
 LibreChat sends no class with a model request, so the gateway cannot tell a tool result from
 what a person typed; the preselection is where the rule holds. A server the catalog does not
-describe counts as `professional_secret`, a model without a route class as the lowest class. A
+describe counts as `professional_secret`. A model without a route class counts as the lowest
+class, and so does every model of a spec whose `preset.endpoint` does not lead to the gateway. A
 chosen server the merged file no longer defines (its add-on was removed) is left out with a
 warning and preselected again once it is back. A person can still tick any server in a chat;
 the rule only decides what is ticked from the start.

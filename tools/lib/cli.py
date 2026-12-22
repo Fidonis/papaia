@@ -1132,6 +1132,8 @@ def _settings_change(args: argparse.Namespace, change) -> int:
     elif outcome.catalog_written is None:
         print(f"{args.key} stored; no platform catalog yet "
               f"({catalog.skip_reason(Path(args.config_dir), Path(args.repo_root))}).")
+    if outcome.note:
+        print(f"NOTE: {outcome.note}")
     return 0
 
 

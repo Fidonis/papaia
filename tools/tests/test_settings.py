@@ -666,6 +666,7 @@ def test_the_chat_tools_are_web_and_file_search_by_default(tmp_path):
 
     assert shown["chat"] == {
         "default_tools": ["webSearch", "fileSearch"], "default": True,
+        "web_search_by_default": True,
         "default_mcp_servers": [], "servers_default": True, "available_mcp_servers": None,
     }
     table = settings.format_table(shown)
@@ -718,6 +719,35 @@ def test_the_settings_command_says_when_the_chat_tools_apply(tmp_path, capsys):
                 "--value", "fileSearch") == 0
 
     assert "after the next 'papaia-ctl start'" in capsys.readouterr().out
+
+
+def test_kritis_shows_the_default_without_web_search(tmp_path):
+    config_dir = _config(tmp_path, "kritis")
+
+    shown = settings.show(config_dir)
+
+    assert shown["chat"]["default_tools"] == ["fileSearch"]
+    assert (shown["chat"]["default"], shown["chat"]["web_search_by_default"]) == (True, False)
+    assert re.search(
+        r"^chat\.default_tools +fileSearch \(default; no web search in this security profile\)$",
+        settings.format_table(shown), re.M,
+    )
+
+
+def test_kritis_stores_web_search_the_operator_asks_for_and_notes_it(tmp_path, capsys):
+    config_dir = _config(tmp_path, "kritis")
+
+    assert _cli(config_dir, "settings-set", "--key", "chat.default_tools",
+                "--value", "webSearch,fileSearch") == 0
+
+    out = capsys.readouterr().out
+    assert "chat.default_tools stored" in out
+    assert "NOTE:" in out and "settings unset chat.default_tools" in out
+    shown = settings.show(config_dir)
+    assert shown["chat"]["default_tools"] == ["webSearch", "fileSearch"]
+    assert "(set; web search despite the security profile)" in settings.format_table(shown)
+    assert _set(config_dir, "chat.default_tools", "fileSearch").note is None
+    assert settings.show(config_dir)["chat"]["default_tools"] == ["fileSearch"]
 
 
 # ─────────────────────────────────────────────────────────────────────────

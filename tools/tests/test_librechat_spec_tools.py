@@ -2,7 +2,8 @@
 
 `render` gives every spec of the merged librechat.yaml the tool flags of the installation
 setting chat.default_tools (default: web search and file search), unless the spec sets the
-flag itself; web search only while its profile is on.
+flag itself; web search only while its profile is on, and in security profile kritis only
+when the operator sets it.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import pytest
 import yaml
 from test_render_core import _set_profiles, _setup_minimal
 
-from lib import chat_tools, render_core
+from lib import chat_tools, common, render_core
+from tests import test_hosted_model as hosted
+from tests.test_model_routes import _install, _model
 
 LIBRECHAT = "ai/librechat/librechat.yaml"
 WITH_WEB_SEARCH = "keycloak,librechat,litellm,librechat-websearch"
@@ -159,9 +162,79 @@ def test_preview_shows_the_defaults_render_writes(repo_root: Path, config_dir: P
     assert local["fileSearch"] is True
 
 
+# ── security profile kritis ──────────────────────────────────────────────
+
+
+def _set_security_profile(config_dir: Path, profile: str) -> None:
+    env_path = config_dir / ".env"
+    values = common.parse_env_file(env_path)
+    values["PAPAIA_SECURITY_PROFILE"] = profile
+    env_path.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+def _kritis(repo_root: Path, config_dir: Path) -> None:
+    _setup_minimal(repo_root, config_dir)
+    _set_profiles(config_dir, WITH_WEB_SEARCH)
+    values = common.parse_env_file(config_dir / ".env")
+    # kritis takes https hosts only.
+    (config_dir / ".env").write_text(
+        "".join(f"{k}={v.replace('http://', 'https://')}\n" for k, v in values.items()),
+        encoding="utf-8",
+    )
+    _set_security_profile(config_dir, "kritis")
+
+
+def test_kritis_preselects_no_web_search_by_default(repo_root: Path, config_dir: Path) -> None:
+    _kritis(repo_root, config_dir)
+    _overlay(config_dir, SPECS)
+
+    specs = _specs(config_dir, repo_root)
+
+    assert "webSearch" not in specs["local"]
+    assert specs["local"]["fileSearch"] is True
+
+
+def test_kritis_takes_the_operators_web_search_and_says_so(
+    repo_root: Path, config_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _kritis(repo_root, config_dir)
+    _choose(config_dir, ["webSearch", "fileSearch"])
+    _overlay(config_dir, SPECS)
+
+    specs = _specs(config_dir, repo_root)
+
+    assert specs["local"]["webSearch"] is True
+    assert "this security profile leaves out" in caplog.text
+
+
+def test_kritis_keeps_a_spec_that_asks_for_web_search(repo_root: Path, config_dir: Path) -> None:
+    _kritis(repo_root, config_dir)
+    _overlay(config_dir, SPECS.replace("webSearch: false", "webSearch: true"))
+
+    specs = _specs(config_dir, repo_root)
+
+    assert specs["no-search"]["webSearch"] is True
+
+
+@pytest.mark.parametrize(("profile", "web"), [("", True), ("standard", True),
+                                              ("kritis", False), ("kritiss", False)])
+def test_the_default_follows_the_security_profile(
+    tmp_path: Path, profile: str, web: bool
+) -> None:
+    (tmp_path / ".env").write_text(f"PAPAIA_SECURITY_PROFILE={profile}\n", encoding="utf-8")
+
+    assert chat_tools.default_tools(tmp_path) == (
+        ["webSearch", "fileSearch"] if web else ["fileSearch"]
+    )
+
+
 # ── chat.default_mcp_servers ─────────────────────────────────────────────
 
 SERVERS = {
+    "endpoints": {"custom": [
+        {"name": "Private-LLM", "baseURL": "http://litellm:4000/v1"},
+        {"name": "Elsewhere", "baseURL": "https://llm.example/v1"},
+    ]},
     "mcpServers": {
         "mcp-wiki": {"title": "Wiki", "url": "https://wiki.example/mcp"},
         "mcp-paperless": {"title": "Paperless", "url": "https://dms.example/mcp"},
@@ -176,11 +249,12 @@ CATALOG = {
          "operations": [{"data_class_max": "internal"},
                         {"data_class_max": "professional_secret"}]},
     ],
-    "models": [
-        {"alias": "local", "max_class": "professional_secret"},
-        {"alias": "cloud", "max_class": "internal"},
-    ],
 }
+ROUTES = {"local": "professional_secret", "cloud": "internal"}
+
+
+def _apply_servers(merged: dict, config_dir: Path) -> None:
+    chat_tools.apply_servers(merged, config_dir, config_dir, lambda: ROUTES)
 
 
 def _merged(*specs: dict) -> dict:
@@ -212,7 +286,7 @@ def test_a_server_is_preselected_only_where_the_model_may_receive_it(
     _choose_servers(tmp_path, ["mcp-wiki", "mcp-paperless"])
     merged = _merged(_spec("local", "local"), _spec("cloud", "cloud"))
 
-    chat_tools.apply_servers(merged, tmp_path, tmp_path)
+    _apply_servers(merged, tmp_path)
 
     specs = {s["name"]: s for s in merged["modelSpecs"]["list"]}
     assert specs["local"]["mcpServers"] == ["mcp-wiki", "mcp-paperless"]
@@ -225,7 +299,7 @@ def test_the_servers_a_spec_names_itself_come_first_and_stay(
     _choose_servers(tmp_path, ["mcp-wiki"])
     merged = _merged(_spec("cloud", "cloud", mcpServers=["MediaWiki", "mcp-wiki"]))
 
-    chat_tools.apply_servers(merged, tmp_path, tmp_path)
+    _apply_servers(merged, tmp_path)
 
     assert merged["modelSpecs"]["list"][0]["mcpServers"] == ["MediaWiki", "mcp-wiki"]
 
@@ -236,7 +310,7 @@ def test_a_server_or_model_the_catalog_does_not_describe_is_kept_low(
     _choose_servers(tmp_path, ["MediaWiki", "mcp-wiki"])
     merged = _merged(_spec("local", "local"), _spec("unknown", "not-in-catalog"))
 
-    chat_tools.apply_servers(merged, tmp_path, tmp_path)
+    _apply_servers(merged, tmp_path)
 
     specs = {s["name"]: s for s in merged["modelSpecs"]["list"]}
     # MediaWiki has no catalog entry: professional_secret, which the local route takes.
@@ -251,7 +325,7 @@ def test_a_removed_server_is_left_out_and_reported(
     _choose_servers(tmp_path, ["mcp-gone", "mcp-wiki"])
     merged = _merged(_spec("local", "local"))
 
-    chat_tools.apply_servers(merged, tmp_path, tmp_path)
+    _apply_servers(merged, tmp_path)
 
     assert merged["modelSpecs"]["list"][0]["mcpServers"] == ["mcp-wiki"]
     assert "mcp-gone" in caplog.text
@@ -260,9 +334,65 @@ def test_a_removed_server_is_left_out_and_reported(
 def test_without_chosen_servers_no_spec_changes(tmp_path: Path, catalog_doc: dict) -> None:
     merged = _merged(_spec("local", "local"))
 
-    chat_tools.apply_servers(merged, tmp_path, tmp_path)
+    _apply_servers(merged, tmp_path)
 
     assert "mcpServers" not in merged["modelSpecs"]["list"][0]
+
+
+def test_a_model_of_an_endpoint_outside_the_gateway_is_kept_low(
+    tmp_path: Path, catalog_doc: dict
+) -> None:
+    _choose_servers(tmp_path, ["mcp-wiki"])
+    merged = _merged(
+        {"name": "elsewhere", "preset": {"endpoint": "Elsewhere", "model": "local"}},
+        {"name": "agent", "preset": {"endpoint": "agents", "model": "local"}},
+        {"name": "no-endpoint", "preset": {"model": "local"}},
+    )
+
+    _apply_servers(merged, tmp_path)
+
+    assert all("mcpServers" not in spec for spec in merged["modelSpecs"]["list"])
+
+
+def test_the_highest_class_of_several_catalog_entries_counts(
+    tmp_path: Path, catalog_doc: dict
+) -> None:
+    catalog_doc["services"].insert(0, {
+        "kind": "mcp", "audience": "mcp-wiki",
+        "operations": [{"data_class_max": "professional_secret"}],
+    })
+    _choose_servers(tmp_path, ["mcp-wiki"])
+    merged = _merged(_spec("cloud", "cloud"))
+
+    _apply_servers(merged, tmp_path)
+
+    assert "mcpServers" not in merged["modelSpecs"]["list"][0]
+
+
+def test_a_lowered_route_class_counts_in_the_same_render(
+    repo_root: Path, config_dir: Path
+) -> None:
+    """librechat.yaml is written before LiteLLM's configuration: the preselection must not
+    read the classes of the render before."""
+    chat = yaml.safe_dump({
+        "endpoints": {"custom": [{"name": "Gateway", "baseURL": "http://litellm:4000/v1"}]},
+        "mcpServers": {"mcp-own": {"url": "https://own.example/mcp"}},
+        "modelSpecs": {"list": [
+            {"name": "own", "preset": {"endpoint": "Gateway", "model": "spec-model"}},
+        ]},
+    })
+    _install(repo_root, config_dir,
+             _model("spec-model", papaia_max_class="professional_secret"))
+    hosted._set_root(config_dir, COMPOSE_PROFILES="librechat,litellm")
+    _overlay(config_dir, chat)
+    _choose_servers(config_dir, ["mcp-own"])
+
+    assert _specs(config_dir, repo_root)["own"]["mcpServers"] == ["mcp-own"]
+
+    _install(repo_root, config_dir, _model("spec-model", papaia_max_class="internal"))
+    hosted._set_root(config_dir, COMPOSE_PROFILES="librechat,litellm")
+
+    assert "mcpServers" not in _specs(config_dir, repo_root)["own"]
 
 
 def test_both_settings_share_one_file(tmp_path: Path) -> None:

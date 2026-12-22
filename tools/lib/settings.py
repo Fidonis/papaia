@@ -95,6 +95,8 @@ class Outcome:
     catalog_written: bool | None = None
     # The setting is not in the catalog and takes effect at the next `start`.
     at_start: bool = False
+    # Something the operator should know about the value now stored.
+    note: str | None = None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -136,8 +138,9 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
             "fixed": profile == catalog.FOUR_EYES_FIXED_PROFILE,
         },
         "chat": {
-            "default_tools": list(chat_tools.DEFAULT) if tools is None else tools,
+            "default_tools": chat_tools.default_tools(config_dir) if tools is None else tools,
             "default": tools is None,
+            "web_search_by_default": chat_tools.web_search_by_default(config_dir),
             "default_mcp_servers": servers or [],
             "servers_default": servers is None,
             "available_mcp_servers": None if available is None else [
@@ -173,7 +176,13 @@ def format_table(shown: dict) -> str:
 
 def _tools_text(chat: dict) -> str:
     text = ",".join(chat["default_tools"]) or chat_tools.NONE
-    return f"{text} (default)" if chat["default"] else text
+    if chat["web_search_by_default"]:
+        return f"{text} (default)" if chat["default"] else text
+    if chat["default"]:
+        return f"{text} (default; no web search in this security profile)"
+    if "webSearch" in chat["default_tools"]:
+        return f"{text} (set; web search despite the security profile)"
+    return text
 
 
 def _servers_text(chat: dict) -> str:
@@ -428,7 +437,9 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
             values = _chat_values(config_dir, repo_root, key, value)
         except chat_tools.ChatToolsError as exc:
             raise SettingsError(str(exc)) from None
-        return Outcome(_store_chat(config_dir, key, values), at_start=True)
+        changed = _store_chat(config_dir, key, values)
+        note = chat_tools.web_search_notice(config_dir) if key == CHAT_TOOLS_KEY else None
+        return Outcome(changed, at_start=True, note=note)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):

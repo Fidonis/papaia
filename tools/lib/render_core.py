@@ -22,6 +22,7 @@ carries the realm hardening of the security profile (realm_hardening).
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -1192,15 +1193,34 @@ def _chat_route_class(
     """The route class the chat hands to the RAG search server (lib/rag_chat.py): the lowest
     class of the gateway configuration this render writes, `public` when it has none or
     cannot be rendered (its own render then reports why)."""
-    gateway = None
-    if model_routes.gateway_on(config_dir):
-        try:
-            text = _effective_text(LITELLM_CONFIG, repo_root, config_dir, active_addons,
-                                   quiet=True)
-            gateway = yaml.safe_load(text) if text else None
-        except (RenderError, yaml.YAMLError):
-            gateway = None
-    return rag_chat.chat_route_class(librechat, gateway)
+    return rag_chat.chat_route_class(
+        librechat, _gateway_config(repo_root, config_dir, active_addons)
+    )
+
+
+def _gateway_config(
+    repo_root: Path, config_dir: Path, active_addons: list[dict]
+) -> object | None:
+    """The gateway configuration this render writes, for a render step that needs its
+    routes before the file is written; None without the gateway or when it cannot be
+    rendered."""
+    if not model_routes.gateway_on(config_dir):
+        return None
+    try:
+        text = _effective_text(LITELLM_CONFIG, repo_root, config_dir, active_addons, quiet=True)
+        return yaml.safe_load(text) if text else None
+    except (RenderError, yaml.YAMLError):
+        return None
+
+
+def _gateway_routes(
+    repo_root: Path, config_dir: Path, active_addons: list[dict]
+) -> dict[str, str]:
+    """Model name -> class of the gateway configuration this render writes."""
+    try:
+        return model_routes.routes_of(_gateway_config(repo_root, config_dir, active_addons) or {})
+    except model_routes.ModelRoutesError:
+        return {}
 
 
 def _effective_text(
@@ -1293,7 +1313,13 @@ def _effective_text(
             # chat.default_mcp_servers, the servers only where the model's class allows).
             try:
                 merged = chat_tools.apply(merged, chat_tools.for_specs(config_dir))
-                merged = chat_tools.apply_servers(merged, config_dir, repo_root)
+                merged = chat_tools.apply_servers(
+                    merged, config_dir, repo_root,
+                    functools.partial(_gateway_routes, repo_root, config_dir, active_addons),
+                )
+                notice = chat_tools.web_search_notice(config_dir)
+                if notice and chat_tools.has_specs(merged) and not quiet:
+                    logger.warning("%s", notice)
             except chat_tools.ChatToolsError as exc:
                 raise RenderError(str(exc)) from exc
         if rel_path == LITELLM_CONFIG:
