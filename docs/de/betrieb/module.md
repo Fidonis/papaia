@@ -609,6 +609,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` und in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` deklariert), denn 1.14 lehnt einen solchen Eintrag ab;
   danach `papaia-ctl start` und `doctor rag`. Ein Job, der noch nie lief, wird nicht erfasst.
+  In einer verteilten Installation vergleicht `doctor rag` nur, wenn auf dem Host des
+  Suchservers auch die gerenderte Gateway-Konfiguration liegt. Läuft der Suchserver auf einem
+  anderen Node als dem Controller und LiteLLM woanders, wird ohne Hinweis nicht verglichen:
+  dann die Modelle von Hand prüfen.
   Beispiel und Grenzen: [docs/rag.md](../../rag.md#embedding-models-at-the-upgrade).
 - **Routenklasse des Chats.** Der Chat gibt dem Suchserver im Kopf `X-Papaia-Route-Class` die
   niedrigste Klasse aller Modellrouten mit. Eine gehostete Route mit `public` senkt die Klasse

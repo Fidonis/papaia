@@ -118,6 +118,10 @@ What notices it:
 - Both only warn when the search server does not run or cannot read Qdrant, so a stopped
   installation can still be upgraded; check the models by hand then. A distributed
   installation is not checked by `upgrade`.
+- In a distributed installation `doctor rag` compares only where the host of the search
+  server also holds the rendered gateway configuration. With the search server on a node
+  other than the controller and LiteLLM elsewhere it makes no comparison and does not say
+  so: check the models by hand.
 - A job that never ran has no entry in the meta collection and is not checked: compare the
   embedding model of every job in the manager with the routes as well.
 - `papaia-ctl start` still notices only the lack of any embedding route.
