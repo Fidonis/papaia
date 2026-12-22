@@ -56,7 +56,10 @@ def bounds(repo_root: Path, installed: Collection[str] = ()) -> Bounds:
     from . import keycloak_role_sync as kcs  # it imports this module where it uses it
     from . import realm_hardening
 
-    register = rs.load_register()
+    names = Path(repo_root) / "tools" / "lib" / "names_register.json"
+    if not names.is_file():
+        names = rs.REGISTER_PATH
+    register = rs.load_register(names)
     path = Path(repo_root) / _TEMPLATE
     template = path.read_text(encoding="utf-8") if path.is_file() else ""
     core = {
@@ -68,7 +71,7 @@ def bounds(repo_root: Path, installed: Collection[str] = ()) -> Bounds:
         "admin-permissions",  # Keycloak's client of the fine-grained admin permissions
     }
     modules = (
-        name_layers.platform().modules
+        name_layers.platform(names).modules
         | name_layers.core_reserved(Path(repo_root))
         | frozenset(installed)
     )
@@ -95,7 +98,9 @@ def client_refusal(client_id: object, module: str, known: Bounds) -> str | None:
     if client_id in known.core or client_id.startswith("svc-"):
         return f"'{client_id}' is a client of the core or of Keycloak"
     entry = known.register.clients.get(client_id)
-    if entry is not None and entry.owner != module:
+    if entry is not None:
+        if entry.declared_by(module):
+            return None
         return f"'{client_id}' belongs to {entry.owner} in the naming register"
     if owning_module(client_id, known.modules | {module}) != module:
         return f"'{client_id}' is not a client of {module} ({module}[-...] or mcp-{module}[-...])"

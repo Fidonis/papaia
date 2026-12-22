@@ -14,6 +14,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **An add-on exports Keycloak clients of its own only.** A client in
+  `integration.keycloak.clients` is named `<module>[-...]` or `mcp-<module>[-...]`, or is the
+  client of a platform audience the add-on serves. An add-on of your own with another client
+  is refused at its next `addon install` or `upgrade`, and the client sync leaves that client
+  out; rename it before the upgrade. The add-ons of the platform meet the rule.
+- **An add-on with names of its own is installed only after a confirmation.** Roles, service
+  accounts and audiences the platform register does not list, and add-ons of attached
+  catalogs, are shown and confirmed at `addon install`, `upgrade` and `rollback`
+  (`--accept-names=<hash>`, never `-y`); such an add-on declares `addon_api` 30. See
+  `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The
   search server and the ingester embed with module keys that hold the embedding routes of the
   gateway configuration only, no longer with the gateway's master key. A collection that

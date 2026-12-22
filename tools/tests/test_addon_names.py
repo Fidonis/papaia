@@ -1,0 +1,519 @@
+"""The confirmation, record and freeze of what an add-on brings (ADR 0049), and the rule for
+the Keycloak clients an add-on exports."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import addon_names, cli, cli_addon, client_bounds, envtree
+from lib import keycloak_role_sync as kcs
+from lib import name_layers as nl
+
+from tests.test_catalog_state import catalog
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REAL_REPO = Path(__file__).resolve().parents[2]
+MIGRATION = REAL_REPO / "tools" / "migrations" / "1.15.0__addon-provenance.py"
+OWN = {
+    ("acme-user", "role"),
+    ("acme-admin", "role"),
+    ("svc-acme-sync", "service-account"),
+    ("mcp-acme", "audience"),
+}
+
+# The client exports of the add-ons of the platform. Every one of them meets the rule.
+FIRST_PARTY = [
+    ("espocrm", "espocrm"),
+    ("mediawiki", "mediawiki"),
+    ("n8n", "n8n"),
+    ("paperless", "paperless"),
+    ("qdrant-ingest", "mcp-qdrant-ingest"),
+    ("qdrant-ingest", "qdrant-ingest-ui"),
+    ("papaia-studio", "papaia-studio-gateway"),
+    ("paperless-connect", "mcp-paperless"),
+]
+
+
+# ─── client exports ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("module", "client"), FIRST_PARTY)
+def test_the_client_exports_of_the_platform_add_ons_meet_the_rule(module, client):
+    assert client_bounds.client_refusal(client, module, client_bounds.bounds(REAL_REPO)) is None
+
+
+@pytest.mark.parametrize("client", ["acme", "acme-ui", "mcp-acme", "mcp-acme-admin"])
+def test_an_add_on_with_a_new_name_exports_its_own_clients(client):
+    assert client_bounds.client_refusal(client, "acme", client_bounds.bounds(REAL_REPO)) is None
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        "paperless",
+        "mcp-paperless",
+        "n8n-ui",
+        "librechat",
+        "account",
+        "realm-management",
+        "svc-acme-sync",
+        "other",
+        "acmeother",
+        "",
+    ],
+)
+def test_an_add_on_exports_no_client_but_its_own(client):
+    assert client_bounds.client_refusal(client, "acme", client_bounds.bounds(REAL_REPO))
+
+
+def test_the_longest_module_name_owns_a_client_id():
+    known = client_bounds.bounds(REAL_REPO, ["acme", "acme-reports"])
+    assert client_bounds.client_refusal("acme-reports-ui", "acme-reports", known) is None
+    assert client_bounds.client_refusal("acme-reports-ui", "acme", known)
+
+
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [
+        ({}, False),
+        ({"fullScopeAllowed": True}, True),
+        ({"serviceAccountsEnabled": True}, True),
+        ({"authorizationServicesEnabled": True}, True),
+        ({"attributes": {"standard.token.exchange.enabled": "true"}}, True),
+        ({"attributes": {"papaia.module": "x"}}, True),
+        ({"optionalClientScopes": ["aud-paperless"]}, True),
+        ({"protocolMappers": [{"protocolMapper": "oidc-audience-mapper"}]}, True),
+    ],
+)
+def test_what_a_client_of_an_add_on_with_own_names_may_grant(change, refused):
+    client = {"clientId": "acme", "fullScopeAllowed": False, **change}
+    assert bool(client_bounds.grant_refusal(client)) is refused
+
+
+# ─── an installation and the add-on `acme` ───────────────────────────────
+
+
+def _repo(tmp_path: Path, generation: int = 30) -> Path:
+    repo = tmp_path / "repo"
+    if not repo.exists():
+        shutil.copytree(FIXTURES / "repo", repo)
+    (repo / "ADDON_API").write_text(f"current={generation}\nmin=1\n", encoding="utf-8")
+    return repo
+
+
+def _acme(folder: Path, version: str = "1.0.0", *, requires: int = 30, **extra) -> Path:
+    text = (FIXTURES / "catalog" / "addon-probe" / "papaia-app.yaml").read_text(encoding="utf-8")
+    manifest = yaml.safe_load(text.replace("probe", "acme").replace("Probe", "Acme"))
+    manifest.update(version=version, requires={"addon_api": [requires]}, **extra)
+    manifest["exposes"][0]["roles"].append(
+        {"name": "acme-admin", "title": {"de": "Verwalten", "en": "Manage"}}
+    )
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    compose = (FIXTURES / "catalog" / "addon-probe" / "docker-compose.yml").read_text(
+        encoding="utf-8"
+    )
+    (folder / "docker-compose.yml").write_text(compose.replace("probe", "acme"), encoding="utf-8")
+    (folder / ".env.example").write_text("ACME_TOKEN=GENERATE_SECRET\n", encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> dict:
+    repo, config = _repo(tmp_path), tmp_path / "config"
+    envtree.init(config, repo, env_name="papaia")
+    return {"tmp": tmp_path, "repo": repo, "config": config, "acme": _acme(tmp_path / "acme")}
+
+
+def _args(world: dict, **fields) -> argparse.Namespace:
+    base = {
+        "config_dir": str(world["config"]),
+        "repo_root": str(world["repo"]),
+        "name": "acme",
+        "path": str(world["acme"]),
+        "version": None,
+        "force": False,
+        "json": False,
+        "answers_file": None,
+        "answers_out": None,
+        "restore_point": None,
+        "accept_names": None,
+    }
+    return argparse.Namespace(**{**base, **fields})
+
+
+def _hash(world: dict, capsys, **fields) -> str:
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_install(_args(world, dry_run=True, json=True, **fields)) == 0
+    return json.loads(capsys.readouterr().out)["names"]["hash"]
+
+
+def _install(world: dict, capsys, **fields) -> int:
+    accepted = _hash(world, capsys, **fields)
+    return cli_addon.cmd_addon_install(_args(world, accept_names=accepted, **fields))
+
+
+def _paperless(world: dict, **fields) -> int:
+    path = fields.pop("path", FIXTURES / "addon-paperless")
+    return cli_addon.cmd_addon_install(_args(world, name="paperless", path=str(path), **fields))
+
+
+def _start(world: dict, name: str = "acme") -> int:
+    return cli_addon.cmd_addon_start(_args(world, name=name, no_keycloak=True))
+
+
+def _installed(world: dict) -> list[str]:
+    deployed = yaml.safe_load((world["config"] / "deployment.yaml").read_text(encoding="utf-8"))
+    return [a["name"] for a in deployed.get("addons") or []]
+
+
+def _records(world: dict) -> addon_names.Records:
+    return addon_names.read_records(world["config"])
+
+
+# ─── install ─────────────────────────────────────────────────────────────
+
+
+def test_without_a_confirmation_nothing_changes(world, capsys):
+    assert cli_addon.cmd_addon_install(_args(world)) == 4
+    err = capsys.readouterr().err
+    assert "papaia-ctl addon install acme" in err and "--accept-names=sha256:" in err
+    assert "acme-admin (own name; also added to papaia-admin)" in err
+    assert _installed(world) == []
+    assert not (world["config"] / "addons" / "acme").exists()
+    assert not (world["config"] / "security").exists()
+
+
+def test_a_confirmed_add_on_is_installed_and_its_names_recorded(world, capsys):
+    assert _install(world, capsys) == 0
+    records = _records(world)
+    assert {(r.name, r.kind) for r in records.register.of("acme")} == OWN
+    record = records.provenance["acme"]
+    assert record.identity == "path" and record.confirmation.startswith("sha256:")
+    assert record.content.startswith("sha256:")
+    assert _installed(world) == ["acme"]
+    assert _start(world) == 0
+    # Installed again unchanged, it is not asked about again.
+    assert cli_addon.cmd_addon_install(_args(world)) == 0
+
+
+def test_a_hash_of_other_content_does_not_confirm(world, capsys):
+    accepted = _hash(world, capsys)
+    (world["acme"] / "added.txt").write_text("more\n", encoding="utf-8")
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 4
+    assert _installed(world) == []
+
+
+def test_a_confirmed_add_on_that_was_changed_does_not_start(world, capsys):
+    assert _install(world, capsys) == 0
+    (world["acme"] / ".env").write_text("LOCAL=1\n", encoding="utf-8")
+    assert _start(world) == 0
+    compose = world["acme"] / "docker-compose.yml"
+    compose.write_text(compose.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+    capsys.readouterr()
+    assert _start(world) == 2
+    assert "was changed after it was confirmed" in capsys.readouterr().err
+
+
+def test_a_change_between_confirmation_and_registration_refuses_it(world, capsys, monkeypatch):
+    real = addon_names.check_unchanged
+
+    def change_first(config_dir, repo_root, offer, path):
+        (world["acme"] / "added.txt").write_text("more\n", encoding="utf-8")
+        real(config_dir, repo_root, offer, path)
+
+    monkeypatch.setattr(addon_names, "check_unchanged", change_first)
+    assert _install(world, capsys) == 2
+    assert _installed(world) == []
+
+
+@pytest.mark.parametrize(
+    ("over", "message"),
+    [
+        ({"requires": 29}, "requires.addon_api: [30]"),
+        (
+            {"integration": {"keycloak": {"clients": ["client.json"]}}},
+            "is not a client of acme",
+        ),
+    ],
+)
+def test_what_is_refused_before_any_question(world, capsys, over, message):
+    (world["acme"] / "client.json").parent.mkdir(exist_ok=True)
+    _acme(world["acme"], **over)
+    (world["acme"] / "client.json").write_text('{"clientId": "other"}', encoding="utf-8")
+    assert cli_addon.cmd_addon_install(_args(world)) == 2
+    assert message in capsys.readouterr().err
+    assert _installed(world) == []
+
+
+def test_an_add_on_of_the_platform_installs_and_is_recorded_without_a_question(world, capsys):
+    assert _paperless(world) == 0
+    assert "--accept-names" not in capsys.readouterr().err
+    record = _records(world).provenance["paperless"]
+    assert record.identity == "platform" and record.confirmation is None
+    assert not nl.installation_register_path(world["config"]).exists()
+    assert _start(world, "paperless") in (0, 2)  # 2: its placeholders are not filled
+
+
+def test_an_add_on_of_the_platform_is_not_stopped_by_what_cannot_be_hashed(
+    world, capsys, monkeypatch
+):
+    monkeypatch.setattr(addon_names, "MAX_FILES", 1)
+    assert _paperless(world) == 0
+    assert "is not recorded" in capsys.readouterr().err
+    assert _installed(world) == ["paperless"]
+    assert cli_addon.cmd_addon_install(_args(world)) == 2
+
+
+def test_state_that_cannot_be_written_stops_only_an_add_on_that_needs_it(
+    world, capsys, monkeypatch
+):
+    accepted = _hash(world, capsys)
+
+    def refuse(*args, **kwargs):
+        raise nl.StateError("security is writable by group or others; run chmod go-w on it")
+
+    monkeypatch.setattr(nl, "write_state", refuse)
+    assert _paperless(world) == 0
+    assert "is not recorded" in capsys.readouterr().err
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    assert "chmod go-w" in capsys.readouterr().err
+    assert _installed(world) == ["paperless"]
+    assert not nl.installation_register_path(world["config"]).exists()
+
+
+def test_state_that_cannot_be_read_stops_only_an_add_on_that_needs_it(world, capsys, monkeypatch):
+    assert _paperless(world) == 0
+    accepted = _hash(world, capsys)
+
+    def refuse(*args, **kwargs):
+        raise nl.StateError("security is writable by group or others; run chmod go-w on it")
+
+    monkeypatch.setattr(nl, "read_state", refuse)
+    assert _paperless(world) == 0
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    assert _installed(world) == ["paperless"]
+
+
+def test_a_held_lock_refuses_the_installation(world, capsys):
+    accepted = _hash(world, capsys)
+    with nl.lock(world["config"]):
+        assert cli_addon.cmd_addon_install(_args(world, accept_names=accepted)) == 2
+    assert "another papaia-ctl command" in capsys.readouterr().err
+    assert _installed(world) == []
+
+
+# ─── upgrade and rollback ────────────────────────────────────────────────
+
+
+def _upgraded(world: dict, capsys) -> str:
+    assert _install(world, capsys) == 0
+    first = _records(world).provenance["acme"].content
+    world["v2"] = _acme(world["tmp"] / "v2" / "acme", "1.1.0")
+    return first
+
+
+def _plan(world: dict, **fields) -> int:
+    return cli_addon.cmd_addon_upgrade_plan(_args(world, path=str(world["v2"]), **fields))
+
+
+def _apply(world: dict, **fields) -> int:
+    return cli_addon.cmd_addon_upgrade_apply(_args(world, path=str(world["v2"]), **fields))
+
+
+def _confirmed_upgrade(world: dict, capsys) -> None:
+    names = world["tmp"] / "names"
+    answers = world["tmp"] / "answers.out"
+    capsys.readouterr()
+    assert _plan(world, json=True) == 0
+    accepted = json.loads(capsys.readouterr().out)["names"]["hash"]
+    assert _plan(world, answers_out=str(answers), names_out=str(names)) == 4
+    assert _plan(world, answers_out=str(answers), names_out=str(names),
+                 accept_names=accepted) == 0  # fmt: skip
+    assert names.read_text(encoding="utf-8") == accepted
+    assert _apply(world) == 4
+    assert _apply(world, accept_names=accepted) == 0
+
+
+def test_a_new_version_is_confirmed_again(world, capsys):
+    first = _upgraded(world, capsys)
+    _confirmed_upgrade(world, capsys)
+    assert _records(world).provenance["acme"].content != first
+    assert {r.content for r in _records(world).register.of("acme")} != {first}
+
+
+def test_an_upgrade_taking_itself_back_asks_nothing(world, capsys):
+    first = _upgraded(world, capsys)
+    _confirmed_upgrade(world, capsys)
+    assert cli_addon.cmd_addon_rollback_apply(_args(world, automatic=True)) == 0
+    assert _records(world).provenance["acme"].content == first
+    assert {r.content for r in _records(world).register.of("acme")} == {first}
+    assert _start(world) == 0
+
+
+def test_a_rollback_is_confirmed(world, capsys):
+    first = _upgraded(world, capsys)
+    _confirmed_upgrade(world, capsys)
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_rollback_plan(_args(world)) == 4
+    accepted = capsys.readouterr().err.split("--accept-names=")[1].split()[0]
+    assert cli_addon.cmd_addon_rollback_plan(_args(world, accept_names=accepted)) == 0
+    assert f"NAMES\t{accepted}\n" in capsys.readouterr().out
+    assert cli_addon.cmd_addon_rollback_apply(_args(world, accept_names=accepted)) == 0
+    assert _records(world).provenance["acme"].content == first
+
+
+def test_a_failed_record_leaves_the_upgrade_undone(world, capsys, monkeypatch):
+    _upgraded(world, capsys)
+    capsys.readouterr()
+    assert _plan(world, json=True) == 0
+    accepted = json.loads(capsys.readouterr().out)["names"]["hash"]
+    env = world["config"] / "addons" / "acme" / ".env"
+    before = env.read_bytes(), (world["config"] / "deployment.yaml").read_bytes()
+
+    def fail(*args, **kwargs):
+        raise addon_names.NamesError("no space left")
+
+    monkeypatch.setattr(addon_names.Writer, "record", fail)
+    assert _apply(world, accept_names=accepted) == 2
+    assert (env.read_bytes(), (world["config"] / "deployment.yaml").read_bytes()) == before
+
+
+def test_the_stages_of_the_core_upgrade_are_confirmed_up_front(world, capsys):
+    _upgraded(world, capsys)
+    stage = {"addon_path": [f"acme={world['v2']}"]}
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_names_stage(_args(world, **stage)) == 4
+    err = capsys.readouterr().err
+    accepted = err.split("--accept-names=acme=")[1].split()[0]
+    given = _args(world, accept_names=[f"acme={accepted}"], **stage)
+    assert cli_addon.cmd_addon_names_stage(given) == 0
+    assert capsys.readouterr().out == f"ACCEPT\tacme={accepted}\n"
+
+
+def test_the_stages_are_judged_by_the_register_of_the_target_release(world, capsys):
+    """A name the target release lists for a module is no name of its own, although the
+    installed release does not know it."""
+    target = world["tmp"] / "target"
+    shutil.copytree(world["repo"], target)
+    register = json.loads((REAL_REPO / "tools/lib/names_register.json").read_text("utf-8"))
+    register["entries"] += [{"name": n, "kind": k, "owner": "acme"} for n, k in sorted(OWN)]
+    (target / "tools" / "lib").mkdir(parents=True, exist_ok=True)
+    (target / "tools/lib/names_register.json").write_text(json.dumps(register), "utf-8")
+    manifest = yaml.safe_load((world["acme"] / "papaia-app.yaml").read_text("utf-8"))
+
+    def review(repo: Path):
+        return addon_names.review(world["config"], repo, "acme", world["acme"], manifest)
+
+    assert review(world["repo"]).required
+    judged = review(target)
+    assert not judged.required and judged.offer.own == () and judged.refusals == ()
+
+
+def test_the_preflight_names_what_the_release_takes(world, capsys):
+    assert _install(world, capsys) == 0
+    assert addon_names.preflight_findings(world["config"], world["repo"]) == ([], [])
+    target = world["tmp"] / "target"
+    shutil.copytree(world["repo"], target)
+    register = json.loads((REAL_REPO / "tools/lib/names_register.json").read_text("utf-8"))
+    register["entries"].append({"name": "acme-user", "kind": "role", "owner": "papaia-studio"})
+    (target / "tools" / "lib").mkdir(parents=True, exist_ok=True)
+    (target / "tools/lib/names_register.json").write_text(json.dumps(register), "utf-8")
+    before = nl.installation_register_path(world["config"]).read_bytes()
+    findings, warnings = addon_names.preflight_findings(world["config"], target)
+    assert len(findings) == 1 and "acme-user" in findings[0] and not warnings
+    assert nl.installation_register_path(world["config"]).read_bytes() == before
+
+
+# ─── migration, client sync, catalogs ────────────────────────────────────
+
+
+def _migrate(world: dict, monkeypatch) -> int:
+    spec = importlib.util.spec_from_file_location("addon_provenance_migration", MIGRATION)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("PAPAIA_CONFIG_DIR", str(world["config"]))
+    monkeypatch.setenv("PAPAIA_REPO_ROOT", str(world["repo"]))
+    return module.main()
+
+
+def test_the_migration_records_what_it_can_and_names_the_rest(world, capsys, monkeypatch):
+    assert _paperless(world) == 0
+    nl.provenance_path(world["config"]).unlink()
+    path = world["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    deployed["addons"].append({"name": "gone", "path": str(world["tmp"] / "gone")})
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    capsys.readouterr()
+    assert _migrate(world, monkeypatch) == 0
+    out, err = capsys.readouterr()
+    assert "add-on paperless" in out and "add-on gone is not recorded" in err
+    record = _records(world).provenance["paperless"]
+    assert record.identity == "platform" and record.confirmation is None
+    before = nl.provenance_path(world["config"]).read_bytes()
+    assert _migrate(world, monkeypatch) == 0
+    assert nl.provenance_path(world["config"]).read_bytes() == before
+
+
+def test_the_client_sync_leaves_out_a_client_the_add_on_may_not_export(world, capsys):
+    addon = world["tmp"] / "wiki"
+    addon.mkdir()
+    exports = {"own.json": "wiki", "other.json": "paperless"}
+    for name, client in exports.items():
+        (addon / name).write_text(json.dumps({"clientId": client}), encoding="utf-8")
+    keycloak = {
+        "clients": list(exports),
+        "client_secrets": {name: {"secret_env": "KC_SECRET"} for name in exports},
+    }
+    (addon / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "wiki", "integration": {"keycloak": keycloak}}), "utf-8"
+    )
+    (world["config"] / "addons" / "wiki").mkdir(parents=True)
+    (world["config"] / "addons" / "wiki" / ".env").write_text("KC_SECRET=s3cret\n", "utf-8")
+    (world["config"] / "deployment.yaml").write_text(
+        yaml.safe_dump({"addons": [{"name": "wiki", "path": str(addon), "active": True}]}),
+        "utf-8",
+    )
+    clients = kcs.addon_clients(world["config"], world["repo"])
+    assert [c["clientId"] for c in clients] == ["wiki"]
+    assert "other.json" in capsys.readouterr().err
+
+
+def _ctl(world: dict, capsys, *args: str) -> tuple[int, str]:
+    capsys.readouterr()
+    code = cli.main(
+        ["--repo-root", str(REAL_REPO), "--config-dir", str(world["config"]), *args]
+    )
+    return code, capsys.readouterr().out
+
+
+def test_an_add_on_of_a_local_catalog_is_installed_only_after_confirmation(world, capsys):
+    source = catalog(world["tmp"] / "source")
+    _acme(source / "acme")
+    code, out = _ctl(world, capsys, "catalog-add", str(source), "--json")
+    assert code == 4, out
+    accept = f"--accept={json.loads(out)['confirmation']}"
+    code, out = _ctl(world, capsys, "catalog-add", str(source), accept, "--json")
+    assert code == 0, out
+    code, out = _ctl(world, capsys, "addon-catalog-path", "--name=acme", "--catalog=source")
+    assert code == 0, out
+    world["acme"] = Path(out.strip())
+
+    assert cli_addon.cmd_addon_install(_args(world)) == 4
+    assert _installed(world) == []
+    assert _install(world, capsys) == 0
+    record = _records(world).provenance["acme"]
+    assert record.identity.startswith("local:")
+    assert {(r.name, r.kind) for r in _records(world).register.of("acme")} == OWN
+    assert _start(world) == 0
+    (world["acme"] / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    capsys.readouterr()
+    assert _start(world) == 2
+    assert "changed after it was fetched" in capsys.readouterr().err

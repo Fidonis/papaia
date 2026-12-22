@@ -465,6 +465,30 @@ papaia-ctl catalog detach addons
 - `detach` geht nur, wenn kein Add-on des Katalogs installiert ist. Die Kopien unter
   `$PAPAIA_CONFIG_DIR/catalogs/` bleiben liegen, weil Add-ons dort Daten ablegen können.
 
+## Quelle und Namen eines Add-ons bestätigen
+
+Bringt ein Add-on Rollen, Dienstkonten oder Audiences mit, die das Namensregister der
+Plattform nicht führt, oder kommt es aus einem fremden Katalog, registriert `papaia-ctl` es
+erst nach einer Bestätigung (Einzelheiten:
+[Source and names of an add-on](../../addon-names.md)). Add-ons mit ausschließlich
+Plattform-Namen aus einem Verzeichnis oder dem Plattform-Katalog laufen unverändert.
+
+```bash
+papaia-ctl addon install acme --catalog=addons --dry-run
+papaia-ctl addon install acme --catalog=addons --accept-names=sha256:...
+```
+
+- Auf dem Terminal fragt der Befehl. Ohne Terminal ändert er nichts, endet mit Rückgabewert 4
+  und nennt den Hash für `--accept-names=<hash>`; bei `papaia-ctl upgrade` heißt die Option
+  `--accept-names=<addon>=<hash>`. `-y` bestätigt keine Namen.
+- Gezeigt werden Quelle, Inhalts-Hash, Rollen (auch, welche `papaia-admin` erhält),
+  Dienstkonten, Audiences mit den Wirkungen ihrer Werkzeuge und die Images.
+- Ein Add-on wechselt nicht auf eine andere Quelle. Nach der Bestätigung geänderte Dateien
+  starten nicht; `addon install` zeigt das Add-on erneut.
+- Für alle Add-ons gilt: Ein exportierter Keycloak-Client gehört zum eigenen Modul
+  (`<modul>[-...]`, `mcp-<modul>[-...]`) oder zu einer Plattform-Audience, die das Add-on
+  bedient. Andere Exporte werden abgelehnt.
+
 ## Datenklasse eines Katalogeintrags senken
 
 Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine

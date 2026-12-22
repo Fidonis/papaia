@@ -65,7 +65,14 @@ def _strings(value: object) -> list[str]:
 
 def declared(module: str, manifest: Mapping) -> set[tuple[str, str]]:
     """The roles, service accounts and audiences a manifest declares, as (name, kind)."""
-    return rs.declared_names(rs.Module(module, manifest.get("exposes", [])))
+    return rs.declared_names(rs.Module(module, _mappings(manifest.get("exposes"))))
+
+
+def register_path(repo_root: Path) -> Path:
+    """The platform register of the core at `repo_root`. Stage 0 of `upgrade` judges the new
+    checkouts of add-ons by the register of the release they are moved for."""
+    path = Path(repo_root) / "tools" / "lib" / "names_register.json"
+    return path if path.is_file() else rs.REGISTER_PATH
 
 
 # ─── where an add-on comes from and what it ships ────────────────────────
@@ -337,18 +344,23 @@ def _details(manifest: Mapping, register: rs.Register) -> tuple[tuple, tuple, tu
     )
 
 
-def _namespace(name: str, kind: str, module: str, register: nl.CatalogRegister | None) -> str:
+def _namespace(
+    name: str, kind: str, module: str, register: nl.CatalogRegister | None, platform: nl.Platform
+) -> str:
     if register is None:
         return module
     for namespace in sorted(register.namespaces, key=len, reverse=True):
         with contextlib.suppress(nl.InvalidName):
-            nl.validate_installation(name, kind, namespace, nl.platform())
+            nl.validate_installation(name, kind, namespace, platform)
             return namespace
     return register.namespace_of(module) or module
 
 
-def offer(config_dir: Path, module: str, addon_path: Path, manifest: Mapping) -> Offer:
-    register = rs.load_register()
+def offer(
+    config_dir: Path, repo_root: Path, module: str, addon_path: Path, manifest: Mapping
+) -> Offer:
+    register = rs.load_register(register_path(repo_root))
+    platform = nl.platform(register_path(repo_root))
     names = sorted(declared(module, manifest), key=lambda n: (n[1], n[0]))
     own = tuple(n for n in names if not register.platform_lists(*n))
     origin = origin_of(config_dir, addon_path)
@@ -361,7 +373,14 @@ def offer(config_dir: Path, module: str, addon_path: Path, manifest: Mapping) ->
     version = addon_upgrade.manifest_version(manifest) or ""
     catalog_register = None
     if origin is None:
-        content = content_digest(addon_path, config_dir, module)
+        try:
+            content = content_digest(addon_path, config_dir, module)
+        except NamesError as exc:
+            if own or foreign:
+                raise
+            # An add-on that needs no confirmation is not stopped by what lies next to it.
+            _warn(f"'{module}' is not recorded: {exc}")
+            content = ""
         source, ref = str(addon_path), version or f"path:{Path(addon_path).name}"
         catalog_content = handle = ""
     else:
@@ -378,7 +397,7 @@ def offer(config_dir: Path, module: str, addon_path: Path, manifest: Mapping) ->
     return Offer(
         module, version, identity, source, ref, content, catalog_content, handle, foreign,
         "addon" if catalog_register is None else "catalog", tuple(names), own,
-        tuple((n, _namespace(*n, module, catalog_register)) for n in own),
+        tuple((n, _namespace(*n, module, catalog_register, platform)) for n in own),
         roles, accounts, audiences, images(addon_path), catalog_register,
     )  # fmt: skip
 
@@ -424,16 +443,29 @@ def snapshot(records: Records | None, module: str) -> dict | None:
     return {"provenance": recorded, "rows": [asdict(r) for r in records.register.of(module)]}
 
 
+@contextlib.contextmanager
+def _audit_log(config_dir: Path, correlation_id: str) -> Iterator[rs.AuditLog]:
+    """The audit log, open for one write only: the file is locked while it is open, and the
+    render of the same command writes to it too."""
+    from . import audit_outbox
+
+    with audit_outbox.owned_folder(config_dir) as (folder, owner), rs.AuditLog(
+        rs.audit_path(config_dir), correlation_id, writer=WRITER, folder=folder, owner=owner
+    ) as log:
+        yield log
+
+
 @dataclass
 class Writer:
-    """The state files, held under their lock. `log` is None where they cannot be written
-    and the add-on needs no record."""
+    """The state files, under their lock. `ready` is False where they cannot be written and
+    the add-on needs no record."""
 
     config_dir: Path
-    log: rs.AuditLog | None
+    ready: bool
+    correlation_id: str = field(default_factory=rs.new_correlation_id)
 
     def record(self, o: Offer, confirmation: str | None, operation: str) -> None:
-        if self.log is None:
+        if not self.ready or not (o.content or confirmation):
             return
         rows = o.rows(confirmation) if confirmation and o.own else []
         try:
@@ -445,7 +477,7 @@ class Writer:
 
     def restore(self, module: str, kept: Mapping, operation: str) -> None:
         """Put back what `snapshot` kept."""
-        if self.log is None:
+        if not self.ready:
             return
         try:
             rows = [nl.InstalledName(**row) for row in kept["rows"]]
@@ -483,43 +515,48 @@ class Writer:
             self.write(nl.provenance_path(self.config_dir), provenance, operation)
 
     def write(self, path: Path, document: Mapping, operation: str, mode: int = 0o600) -> None:
+        from . import audit_outbox
+
         name = path.relative_to(self.config_dir).as_posix()
         operation = f"addon_names.{operation}"
         try:
-            digest = nl.write_state(self.config_dir, path, document, mode=mode)
-        except nl.StateError as exc:
-            self.log.write(rs.Change("file", name, "not written", operation), "error", "io",
-                           host=True)  # fmt: skip
+            with _audit_log(self.config_dir, self.correlation_id) as log:
+                try:
+                    digest = nl.write_state(self.config_dir, path, document, mode=mode)
+                except nl.StateError:
+                    log.write(rs.Change("file", name, "not written", operation), "error", "io",
+                              host=True)  # fmt: skip
+                    raise
+                log.write(rs.Change("file", name, "written", operation), "allowed", host=True,
+                          detail={"statement_hash": digest})  # fmt: skip
+        except (nl.StateError, audit_outbox.OutboxError, rs.RealmSyncError, OSError) as exc:
             raise NamesError(str(exc)) from None
-        self.log.write(rs.Change("file", name, "written", operation), "allowed", host=True,
-                       detail={"statement_hash": digest})  # fmt: skip
 
 
 @contextlib.contextmanager
 def writing(config_dir: Path, *, required: bool) -> Iterator[Writer]:
-    """The lock of the state files and an open audit log. Where they cannot be had, an add-on
-    that needs a record (`required`) is refused and any other goes on without one. A lock
-    that another command holds refuses both."""
+    """The lock of the state files. Where they or the audit log cannot be had, an add-on that
+    needs a record (`required`) is refused, before any change, and any other goes on without
+    one. A lock another command holds refuses both."""
     from . import audit_outbox
 
+    config_dir = Path(config_dir)
+    writer = Writer(config_dir, True)
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(nl.lock(config_dir))
-            folder, owner = held.enter_context(audit_outbox.owned_folder(config_dir))
-            log = held.enter_context(
-                rs.AuditLog(
-                    rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER,
-                    folder=folder, owner=owner,
-                )  # fmt: skip
-            )
+            with _audit_log(config_dir, writer.correlation_id):
+                pass
         except nl.LockHeld as exc:
             raise NamesError(str(exc)) from None
         except (nl.StateError, audit_outbox.OutboxError, rs.RealmSyncError, OSError) as exc:
             if required:
                 raise NamesError(str(exc)) from None
             _warn(f"the names of add-ons are not recorded: {exc}")
-            log = None
-        yield Writer(Path(config_dir), log)
+            writer.ready = False
+        if required:
+            read_records(config_dir)  # what would refuse the write refuses before any change
+        yield writer
 
 
 # ─── review ──────────────────────────────────────────────────────────────
@@ -542,12 +579,14 @@ class Review:
         return self.offer.restricted or self.previous_identity not in (None, self.offer.identity)
 
 
-def installed_identity(config_dir: Path, module: str, addon_path: Path) -> str | None:
+def installed_identity(
+    config_dir: Path, repo_root: Path, module: str, addon_path: Path
+) -> str | None:
     """The identity of the version in `addon_path`, for an add-on without a record."""
     manifest, _ = deployment.load_addon_manifest(addon_path)
     if manifest is None:
         return None
-    register = rs.load_register()
+    register = rs.load_register(register_path(repo_root))
     own = any(not register.platform_lists(*n) for n in declared(module, manifest))
     origin = origin_of(config_dir, addon_path)
     return nl.install_identity(
@@ -568,7 +607,7 @@ def review(
 ) -> Review:
     """What registering `addon_path` as `module` means. Changes nothing. `current_path`: the
     directory the add-on is registered at, when it is installed."""
-    o = offer(config_dir, module, addon_path, manifest)
+    o = offer(config_dir, repo_root, module, addon_path, manifest)
     try:
         records = read_records(config_dir)
     except NamesError as exc:
@@ -580,7 +619,7 @@ def review(
     previous = None if recorded is None else recorded.identity
     if previous is None and current_path is not None:
         try:
-            previous = installed_identity(config_dir, module, current_path)
+            previous = installed_identity(config_dir, repo_root, module, current_path)
         except NamesError:
             if o.restricted:
                 raise
@@ -594,11 +633,13 @@ def review(
     return Review(o, previous, confirmed, refusals, tuple(exports), records)
 
 
-def check_unchanged(config_dir: Path, o: Offer, addon_path: Path) -> None:
+def check_unchanged(config_dir: Path, repo_root: Path, o: Offer, addon_path: Path) -> None:
     """The confirmed content once more, right before it is registered."""
     manifest, _ = deployment.load_addon_manifest(addon_path)
-    if manifest is None or offer(config_dir, o.module, addon_path, manifest).confirmation \
-            != o.confirmation:
+    again = None
+    if manifest is not None:
+        again = offer(config_dir, repo_root, o.module, addon_path, manifest)
+    if again is None or again.confirmation != o.confirmation:
         raise NamesError(f"{addon_path} changed while it was being registered; run this again")
 
 
@@ -651,12 +692,14 @@ def _refusals(
             f"'{module}' brings names of its own, so its manifest declares "
             f"requires.addon_api: [{CONTRACT_GENERATION}]"
         )
-    if o.foreign and module in nl.platform().modules | nl.core_reserved(repo_root):
+    platform = nl.platform(register_path(repo_root))
+    if o.foreign and module in platform.modules | nl.core_reserved(repo_root):
         yield (
             f"'{module}' is a module of the platform; an add-on of an attached catalog takes "
             "another name"
         )
-    yield from _platform_name_refusals(o, installed)
+    register = rs.load_register(register_path(repo_root))
+    yield from _platform_name_refusals(o, installed, register)
     if o.layer == "catalog":
         for name, kind in o.own:
             entry = o.catalog_register.lookup(name, kind)
@@ -666,10 +709,11 @@ def _refusals(
         yield from _layer_refusals(config_dir, repo_root, o, records, held)
 
 
-def _platform_name_refusals(o: Offer, installed: list[str]) -> Iterator[str]:
+def _platform_name_refusals(
+    o: Offer, installed: list[str], register: rs.Register
+) -> Iterator[str]:
     """Platform names an add-on with names of its own, or from another catalog, declares
     without the platform register giving them to it."""
-    register = rs.load_register()
     rows = o.rows(o.confirmation)
     candidate = register.with_installation(nl.InstallationRegister(tuple(rows)))
     for name, kind in o.declared:
@@ -706,7 +750,7 @@ def _layer_refusals(
     rows = o.rows(o.confirmation)
     if not rows:
         return
-    platform, reserved = nl.platform(), nl.core_reserved(repo_root)
+    platform, reserved = nl.platform(register_path(repo_root)), nl.core_reserved(repo_root)
     try:
         for row in rows:
             nl.validate_installation(row.name, row.kind, row.namespace, platform, reserved)
@@ -730,7 +774,8 @@ def _layer_refusals(
                 f"'{module}' is held for an uninstalled add-on; 'papaia-ctl addon forget "
                 f"{module}' releases it"
             )
-    candidate = rs.load_register().with_installation(nl.InstallationRegister(tuple(rows)))
+    register = rs.load_register(register_path(repo_root))
+    candidate = register.with_installation(nl.InstallationRegister(tuple(rows)))
     for account in o.accounts:
         _, _, notes = rs.account_limits(
             candidate, account["id"], o.module, account["roles"], account["audiences"]
@@ -910,7 +955,7 @@ def record_installed(config_dir: Path, repo_root: Path) -> tuple[list[str], list
     recorded: list[str] = []
     skipped: list[tuple[str, str]] = []
     with writing(config_dir, required=False) as writer:
-        if writer.log is None:
+        if not writer.ready:
             return [], [(e["name"], "the state cannot be written") for e in entries]
         try:
             modules = dict(read_records(config_dir).provenance)
@@ -925,11 +970,14 @@ def record_installed(config_dir: Path, repo_root: Path) -> tuple[list[str], list
                 manifest, reason = deployment.load_addon_manifest(path)
                 if manifest is None:
                     raise NamesError(reason)
-                o = offer(config_dir, name, path, manifest)
+                o = offer(config_dir, repo_root, name, path, manifest)
+                if not o.content:
+                    raise NamesError("its content cannot be read")
                 ref = str(entry.get("version") or f"path:{path.name}")
                 record = replace(o, ref=ref).provenance(None)
                 nl.provenance_document({**modules, name: record})
-            except (NamesError, nl.InvalidRegister, OSError, ValueError, KeyError) as exc:
+            except (NamesError, nl.InvalidRegister, OSError, ValueError, KeyError, TypeError,
+                    AttributeError) as exc:  # fmt: skip
                 skipped.append((name, str(exc)))
                 continue
             modules[name] = record
@@ -954,7 +1002,7 @@ def preflight_findings(config_dir: Path, repo_root: Path) -> tuple[list[str], li
         return [], [f"the names of installed add-ons are not checked against the release: {exc}"]
     repo_root = Path(repo_root)
     try:
-        known = nl.platform(repo_root / "tools" / "lib" / "names_register.json")
+        known = nl.platform(register_path(repo_root))
         nl.load_installation_register(data, known, nl.core_reserved(repo_root))
     except (nl.InvalidName, nl.InvalidRegister) as exc:
         return [

@@ -33,3 +33,16 @@ entries:
       profile kritis. `papaia-ctl settings set chat.default_tools none` (or fileSearch)
       changes it, effective with the next `papaia-ctl start`. An installation without model
       specs does not change.
+  - id: core.addon-names-confirmation
+    kind: info
+    title: Add-ons with names of their own are confirmed, and every add-on exports its own clients only
+    explanation: >
+      `addon install` and `addon upgrade` register an add-on that declares roles, service
+      accounts or audiences the platform register does not list, or that comes from an
+      attached catalog, only once you confirmed its source and names (`--accept-names`,
+      `-y` does not do it); such an add-on declares addon_api 30. A Keycloak client an add-on
+      exports is one of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or the client
+      of a platform audience it serves. An add-on of your own that exports another client is
+      refused at its next install or upgrade, and the client sync leaves that client out:
+      rename the client before the upgrade. The add-ons of the platform meet the rule
+      (docs/addon-names.md).

@@ -825,6 +825,16 @@ def _with_names(args: argparse.Namespace, command) -> int:
         return catalog_state.EXIT_CONFIRMATION_REQUIRED
 
 
+@contextlib.contextmanager
+def _names_undo(config_dir: Path, name: str, env_before):
+    """Put the bundle `.env` back where the names step fails after it was changed."""
+    try:
+        yield
+    except addon_names.NamesError:
+        _put_bundle_env_back(config_dir, name, env_before)
+        raise
+
+
 def _names_refused(name: str, refusals) -> bool:
     for refusal in refusals:
         print(f"ERROR: addon '{name}': {refusal}", file=sys.stderr)
@@ -1014,6 +1024,7 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     except (uninstall_journal.JournalError, OSError) as exc:
         print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
         return 2
+    env_before = _bundle_env_text(config_dir, name)
     addons.seed_addon_env(addon_path, config_dir, name)
 
     bundle_env_path = config_dir / "addons" / name / ".env"
@@ -1032,10 +1043,12 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         warning = addon_image_pins.kept_warning(
             pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
         print(f"WARNING: {warning}", file=sys.stderr)
-    if confirmation is not None:
-        addon_names.check_unchanged(config_dir, names.offer, addon_path)
-    writer.record(names.offer, confirmation, "install")
+    with _names_undo(config_dir, name, env_before):
+        if confirmation is not None:
+            addon_names.check_unchanged(config_dir, repo_root, names.offer, addon_path)
+        writer.record(names.offer, confirmation, "install")
     deployment.save(config_dir, deployed)
+    held.close()  # recorded and registered
     _render_integration(config_dir, repo_root)
     # The add-on is registered; `addon start` tries again after a failure here.
     if _ensure_audit_certificate(config_dir, repo_root, name):
@@ -1820,10 +1833,14 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
     if isinstance(previous, dict) and kept is not None:
         # What an automatic way back puts in place again; a retry keeps the first one.
         previous.setdefault("names", kept)
-    if confirmation is not None:
-        addon_names.check_unchanged(config_dir, names.offer, candidate.new_path)
-    writer.record(names.offer, confirmation, "upgrade")
+    with _names_undo(config_dir, name, env_before):
+        if confirmation is not None:
+            addon_names.check_unchanged(
+                config_dir, repo_root, names.offer, candidate.new_path
+            )
+        writer.record(names.offer, confirmation, "upgrade")
     deployment.save(config_dir, deployed)
+    held.close()
     # The switch itself, before anything that may still fail after it: the configuration
     # now belongs to the new version, whatever happens to the containers.
     detail = {
@@ -2010,9 +2027,10 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
         _put_bundle_env_back(config_dir, args.name, env_before)
         return 2
     if names is not None:
-        if confirmation is not None:
-            addon_names.check_unchanged(config_dir, names.offer, target)
-        writer.record(names.offer, confirmation, "rollback")
+        with _names_undo(config_dir, args.name, env_before):
+            if confirmation is not None:
+                addon_names.check_unchanged(config_dir, repo_root, names.offer, target)
+            writer.record(names.offer, confirmation, "rollback")
     elif kept is not None:
         try:
             with addon_names.writing(config_dir, required=False) as restoring:

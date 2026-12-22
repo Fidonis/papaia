@@ -1,0 +1,88 @@
+# Source and names of an add-on
+
+An add-on can bring realm roles, service accounts and token audiences that the platform
+register does not list, and it can come from an attached catalog
+([attached-catalogs.md](./attached-catalogs.md)). `papaia-ctl` registers such an add-on only
+once the operator has seen what it brings and confirmed it, keeps what was confirmed, and
+starts the add-on only as it was confirmed
+([ADR 0049](./adr/0049-confirm-and-record-the-names-an-add-on-brings-outside-the-platform-register.md)).
+
+An add-on whose names the platform register all lists, installed from a directory or from the
+platform catalog, installs and upgrades as before, without a question.
+
+## Confirming
+
+`addon install`, `addon upgrade`, `addon rollback` and the add-on stages of `papaia-ctl
+upgrade` show the source, the content hash, the roles (and which of them `papaia-admin`
+gets), the service accounts, the audiences with the effects of their tools, and the images.
+
+- On a terminal the command asks for a confirmation.
+- Without a terminal it changes nothing, exits with 4 and names the hash to pass with
+  `--accept-names=<hash>`. For `papaia-ctl upgrade` the option is
+  `--accept-names=<add-on>=<hash>`, once per add-on.
+- `-y` does not confirm names.
+
+```bash
+papaia-ctl addon install acme --path=/srv/addons/acme --dry-run
+papaia-ctl addon install acme --path=/srv/addons/acme --accept-names=sha256:...
+papaia-ctl addon install acme --catalog=addons
+```
+
+`--dry-run` shows what would be asked and changes nothing; `--dry-run --json` prints it for a
+program. `addon upgrade --dry-run --json` carries the same under `names`.
+
+The hash covers the source, the content, the names with what they grant and the images as the
+Compose file names them. A new version of the same add-on is confirmed again.
+
+## What is refused
+
+- A move to another source: an add-on installed from a catalog does not upgrade from another
+  catalog or from a directory. Uninstall it and release its name with `papaia-ctl addon
+  forget`.
+- From a catalog other than the platform catalog: an add-on named like a module of the
+  platform.
+- A name held for an uninstalled add-on of another source.
+- A role, service account or audience the platform register gives to someone else.
+
+## Start
+
+A confirmed add-on starts only while its files are what was confirmed. Changed files are
+refused by `addon start` and `start`; `addon install` with the same directory shows the
+add-on again. `.env` files and the directories the Compose file mounts writable inside the
+add-on are not part of the content.
+
+## Client exports
+
+This applies to every add-on. A Keycloak client an add-on exports
+(`integration.keycloak.clients`) is one of its own module, `<module>[-...]` or
+`mcp-<module>[-...]`, or the client of a platform audience the add-on serves. A client of
+the core, of Keycloak or of another owner is refused at install and upgrade, and the client
+sync leaves it out.
+
+An add-on with names of its own, or from another catalog, exports a client only with
+`fullScopeAllowed: false` and without a service account, authorization services, token
+exchange or further client scopes.
+
+## For add-on publishers
+
+- Declare `requires.addon_api: [30]` when the manifest declares a name the platform register
+  does not list. An older core then refuses the add-on.
+- Name own roles `<namespace>-<role>`, service accounts `svc-<namespace>-<purpose>` and
+  audiences `mcp-<namespace>[-<surface>]`. Outside a catalog with a name register the
+  namespace is the module name.
+
+## State
+
+| Path under `$PAPAIA_CONFIG_DIR` | Content |
+|---|---|
+| `security/names/names-installation.json` | the confirmed names of installed add-ons |
+| `security/addon-provenance.json` | source, content and names of each installed add-on |
+
+Both are written by `papaia-ctl` only, with a row in the audit log per write. The upgrade to
+1.15.0 records the installed add-ons; it asks for no confirmation. `papaia-ctl upgrade`
+stops in its checks when the new release registers or reserves a name an installed add-on
+holds.
+
+A run as root does not write into a configuration folder that group or others can write to.
+An add-on that needs a confirmation is then refused until `chmod go-w` has been applied to
+the folder the message names; any other add-on installs with a warning and without a record.
