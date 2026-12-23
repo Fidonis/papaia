@@ -27,19 +27,18 @@
 # workplace papaia-work 0.2.0, a module of the suite since 1.12.0, vendor kit 0.3.1. Suite
 # 1.13.0 keeps that set: papaia-manager 1.11.0, papaia-me 0.2.1 and papaia-work 0.3.0 vendor
 # kit 0.3.1. Suite 1.14.0 moves papaia-manager 1.12.1, papaia-me 0.3.0 and papaia-work
-# 0.4.0 to kit 0.4.0, a visual release, together. The core vendors kit 0.5.0, which registers
-# the service account of the RAG ingester and the audience of the manager's API; it renders
-# no kit UI. papaia-connect 0.2.0, the release the core pins for the RAG system, vendors the
-# same kit 0.5.0: a connection register on an older kit refuses the account of the ingester.
-# papaia-manager 1.13.0 and papaia-me 0.4.0 stay on kit 0.4.0, as papaia-work 0.4.1 does:
-# kit 0.5.0 changes nothing kit UI renders. papaia-addons 1.7.0 vendors kit 0.4.0 for its CI
-# tool set.
+# 0.4.0 to kit 0.4.0, a visual release, together. Suite 1.15.0 takes papaia-manager 1.13.0,
+# papaia-me 0.4.0 and papaia-work 0.5.0, which stay on kit 0.4.0. The core vendors kit 0.5.0,
+# which registers the service account of the RAG ingester and the audience of the manager's
+# API; it changes nothing kit UI renders. papaia-connect 0.2.0, the release the core pins for
+# the RAG system, vendors the same kit 0.5.0: a connection register on an older kit refuses
+# the account of the ingester. papaia-addons 1.7.0 vendors kit 0.4.0 for its CI tool set.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
 # same release and its commit (tools/tests/test_kit_vendor.py). docs/compatibility.md
 # explains the file.
 schema: papaia.suite-bom/1
-suite: 1.14.0
+suite: 1.15.0
 repos:
   - name: papaia
     role: core

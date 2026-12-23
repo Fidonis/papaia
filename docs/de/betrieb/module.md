@@ -620,6 +620,16 @@ Namen ohne Präfix fehlen im Katalog, bis alle Module der Suite ihn mit einem Ki
 solche Namen annimmt. Die Module lesen die Klasse aus dem Katalog und lehnen Inhalte
 oberhalb der Klasse ab.
 
+Fallbacks legt der Betreiber im Overlay unter `router_settings.fallbacks` (oder in
+`litellm_settings`) zwischen Modellen der `model_list` fest; die Route erhält dann die
+niedrigste Klasse aller erreichbaren Modelle. `fallbacks`, `context_window_fallbacks`,
+`content_policy_fallbacks`, `context_window_fallback_dict` und `silent_model` in den
+`litellm_params` eines Modells, ein `model` mit dem Präfix `auto_router/` und
+`router_settings.default_litellm_params` lehnt `papaia-ctl start` ab, aus welcher Schicht
+sie auch kommen. Was zur Laufzeit in der Datenbank des Gateways eingestellt
+wird (etwa „Router Settings“ der Admin-Oberfläche), kennt die Routendatei nicht: Routing
+nur im Overlay festlegen.
+
 `papaia-ctl addon start <modul>` warnt, wenn ein Modul für einen Alias eine höhere Klasse
 angibt, als die Route zulässt; das Modul startet trotzdem. `papaia-ctl doctor
 model_gateway_classes` meldet dieselben Fälle als Warnung und schlägt fehl, wenn die
@@ -680,6 +690,14 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 | Klasse der Anfrage über der Klasse der Route oder über der angegebenen Klasse des Moduls | `403`, `class_exceeded` |
 | Kopf ungültig (leer, Liste, zu lang, nicht ASCII, Steuerzeichen, nicht auf der Skala) | `400`, `invalid_data_class` |
 | Routendatei fehlt, ist unlesbar oder nennt den Modellnamen nicht | `503`, `route_class_unknown` |
+| Die Anfrage bestimmt ihr Routing selbst (Felder unten) | `400`, `routing_field_refused` |
+
+Wohin eine Anfrage geht, legt allein die Konfiguration fest. Ein Body mit `fallbacks`,
+`context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
+`silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
+`custom_llm_provider` oder `specific_deployment` wird abgelehnt, unabhängig vom Wert.
+Router-Einstellungen, die an einem Schlüssel oder Team gespeichert sind, gehören nicht zum
+Body und führen nicht zur Ablehnung.
 
 Bei aktivem Not-Halt kommt zuerst `platform_halt`. Die Antwort trägt den Fehlercode im Kopf
 `x-papaia-error-code` und die Korrelationskennung in `x-papaia-correlation-id`. Anfragen
