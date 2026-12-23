@@ -1114,9 +1114,9 @@ _upgrade_awaiting() {
 # $1 = the function that prints
 _upgrade_names_hint() {
     [ "${#UPGRADE_ACCEPT_NAMES[@]}" -gt 0 ] || return 0
-    local flags="" item
-    for item in "${UPGRADE_ACCEPT_NAMES[@]}"; do flags="$flags --accept-names=$item"; done
-    "$1" "  (without a terminal add:$flags)"
+    local repeated="" item
+    for item in "${UPGRADE_ACCEPT_NAMES[@]}"; do repeated="$repeated --accept-names=$item"; done
+    "$1" "  (without a terminal add:$repeated)"
 }
 
 # Stages 3-8 of a run in progress: the module stages that are due (or the ones named in
