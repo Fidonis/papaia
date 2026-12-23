@@ -68,6 +68,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0047](./0047-let-approvals-four-eyes-decide-every-host-approval.md) | Let approvals.four_eyes decide every approval of the host | Proposed | 2026-12-16 |
 | [0048](./0048-separate-the-rag-system-by-network-key-and-route-class.md) | Separate the RAG system by network, key and route class | Proposed | 2026-12-18 |
 | [0049](./0049-confirm-and-record-the-names-an-add-on-brings-outside-the-platform-register.md) | Confirm and record the names an add-on brings outside the platform register | Proposed | 2026-12-22 |
+| [0050](./0050-keep-the-memory-of-persons-and-the-company-in-a-core-service.md) | Keep the memory of persons and the company in a core service and add it at the gateway | Proposed | 2026-12-23 |
 
 ## Reserved numbers
 
