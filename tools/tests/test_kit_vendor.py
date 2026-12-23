@@ -53,19 +53,19 @@ def _suite_kit() -> dict:
 # one commit; only commit and checksums tell the published build from superseded ones, so the
 # record is pinned here in full and `kit.lock` and the vendored files must equal it.
 KIT_RELEASE = {
-    "version": "0.4.1",
-    "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd",
-    "source_date_epoch": 1797486069,
+    "version": "0.5.0",
+    "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a",
+    "source_date_epoch": 1797984482,
 }
 KIT_RELEASE_SHA256 = {
-    "papaia-kit-0.4.1.tgz": "a08be3efc8299c11011943ba2186f06d0e43e339d18a93f5e0e73f043a2767df",
-    "papaia-kit-refimg-0.4.1.tar.gz": (
-        "56a6590b466380de62da7a86821d6167a5b85082247c9fede32705a5ac45e52e"
+    "papaia-kit-0.5.0.tgz": "840279da68c44f9ac57ec952e12f97fa65bf302f25a9e5018b6d0ff6fb874e4a",
+    "papaia-kit-refimg-0.5.0.tar.gz": (
+        "a6bb9fa4fcff5ed84ef2a58cf181a6c5b950e2162a6d3f2f0a45b67cf1f733e5"
     ),
-    "papaia_kit-0.4.1-py3-none-any.whl": (
-        "53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2"
+    "papaia_kit-0.5.0-py3-none-any.whl": (
+        "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef"
     ),
-    "papaia_kit-0.4.1.tar.gz": "ba0d826012c27c22ab7218e0657bd8091952c7fc89121b87fe495f1ec99f9728",
+    "papaia_kit-0.5.0.tar.gz": "2e340645fed25834e0b07ae7570d55672684dce62d17f5caaf039b4ec3b32e41",
 }
 # The release build records the other repos of the suite may vendor (version, commit and
 # sha256 of the wheel). A repo keeps the kit release it was built with until it vendors a
@@ -96,14 +96,19 @@ KIT_BUILDS = {
         "commit": "0327a36243ff414018b6253446c5c4c343dc2729",
         "wheel_sha256": "b303b52b9d0cb2f4fc4def2f4f2800a23052d6a0c710dff00981b714a5d6fc68",
     },
+    "0.4.1": {
+        "version": "0.4.1",
+        "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd",
+        "wheel_sha256": "53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2",
+    },
     KIT_RELEASE["version"]: {
         "version": KIT_RELEASE["version"],
         "commit": KIT_RELEASE["commit"],
-        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.4.1-py3-none-any.whl"],
+        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.5.0-py3-none-any.whl"],
     },
 }
 # The files of the release the core vendors: the wheel it installs and its source tarball.
-VENDORED = ("papaia_kit-0.4.1-py3-none-any.whl", "papaia_kit-0.4.1.tar.gz")
+VENDORED = ("papaia_kit-0.5.0-py3-none-any.whl", "papaia_kit-0.5.0.tar.gz")
 VENDOR = TOOLS / "vendor" / "papaia-kit"
 
 

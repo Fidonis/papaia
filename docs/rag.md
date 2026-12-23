@@ -502,10 +502,9 @@ document into the folder of an ingest job, and the job runs. The core wires it w
   refuses every token; the realm sync names the clients of confirmed, assigned pairings with
   their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
   revoked one out on the same run. The list goes with the profile.
-- **Realm.** Once the naming register lists `papaia-manager-api` (the kit release with
-  Fidonis/papaia-kit#120), the realm sync keeps its bearer-only client and gives paired clients
-  the exchange scope `aud-papaia-manager-api`. Before that release the realm sync refuses a
-  pairing with the audience as unregistered.
+- **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
+  realm sync keeps its bearer-only client and gives paired clients the exchange scope
+  `aud-papaia-manager-api`.
 - **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
   joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
   `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
