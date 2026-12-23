@@ -493,7 +493,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   A format `papaia-audit` does not know yet, a running upgrade, three quarantines within
   the hour and a full quarantine hold the rows instead.
 
-Behaviour of the pinned LiteLLM (`1.114.0`), checked with the image and covered by
+Behaviour of the pinned LiteLLM (`1.114.2`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
