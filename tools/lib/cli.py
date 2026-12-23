@@ -5238,6 +5238,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_record.add_argument("--correlation-id", default=None)
     p_addon_upgrade_record.set_defaults(func=cli_addon.cmd_addon_upgrade_record)
 
+    p_addon_way_back = sub.add_parser("addon-way-back")
+    p_addon_way_back.add_argument("--name", required=True)
+    p_addon_way_back.set_defaults(func=cli_addon.cmd_addon_way_back)
+
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
     p_addon_rollback_plan.add_argument("--force", action="store_true")

@@ -629,7 +629,13 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
         env = common.parse_env_file(env_path)
         if known is None:
             installed = [a["name"] for a in deployed.get("addons") or [] if a.get("name")]
-            known = client_bounds.bounds(repo_root, installed)
+            try:
+                records = addon_names.read_records(config_dir)
+            except addon_names.NamesError as exc:
+                print(f"  held add-on names cannot be read: {exc}", file=sys.stderr)
+                records = None
+            held = addon_names.held_modules(records)
+            known = client_bounds.bounds(repo_root, [*installed, *held])
         restricted = addon_names.restricted(config_dir, name, addon_path, manifest)
         for entry in entries:
             try:

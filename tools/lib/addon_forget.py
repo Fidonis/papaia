@@ -42,7 +42,10 @@ import yaml
 
 from . import (
     addon_azp,
+    addon_names,
     catalog,
+    catalog_state,
+    client_bounds,
     common,
     deployment,
     envtree,
@@ -76,15 +79,21 @@ _CONNECT_IMAGE = re.compile(r"papaia-connect:(\d+)\.(\d+)\.(\d+)")
 
 # The imported clients an uninstall still has to remove, by module.
 _CLIENTS_FORMAT = "papaia.addon-clients/1"
-_REALM_TEMPLATE = Path("src") / "infra" / "keycloak" / "realm-import" / "papaia-realm.json.template"
-_TEMPLATE_CLIENT = re.compile(r'"clientId"\s*:\s*"([^"]+)"')
 
 # Where a restore on one host keeps the held names while it replaces the configuration
 # directory: below state/, which it leaves alone (lib/sh/backup.sh).
 _RESTORE_COPY = Path("state") / "names-restore" / "names-tombstones.json"
+# The accepted catalog serials, kept beside it.
+_RESTORE_SERIALS = Path("state") / "names-restore" / "catalog-serials.json"
 
 # What a state file that cannot be used raises.
-STATE_ERRORS = (name_layers.StateError, name_layers.InvalidRegister, OSError)
+STATE_ERRORS = (
+    name_layers.StateError,
+    name_layers.InvalidRegister,
+    addon_names.NamesError,
+    OSError,
+)
+RESTORE_ERRORS = (*STATE_ERRORS, catalog_state.CatalogError)
 
 
 class Unavailable(Exception):
@@ -196,7 +205,31 @@ def pending_clients(config_dir: Path) -> dict[str, list[str]]:
     return {module: list(ids) for module, ids in modules.items()}
 
 
-def _set_pending(config_dir: Path, module: str, client_ids: object) -> None:
+def _write_state(
+    config_dir: Path,
+    path: Path,
+    document: dict,
+    operation: str,
+    audit: realm_sync.AuditLog | None,
+) -> None:
+    """Replace a state file and record its hash; the caller holds `name_layers.lock`.
+    `audit`: the log the caller has open already, as there is one open at a time."""
+    if audit is None:
+        addon_names.Writer(config_dir, True).write(path, document, operation)
+        return
+    digest = name_layers.write_state(config_dir, path, document)
+    name = path.relative_to(config_dir).as_posix()
+    audit.write(
+        realm_sync.Change("file", name, "written", f"addon_names.{operation}"),
+        "allowed",
+        host=True,
+        detail={"statement_hash": digest},
+    )
+
+
+def _set_pending(
+    config_dir: Path, module: str, client_ids: object, audit: realm_sync.AuditLog | None = None
+) -> None:
     """Replace what is pending for `module`. Takes `name_layers.lock` itself."""
     with name_layers.lock(config_dir):
         pending = pending_clients(config_dir)
@@ -207,9 +240,8 @@ def _set_pending(config_dir: Path, module: str, client_ids: object) -> None:
             pending[module] = wanted
         else:
             del pending[module]
-        name_layers.write_state(
-            config_dir, clients_path(config_dir), {"format": _CLIENTS_FORMAT, "modules": pending}
-        )
+        document = {"format": _CLIENTS_FORMAT, "modules": pending}
+        _write_state(config_dir, clients_path(config_dir), document, "pending_clients", audit)
 
 
 def installation(config_dir: Path, repo_root: Path) -> name_layers.InstallationRegister:
@@ -221,10 +253,15 @@ def installation(config_dir: Path, repo_root: Path) -> name_layers.InstallationR
     )
 
 
-def _write_tombstones(config_dir: Path, records: dict[str, name_layers.Tombstone]) -> str:
+def _write_tombstones(
+    config_dir: Path,
+    records: dict[str, name_layers.Tombstone],
+    operation: str,
+    audit: realm_sync.AuditLog | None = None,
+) -> None:
     """The caller holds `name_layers.lock`."""
     document = name_layers.tombstones_document(records)
-    return name_layers.write_state(config_dir, name_layers.tombstones_path(config_dir), document)
+    _write_state(config_dir, name_layers.tombstones_path(config_dir), document, operation, audit)
 
 
 def _later(previous: name_layers.Tombstone | None) -> int:
@@ -428,59 +465,25 @@ def client_exports(
     return sorted(imported), sorted(by_hand), unreadable
 
 
-def _platform_clients(repo_root: Path) -> frozenset[str]:
-    """The clients the platform brings itself: those of the realm template, the core's
-    accounts and the clients of the core profiles."""
-    template = (repo_root / _REALM_TEMPLATE).read_text(encoding="utf-8")
-    return (
-        frozenset(_TEMPLATE_CLIENT.findall(template))
-        | realm_sync.CORE_ACCOUNTS
-        | {client for client, _, _ in kcs.CORE_PROFILE_SIGN_IN.values()}
-        | {client for clients in kcs.PROFILE_CLIENTS.values() for client in clients}
-    )
-
-
-def client_refusal(client_id: str, module: str, modules: set[str]) -> str | None:
-    """Why the name of the client `client_id` does not make it `module`'s, or None.
-    `modules` are all module names, so that the longest matching one wins."""
-    served = module in realm_sync.AUDIENCE_ADDONS.get(client_id, ())
-    entry = realm_sync.load_register().clients.get(client_id)
-    if entry is not None:
-        if served or (entry.declared_by(module) and entry.owner not in realm_sync.CORE_OWNERS):
-            return None
-        return f"the naming register gives it to {entry.owner}"
-    if served:
-        return None
-    if name_layers.platform().lists(client_id, "client"):
-        return "a client of Keycloak or of the platform"
-    named = [
-        m
-        for m in modules
-        if any(client_id == p or client_id.startswith(f"{p}-") for p in (m, f"mcp-{m}"))
-    ]
-    if not named:
-        return "its name is not one of the module's"
-    longest = max(named, key=len)
-    return None if longest == module else f"its name belongs to {longest}"
-
-
 def split_clients(
     config_dir: Path, repo_root: Path, module: str, client_ids: list[str], needed: Others
 ) -> tuple[list[str], dict[str, str]]:
-    """The imported clients that go with `module`, and why each other one stays."""
+    """The imported clients that go with `module`, and why each other one stays. The names
+    are those an export may carry (lib/client_bounds.py); a client of the platform stays
+    even where the module serves its audience."""
     if not client_ids:
         return [], {}
-    platform = _platform_clients(repo_root)
-    modules = {module, *_installed_entries(config_dir), *name_layers.platform().modules}
+    held = [m for m, r in tombstones(config_dir).items() if not r.lifted]
+    known = client_bounds.bounds(repo_root, [*_installed_entries(config_dir), *held])
     gone: list[str] = []
     kept: dict[str, str] = {}
     for client_id in sorted(set(client_ids)):
-        if client_id in platform:
+        if client_id in known.core:
             reason = "a client of the platform"
         elif client_id in needed.clients:
             reason = f"needed by {needed.clients[client_id]}"
         else:
-            reason = client_refusal(client_id, module, modules)
+            reason = client_bounds.client_refusal(client_id, module, known)
         if reason:
             kept[client_id] = reason
         else:
@@ -794,7 +797,7 @@ def hold(
         imported = client_exports(entry, manifest, repo_root)[0]
         if gone := split_clients(config_dir, repo_root, module, imported, needed)[0]:
             pending = pending_clients(config_dir).get(module, [])
-            _set_pending(config_dir, module, [*pending, *gone])
+            _set_pending(config_dir, module, [*pending, *gone], audit)
     with name_layers.lock(config_dir):
         records = tombstones(config_dir)
         record = name_layers.Tombstone(
@@ -806,15 +809,19 @@ def hold(
             tuple(sorted(names.audiences - set(needed.audiences))),
         )
         try:
-            _write_tombstones(config_dir, {**records, module: record})
+            document = name_layers.tombstones_document({**records, module: record})
         except name_layers.InvalidRegister as exc:
             # A name no state file can carry, such as one with a path separator.
             _warn(f"the name '{module}' cannot be held: {exc}")
             return
+        digest = name_layers.write_state(
+            config_dir, name_layers.tombstones_path(config_dir), document
+        )
     audit.write(
         realm_sync.Change("module-name", module, "held after its uninstall", "hold_name"),
         "allowed",
         host=True,
+        detail={"statement_hash": digest},
     )
 
 
@@ -826,26 +833,11 @@ def _read_plan(plan_file: Path) -> list[str] | None:
         return None
 
 
-def _drop_records(config_dir: Path, repo_root: Path, module: str) -> None:
-    """Remove the confirmed names and the provenance of `module`; the tombstone keeps
-    what still matters. The installation register is rewritten, never deleted."""
-    with name_layers.lock(config_dir):
-        register = installation(config_dir, repo_root)
-        records = provenance(config_dir)
-        kept = tuple(e for e in register.entries if e.owner != module)
-        if len(kept) != len(register.entries):
-            name_layers.write_state(
-                config_dir,
-                name_layers.installation_register_path(config_dir),
-                name_layers.InstallationRegister(kept).document(),
-                mode=0o644,
-            )
-        if records.pop(module, None) is not None:
-            name_layers.write_state(
-                config_dir,
-                name_layers.provenance_path(config_dir),
-                name_layers.provenance_document(records),
-            )
+def _drop_records(config_dir: Path, module: str) -> None:
+    """Remove the confirmed names and the provenance of `module`, so that installing it
+    again asks again; the tombstone keeps what still matters. Never deletes a file."""
+    with addon_names.writing(config_dir, required=True) as writer:
+        writer.restore(module, {"rows": [], "provenance": None}, "uninstall")
 
 
 def settle(
@@ -858,7 +850,7 @@ def settle(
     people: bool,
 ) -> int:
     """After the realm sync of an uninstall: remove the imported clients, delete the confirmed
-    roles, record what still waits and drop the other records once the realm is cleaned up.
+    roles, record what still waits and drop the confirmation of the add-on.
     1 when a client stays that should be gone, or a requested deletion is not complete."""
     try:
         held = tombstones(config_dir).get(module)
@@ -873,7 +865,7 @@ def settle(
         _warn(f"addon '{module}': {exc}")
         return 1
     shown = _read_plan(plan_file)
-    waiting, asked, complete = set(held.roles), True, True
+    waiting, complete = set(held.roles), True
     left = set(gone)  # imported clients that still have to leave the realm
     external = _external(config_dir)
     # `shown` is None when the roles could not be listed: then the realm is asked here.
@@ -884,7 +876,7 @@ def settle(
                 f"be read ({'; '.join(needed.unreadable)})"
             )
             waiting |= set(shown or ())
-            asked = complete = False
+            complete = False
         else:
             blocked = needed.unreadable_clients if gone else ()
             if blocked:
@@ -921,7 +913,7 @@ def settle(
             except Unavailable as exc:
                 _warn(f"Keycloak cannot be asked about '{module}': {exc}")
                 waiting |= set(shown or ())
-                asked = complete = False
+                complete = False
     elif external:
         owed = False  # the realm sync removes nothing at an external identity provider
         left = set()
@@ -943,9 +935,9 @@ def settle(
                     current.service_accounts,
                     current.audiences,
                 )
-                _write_tombstones(config_dir, records)
-        if asked and not owed:
-            _drop_records(config_dir, repo_root, module)
+                _write_tombstones(config_dir, records, "uninstall")
+        # The tombstone holds the names, the realm has been dealt with as far as it can be.
+        _drop_records(config_dir, module)
     except (*STATE_ERRORS, KeyError) as exc:
         _warn(f"addon '{module}': {exc}")
         return 1
@@ -1104,6 +1096,7 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         return CONFIRM
 
     try:
+        _drop_records(config_dir, module)
         with realm_sync.AuditLog(
             realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
         ) as audit:
@@ -1117,14 +1110,13 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                     "allowed",
                     host=True,
                 )
-            _drop_records(config_dir, repo_root, module)
-            _set_pending(config_dir, module, [])
+            _set_pending(config_dir, module, [], audit)
             with name_layers.lock(config_dir):
                 records = tombstones(config_dir)
                 records[module] = name_layers.Tombstone(
                     records[module].identity, _later(records[module]), True
                 )
-                _write_tombstones(config_dir, records)
+                _write_tombstones(config_dir, records, "forget", audit)
             uninstall_journal.done(config_dir, uninstall_journal.REALM, {module})
             audit.write(
                 realm_sync.Change(
@@ -1144,56 +1136,82 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
 # ─── restore ─────────────────────────────────────────────────────────────
 
 
-def _restore_copy(config_dir: Path) -> dict[str, name_layers.Tombstone]:
+@dataclass(frozen=True)
+class Kept:
+    """What a restore of the configuration directory must not lose."""
+
+    tombstones: dict[str, name_layers.Tombstone]
+    serials: dict[str, int]  # the highest accepted serial per catalog identity
+
+
+def _copied_tombstones(config_dir: Path) -> dict[str, name_layers.Tombstone]:
     doc = _document(config_dir, config_dir / _RESTORE_COPY)
     return {} if doc is None else name_layers.load_tombstones(doc)
 
 
-def held_before_restore(config_dir: Path) -> dict[str, name_layers.Tombstone]:
-    """The tombstones a restore must not lose: the current ones and those of a copy left by a
-    run that was cut off. A file that cannot be read is named and counts as empty; it never
-    stops a restore."""
-    if not config_dir.is_dir():
+def _copied_serials(config_dir: Path) -> dict[str, int]:
+    doc = _document(config_dir, config_dir / _RESTORE_SERIALS)
+    if doc is None:
         return {}
-    found: list[dict[str, name_layers.Tombstone]] = []
-    for load in (_restore_copy, tombstones):
+    if not isinstance(doc, dict) or not all(type(v) is int for v in doc.values()):
+        raise name_layers.InvalidRegister(f"{_RESTORE_SERIALS} is not a list of serials")
+    return dict(doc)
+
+
+def held_before_restore(config_dir: Path) -> Kept:
+    """The held names and serials of now and of a copy left by a run that was cut off. A
+    file that cannot be read is named and counts as empty; it never stops a restore."""
+    if not config_dir.is_dir():
+        return Kept({}, {})
+
+    def attempt(load):
         try:
-            found.append(load(config_dir))
-        except STATE_ERRORS as exc:
+            return load(config_dir)
+        except RESTORE_ERRORS as exc:
             _warn(f"held add-on names cannot be read and may be lost by the restore: {exc}")
-            found.append({})
+            return {}
+
     # The copy is the state before the cut-off run; the file may be its restore point already.
-    before, on_disk = found
-    return name_layers.merge_tombstones(before, on_disk)
+    held = name_layers.merge_tombstones(attempt(_copied_tombstones), attempt(tombstones))
+    serials = attempt(_copied_serials)
+    for identity, serial in attempt(catalog_state.accepted_serials).items():
+        serials[identity] = max(serial, serials.get(identity, 0))
+    return Kept(held, serials)
 
 
 def keep_for_restore(config_dir: Path) -> None:
-    """`names-restore-stash`: write the copy before the configuration directory is replaced."""
-    held = held_before_restore(config_dir)
-    if not held:
+    """`names-restore-stash`: write the copies before the configuration directory is
+    replaced."""
+    kept = held_before_restore(config_dir)
+    if not kept.tombstones and not kept.serials:
         return
     with name_layers.lock(config_dir):
+        name_layers.write_state(config_dir, config_dir / _RESTORE_SERIALS, kept.serials)
+        # Written last: `start` looks for it to complete a run that was cut off.
         name_layers.write_state(
-            config_dir, config_dir / _RESTORE_COPY, name_layers.tombstones_document(held)
+            config_dir,
+            config_dir / _RESTORE_COPY,
+            name_layers.tombstones_document(kept.tombstones),
         )
 
 
-def merge_after_restore(
-    config_dir: Path, held: dict[str, name_layers.Tombstone] | None = None
-) -> None:
-    """Merge the tombstones from before a restore (`held`, or the copy on disk) into the
-    restored ones, keeping what name_layers.merge_tombstones keeps, and drop the copy."""
+def merge_after_restore(config_dir: Path, kept: Kept | None = None) -> None:
+    """Merge what was held before a restore (`kept`, or the copies on disk) into the restored
+    state: tombstones by name_layers.merge_tombstones, serials by the higher one. Drops the
+    copies."""
     copy = config_dir / _RESTORE_COPY
-    if held is None:
+    if kept is None:
         if not copy.is_file():
             return
-        held = _restore_copy(config_dir)
-    if held:
+        kept = Kept(_copied_tombstones(config_dir), _copied_serials(config_dir))
+    if kept.tombstones or kept.serials:
         with name_layers.lock(config_dir):
             restored = tombstones(config_dir)
-            merged = name_layers.merge_tombstones(held, restored)
+            merged = name_layers.merge_tombstones(kept.tombstones, restored)
             if merged != restored:
-                _write_tombstones(config_dir, merged)
+                _write_tombstones(config_dir, merged, "restore")
+            catalog_state.raise_serials(config_dir, kept.serials)
+    (config_dir / _RESTORE_SERIALS).unlink(missing_ok=True)
     copy.unlink(missing_ok=True)
 
 
@@ -1256,7 +1274,7 @@ def cmd_restore_stash(args: argparse.Namespace) -> int:
     config_dir, _ = _paths(args)
     try:
         keep_for_restore(config_dir)
-    except STATE_ERRORS as exc:
+    except RESTORE_ERRORS as exc:
         print(f"ERROR: the held add-on names cannot be kept: {exc}", file=sys.stderr)
         return 1
     return DONE
@@ -1266,7 +1284,7 @@ def cmd_restore_merge(args: argparse.Namespace) -> int:
     config_dir, _ = _paths(args)
     try:
         merge_after_restore(config_dir)
-    except STATE_ERRORS as exc:
+    except RESTORE_ERRORS as exc:
         print(f"ERROR: the held add-on names are not merged yet: {exc}", file=sys.stderr)
         return 1
     return DONE

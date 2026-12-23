@@ -1989,6 +1989,25 @@ def _rollback_names(
     return names
 
 
+def cmd_addon_way_back(args: argparse.Namespace) -> int:
+    """After a failed recreate: 10, and why, where the names refuse `addon rollback` to the
+    version before (ADR 0049); 0 otherwise, also when that cannot be told."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        entry, target, manifest = addon_upgrade.rollback_target(
+            deployment.load(config_dir) or {}, repo_root, args.name
+        )
+        names = addon_names.review(
+            config_dir, repo_root, args.name, target, manifest,
+            current_path=deployment.resolve_addon_path(entry, repo_root), way_back=True,
+        )  # fmt: skip
+    except (addon_upgrade.UpgradeError, addon_names.NamesError):
+        return 0
+    for refusal in names.refusals:
+        print(f"ERROR: addon '{args.name}': {refusal}", file=sys.stderr)
+    return 10 if names.refusals else 0
+
+
 def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     """Check a rollback and print what bash needs to carry it out, one
     `KEY<TAB>value` line each. Changes nothing."""

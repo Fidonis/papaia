@@ -1425,8 +1425,16 @@ _addon_upgrade_failed() {
         fi
         error "Moving $addon_name back to the old version failed as well."
     fi
+    # The hint names `addon rollback` only where the names do not close that way.
+    local way_back=0
+    py_cli addon-way-back --name="$addon_name" || way_back=$?
     py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=recreate-failed || true
-    error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
+    if [ "$way_back" -eq 10 ]; then
+        error "Nothing was rolled back, and 'addon rollback' cannot go back to the old version (see"
+        error "above). Fix the cause and run 'addon upgrade $addon_name' again with the same --path."
+    else
+        error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
+    fi
     exit 3
 }
 

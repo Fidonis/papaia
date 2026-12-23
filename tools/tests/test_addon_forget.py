@@ -24,7 +24,15 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 from lib import addon_forget as af  # noqa: E402
-from lib import cli_addon, name_layers, realm_sync, uninstall_journal  # noqa: E402
+from lib import (  # noqa: E402
+    catalog_state,
+    cli_addon,
+    client_bounds,
+    name_layers,
+    realm_sync,
+    uninstall_journal,
+)
+from lib import keycloak_role_sync as kcs  # noqa: E402
 
 SH = TOOLS / "lib" / "sh"
 BASH = shutil.which("bash")
@@ -105,7 +113,7 @@ class World:
         self.config.mkdir()
         self.repo.mkdir()
         (self.config / ".env").write_text("COMPOSE_PROFILES=\n", encoding="utf-8")
-        template = self.repo / af._REALM_TEMPLATE
+        template = self.repo / client_bounds._TEMPLATE
         template.parent.mkdir(parents=True)
         template.write_text(
             '{"clients": [{"clientId": "librechat"}, {"clientId": "mcp-qdrant-ingest"}]}',
@@ -404,8 +412,8 @@ def test_keycloak_down_records_the_roles_and_the_next_run_deletes_them(world: Wo
 
     assert world.settle("acme-crm", delete=True) == 1
     assert world.tombstone("acme-crm").roles == ("acme-crm-admin", "acme-crm-user")
-    # Nothing is dropped while the realm is not cleaned up.
-    assert "acme-crm" in af.provenance(world.config)
+    # Installing it again asks again, whatever happened to the realm.
+    assert af.provenance(world.config) == {}
 
     world.realm.down = False
     assert af.is_leftover(world.config, "acme-crm")
@@ -419,6 +427,7 @@ def test_keycloak_down_records_the_roles_and_the_next_run_deletes_them(world: Wo
 
 
 def test_a_realm_that_was_never_asked_counts_as_not_done(world: World) -> None:
+    """Reported as not done; the confirmation goes all the same."""
     world.install("acme", _exposes())  # no role declared: the realm may still hold one
     record = name_layers.Provenance(name_layers.PATH_IDENTITY, "v1", "b" * 40, "1.0.0")
     world.state(
@@ -432,7 +441,8 @@ def test_a_realm_that_was_never_asked_counts_as_not_done(world: World) -> None:
 
     assert world.settle("acme", delete=True) == 1
 
-    assert "acme" in af.provenance(world.config)
+    assert af.provenance(world.config) == {}
+    assert not world.tombstone("acme").lifted
 
 
 def test_an_addon_that_declares_nothing_does_not_need_keycloak(world: World) -> None:
@@ -507,12 +517,12 @@ def test_imported_clients_leave_with_the_module_without_consent(
     [
         ("librechat", "a client of the platform"),
         ("mcp-qdrant-ingest", "a client of the platform"),
-        ("flow-cli", "the naming register gives it to papaia-flow"),
-        ("papaia-chat-relay", "the naming register gives it to papaia"),
-        ("admin-cli", "a client of Keycloak"),
-        ("billing", "not one of the module's"),
+        ("flow-cli", "belongs to papaia-flow"),
+        ("papaia-chat-relay", "a client of the platform"),
+        ("admin-cli", "a client of the platform"),
+        ("billing", "is not a client of acme"),
         # The longest matching module name wins: the client belongs to the other add-on.
-        ("acme-crm-ui", "its name belongs to acme-crm"),
+        ("acme-crm-ui", "is not a client of acme"),
     ],
 )
 def test_a_client_that_is_not_the_modules_own_stays(
@@ -584,6 +594,21 @@ def test_an_uninstalled_addon_is_not_taken_away_again(world: World) -> None:
     world.uninstall("base")  # with --force
 
     assert cli_addon.cmd_addon_dependents(args) == 0
+
+
+def test_no_other_addon_takes_a_client_a_held_name_left_behind(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.install("acme-crm", _exposes())
+    world.uninstall("acme-crm")
+    world.install("acme", _exposes())
+    world.export("acme", "acme-crm-ui")
+    env = world.config / "addons" / "acme" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("CLIENT_SECRET=0123456789abcdef\n", encoding="utf-8")
+
+    assert kcs.addon_clients(world.config, world.repo) == []
+    assert "is not a client of acme" in capsys.readouterr().err
 
 
 def test_a_client_another_addon_brings_stays(world: World) -> None:
@@ -930,6 +955,22 @@ def test_an_unreadable_file_does_not_stop_a_restore(
     assert "may be lost by the restore" in capsys.readouterr().err
 
 
+def test_a_restore_keeps_the_higher_accepted_serial(world: World) -> None:
+    identity = "catalog:https://example.test/c.git#unsigned"
+    with name_layers.lock(world.config):
+        catalog_state.raise_serials(world.config, {identity: 7})
+    af.keep_for_restore(world.config)
+    path = world.config / "security" / "catalogs" / "_serials.json"
+    path.unlink()  # the restore point is older
+    with name_layers.lock(world.config):
+        catalog_state.raise_serials(world.config, {identity: 3})
+
+    af.merge_after_restore(world.config)
+
+    assert catalog_state.accepted_serials(world.config) == {identity: 7}
+    assert not list((world.config / "state" / "names-restore").glob("*.json"))
+
+
 def test_a_restore_onto_a_new_host_has_nothing_to_keep(tmp_path: Path) -> None:
     af.keep_for_restore(tmp_path / "missing")
 
@@ -1003,6 +1044,7 @@ py_cli() {
         addon-path) echo "@ADDON_PATH@" ;;
         addon-project) echo "${2#--name=}" ;;
         addon-leftover) return @LEFTOVER@ ;;
+        addon-way-back) return @WAYBACK@ ;;
         addon-roles-review) return @REVIEW@ ;;
         addon-forget) case " $* " in *" --apply "*) return 0 ;; *) return @FORGET@ ;; esac ;;
         *) ;;
@@ -1013,7 +1055,9 @@ docker() { echo "docker $*" >> "@LOG@"; }
 
 
 def _shell(tmp_path: Path, body: str, **overrides: str):
-    settings = {"TTY": "0", "ANSWER": "n", "LEFTOVER": "0", "REVIEW": "10", "FORGET": "10"}
+    settings = {
+        "TTY": "0", "ANSWER": "n", "LEFTOVER": "0", "REVIEW": "10", "FORGET": "10", "WAYBACK": "0"
+    }
     settings |= overrides
     log = tmp_path / "calls.log"
     log.write_text("", encoding="utf-8")
@@ -1129,3 +1173,43 @@ def test_the_commands_are_wired(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     dispatcher = (TOOLS / "papaia-ctl").read_text(encoding="utf-8")
     assert 'forget)    cmd_addon_forget "$@" ;;' in dispatcher
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+@pytest.mark.parametrize(
+    ("way_back", "hint"),
+    [("0", "papaia-ctl addon rollback importer"), ("10", "cannot go back to the old version")],
+)
+def test_a_failed_recreate_names_a_rollback_only_where_one_is_open(
+    tmp_path: Path, way_back: str, hint: str
+) -> None:
+    done, calls = _shell(
+        tmp_path, "ADDON_RECREATE_STEP=up\n_addon_upgrade_failed importer 0", WAYBACK=way_back
+    )
+
+    assert done.returncode == 3, done.stderr
+    assert hint in done.stderr
+    assert calls[-1].endswith("--outcome=recreate-failed")
+
+
+@pytest.mark.parametrize(("refusals", "status"), [((), 0), (("another source",), 10)])
+def test_the_way_back_answers_with_the_refusal_of_the_names(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    refusals: tuple[str, ...],
+    status: int,
+) -> None:
+    entry = world.install("acme", _exposes()) and world.entries["acme"]
+    monkeypatch.setattr(
+        cli_addon.addon_upgrade, "rollback_target", lambda *a: (entry, Path(entry["path"]), {})
+    )
+    monkeypatch.setattr(
+        cli_addon.addon_names, "review", lambda *a, **k: argparse.Namespace(refusals=refusals)
+    )
+    args = argparse.Namespace(
+        config_dir=str(world.config), repo_root=str(world.repo), name="acme"
+    )
+
+    assert cli_addon.cmd_addon_way_back(args) == status
+    assert ("another source" in capsys.readouterr().err) == bool(refusals)

@@ -607,7 +607,7 @@ def run_restore(
                 # Also after a failure: the directory may be wiped already.
                 try:
                     addon_forget.merge_after_restore(cluster.config_dir, held)
-                except addon_forget.STATE_ERRORS as exc:
+                except addon_forget.RESTORE_ERRORS as exc:
                     _say(f"WARNING: held add-on names are not merged: {exc}")
             # What a gateway loaded is on the node, not in a restored record: a link file
             # that changed since the backup must still get a restart.
