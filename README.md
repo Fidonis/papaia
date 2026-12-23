@@ -4686,7 +4686,7 @@ at most 90 days. The sidecar image of `backup` is pinned the same way.
 
 **Own images of the core.** Services that run code of this repository (`papaia-egress`,
 `papaia-lifecycle`, `papaia-audit`, `papaia-people`, `papaia-chat-relay`,
-`papaia-docker-gate`) run it from images built here, `ghcr.io/fidonis/papaia-<service>`, listed
+`papaia-docker-gate`, `papaia-extract`) run it from images built here, `ghcr.io/fidonis/papaia-<service>`, listed
 in [`compat/own-images.yaml`](compat/own-images.yaml) and pinned with the core `VERSION` as
 tag. `tools/build-images` builds them for linux/amd64 and linux/arm64 (reproducibly: the same
 inputs give the same digest), signs them, pins the digests and prints their entries for the

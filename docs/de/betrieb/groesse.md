@@ -77,8 +77,8 @@ Image und Volume einmal gezählt.
 | `rag-docling` | 1 | 1 | 0 | 0 | Layout-Erkennung mit docling-serve neben Tika (nur mit `rag`) |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
-| `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
-| `gesamt` | 56 | 46 | 29 | 3 | alle Kern-Profile |
+| `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
+| `gesamt` | 57 | 47 | 29 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 
