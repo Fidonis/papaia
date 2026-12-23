@@ -570,8 +570,9 @@ def test_shipped_matrix_is_valid():
 
 
 def test_shipped_matrix_matches_this_checkout():
-    """The row of this core's VERSION exists and names the pinned manager; the
-    newest row carries the contract window this checkout serves."""
+    """The row of this core's VERSION exists; it, or the candidate row of the open
+    milestone, names the pinned manager; the newest row carries the contract window
+    this checkout serves."""
     matrix = suite.load_matrix(REPO)
     version = envtree.resolve_platform_version(REPO)
     row, _ = suite.matrix_rows(matrix, version)
@@ -580,9 +581,11 @@ def test_shipped_matrix_matches_this_checkout():
     compose = yaml.safe_load((REPO / "src/manager/docker-compose.yml").read_text("utf-8"))
     image = compose["services"]["papaia-manager"]["image"]
     manager_version = image.split("@", 1)[0].rsplit(":", 1)[1]
-    assert semver.satisfies(manager_version, row["versions"]["manager"])
-
     newest = matrix["suites"][-1]
+    # The modules of the open milestone are pinned before VERSION moves to it.
+    rows = [row, newest] if newest["status"] == "candidate" else [row]
+    assert any(semver.satisfies(manager_version, r["versions"]["manager"]) for r in rows)
+
     window = compat.resolve_addon_api_window(REPO)
     assert (newest["addon_api"]["min"], newest["addon_api"]["current"]) == window
 

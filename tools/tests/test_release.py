@@ -8,6 +8,10 @@ README and the changelog name the same versions (PLT-37-A4). A minor release has
 its own. The EspoCRM add-on joins the suite. Studio, Data, Flow and the assistant vendor
 kit 0.1.0 and stay out of suite 1.14.0 as they stayed out of suite 1.13.0: neither row
 names them.
+
+While the milestone of suite 1.15.0 is open, the manager and Me are pinned in the range of
+its candidate row; VERSION, the architecture document and the changelog stay at 1.14.0
+until the release is cut.
 """
 
 from __future__ import annotations
@@ -24,6 +28,11 @@ from lib import images, release_day, release_version, semver, suite
 REPO = Path(__file__).resolve().parents[2]
 RELEASE = "1.14.0"
 SUITE = "1.14.0"
+# While the milestone of the next suite is open, the core pins the module releases of that
+# suite ahead of VERSION; its matrix row is the candidate. The architecture document and the
+# changelog keep describing the release, with the manager it shipped.
+OPEN = "1.15.0"
+RELEASE_MANAGER = "1.12.1"
 # The row before: core 1.14.0 accepts the suites 1.14.0 and 1.13.0.
 BEFORE = "1.13.0"
 # The last row that names the modules the suites 1.12.0 to 1.14.0 leave out.
@@ -69,22 +78,22 @@ def test_the_tag_v1_14_0_passes_the_release_version_check():
     assert release_version.check(REPO, f"v{RELEASE}") == RELEASE
 
 
-def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_14_0():
+def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_15_0():
     pin = _manager_pin()
     ref = images.parse_ref(pin)
-    row, _ = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
+    row, _ = suite.matrix_rows(suite.load_matrix(REPO), OPEN)
 
     assert images.pin_problem(pin) is None
     assert ref.registry == "ghcr.io" and ref.repository == "fidonis/papaia-manager"
-    assert row is not None and row["suite"] == SUITE and row["status"] == "released"
+    assert row is not None and row["suite"] == OPEN and row["status"] == "candidate"
     assert semver.satisfies(_manager_version(), row["versions"]["manager"])
     assert not semver.parse_version(_manager_version()).prerelease
 
 
-def test_me_is_pinned_by_digest_in_the_range_of_suite_1_14_0():
+def test_me_is_pinned_by_digest_in_the_range_of_suite_1_15_0():
     pin = _service_image("src/infra/me/docker-compose.yml", "me-web")
     ref = images.parse_ref(pin)
-    row, _ = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
+    row, _ = suite.matrix_rows(suite.load_matrix(REPO), OPEN)
 
     assert images.pin_problem(pin) is None
     assert f"{ref.registry}/{ref.repository}" == ME and ref.tag is not None
@@ -166,7 +175,7 @@ def test_the_start_check_accepts_the_pinned_manager_under_suite_1_14_0(tmp_path)
 
     assert bom["suite"] == SUITE
     (manager,) = [r for r in bom["repos"] if r["role"] == "manager"]
-    row, _ = suite.matrix_rows(suite.load_matrix(REPO), images.core_version(root))
+    row, _ = suite.matrix_rows(suite.load_matrix(REPO), OPEN)
     assert semver.satisfies(manager["version"], row["versions"]["manager"])
     assert images.verify_images([pin], bom, registry=registry) == []
 
@@ -194,7 +203,7 @@ def _architecture_field(name: str) -> str:
 
 def test_the_architecture_document_names_the_release_and_its_manager():
     assert _architecture_field("Version") == RELEASE
-    assert _architecture_field("Manager") == f"papaia-manager {_manager_version()}"
+    assert _architecture_field("Manager") == f"papaia-manager {RELEASE_MANAGER}"
     assert _architecture_field("Status") == f"Active — describes the {RELEASE} release as built"
 
 
@@ -215,7 +224,7 @@ def changelog_entry() -> str:
 
 
 def test_the_changelog_has_an_entry_for_the_release(changelog_entry):
-    assert f"papaia-manager {_manager_version()}" in changelog_entry
+    assert f"papaia-manager {RELEASE_MANAGER}" in changelog_entry
     for name in OWN_IMAGES + PUBLISHED:
         assert name in changelog_entry
     for name in sorted(MODULES | LEFT_OUT):
