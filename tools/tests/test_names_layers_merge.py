@@ -20,7 +20,7 @@ import pytest
 import yaml
 from install_helpers import Installation
 
-from lib import audit, cli_addon, common, envtree, render_core
+from lib import addon_names, audit, cli_addon, common, deployment, envtree, render_core
 from lib import name_layers as nl
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
@@ -442,6 +442,27 @@ def test_an_add_on_that_drifted_keeps_its_realm_objects_and_gets_nothing_new(
     assert run(realm, plan) == []
 
 
+def _changed() -> rs.Module:
+    """acme as `load_modules` hands it over once its files are not what was confirmed."""
+    return rs.Module(
+        "acme", [], {}, changed="it was changed after it was confirmed",
+        recorded_accounts=(ACCOUNT,), recorded_audiences=(AUDIENCE,),
+    )  # fmt: skip
+
+
+@needs_kit
+@pytest.mark.parametrize("paired", [True, False], ids=["paired", "unpaired"])
+def test_a_changed_add_on_keeps_its_realm_objects(register, paired, run, synced):
+    pairings = _gateway(register) if paired else []
+    realm = synced(rs.build_plan(register, [_studio(), _acme()], pairings))
+
+    # One without a name in the register, so not an installed one, changes nothing either.
+    other = rs.Module("bravo", [], {}, changed="it was changed after it was confirmed")
+    plan = rs.build_plan(register, [_studio(), _changed(), other], pairings)
+
+    assert run(realm, plan) == []
+
+
 @needs_kit
 def test_a_drifted_add_on_leaves_the_others_to_the_sync(register, run, synced):
     realm = synced(rs.build_plan(register, [_acme()], []))
@@ -624,6 +645,7 @@ def _acme_tool_server(tmp_path: Path) -> Path:
         text = text.replace(old, new)
     manifest = yaml.safe_load(text)
     manifest["networks"] = {"app_network": "${PAPAIA_PROJECT:-papaia}-acme-net"}
+    manifest["requires"] = {"addon_api": [30]}  # it brings names of its own
     manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
     return addon
 
@@ -638,9 +660,13 @@ def test_chat_opt_in_and_pairing_work_for_the_audience_of_an_installed_add_on(tm
         _row(AUDIENCE, "audience"),
     )
     verb = {"config_dir": str(inst.config), "repo_root": str(inst.repo), "name": "acme"}
+    folder = _acme_tool_server(tmp_path)
+    manifest, _ = deployment.load_addon_manifest(folder)
+    names = addon_names.review(inst.config, inst.repo, "acme", folder, manifest)
     install = argparse.Namespace(
-        **verb, path=str(_acme_tool_server(tmp_path)), version=None, force=False, node=None
-    )
+        **verb, path=str(folder), version=None, force=False, node=None,
+        accept_names=names.offer.confirmation,
+    )  # fmt: skip
     assert cli_addon.cmd_addon_install(install) == 0
     env = inst.config / "addons" / "acme" / ".env"
     env.write_text(env.read_text(encoding="utf-8").replace("CHANGE_ME", "test-value"), "utf-8")

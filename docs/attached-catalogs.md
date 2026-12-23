@@ -76,6 +76,12 @@ papaia-ctl catalog confirm addons --ref=releases/2.0.0
 A confirmed new key is a new identity; what was recorded for the old one moves to it. A
 register never goes back to a lower `serial`, not after `detach` and `add` either.
 
+## Installing from a catalog
+
+`papaia-ctl addon install <add-on> --catalog=<name>` installs from the accepted copy, and
+`addon upgrade <add-on> --catalog=<name>` moves to the copy a refresh accepted. What the
+operator confirms then is described in [addon-names.md](./addon-names.md).
+
 ## Limits and safety
 
 Git runs without hooks, submodules, filters or line-ending conversion, and only over

@@ -38,6 +38,8 @@ import yaml
 from . import (
     access_report,
     addon_data,
+    addon_forget,
+    addon_names,
     audit,
     backup,
     backup_crypt,
@@ -3962,6 +3964,10 @@ def upgrade_preflight_findings(
             backup_crypt.check_free_space(backup_dir)
         except backup.BackupError as exc:
             findings.append(str(exc))
+    # Names installed add-ons hold that the target registers or reserves (ADR 0049).
+    name_findings, name_warnings = addon_names.preflight_findings(config_dir, repo_root)
+    findings.extend(name_findings)
+    warnings.extend(name_warnings)
     return findings, warnings
 
 
@@ -5117,7 +5123,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                  default=None)
     p_addon_install.add_argument("--correlation-id", default=None)
+    # The hash of the confirmation of source and names (ADR 0049); --json goes with --dry-run.
+    p_addon_install.add_argument("--accept-names", default=None)
+    p_addon_install.add_argument("--dry-run", action="store_true")
+    p_addon_install.add_argument("--json", action="store_true")
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
+
+    p_catalog_path = sub.add_parser("addon-catalog-path")
+    p_catalog_path.add_argument("--name", required=True)
+    p_catalog_path.add_argument("--catalog", required=True)
+    p_catalog_path.set_defaults(func=cli_addon.cmd_addon_catalog_path)
+
+    p_names_check = sub.add_parser("addon-names-check")
+    p_names_check.add_argument("--name", required=True)
+    p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
+
+    p_names_stage = sub.add_parser("addon-names-stage")
+    p_names_stage.add_argument("--addon-path", action="append", default=None)
+    p_names_stage.add_argument("--accept-names", action="append", default=None)
+    p_names_stage.set_defaults(func=cli_addon.cmd_addon_names_stage)
 
     p_addon_start = sub.add_parser("addon-start")
     p_addon_start.add_argument("--name", required=True)
@@ -5208,6 +5232,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                       default=None)
     p_addon_upgrade_plan.add_argument("--correlation-id", default=None)
+    p_addon_upgrade_plan.add_argument("--accept-names", default=None)
+    # Where the confirmed hash goes, for the apply step.
+    p_addon_upgrade_plan.add_argument("--names-out", default=None)
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -5220,6 +5247,7 @@ def build_parser() -> argparse.ArgumentParser:
     # The offer check of a pre-release core with a test trust anchor (ADR 0030).
     p_addon_upgrade_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                        default=None)
+    p_addon_upgrade_apply.add_argument("--accept-names", default=None)
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
 
     p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
@@ -5231,6 +5259,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_record.add_argument("--correlation-id", default=None)
     p_addon_upgrade_record.set_defaults(func=cli_addon.cmd_addon_upgrade_record)
 
+    p_addon_way_back = sub.add_parser("addon-way-back")
+    p_addon_way_back.add_argument("--name", required=True)
+    p_addon_way_back.set_defaults(func=cli_addon.cmd_addon_way_back)
+
     p_addon_rollback_plan = sub.add_parser("addon-rollback-plan")
     p_addon_rollback_plan.add_argument("--name", required=True)
     p_addon_rollback_plan.add_argument("--force", action="store_true")
@@ -5238,6 +5270,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_rollback_plan.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                        default=None)
     p_addon_rollback_plan.add_argument("--correlation-id", default=None)
+    p_addon_rollback_plan.add_argument("--accept-names", default=None)
     p_addon_rollback_plan.set_defaults(func=cli_addon.cmd_addon_rollback_plan)
 
     p_addon_rollback_apply = sub.add_parser("addon-rollback-apply")
@@ -5247,6 +5280,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_rollback_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                         default=None)
     p_addon_rollback_apply.add_argument("--correlation-id", default=None)
+    p_addon_rollback_apply.add_argument("--accept-names", default=None)
+    # An upgrade taking its own switch back (bash, after a refused image check).
+    p_addon_rollback_apply.add_argument("--automatic", action="store_true")
     p_addon_rollback_apply.set_defaults(func=cli_addon.cmd_addon_rollback_apply)
 
     p_addon_list = sub.add_parser("addon-list")
@@ -5354,6 +5390,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_uninstall.add_argument("--name", required=True)
     p_addon_uninstall.add_argument("--purge-data", action="store_true")
     p_addon_uninstall.set_defaults(func=cli_addon.cmd_addon_uninstall)
+
+    # What uninstall and `addon forget` do about the names of an add-on (lib/addon_forget.py).
+    p_addon_leftover = sub.add_parser("addon-leftover")
+    p_addon_leftover.add_argument("--name", required=True)
+    p_addon_leftover.set_defaults(func=addon_forget.cmd_leftover)
+
+    p_roles_review = sub.add_parser("addon-roles-review")
+    p_roles_review.add_argument("--name", required=True)
+    p_roles_review.add_argument("--plan-file", required=True)
+    p_roles_review.set_defaults(func=addon_forget.cmd_review)
+
+    p_roles_settle = sub.add_parser("addon-roles-settle")
+    p_roles_settle.add_argument("--name", required=True)
+    p_roles_settle.add_argument("--plan-file", required=True)
+    p_roles_settle.add_argument("--delete-roles", action="store_true")
+    p_roles_settle.set_defaults(func=addon_forget.cmd_settle)
+
+    p_addon_forget = sub.add_parser("addon-forget")
+    p_addon_forget.add_argument("--name", required=True)
+    p_addon_forget.add_argument("--apply", action="store_true")
+    p_addon_forget.set_defaults(func=addon_forget.cmd_forget)
+
+    # A restore keeps the held names across the replacement of the configuration directory.
+    p_names_stash = sub.add_parser("names-restore-stash")
+    p_names_stash.set_defaults(func=addon_forget.cmd_restore_stash)
+    p_names_merge = sub.add_parser("names-restore-merge")
+    p_names_merge.set_defaults(func=addon_forget.cmd_restore_merge)
+
+    # The admin step of the two above; its request comes on standard input.
+    p_roles_step = sub.add_parser(addon_forget.STEP)
+    p_roles_step.set_defaults(func=addon_forget.cmd_step)
 
     p_addon_networks = sub.add_parser("addon-networks")
     p_addon_networks.set_defaults(func=cli_addon.cmd_addon_networks)

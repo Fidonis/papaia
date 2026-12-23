@@ -17,7 +17,8 @@ entries:
       entry model_info.mode: embedding. A model of the Admin UI on a server outside the
       stack goes into $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml after the upgrade,
       under the same name with model_info.mode: embedding and declared in
-      PAPAIA_MODEL_TRUSTED_ENDPOINTS (https only, single host only), because 1.14 refuses
+      PAPAIA_MODEL_TRUSTED_ENDPOINTS (https, or http at a private IP address of the LAN
+      with the route class capped at internal; single host only), because 1.14 refuses
       such an entry; then run `papaia-ctl start`. `papaia-ctl doctor rag` names every
       collection whose model is no embedding route (docs/rag.md, "Embedding models at the
       upgrade").
@@ -33,3 +34,70 @@ entries:
       profile kritis. `papaia-ctl settings set chat.default_tools none` (or fileSearch)
       changes it, effective with the next `papaia-ctl start`. An installation without model
       specs does not change.
+  - id: core.addon-names-confirmation
+    kind: info
+    title: Add-ons with names of their own are confirmed, and every add-on exports its own clients only
+    explanation: >
+      `addon install` and `addon upgrade` register an add-on with roles, service accounts
+      or audiences the platform register does not list, or from an attached catalog, only
+      once you confirmed its source and names (`--accept-names`; `-y` does not); such an
+      add-on declares addon_api 30. An installed one keeps running until its next install
+      or upgrade, which refuses a name not formed from the module name
+      (`mcp-<module>[-<surface>]`) and a name of its own on an add-on that serves a
+      platform audience. What such an add-on is read from lies within it, outside its data
+      directories. No add-on takes the name, a declared name or a client of
+      `papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`. An
+      add-on exports clients of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or
+      of a platform audience it serves only; another one is refused at the next install or
+      upgrade and left out of the client sync, so rename it before the upgrade. An add-on
+      with a name of its own, or from an attached catalog, also has a client left out
+      unless its export sets `fullScopeAllowed: false` and brings no service account,
+      authorization services, token exchange, flow overrides or further mappers and
+      scopes: correct the export before the upgrade. The add-ons of the platform meet the
+      rules. Fidonis/papaia-addons attached by a commit hash is a catalog like any other.
+      Installed add-ons are not affected: earlier releases had no attached catalogs
+      (docs/addon-names.md).
+  - id: core.addon-uninstall-names
+    kind: info
+    title: Uninstalling an add-on keeps its name held and deletes its roles only after a confirmation
+    explanation: >
+      `papaia-ctl addon uninstall` keeps the module name held for the source it was
+      installed from and removes the clients and service accounts of the module from the
+      realm, also the clients imported from its export files. It lists the realm roles of
+      the module with their assignments before anything is removed. On a terminal it asks
+      before it deletes them. Without a terminal,
+      for example from papaia-manager, the roles stay and are recorded unless
+      `--delete-roles` is given; `papaia-ctl addon uninstall <name> --delete-roles` deletes
+      them later. A role that another add-on, a core profile or a pairing between others
+      names stays. `papaia-ctl addon forget <name>` releases the name once the realm holds
+      nothing of the module, also no role or client made by hand under its names, and
+      removes its settings in the configuration directory.
+      The same catalog may install the add-on again, with a new confirmation; one with names
+      of its own from a local directory needs `papaia-ctl addon forget` first. A restore of
+      the configuration keeps the names held since the restore point.
+  - id: core.model-fallback-classes
+    kind: info
+    title: Fallback rules with "*" or a provider prefix now count towards the data class of a route
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      A route gets the lowest data class of every model it can reach. In `fallbacks`,
+      `context_window_fallbacks` and `content_policy_fallbacks`, a rule keyed `"*"` now
+      applies to every model, and a provider prefix no longer tells a key and a model name
+      apart (`hosted_vllm/x` and `x`); 1.14 counted exact keys only. Where such a rule
+      reaches a model of a lower class, the route gets that class, and requests that passed
+      before can be refused (403 `class_exceeded`). Check these rules in the overlay and in
+      add-on fragments before the upgrade. `"*"` counts also for a model with a rule of its
+      own, so either replace it with rules that name the models, or give the fallback target
+      a higher `model_info.papaia_max_class`, only where that model may receive such data
+      (docs/model-gateway.md, "Data class of a route").
+  - id: core.plain-http-redirects
+    kind: info
+    title: A model server declared with http must not redirect
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      `papaia-egress` does not pass on a redirect of an inference host declared with
+      `http://` in PAPAIA_MODEL_TRUSTED_ENDPOINTS; the call fails with 502
+      (`redirect_refused`). `api_base` has to name the final address of the server
+      (docs/model-gateway.md, "An inference host of your own").

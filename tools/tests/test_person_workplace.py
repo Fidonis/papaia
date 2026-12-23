@@ -33,7 +33,7 @@ from tests.test_person import (
     make_install,
 )
 
-# The categories of the receipt of papaia-work-bff 0.4.0, the release the core pins
+# The categories of the receipt of papaia-work-bff 0.4.1, the release the core pins
 # (work_bff/erasure/person.py): a receipt with another set counts as failed.
 WORK_CATEGORIES = (
     "conversations", "analyses", "mail_accounts", "tool_sign_ins", "tool_choices",

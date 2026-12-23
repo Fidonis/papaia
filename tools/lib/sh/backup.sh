@@ -960,6 +960,14 @@ cmd_restore() {
         fi
     fi
 
+    # The names uninstalled add-ons hold outlive the replacement of the configuration
+    # directory: kept in state/ and merged after the last archive (lib/addon_forget.py). A
+    # run cut off in between is completed by the next start.
+    if [ "$has_configdir" -eq 1 ]; then
+        py_cli names-restore-stash \
+            || warn "Names held by uninstalled add-ons may not survive this restore."
+    fi
+
     local i failed=0 keycloak_restored=0
     for i in "${!kinds[@]}"; do
         _restore_step artifact "${targets[$i]}" begin
@@ -1009,6 +1017,11 @@ cmd_restore() {
 
     # The key is not needed after the last archive.
     _RESTORE_IDENTITIES=""
+
+    if [ "$has_configdir" -eq 1 ]; then
+        py_cli names-restore-merge \
+            || warn "Names held by uninstalled add-ons are merged at the next start."
+    fi
 
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"
@@ -1699,6 +1712,11 @@ _restore_restart_scoped() {
         addon_path="$(_addon_path "$addon_name" 2>/dev/null || true)"
         if [ -z "$addon_path" ] || [ ! -f "$addon_path/docker-compose.yml" ]; then
             _restore_step restart "addon:$addon_name" missing
+            continue
+        fi
+        # What was confirmed is what starts (ADR 0049), here as with `addon start`.
+        if ! py_cli addon-names-check --name="$addon_name"; then
+            _restore_step restart "addon:$addon_name" failed
             continue
         fi
         _verify_addon_images restore "$insecure_images" "$addon_name" "$addon_path"

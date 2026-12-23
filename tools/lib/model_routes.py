@@ -13,7 +13,10 @@ A value outside the scale (another spelling, empty, surrounding text) stops the 
 the model and the value; it never falls back to the default. A value written by a layer
 below the overlay (repo base, profile or add-on fragment) is dropped and reported, so an
 add-on cannot raise the class of a route. A hosted test backend (`test_backend: true`,
-lib/hosted_model.py) is capped at `internal`. An alias whose name has several deployments,
+lib/hosted_model.py) is capped at `internal`, and so is a route to a declared inference host
+over plain http (`plain_http: true`): a higher class from the overlay or
+`PAPAIA_MODEL_MAX_CLASS` is lowered with a report, never refused, as for the test backend,
+and every render warns while such a route exists. An alias whose name has several deployments,
 or that falls back to or is grouped onto other models, gets the lowest class of every
 deployment it can reach.
 
@@ -53,6 +56,9 @@ PROFILE = "litellm"
 DEFAULT_CLASS = "internal"
 # A hosted test backend sees synthetic data only (M-04, docs/hosted-test-model.md).
 TEST_BACKEND_CEILING = "internal"
+# A route over plain http carries its requests unencrypted through the LAN (ADR 0031,
+# amendment 3).
+PLAIN_HTTP_CEILING = "internal"
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096
 MAX_CONTEXT = 16_777_216
@@ -179,6 +185,17 @@ def _names(value: object, where: str) -> list[str]:
     return value
 
 
+def _matched(key: str, names: set[str]) -> set[str]:
+    """The model names the key of a fallback rule applies to, as LiteLLM reads it: the name
+    itself, every name for the generic `*`, and a name that differs from the key by a
+    provider prefix only (`hosted_vllm/x` and `x`). Read wider than LiteLLM does (any prefix, and
+    `*` also for a name with a rule of its own): a class is then lowered once too often,
+    never once too seldom."""
+    if key == "*":
+        return set(names)
+    return {key} | {n for n in names if n.endswith(f"/{key}") or key.endswith(f"/{n}")}
+
+
 def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
     """Model name -> the model names a request to it may end at besides itself."""
     edges: dict[str, set[str]] = {name: set() for name in names}
@@ -196,10 +213,10 @@ def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
             if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
                 raise ModelRoutesError(f"{where} must be a list of {{model: [fallbacks]}}")
             for rule in rules:
-                for source, targets in rule.items():
-                    edges.setdefault(str(source), set()).update(
-                        _names(targets, f"{where}[{source}]")
-                    )
+                for rule_key, targets in rule.items():
+                    found = _names(targets, f"{where}[{rule_key}]")
+                    for source in _matched(str(rule_key), names):
+                        edges.setdefault(source, set()).update(found)
         if part.get(_DEFAULT_FALLBACKS) is not None:
             targets = _names(part[_DEFAULT_FALLBACKS], f"{section}.{_DEFAULT_FALLBACKS}")
             for name in names:
@@ -286,6 +303,9 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
                 f"'{TEST_BACKEND_CEILING}' (synthetic data only), not '{value}'"
             )
             value = TEST_BACKEND_CEILING
+        if info.get(hosted_model.PLAIN_HTTP) is True:
+            reports.append(plain_http_warning(name, value))
+            value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
     if not own:
         return config, reports
@@ -299,6 +319,18 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         info = entry.get("model_info")
         entry["model_info"] = {**(info or {}), CLASS_KEY: final[entry["model_name"]]}
     return config, reports
+
+
+def plain_http_warning(name: str, value: str | None = None) -> str:
+    """The warning for a route to a declared inference host over plain http; `value` is
+    the class the route would have had, named when the cap lowered it."""
+    text = (
+        f"model '{name}': its route goes to a declared inference host over plain http; its"
+        f" traffic crosses the LAN unencrypted and it receives at most '{PLAIN_HTTP_CEILING}'"
+    )
+    if value is not None and rank(value) > rank(PLAIN_HTTP_CEILING):
+        text += f", not '{value}'"
+    return text + " (docs/model-gateway.md#an-inference-host-of-your-own)"
 
 
 def routes_of(config: object) -> dict[str, str]:

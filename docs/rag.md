@@ -208,10 +208,10 @@ Admin UI and with the entries of the overlay:
   filled.
 
 **The overlay entry.** Add the model under the name the collection records, with
-`model_info.mode: embedding`. A model server outside the stack must be reachable over `https`
-and declared ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own);
-single-host installations only). For a model `bge-m3` that the Admin UI sent to a vLLM
-server:
+`model_info.mode: embedding`. A model server outside the stack must be declared
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); single-host
+installations only) and reachable over `https`, or over plain `http` at a private address of
+the LAN (below). For a model `bge-m3` that the Admin UI sent to a vLLM server:
 
 ```
 # $PAPAIA_CONFIG_DIR/.env
@@ -234,6 +234,34 @@ The key goes into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as `INFERENCE_HOST_EMBED_
 server without authentication takes `api_key: none`. Take `model` and `api_base` from the
 entry in the Admin UI, then remove that entry so that the overlay is the only definition of
 the name. `papaia-ctl doctor rag` shows whether every collection has its route again.
+
+**An embedding server with plain `http` only.** A server in the LAN without TLS can keep
+serving its collections when the Admin UI reached it at a private IP address (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`). Declare it with `http://` and that address,
+not a name ([Plain http in the LAN](model-gateway.md#an-inference-host-of-your-own)):
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080
+```
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: bge-m3
+    litellm_params:
+      model: hosted_vllm/bge-m3
+      api_base: http://10.20.0.15:8080/v1
+      api_key: none
+    model_info:
+      mode: embedding
+```
+
+Such a route receives at most `internal`, whatever the overlay or `PAPAIA_MODEL_MAX_CLASS`
+say: a collection above `internal` cannot embed with it, and the gateway refuses those
+requests. `papaia-ctl start` warns on every run and `papaia-ctl doctor model_endpoints`
+reports `warn` while the route exists. A server reached by name, or one whose collections
+are above `internal`, needs TLS in front of it and an `https` declaration.
 
 ## Route class of the chat
 

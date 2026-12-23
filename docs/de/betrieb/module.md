@@ -393,6 +393,7 @@ kein Recht in Keycloak. Einzelheiten:
 papaia-ctl addon remove <modul>        # abschalten; Einstellungen und Daten bleiben
 papaia-ctl addon uninstall <modul>     # Container, Netze, Proxy-Hosts, Anmeldeclients und Modulschlüssel weg;
                                        # Einstellungen und Volumes nur mit --purge-data
+papaia-ctl addon forget <modul>        # den noch belegten Modulnamen freigeben
 ```
 
 Ohne `--purge-data` bleiben die Einstellungen des Moduls (`addons/<modul>/` im
@@ -414,6 +415,54 @@ Module, die ein Betreiber oder Dritte mit einer solchen Abhängigkeit hinzufüge
 
 Bei „erweitert um …“ läuft das Entfernen; ein Hinweis nennt das Modul, das danach ohne die
 Zusatzfunktion weiterläuft.
+
+### Name und Rollen eines entfernten Moduls
+
+`addon uninstall` belegt den Modulnamen weiter für die Quelle, aus der das Modul installiert
+wurde.
+
+Die Clients und Dienstkonten des Moduls verlassen den Realm, mit und ohne Terminal: die vom
+Realm-Abgleich verwalteten und die, die der Core aus Export-Dateien des Moduls importiert hat
+(`client_secrets`). Einen importierten Client löscht er nur, wenn der Name zum Modul gehört
+(`<modul>`, `mcp-<modul>`, auch mit Anhang, oder laut Namensregister dem Modul zugeordnet), er
+kein Client der Plattform ist und kein anderes installiertes Modul ihn mitbringt oder bedient.
+Jeder andere bleibt und wird genannt, ebenso ein von Hand importierter.
+
+Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern und Gruppen,
+die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
+zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
+`--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
+Modul angelegt hat, die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
+Kernprofil deklariert oder nennt (auch in `visible_for_roles`) und die kein Pairing anderer
+Beteiligter nennt. Ist ein solches Manifest oder `security/pairings.yaml` nicht lesbar, wird
+keine Rolle gelöscht. Von Hand angelegte Rollen bleiben immer.
+
+Was stehen bleibt oder nicht entfernt werden konnte, ist vorgemerkt. War Keycloak nicht
+erreichbar, entfernt `addon uninstall <modul>` die Clients später, mit `--delete-roles` auch
+die Rollen, auch wenn das Modul schon entfernt ist. Bei einem externen Identity Provider
+löscht der Core dort nichts und nennt, was zu entfernen ist.
+
+`addon forget <modul>` gibt den Namen frei. Der Befehl lehnt ab, solange das Modul
+installiert ist oder der Realm noch Rollen oder Clients davon hat. Dazu zählen eine Rolle des
+Moduls, die stehen bleibt, weil sie noch genannt wird oder von Hand angelegt ist (außer ein
+anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des Core, der den
+Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
+Rolle bzw. Client in Keycloak löschen. Er löscht danach
+`addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
+die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. Bindungen und
+Schlüssel, die papaia-connect für ein Dienstkonto hält, bleiben, weil der Dienst dafür noch
+keine Löschung anbietet.
+
+Mit dem Entfernen verfällt auch die Bestätigung der Namen. Aus demselben Katalog lässt sich
+das Modul mit neuer Bestätigung wieder installieren. Ein Modul mit eigenen Namen aus einem
+lokalen Verzeichnis wird abgelehnt, bis `addon forget` den Namen freigibt; dabei gehen auch
+seine Einstellungen verloren. Ein Client, den ein belegter Name zurückgelassen haben kann,
+bleibt dessen Client; kein anderes Modul darf ihn exportieren.
+
+Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
+die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
+belegt, weil mit dem Stand auch dessen Realm zurückkommt.
 
 ### Ganze Installation entfernen
 
@@ -466,6 +515,43 @@ papaia-ctl catalog detach addons
   niedrigere `serial` wird abgelehnt, ein signierter Katalog bleibt signiert.
 - `detach` geht nur, wenn kein Add-on des Katalogs installiert ist. Die Kopien unter
   `$PAPAIA_CONFIG_DIR/catalogs/` bleiben liegen, weil Add-ons dort Daten ablegen können.
+
+## Quelle und Namen eines Add-ons bestätigen
+
+Bringt ein Add-on Rollen, Dienstkonten oder Audiences mit, die das Namensregister der
+Plattform nicht führt, oder kommt es aus einem fremden Katalog, registriert `papaia-ctl` es
+erst nach einer Bestätigung (Einzelheiten:
+[Source and names of an add-on](../../addon-names.md)). Add-ons mit ausschließlich
+Plattform-Namen aus einem Verzeichnis oder dem Plattform-Katalog laufen unverändert.
+
+```bash
+papaia-ctl addon install <addon> --catalog=<katalog> --dry-run
+papaia-ctl addon install <addon> --catalog=<katalog> --accept-names=sha256:...
+```
+
+- Auf dem Terminal fragt der Befehl. Ohne Terminal ändert er nichts, endet mit Rückgabewert 4
+  und nennt den Hash für `--accept-names=<hash>`; bei `papaia-ctl upgrade` heißt die Option
+  `--accept-names=<addon>=<hash>`. `-y` bestätigt keine Namen.
+- Gezeigt werden Quelle, Inhalts-Hash, Rollen (auch, welche `papaia-admin` erhält),
+  Dienstkonten, Audiences mit den Wirkungen ihrer Werkzeuge und die Images.
+- Ein Add-on wechselt nicht von einem Katalog auf eine andere Quelle. Nach der Bestätigung
+  geänderte Dateien starten nicht; `addon install` zeigt das Add-on erneut, und der
+  Realm-Sync liest das geänderte Manifest nicht. Das gilt auch beim Start durch `restore`.
+- Kein Add-on heißt wie ein Modul des Cores (`papaia-connect`, `papaia-manager`, `papaia-me`,
+  `papaia-rag`, `papaia-work`), deklariert einen Namen, den das Register diesen Modulen gibt,
+  oder exportiert einen ihrer Clients.
+- Bei Add-ons mit eigenen Namen oder aus fremdem Katalog liegen Manifest, Compose-Datei,
+  `.env.example`, Client-Exporte und die darin genannten Dateien außerhalb der
+  Datenverzeichnisse, was die Compose-Datei per `include`, `extends` oder `build` einbindet,
+  liegt im Add-on, und kein Link führt in ein Datenverzeichnis oder aus dem Add-on hinaus.
+- `papaia-ctl upgrade --resume` kennt die Bestätigungen der Add-on-Stufen nicht mehr: Er
+  fragt erneut; ohne Terminal ist `--accept-names` noch einmal anzugeben.
+- `Fidonis/papaia-addons` gilt nur über Standardzweig, Branch oder Tag als Plattform-Katalog.
+  Mit einem Commit-Hash eingebunden ist er ein Katalog wie jeder andere: Seine Add-ons, die
+  wie Plattformmodule heißen, werden abgelehnt.
+- Für alle Add-ons gilt: Ein exportierter Keycloak-Client gehört zum eigenen Modul
+  (`<modul>[-...]`, `mcp-<modul>[-...]`) oder zu einer Plattform-Audience, die das Add-on
+  bedient. Andere Exporte werden abgelehnt.
 
 ## Datenklasse eines Katalogeintrags senken
 
@@ -724,7 +810,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
   Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der
   Admin-Oberfläche auf einem Server außerhalb des Stacks kommt erst nach dem Upgrade ins
-  Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` und in
+  Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` oder, bei
+  einer privaten IP-Adresse im LAN, per `http` mit Routenklasse höchstens `internal`, und in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` deklariert), denn 1.14 lehnt einen solchen Eintrag ab;
   danach `papaia-ctl start` und `doctor rag`. Ein Job, der noch nie lief, wird nicht erfasst.
   In einer verteilten Installation vergleicht `doctor rag` nur, wenn auf dem Host des

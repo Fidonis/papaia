@@ -49,7 +49,8 @@
 #   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--insecure-images]
 #                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] [--accept-unlisted-images=ADDON]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
-#                            [--addon-path=NAME=DIR] [--answers=FILE] [--config-dir=PATH] — stages: core, me,
+#                            [--addon-path=NAME=DIR] [--accept-names=NAME=HASH] [--answers=FILE]
+#                            [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
 #                            R0 and write lock first (--identity needed with --no-rollback-key)
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
@@ -237,7 +238,8 @@
 #   papaia-ctl node renew-link <name> [--config-dir=PATH]
 #   papaia-ctl node sync     <name>|--all [--checkout] [--config-dir=PATH]
 #   papaia-ctl node-shell    the forced command of a node's SSH key; never run by hand
-#   papaia-ctl addon install   <name> --path=PATH [--version=VER] [--node=NAME] [--force]
+#   papaia-ctl addon install   <name> --path=PATH|--catalog=NAME [--version=VER] [--node=NAME]
+#                              [--accept-names=HASH] [--dry-run [--json]] [--force]
 #                              [--insecure-images] [--accept-unlisted-images]
 #                              [--config-dir=PATH]
 #   papaia-ctl addon start     <name> [--force] [--insecure-images] [--config-dir=PATH]
@@ -245,16 +247,19 @@
 #                              [--target-addon-api=N [--target-min-addon-api=M]]
 #                              [--json] [--force] [--config-dir=PATH]
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
-#   papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart]
-#                              [--answers-file=FILE] [--force]
+#   papaia-ctl addon upgrade   <name> --path=DIR|--catalog=NAME [--dry-run [--json]]
+#                              [--no-backup] [--no-restart] [--answers-file=FILE]
+#                              [--accept-names=HASH] [--force]
 #                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
-#   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force]
+#   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force]
 #                              [--insecure-images] [-y] [--config-dir=PATH]
 #   papaia-ctl addon list      [--json] [--config-dir=PATH]
 #   papaia-ctl addon stop      <name> [--clean-up] [--config-dir=PATH]
 #   papaia-ctl addon remove    <name> [--force] [--config-dir=PATH]
-#   papaia-ctl addon uninstall <name> [--purge-data] [--force] [--config-dir=PATH]
+#   papaia-ctl addon uninstall <name> [--purge-data] [--delete-roles] [--force] [--config-dir=PATH]
+#   papaia-ctl addon forget    <name> [-y] [--config-dir=PATH] — release the name of an
+#                              uninstalled add-on and remove its settings
 #   papaia-ctl addon run       <name> [<action>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon chat allow  <name> [--approve=AUDIENCE] [--config-dir=PATH] — let the chat
 #                              reach a tool server outside the suite through the chat relay
@@ -324,7 +329,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,317p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,322p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -478,10 +483,11 @@ case "$cmd" in
             stop)      cmd_addon_stop "$@" ;;
             remove)    cmd_addon_remove "$@" ;;
             uninstall) cmd_addon_uninstall "$@" ;;
+            forget)    cmd_addon_forget "$@" ;;
             run)       cmd_addon_run "$@" ;;
             chat)      cmd_addon_chat "$@" ;;
             members)   cmd_addon_members "$@" ;;
-            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, run, chat, members."; exit 2 ;;
+            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, forget, run, chat, members."; exit 2 ;;
         esac
         ;;
     realm)

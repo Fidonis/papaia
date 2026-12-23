@@ -1,14 +1,19 @@
 """Inference hosts of the operator's own (`PAPAIA_MODEL_TRUSTED_ENDPOINTS`, docs/model-gateway.md).
 
 An overlay entry to a declared `https` host renders without the test switch, may carry any
-data class, and leaves through papaia-egress to exactly that host. Everything else outside
-the stack is still refused: a host that is not declared, an entry from another layer,
-another scheme, and a key that belongs to something else.
+data class, and leaves through papaia-egress to exactly that host. A host declared as
+`http://` with a private address of the LAN is a route as well, capped at `internal` and
+warned about. Everything else outside the stack is still refused: a host that is not
+declared, an entry from another layer, another scheme, and a key that belongs to something
+else.
 """
 
 from __future__ import annotations
 
+import http.server
+import json
 import shutil
+import threading
 import types
 from datetime import datetime, timezone
 from pathlib import Path
@@ -412,6 +417,10 @@ def test_the_gateway_reads_the_trust_bundle_only_with_a_declared_host(repo_root,
         "https://127.0.0.1",
         "https://169.254.169.254",
         "https://0.0.0.0",
+        "http://[fd00:ec2::254]",
+        "http://[fd20:ce::254]:80",
+        "https://[fd00:c1::a9fe:a9fe]",
+        "http://[fd00::7%25eth0]:8080",
         "https://host.docker.internal",
         ", ".join(f"https://h{n}.example.lan" for n in range(hosted_model.MAX_TRUSTED + 1)),
     ],
@@ -467,7 +476,7 @@ def test_the_doctor_asks_each_declared_host_in_use(repo_root, config_dir, monkey
 
     assert result.status == doctor.PASS, result.summary
     assert argv[:4] == ["docker", "exec", "litellm-1", "python"]
-    assert argv[-1] == f"{HOST}:8443"
+    assert argv[-1] == f"https://{HOST}:8443"
     assert KEY_VALUE not in " ".join(argv)
 
 
@@ -500,3 +509,243 @@ def test_the_doctor_skips_without_a_declaration(repo_root, config_dir, monkeypat
     result, calls = _check(config_dir, repo_root, monkeypatch, "")
 
     assert result.status == doctor.SKIP and calls == []
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# plain http to a private address of the LAN
+# ─────────────────────────────────────────────────────────────────────────
+
+LAN = "10.20.0.15"
+LAN_ENDPOINT = f"http://{LAN}:8080"
+
+
+def _plain(repo_root: Path, config_dir: Path, *entries: dict, endpoints: str = LAN_ENDPOINT):
+    _declared(
+        repo_root,
+        config_dir,
+        *(entries or (_entry("lan-embed", base=f"{LAN_ENDPOINT}/v1"),)),
+        endpoints=endpoints,
+    )
+
+
+def test_a_declared_lan_address_over_http_is_a_route_capped_at_internal(
+    repo_root, config_dir, caplog
+):
+    _plain(repo_root, config_dir)
+
+    with caplog.at_level("WARNING"):
+        _render(repo_root, config_dir)
+
+    [entry] = _rendered_models(config_dir)
+    assert entry["model_info"][hosted_model.PLAIN_HTTP] is True
+    assert entry["model_info"][model_routes.CLASS_KEY] == "internal"
+    assert model_routes.read_route_file(config_dir)["lan-embed"] == "internal"
+    assert (
+        "model 'lan-embed': its route goes to a declared inference host over plain http; its"
+        " traffic crosses the LAN unencrypted and it receives at most 'internal', not"
+        " 'professional_secret'" in caplog.text
+    )
+
+
+def test_the_warning_repeats_on_every_render_while_the_route_exists(
+    repo_root, config_dir, caplog
+):
+    entry = _entry("lan-embed", base=f"{LAN_ENDPOINT}/v1")
+    entry["model_info"] = {model_routes.CLASS_KEY: "public"}
+    _plain(repo_root, config_dir, entry)
+
+    with caplog.at_level("WARNING"):
+        _render(repo_root, config_dir)
+        _render(repo_root, config_dir)
+
+    warning = "model 'lan-embed': its route goes to a declared inference host over plain http"
+    assert caplog.text.count(warning) == 2
+    assert "not 'public'" not in caplog.text
+    assert model_routes.read_route_file(config_dir)["lan-embed"] == "public"
+
+
+def test_a_missing_class_never_ends_above_internal_over_http(repo_root, config_dir):
+    entry = _entry("lan-embed", base=f"{LAN_ENDPOINT}/v1")
+    del entry["model_info"]
+    _plain(repo_root, config_dir, entry)
+    _set_root(
+        config_dir, **{model_routes.ROOT_VAR: "confidential", "PAPAIA_DEFAULT_MODEL": "lan-embed"}
+    )
+
+    _render(repo_root, config_dir)
+
+    routes = model_routes.read_route_file(config_dir)
+    assert routes["lan-embed"] == "internal"
+    assert routes["papaia-chat"] == "internal"
+
+
+def test_the_gateway_reaches_the_lan_host_as_an_http_target_of_the_exit(repo_root, config_dir):
+    _plain(repo_root, config_dir)
+
+    _render(repo_root, config_dir)
+
+    assert _egress_sources(config_dir) == [
+        {
+            "name": hosted_model.SOURCE,
+            "alias": egress.alias(hosted_model.SOURCE),
+            "allow": [{"host": LAN, "ports": [8080]}],
+            "internal": [f"{LAN}/32"],
+            "http": [{"host": LAN, "ports": [8080]}],
+        }
+    ]
+    environment = _override(config_dir)["services"]["litellm"]["environment"]
+    proxy = f"http://{egress.alias(hosted_model.SOURCE)}:{egress.PORT}"
+    assert environment["HTTP_PROXY"] == environment["http_proxy"] == proxy
+    assert LAN not in environment["NO_PROXY"].split(",")
+
+
+def test_an_https_host_beside_it_gets_no_http_target(repo_root, config_dir):
+    _plain(
+        repo_root,
+        config_dir,
+        _entry("lan-embed", base=f"{LAN_ENDPOINT}/v1"),
+        _entry(),
+        endpoints=f"{LAN_ENDPOINT}, {ENDPOINT}",
+    )
+
+    _render(repo_root, config_dir)
+
+    [source] = _egress_sources(config_dir)
+    assert source["http"] == [{"host": LAN, "ports": [8080]}]
+    assert {e["model_name"]: e["model_info"].get(hosted_model.PLAIN_HTTP)
+            for e in _rendered_models(config_dir)} == {"lan-embed": True, "inside-large": None}
+    assert model_routes.read_route_file(config_dir)["inside-large"] == "professional_secret"
+
+
+def test_a_layer_cannot_set_the_plain_http_mark(repo_root, config_dir):
+    entry = _entry()
+    entry["model_info"][hosted_model.PLAIN_HTTP] = True
+    _declared(repo_root, config_dir, entry)
+
+    _render(repo_root, config_dir)
+
+    [rendered] = _rendered_models(config_dir)
+    assert hosted_model.PLAIN_HTTP not in rendered["model_info"]
+    assert model_routes.read_route_file(config_dir)["inside-large"] == "professional_secret"
+
+
+@pytest.mark.parametrize(
+    ("entry", "endpoints"),
+    [
+        # The scheme is part of the declaration, in both directions.
+        (_entry(base=f"https://{LAN}:8080/v1"), LAN_ENDPOINT),
+        (_entry(base=f"http://{LAN}:8443/v1"), f"https://{LAN}:8443"),
+        # Another port of the declared address.
+        (_entry(base=f"http://{LAN}/v1"), LAN_ENDPOINT),
+    ],
+)
+def test_only_the_declared_scheme_host_and_port_is_a_route(repo_root, config_dir, entry,
+                                                           endpoints):
+    _plain(repo_root, config_dir, entry, endpoints=endpoints)
+
+    with pytest.raises(render_core.RenderError, match="route outside the stack"):
+        render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        (f"http://{HOST}", "written as the address, not a name"),
+        ("http://16.0.0.5", "plain http is allowed only for a private address"),
+        ("http://100.64.0.9", "plain http is allowed only for a private address"),
+        ("http://198.18.0.9", "plain http is allowed only for a private address"),
+        ("http://[2001:db8::9]", "plain http is allowed only for a private address"),
+        ("http://[::ffff:16.0.0.5]", "plain http is allowed only for a private address"),
+        ("http://[::ffff:10.20.0.15]", "plain http is allowed only for a private address"),
+        ("http://127.0.0.1", "not the address of an inference host"),
+        ("http://169.254.10.10", "not the address of an inference host"),
+        ("http://[fe80::1]", "not the address of an inference host"),
+        ("http://user:secret-0000@10.20.0.15", "without user"),
+        ("http://10.20.0.15/v1", "without user, path"),
+        (f"{LAN_ENDPOINT}, https://{LAN}:8080", "declared with http and https"),
+    ],
+)
+def test_plain_http_is_refused_outside_the_private_ranges(value, said):
+    with pytest.raises(hosted_model.HostedModelError, match=said) as caught:
+        hosted_model.declared_endpoints({hosted_model.TRUSTED_VAR: value})
+    assert "secret-0000" not in str(caught.value)
+
+
+def test_a_plain_http_declaration_is_read_with_its_scheme():
+    value = "http://10.0.0.7, http://172.16.4.2:11434/ http://192.168.1.9:8080 http://[fd00::7]"
+
+    assert hosted_model.declared_endpoints({hosted_model.TRUSTED_VAR: value}) == {
+        ("http", "10.0.0.7", 80),
+        ("http", "172.16.4.2", 11434),
+        ("http", "192.168.1.9", 8080),
+        ("http", "fd00::7", 80),
+    }
+    assert ("10.0.0.7", 80) in hosted_model.trusted_endpoints({hosted_model.TRUSTED_VAR: value})
+
+
+def test_the_doctor_warns_while_a_route_goes_over_plain_http(repo_root, config_dir, monkeypatch):
+    _plain(
+        repo_root,
+        config_dir,
+        _entry("lan-embed", base=f"{LAN_ENDPOINT}/v1"),
+        _entry(),
+        endpoints=f"{LAN_ENDPOINT}, {ENDPOINT}",
+    )
+    _render(repo_root, config_dir)
+
+    result, [argv] = _check(config_dir, repo_root, monkeypatch, '["ok", "ok"]\n')
+
+    assert argv[-2:] == [f"{LAN_ENDPOINT}", f"https://{HOST}:8443"]
+    assert result.status == doctor.WARN
+    assert result.summary == (
+        f"{LAN}:8080, {HOST}:8443 answer(s) through papaia-egress; model route(s) lan-embed"
+        f" ({LAN}:8080) go over plain http: their traffic crosses the LAN unencrypted and they"
+        " receive at most 'internal'"
+    )
+
+
+def test_the_doctor_fails_when_the_exit_refuses_the_plain_http_request(
+    repo_root, config_dir, monkeypatch
+):
+    _plain(repo_root, config_dir)
+    _render(repo_root, config_dir)
+
+    result, _ = _check(config_dir, repo_root, monkeypatch, '["exit"]')
+
+    assert result.status == doctor.FAIL
+    assert "papaia-egress refused it" in result.summary
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [("redirect_refused", "ok"), ("not_allowed", "exit"), (None, "ok")],
+)
+def test_the_probe_tells_a_refusal_of_the_exit_from_an_answer_of_the_host(
+    monkeypatch, capsys, error, expected
+):
+    # A redirect the exit holds back is an answer of the host; every other answer of the
+    # exit is a refusal. The probe script runs here as LiteLLM's interpreter runs it.
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(502)
+            if error:
+                self.send_header("X-Papaia-Error", error)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr("sys.argv", ["-c", f"http://127.0.0.1:{server.server_port}"])
+        exec(compile(doctor._ENDPOINT_PROBE, "probe", "exec"), {})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert json.loads(capsys.readouterr().out) == [expected]

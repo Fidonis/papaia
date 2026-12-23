@@ -14,6 +14,30 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **An add-on exports Keycloak clients of its own only.** A client in
+  `integration.keycloak.clients` is named `<module>[-...]` or `mcp-<module>[-...]`, or is the
+  client of a platform audience the add-on serves. An add-on of your own with another client
+  is refused at its next `addon install` or `upgrade`, and the client sync leaves that client
+  out; rename it before the upgrade. From an installed add-on with a name of its own, or
+  from an attached catalog, the sync also leaves a client out unless its export sets
+  `fullScopeAllowed: false` and brings no service account, authorization services, token
+  exchange, authentication flow overrides or further mappers and scopes. The add-ons of the
+  platform meet the rules.
+- **An add-on with names of its own is installed only after a confirmation.** Roles, service
+  accounts and audiences the platform register does not list, and add-ons of attached
+  catalogs, are shown and confirmed at `addon install`, `upgrade` and `rollback`
+  (`--accept-names=<hash>`, never `-y`); such an add-on declares `addon_api` 30. An installed
+  add-on with such a name keeps running; its next `install` or `upgrade` asks for the
+  confirmation and refuses a name that is not formed from its module name
+  (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`), and an
+  add-on with a name of its own that serves a platform audience such as `mcp-wiki`. Such an
+  add-on keeps the files it is read from (manifest, Compose file and what these name)
+  outside its data directories, includes, extends and builds from within itself, and has no
+  link into a data directory or out of the add-on. No add-on is named `papaia-connect`,
+  `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`, or declares a name the
+  register gives these modules of the core.
+  `Fidonis/papaia-addons` attached as a catalog counts as the platform catalog only by its
+  default branch, a branch or a tag, not by a commit hash. See `docs/addon-names.md`.
 - **An embedding model added in LiteLLM's Admin UI no longer serves the RAG system.** The
   search server and the ingester embed with module keys that hold the embedding routes of the
   gateway configuration only, no longer with the gateway's master key. A collection that
@@ -26,10 +50,20 @@ based on merged pull requests; this file mirrors the published releases.
   embeddings under a name of its own `model_info.mode: embedding`. A model of the Admin UI on
   a server outside the stack goes into `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
   after the upgrade, under the same name with `model_info.mode: embedding` and declared in
-  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` (`https` only, single host only), since 1.14 refuses such
-  an entry; then run `papaia-ctl start` and `papaia-ctl doctor rag`. See `docs/rag.md`,
-  "Embedding models at the upgrade", for an example
-  ([#915](https://github.com/Fidonis/papaia/issues/915)).
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` (`https`, or `http` at a private address of the LAN; single
+  host only), since 1.14 refuses such an entry; then run `papaia-ctl start` and
+  `papaia-ctl doctor rag`. See `docs/rag.md`, "Embedding models at the upgrade", for an
+  example ([#915](https://github.com/Fidonis/papaia/issues/915)).
+- **A model server in the LAN without TLS can be declared with `http://`.**
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` takes `http://address[:port]` for an IP address in
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`; a name, any other address and
+  link-local addresses stay refused for `http`. A route to such a host receives at most
+  `internal` (the render lowers a higher class and says so), `papaia-ctl start` warns on every
+  run and `papaia-ctl doctor model_endpoints` reports `warn` while it exists. `papaia-egress`
+  forwards one plain-HTTP request per connection to exactly these hosts and ports, never
+  through a corporate proxy: list the address in `PAPAIA_EGRESS_NO_PROXY` where one is set.
+  See `docs/model-gateway.md`, "An inference host of your own", and ADR 0031, amendment 3
+  ([#916](https://github.com/Fidonis/papaia/issues/916)).
 - **New chats of a model spec start with web search and file search.** Every model spec of the
   rendered `librechat.yaml` (own specs in the overlay, specs of add-ons) now preselects both,
   unless the spec sets `webSearch` or `fileSearch` itself. Web search is preselected only while

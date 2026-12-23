@@ -726,9 +726,17 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 PROFILE_BEARER_CLIENTS: dict[str, str] = {"papaia-manager-api": "papaia-manager"}
 
 
+# The modules of the core's profiles: those above, and those of `manager` and `rag`, which
+# have no row there. No add-on takes one of these names.
+CORE_PROFILE_NAMES = (
+    *(name for name, _ in CORE_PROFILE_MODULES.values()),
+    "papaia-manager",
+    "papaia-rag",
+)
+
 # Owners in the register that are the core: the core itself and the modules of its
 # profiles. Their clients' addresses come from the core's own settings (realm_hardening).
-CORE_OWNERS = frozenset({"papaia", *(name for name, _ in CORE_PROFILE_MODULES.values())})
+CORE_OWNERS = frozenset({"papaia", *CORE_PROFILE_NAMES})
 
 
 # The add-ons that serve the audience of a tool server whose owner in the register is a
@@ -1280,6 +1288,13 @@ class Module:
     hosts: dict[str, str] = field(default_factory=dict)
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
+    # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
+    # read, so only its confirmed names are planned; the three below are the roles, service
+    # accounts and audiences recorded at the confirmation, which the sync leaves as they are.
+    changed: str | None = None
+    recorded_roles: tuple[str, ...] = ()
+    recorded_accounts: tuple[str, ...] = ()
+    recorded_audiences: tuple[str, ...] = ()
 
 
 def load_modules(
@@ -1301,14 +1316,37 @@ def load_modules(
     delegation and which roles join papaia-admin. It is the deployment entry's name, and
     the manifest must carry the same `name`: an add-on installed as `foo` cannot claim to
     be `papaia-flow`."""
+    from . import addon_names  # it imports this module
+
     modules = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
         if not isinstance(name, str) or len(name) > 64 or not _NAME_RE.match(name):
             raise RealmSyncError(f"add-on {name!r}: not a module name")
-        manifest, reason = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
+            why, record = found
+            print(
+                f"WARNING: add-on {name}: {why}; its manifest is not read and only its "
+                "confirmed names are planned",
+                file=sys.stderr,
+                flush=True,
+            )
+            env = common.parse_env_file(config_dir / "addons" / name / ".env")
+            modules.append(
+                Module(
+                    name,
+                    [],
+                    {k: kcs._compose_value(v) for k, v in env.items()},
+                    folder=config_dir / "addons" / name,
+                    changed=why,
+                    recorded_roles=() if record is None else record.roles,
+                    recorded_accounts=() if record is None else record.service_accounts,
+                    recorded_audiences=() if record is None else record.audiences,
+                )
+            )
+            continue
+        manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise RealmSyncError(f"add-on {name}: {reason}")
         if not {"exposes", "client_keys", ca.KEY} & set(manifest) and name not in keep:
@@ -1591,7 +1629,10 @@ def confirmed_modules(
     installed = register.installed_modules()
     planned, drifted = [], {}
     for module in modules:
-        difference = _drift(register, module) if module.name in installed else []
+        if module.changed:
+            difference = ["changed since it was confirmed"]
+        else:
+            difference = _drift(register, module) if module.name in installed else []
         if difference:
             drifted[module.name] = difference
             module = _confirmed_only(register, module)
@@ -1653,6 +1694,9 @@ class Plan:
     held_declared: frozenset[tuple[str, str]] = frozenset()
     held_audiences: frozenset[str] = frozenset()
     held_scopes: frozenset[str] = frozenset()
+    # Roles of changed add-ons: a token scope that has one keeps it. Who may see the add-on
+    # is in the manifest that is not read, so it is no reason to take a role away.
+    held_token_roles: frozenset[str] = frozenset()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -2224,7 +2268,9 @@ def build_plan(
     modules, drifted = confirmed_modules(register, modules)
     installed_modules = register.installed_modules()
     held = [row for name in drifted for row in register.installed_of(name)]
-    held_audiences = frozenset(row.name for row in held if row.kind == "audience")
+    held_audiences = frozenset(row.name for row in held if row.kind == "audience") | {
+        audience for module in declared_modules for audience in module.recorded_audiences
+    }
     # Roles an installed add-on wants in the token scope: its own only.
     installed_visible: dict[str, set[object]] = {}
 
@@ -2576,11 +2622,22 @@ def build_plan(
             (name, _owner_value(module.name))
             for module in declared_modules
             if module.name in drifted
-            for name, kind in declared_names(module)
-            if kind == "service-account"
+            for name in (
+                *(n for n, kind in declared_names(module) if kind == "service-account"),
+                *module.recorded_accounts,
+            )
         ),
         held_audiences=held_audiences,
         held_scopes=frozenset(register.exchange_scope(a) for a in held_audiences),
+        held_token_roles=frozenset(
+            name
+            for module in declared_modules
+            if module.changed
+            for name in (
+                *(r.name for r in register.installed_of(module.name) if r.kind == "role"),
+                *module.recorded_roles,
+            )
+        ),
     )
 
 
@@ -4773,7 +4830,7 @@ class _Reconciler(_Actions):
         wanted = self._token_scope(spec)
         have = {r["name"]: r for r in mappings.get("realmMappings") or []}
         missing = sorted(wanted - set(have))
-        extra = sorted(set(have) - wanted)
+        extra = sorted(set(have) - wanted - self.plan.held_token_roles)
         if missing:
             reps = (
                 [self.call("GET", f"/roles/{urllib.parse.quote(n)}") for n in missing]

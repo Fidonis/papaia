@@ -11,12 +11,14 @@ host, and names no other endpoint. Everything else leaves the stack, whichever l
 brought it (repo base, profile or add-on fragment, operator overlay).
 
 Production: `PAPAIA_MODEL_TRUSTED_ENDPOINTS` in the root .env names the inference hosts
-the operator vouches for, as `https://host[:port]`. The render keeps an entry that leaves
-the stack when
+the operator vouches for, as `https://host[:port]`, or as `http://address[:port]` for a
+host in the LAN without TLS whose address is private (RFC 1918 or RFC 4193, written as an
+address: a name cannot be shown to stay private at render time). The render keeps an
+entry that leaves the stack when
 
   * the entry comes from the operator overlay, not from a layer below it;
-  * it uses a provider that sends to `api_base` only, and `api_base` is an `https` URL on
-    a declared host and port;
+  * it uses a provider that sends to `api_base` only, and `api_base` is a URL on a
+    declared scheme, host and port;
   * its `api_key` is `os.environ/INFERENCE_HOST_<NAME>` or the literal `none`, and no
     other value of its `litellm_params` takes anything but such a variable from the
     environment (LiteLLM resolves `os.environ/` anywhere), so the entry sends no other
@@ -24,7 +26,9 @@ the stack when
     `$PAPAIA_CONFIG_DIR/ai/litellm/.env`;
   * it leaves the verification of the certificate on.
 
-Its data class is the one the overlay declares, up to the highest.
+Its data class is the one the overlay declares, up to the highest; a route over plain http
+is marked `model_info.plain_http: true` (the mark from a layer is never trusted) and
+receives at most `internal` (lib/model_routes.py).
 
 Test stack only: with `PAPAIA_TEST_EXTERNAL_MODEL=1` the render also keeps other routes
 outside the stack, and then only when
@@ -43,6 +47,8 @@ is never trusted.
 Either way the route leaves through papaia-egress: it gets one more source, `litellm`,
 whose allow list is exactly the hosts and ports of these entries, and a generated override
 puts LiteLLM on an internal network of its own with papaia-egress as its HTTP(S) proxy.
+The plain-http hosts are the source's `http` targets, to which papaia-egress forwards one
+plain-HTTP request per connection instead of a tunnel.
 The exit and that network run on the controller, so neither case is available on a
 distributed installation.
 
@@ -66,9 +72,25 @@ import yaml
 from . import common
 
 FLAG = "PAPAIA_TEST_EXTERNAL_MODEL"
-# The inference hosts the operator declared, a comma-separated list of https://host[:port].
+# The inference hosts the operator declared, a comma-separated list of https://host[:port]
+# and http://private-address[:port].
 TRUSTED_VAR = "PAPAIA_MODEL_TRUSTED_ENDPOINTS"
 MAX_TRUSTED = 8
+# The render's mark of a route to a declared host over plain http.
+PLAIN_HTTP = "plain_http"
+# Where a declared host may be reached over plain http: private ranges of the LAN, as an
+# address literal. Not `is_private`, which also takes loopback, benchmark and reserved
+# ranges. Link-local and IPv4-mapped IPv6 addresses stay refused: papaia-egress never
+# reaches them.
+_PLAIN_HTTP_RANGES = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+# Cloud metadata services with a unique local address, never an inference host; the same
+# three papaia-egress blocks.
+_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "fd20:ce::254", "fd00:c1::a9fe:a9fe")
+)
 # The api_key of a declared host without authentication.
 NO_KEY = "none"
 # The installation's trust bundle (platform CA and imported company roots, docs/pki.md) as
@@ -313,30 +335,30 @@ def _endpoint(entry: dict) -> tuple[str, int]:
     return host, port
 
 
-def trusted_endpoints(env: dict[str, str]) -> frozenset[tuple[str, int]]:
-    """The hosts and ports of `PAPAIA_MODEL_TRUSTED_ENDPOINTS`; HostedModelError for a
-    value that is not a list of `https://host[:port]` addresses outside the stack."""
+def declared_endpoints(env: dict[str, str]) -> frozenset[tuple[str, str, int]]:
+    """The scheme, host and port of each entry of `PAPAIA_MODEL_TRUSTED_ENDPOINTS`;
+    HostedModelError for a value that is not a list of `https://host[:port]` addresses
+    outside the stack and `http://address[:port]` addresses in a private range."""
     from . import egress
 
     items = env.get(TRUSTED_VAR, "").replace(",", " ").split()
     if len(items) > MAX_TRUSTED:
         raise HostedModelError(f"{TRUSTED_VAR}: at most {MAX_TRUSTED} endpoints")
-    found = set()
+    found: set[tuple[str, str, int]] = set()
     for number, item in enumerate(items, 1):
         # The value is never repeated: a URL may carry a password.
         where = f"{TRUSTED_VAR}, entry {number}"
         parts = _clean_url(item)
         if (
             parts is None
-            or parts.scheme != "https"
             or parts.path not in ("", "/")
             or "?" in item
             or "#" in item
             or parts.port == 0
         ):
             raise HostedModelError(
-                f"{where}: must be https://host[:port] without user, path, query or"
-                " fragment (papaia-egress carries https only)"
+                f"{where}: must be https://host[:port] or http://address[:port] without user,"
+                " path, query or fragment"
             )
         try:
             host = egress.allowed_host(parts.hostname)
@@ -348,10 +370,39 @@ def trusted_endpoints(env: dict[str, str]) -> frozenset[tuple[str, int]]:
             or address.is_link_local
             or address.is_unspecified
             or address.is_multicast
+            or address in _METADATA_ADDRESSES
         ):
             raise HostedModelError(f"{where}: {host} is not the address of an inference host")
-        found.add((host, parts.port or 443))
+        if parts.scheme == "http" and not _plain_http_address(address):
+            raise HostedModelError(
+                f"{where}: plain http is allowed only for a private address of the LAN"
+                " (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), written as the"
+                " address, not a name, which cannot be shown to stay private; use"
+                " https://host[:port] for anything else"
+            )
+        port = parts.port or _DEFAULT_PORTS[parts.scheme]
+        if any((h, p) == (host, port) and sc != parts.scheme for sc, h, p in found):
+            raise HostedModelError(f"{where}: {host}:{port} is declared with http and https")
+        found.add((parts.scheme, host, port))
     return frozenset(found)
+
+
+def trusted_endpoints(env: dict[str, str]) -> frozenset[tuple[str, int]]:
+    """The hosts and ports of `PAPAIA_MODEL_TRUSTED_ENDPOINTS`, either scheme
+    (declared_endpoints)."""
+    return frozenset((host, port) for _, host, port in declared_endpoints(env))
+
+
+def _plain_http_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+) -> bool:
+    """True for an address of a private range of the LAN, never an IPv4-mapped IPv6
+    address (papaia-egress blocks ::ffff:0:0/96)."""
+    if address is None:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return False
+    return any(address.version == n.version and address in n for n in _PLAIN_HTTP_RANGES)
 
 
 def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -361,22 +412,29 @@ def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
         return None
 
 
-def _destination(entry: object) -> tuple[str, int] | None:
-    """Host and port of an entry that sends to an https `api_base` and nowhere else, else
-    None."""
+def _target(entry: object) -> tuple[str, str, int] | None:
+    """Scheme, host and port of an entry that sends to an http(s) `api_base` and nowhere
+    else, else None. Matched against declared_endpoints with its scheme: a host declared
+    for https is not reached over http, nor the other way round."""
     from . import egress
 
     params = _params(entry)
     if params is None or _provider(params) not in LOCAL_PROVIDERS or _endpoint_keys(params):
         return None
     parts = _clean_url(params.get("api_base"))
-    if parts is None or parts.scheme != "https" or parts.query or parts.fragment:
+    if parts is None or parts.query or parts.fragment:
         return None
     try:
         host = egress.normalise_host(parts.hostname)
     except ValueError:
         return None
-    return host, parts.port or 443
+    return parts.scheme, host, parts.port or _DEFAULT_PORTS[parts.scheme]
+
+
+def _destination(entry: object) -> tuple[str, int] | None:
+    """Host and port of _target."""
+    target = _target(entry)
+    return None if target is None else (target[1], target[2])
 
 
 def _env_references(value: object) -> Iterator[str]:
@@ -559,13 +617,14 @@ def guard(
     for entry in models:
         if isinstance(entry, dict) and isinstance(entry.get("model_info"), dict):
             entry["model_info"].pop(MARK, None)  # only the render decides
+            entry["model_info"].pop(PLAIN_HTTP, None)
             if not entry["model_info"]:
                 del entry["model_info"]
         if not is_local(entry, config_dir, env, names):
             outside.append(entry)
     if not outside:
         return config
-    declared = trusted_endpoints(env)
+    declared = declared_endpoints(env)
     # The aliases are copies of entries under another name, so the parameters decide. A
     # lower layer that copies the overlay's parameters is told apart by its own name.
     own = [_params(e) for e in layer_entries(overlay)]
@@ -573,7 +632,7 @@ def guard(
     trusted, hosted = [], []
     for entry in outside:
         if (
-            _destination(entry) in declared
+            _target(entry) in declared
             and _params(entry) in own
             and (_name(entry), _params(entry)) not in lower
         ):
@@ -585,7 +644,8 @@ def guard(
         raise HostedModelError(
             f"{LITELLM_CONFIG}: model(s) {listed} route outside the stack. An inference host"
             f" of your own is a route when {TRUSTED_VAR} in $PAPAIA_CONFIG_DIR/.env names"
-            " its https://host[:port] and the overlay addresses it (docs/model-gateway.md);"
+            " its https://host[:port] (or http://address[:port] for a private address of the"
+            " LAN) and the overlay addresses it with that scheme (docs/model-gateway.md);"
             f" the shipped model stays local, and a hosted model is allowed only in the"
             f" test stack ({FLAG}=1)"
         )
@@ -598,6 +658,9 @@ def guard(
         _check_host_environment(config)
     for entry in trusted:
         _check_host_entry(entry, config_dir)
+        if _target(entry)[0] == "http":
+            info = entry.get("model_info")
+            entry["model_info"] = {**(info if isinstance(info, dict) else {}), PLAIN_HTTP: True}
     if not hosted:
         return config
     endpoints = {_endpoint(e) for e in hosted}
@@ -650,12 +713,12 @@ def _outside(
     ]
     if not outside:
         return [], []
-    declared = trusted_endpoints(env)
+    declared = declared_endpoints(env)
     trusted, hosted = [], []
     for entry in outside:
         info = entry.get("model_info") if isinstance(entry, dict) else None
         marked = isinstance(info, dict) and info.get(MARK) is True
-        if _destination(entry) in declared and not marked:
+        if _target(entry) in declared and not marked:
             trusted.append(entry)
         elif enabled(env):
             hosted.append(entry)
@@ -666,6 +729,18 @@ def declared_routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, 
     """Those routes of the rendered configuration that go to a declared inference host."""
     trusted, _ = _outside(config_dir, names, _root_env(config_dir))
     return sorted({_destination(e) for e in trusted})
+
+
+def plain_http_routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, str, int]]:
+    """Model name, host and port of each route of the rendered configuration to a
+    declared inference host over plain http, sorted."""
+    trusted, _ = _outside(config_dir, names, _root_env(config_dir))
+    found = set()
+    for entry in trusted:
+        scheme, host, port = _target(entry)
+        if scheme == "http":
+            found.add((_name(entry), host, port))
+    return sorted(found)
 
 
 def routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, int]]:
@@ -753,8 +828,8 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     trusted, hosted = _outside(config_dir, names, env)
     if hosted:
         litellm["env_file"] = [{"path": f"${{PAPAIA_CONFIG_DIR}}/{KEY_FILE}", "required": True}]
-    # HTTP_PROXY as well: plain http to a host outside the stack is then denied at the
-    # exit instead of sent directly over papaia-net.
+    # HTTP_PROXY as well: plain http to a host outside the stack then goes to the exit,
+    # which forwards it to a declared http host only, instead of directly over papaia-net.
     litellm["environment"] = {
         "HTTPS_PROXY": proxy,
         "https_proxy": proxy,
@@ -790,7 +865,8 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
     that resolves to one needs security/egress-internal-targets.yaml."""
     from . import egress
 
-    found = routes(config_dir, rendered_stack_names(config_dir, repo_root))
+    names = rendered_stack_names(config_dir, repo_root)
+    found = routes(config_dir, names)
     if not found:
         return None
     ports: dict[str, list[int]] = {}
@@ -798,14 +874,23 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
         ports.setdefault(host, []).append(port)
     declared = {host for host, port in found
                 if (host, port) in trusted_endpoints(_root_env(config_dir))}
+    plain: dict[str, list[int]] = {}
+    for _, host, port in plain_http_routes(config_dir, names):
+        if port not in plain.setdefault(host, []):
+            plain[host].append(port)
     internal = []
     for host in sorted(declared):
         address = _address(host)
         if address is not None and not address.is_global:
             internal.append(f"{address}/{address.max_prefixlen}")
-    return {
+    source = {
         "name": SOURCE,
         "alias": egress.alias(SOURCE),
         "allow": [{"host": host, "ports": ports[host]} for host in sorted(ports)],
         "internal": internal,
     }
+    if plain:
+        # The targets papaia-egress forwards plain-HTTP requests to; only while one exists,
+        # so the configuration stays readable for a proxy without that support.
+        source["http"] = [{"host": host, "ports": sorted(plain[host])} for host in sorted(plain)]
+    return source

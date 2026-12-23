@@ -806,6 +806,43 @@ def test_only_a_ref_of_its_publisher_is_the_platform_catalog(ref, platform):
     assert state.platform is platform
 
 
+def _head(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_a_copy_keeps_the_standing_it_was_accepted_with(installation, tmp_path, monkeypatch):
+    """A commit named by its hash stays a foreign copy when the catalog is attached by a
+    branch later; a copy of the platform catalog stays one after a refresh."""
+    repo = git_catalog(tmp_path, monkeypatch, register())
+    monkeypatch.setattr(cs, "PLATFORM_CATALOG_URLS", frozenset({ADDRESS}))
+
+    def origin(content: str) -> cs.Origin:
+        root = cs.content_root(installation.config, "acme", content)
+        return cs.origin_of(installation.config, root / "app")
+
+    pinned = _head(repo)
+    installation.attached(ADDRESS, f"--ref={pinned}")
+    assert not origin(pinned).platform
+    (repo / "app" / "README.md").write_text("second\n")
+    commit(repo, register())
+    second = _head(repo)
+    assert installation.confirm("acme", "--ref=main")[0] == 0
+    assert origin(second).platform and not origin(pinned).platform
+    (repo / "app" / "README.md").write_text("third\n")
+    commit(repo, register(serial=2))
+    installation.refresh("acme")
+    old = origin(second)
+    assert old.platform and old.ref == "main" and old.register().serial == 1
+    third = _head(repo)
+    assert origin(third).register().serial == 2
+    assert not origin(pinned).platform
+    # The same commit named by its hash keeps what it was accepted as.
+    assert installation.confirm("acme", f"--ref={third}")[0] == 0
+    assert not installation.state("acme").platform and origin(third).platform
+
+
 # ─── a directory that changes under the core ─────────────────────────────
 
 
