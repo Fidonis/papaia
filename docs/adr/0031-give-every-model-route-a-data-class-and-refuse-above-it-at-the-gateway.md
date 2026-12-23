@@ -450,3 +450,36 @@ server behind TLS and an `https` declaration. The forwarding is new code in the 
 `papaia-egress`: an installation whose exit still runs an image without it refuses the whole
 configuration of the exit while a plain-http route is rendered (it does not know the `http`
 field and fails closed), so the route needs the `papaia-egress` image of this release.
+
+## Amendment 4 (2026-12-23): a request does not choose its own route
+
+The text above and amendments 1 to 3 stand unchanged; this amendment states where the route
+of a request comes from.
+
+**Context.** The class of a route is derived from the model name and from the fallbacks of
+`router_settings` and `litellm_settings`. Routing is therefore configured there and nowhere
+else: neither by the caller of a request nor by the parameters of a model.
+
+**Decision.**
+
+1. The class guard refuses a request of any key but the master key whose body names a
+   routing field, with `400 routing_field_refused` and one audit row: `fallbacks`,
+   `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
+   `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
+   `custom_llm_provider`, `specific_deployment`. The value does not matter. The guard reads
+   the names of the fields of the body as the caller sent it (`proxy_server_request.body`),
+   not the request LiteLLM has completed with the router settings of a key or team; a
+   judged call without that body is refused.
+2. The render refuses `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
+   `context_window_fallback_dict` and `silent_model` in the `litellm_params` of a model, a
+   `model` starting with `auto_router/` and `router_settings.default_litellm_params`, from
+   every layer. Fallbacks between models of
+   `model_list` stay in `router_settings` and `litellm_settings`, where the class of a route
+   counts them.
+
+**Consequences.** A client that sends one of these fields with a virtual key is refused; no
+module of the platform does. An overlay or a fragment with one of these settings stops the
+render and has to be changed. What is set while the gateway runs and kept in LiteLLM's
+database (router settings of the admin interface or `/config/update`, of a key or team,
+models registered there) stays outside both checks, as a registered model stays outside the
+render.

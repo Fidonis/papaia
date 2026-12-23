@@ -151,3 +151,24 @@ entries:
       delete_personal_document), or an administrator of the search server with global
       manage does it by the account's sub (export_personal_data, erase_personal_data;
       docs/person-requests.md).
+  - id: core.gateway-routing-fields
+    kind: info
+    title: The model gateway refuses requests and settings that choose their own route
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      A request of any key but the master key whose body names fallbacks,
+      context_window_fallbacks, content_policy_fallbacks, context_window_fallback_dict,
+      silent_model, router_settings_override, user_config, model_list, api_base, base_url,
+      custom_llm_provider or specific_deployment is now refused (400
+      routing_field_refused). Check your own clients that call the gateway with a virtual
+      key. The render, and with it `papaia-ctl start`, now stops on fallbacks,
+      context_window_fallbacks, content_policy_fallbacks, context_window_fallback_dict
+      or silent_model in the litellm_params of a model, on an auto_router/ model and on
+      router_settings.default_litellm_params.
+      Before the upgrade, look for them in
+      $PAPAIA_CONFIG_DIR/ai/litellm/config.yaml, which holds every layer, and change the
+      overlay or add-on they come from: name fallbacks between models of model_list in
+      router_settings.fallbacks, and give each model its parameters in its own
+      litellm_params. Fallbacks set in LiteLLM's Admin UI are not covered by the data class
+      of a route; remove them there.

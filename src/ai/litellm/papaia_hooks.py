@@ -29,13 +29,18 @@
 # (/app/model-routes.json, read again when its file identity changes). A request above
 # either is refused (403 class_exceeded), a malformed header too (400
 # invalid_data_class), and every module call while the route data is missing or does not
-# name the alias (503 route_class_unknown). The pinned LiteLLM hands the request headers
-# to the hook as data["proxy_server_request"]["headers"], a dict with lower-case names
-# that it builds from the HTTP request itself (fields of the body cannot set it). The
-# guard reads the alias, that one header and the key's alias and metadata; it never
-# reads, logs or stores message content. Each refusal is one papaia.audit/1 row in the
-# gateway's own outbox (/run/papaia-audit/litellm.jsonl, source_seq counted in
-# litellm.seq next to it); a row that cannot be written leaves the request refused.
+# name the alias (503 route_class_unknown). The route is the one the configuration gives
+# the alias: a request whose body names a routing field (ROUTING_FIELDS: fallbacks, router
+# settings, another endpoint or provider) is refused, whatever the value (400
+# routing_field_refused). The pinned LiteLLM hands the request headers to the hook as
+# data["proxy_server_request"]["headers"], a dict with lower-case names that it builds
+# from the HTTP request itself (fields of the body cannot set it), and the body as the
+# caller sent it as data["proxy_server_request"]["body"], taken before it adds the router
+# settings of a key or a team to the request. The guard reads the alias, that one header,
+# the names of the body's fields and the key's alias and metadata; it never reads, logs or
+# stores message content. Each refusal is one papaia.audit/1 row in the gateway's own
+# outbox (/run/papaia-audit/litellm.jsonl, source_seq counted in litellm.seq next to it);
+# a row that cannot be written leaves the request refused.
 #
 # The outbox is delivered to papaia-audit (docs/audit.md) by one thread of the gateway,
 # started when this module is loaded inside the gateway (PAPAIA_AUDIT_URL is set): the
@@ -201,6 +206,25 @@ CLASS_HEADER = "x-papaia-data-class"
 CORRELATION_HEADER = "x-papaia-correlation-id"
 ERROR_HEADER = "x-papaia-error-code"
 NEED_CLASSES_KEY = "papaia_need_classes"
+# Body fields that name where a request goes: LiteLLM's fallback lists in every form, its
+# per-request router settings, a mirror model, another endpoint or provider, a single
+# deployment or a router of the caller's own. The route of a request is the one the
+# configuration gives its model name, so a virtual key names none of them. The pinned
+# LiteLLM refuses some of them itself by default; a setting of a layer may lift that.
+ROUTING_FIELDS = (
+    "fallbacks",
+    "context_window_fallbacks",
+    "content_policy_fallbacks",
+    "context_window_fallback_dict",
+    "silent_model",
+    "router_settings_override",
+    "user_config",
+    "model_list",
+    "api_base",
+    "base_url",
+    "custom_llm_provider",
+    "specific_deployment",
+)
 _CLASS_MAX = 32
 _ROUTE_FIELDS = {"format", "generated_at", "routes"}
 # A model name of the gateway, the pattern of tools/lib/model_routes.py (ALIAS_RE): the
@@ -244,8 +268,17 @@ CLASS_MESSAGES = {
         "Die Datenklasse der Modell-Route ist unbekannt. "
         "The data class of the model route is unknown."
     ),
+    "routing_field_refused": (
+        "Die Anfrage darf das Routing nicht selbst bestimmen. "
+        "The request may not choose its own routing."
+    ),
 }
-_STATUS = {"class_exceeded": 403, "invalid_data_class": 400, "route_class_unknown": 503}
+_STATUS = {
+    "class_exceeded": 403,
+    "invalid_data_class": 400,
+    "route_class_unknown": 503,
+    "routing_field_refused": 400,
+}
 
 
 def parse_routes(data):
@@ -295,6 +328,15 @@ def _declared_class(metadata, alias):
     needs = metadata.get(NEED_CLASSES_KEY) if isinstance(metadata, dict) else None
     value = needs.get(alias) if isinstance(needs, dict) and isinstance(alias, str) else None
     return value if isinstance(value, str) and value in _RANK else HIGHEST_CLASS
+
+
+def _routing_fields(request):
+    """Whether the body the caller sent names a routing field (ROUTING_FIELDS), with any
+    value. Read from the snapshot of the body, not from `data`, where LiteLLM puts the
+    router settings of a key or a team itself; without that snapshot the request counts as
+    naming one."""
+    body = request.get("body") if isinstance(request, dict) else None
+    return not isinstance(body, dict) or any(name in body for name in ROUTING_FIELDS)
 
 
 def _is_master(user_api_key_dict):
@@ -444,6 +486,8 @@ class _ClassGuard(CustomLogger):
             return "invalid_data_class", None
         declared = _declared_class(getattr(user_api_key_dict, "metadata", None), alias)
         requested = header if named else declared
+        if _routing_fields(request):
+            return "routing_field_refused", requested
         routes = self.route_classes()
         route = routes.get(alias) if routes is not None and isinstance(alias, str) else None
         if route is None:

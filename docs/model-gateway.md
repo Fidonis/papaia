@@ -349,6 +349,15 @@ Rules of the render:
   every model it can reach. The keys of fallback rules count as LiteLLM matches them: a
   generic `"*"` rule applies to every model, and a provider prefix does not tell two names
   apart (`hosted_vllm/x` and `x`).
+- Fallbacks are named between models of `model_list`, in `router_settings` or
+  `litellm_settings`, where the class of a route counts them. The render refuses, whichever
+  layer brought it: `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
+  `context_window_fallback_dict` or `silent_model` in the `litellm_params` of a model, a
+  `model` starting with `auto_router/`, and `router_settings.default_litellm_params`.
+- Settings made while the gateway runs do not reach the route file: fallbacks of "Router
+  Settings" in LiteLLM's admin interface (or `/config/update`), router settings of a key
+  or team and models registered there are kept in its database. Set routing in the overlay
+  only.
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format
@@ -444,6 +453,12 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   larger than 256 KiB or not of the format `papaia.model-routes/1` counts as missing.
   Like `config.yaml`, the file is a single-file mount: a running gateway reads a changed
   route file after it is restarted, together with the configuration it describes.
+- **Routing fields.** A request goes where the configuration routes its model name; the
+  caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
+  `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
+  `specific_deployment` is refused, whatever the value. Router settings stored with a key
+  or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
   | Case | Status | Code |
@@ -452,6 +467,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
   | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
+  | the body names a routing field (below) | 400 | `routing_field_refused` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.
@@ -462,7 +478,8 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   `error.message`. Modules recognise a refusal by `x-papaia-error-code` (or that body
   field), never by the status alone or words of the message: `class_exceeded` is the
   error class `class_exceeded`, `invalid_data_class` is `invalid_input`,
-  `route_class_unknown` is `upstream_unavailable`.
+  `route_class_unknown` is `upstream_unavailable`, `routing_field_refused` is
+  `invalid_input`.
 - **Audit.** Every refusal is one `papaia.audit/1` row (writer `litellm/class-guard`,
   operation `model.request`, effect `check`, `object_ref` `model_alias`/`<model name>`
   (`unknown` for a name outside the pattern or shaped like a credential),
@@ -499,6 +516,12 @@ Behaviour of the pinned LiteLLM (`1.114.2`), checked with the image and covered 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
   dict with lower-case names that LiteLLM builds from the HTTP request; a
   `proxy_server_request` or `metadata.headers` in the request body is replaced by it.
+- The hook receives the body as the caller sent it as
+  `data["proxy_server_request"]["body"]`, taken before LiteLLM adds the router settings of
+  the key or team to the request. A judged call that reaches the hook without it is
+  refused.
+- `api_base` and `base_url` in a body are refused by LiteLLM itself (401) before the hook,
+  unless a setting of the gateway lifts that.
 - A header sent twice reaches the hook as one entry with the last value, so a repeat
   cannot be told apart; a comma list in one header is refused as `invalid_data_class`.
   Either way the value is judged against the declared class and the route class.
