@@ -115,3 +115,6 @@ def test_a_fragment_describes_only_the_servers_it_names():
     assert layer["mcpSettings"]["allowedDomains"] == ["http://qdrant-ingest:8300"]
     # A plain set still counts every server of the provider.
     assert chat_servers.fragment([search, ingest], {"core:rag"}) == {}
+    # The catalog names the TLS bridge of the search server; the fragment names the server.
+    bridged = dataclasses.replace(search, url="https://qdrant-mcp-tls:8443/mcp")
+    assert chat_servers.fragment([bridged], shipped) == {}

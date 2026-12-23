@@ -41,6 +41,10 @@ import yaml
 from . import catalog, common, deployment
 
 LIBRECHAT_CLIENT = "librechat"
+# Catalog addresses the chat reaches under another one: the catalog names the TLS bridge in
+# front of qdrant-mcp for other modules (ADR 0048 decision 14), the chat and the fragment of
+# the profile rag call the server itself.
+_CHAT_ADDRESSES = {"https://qdrant-mcp-tls:8443/mcp": "http://qdrant-mcp:8000/mcp"}
 LIBRECHAT_PROFILE = "librechat"
 LIBRECHAT_FRAGMENT = "ai/librechat/librechat.yaml"
 # LibreChat replaces the placeholder with the signed-in person's access token.
@@ -172,7 +176,10 @@ def fragment(
     def described(server: ChatServer) -> bool:
         if server.provider not in shipped:
             return False
-        return not isinstance(shipped, dict) or server.url in shipped[server.provider]
+        if not isinstance(shipped, dict):
+            return True
+        named = shipped[server.provider]
+        return server.url in named or _CHAT_ADDRESSES.get(server.url) in named
 
     entries = [server for server in chat if not described(server)]
     direct = {server.audience for server in chat}
