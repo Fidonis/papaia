@@ -475,10 +475,10 @@ moves to it (see the upgrade notes).
 `papaia-ctl recover-snapshot` ends with exit status 3 while papaia-flow 0.1.0 is installed:
 `flow-lifecycle erasure-replay: failed (trigger)`. papaia-flow 0.1.0 knows the triggers
 `restore` and `rollback` only, not `recover-snapshot`, which the core passes since 1.13.0. Flow
-stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports `fail` for it. On
+stays stopped with the step open, and `papaia-ctl doctor state_epoch` reports the step as open. On
 core 1.14.0, `papaia-ctl addon upgrade papaia-flow --path=<dir> --accept-unlisted-images`
-moves Flow to 0.2.0, which starts again; the step stays open until `papaia-ctl recover-snapshot`
-runs once more.
+moves Flow to 0.2.0, which starts again; `papaia-ctl recover-snapshot` run once more is meant to
+complete the open step (it passed with Flow 0.2.0 after `papaia-ctl addon start`).
 
 On 1.13.0, do not upgrade the core while this step is open. The final start of the upgrade runs
 the step again, Flow does not start, and the upgrade stops with the write lock on, so the

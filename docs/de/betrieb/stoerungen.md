@@ -257,14 +257,14 @@ sind deaktivierte Konten wieder aktiv, oder startet ein Add-on mit „erasure-re
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 
 Endet `papaia-ctl recover-snapshot` mit Ausgang 3 und „flow-lifecycle erasure-replay: failed
-(trigger)“, läuft papaia Flow 0.1.0: Es kennt den Auslöser `recover-snapshot` nicht und bleibt
-aus, `papaia-ctl doctor state_epoch` meldet für papaia-flow weiter `fail`. Auf Kern 1.14.0 hebt
-`papaia-ctl addon upgrade papaia-flow --path=<Verzeichnis> --accept-unlisted-images` Flow auf
-0.2.0, danach läuft Flow wieder; den offenen Schritt holt erst ein weiteres
-`papaia-ctl recover-snapshot` nach. Auf 1.13.0 in diesem Zustand den Kern nicht
-heben: Der Schlussstart des Upgrades führt den Schritt erneut aus, Flow startet nicht, und das
-Upgrade bleibt mit Schreibsperre stehen. Weder `papaia-ctl upgrade --version=1.14.0` noch
-`upgrade --resume` führen weiter; der Ausweg ist `papaia-ctl rollback -y` zurück auf 1.13.0,
+(trigger)“, läuft papaia Flow 0.1.0: Es kennt den Auslöser `recover-snapshot` nicht und bleibt aus,
+`papaia-ctl doctor state_epoch` meldet den Schritt als offen. Auf Kern 1.14.0 hebt
+`papaia-ctl addon upgrade papaia-flow --path=<Verzeichnis> --accept-unlisted-images` Flow auf 0.2.0,
+danach läuft Flow wieder; ein weiteres `papaia-ctl recover-snapshot` soll den offenen Schritt
+abschließen (mit Flow 0.2.0 nach `papaia-ctl addon start` bestanden). Auf 1.13.0 in diesem Zustand
+den Kern nicht heben: Der Schlussstart des Upgrades führt den Schritt erneut aus, Flow startet
+nicht, und das Upgrade bleibt mit Schreibsperre stehen. Weder `papaia-ctl upgrade --version=1.14.0`
+noch `upgrade --resume` führen weiter; der Ausweg ist `papaia-ctl rollback -y` zurück auf 1.13.0,
 danach läuft Flow 0.1.0 wieder, und der Schritt ist wieder offen.
 
 Vor dem Upgrade Flow mit `papaia-ctl addon remove papaia-flow` aus dem Start nehmen
