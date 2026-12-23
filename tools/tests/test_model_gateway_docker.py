@@ -23,6 +23,9 @@ Then:
   one audit row with the correlation id; a request at the route class is answered; the
   master key is not judged; a module key reaches no route outside its list (the text
   completion among them);
+* a module request whose body names a routing field is refused with
+  `routing_field_refused` before the stand-in model, while a key with router settings of
+  its own, which LiteLLM adds to the request itself, is served;
 * revoking the key writes `key_revoke` into the erasure journal `model-gateway`, and
   the key stops working.
 
@@ -559,3 +562,64 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
     assert answered["status"] == 200, answered
     assert chat("papaia-structured")["status"] == 200
     assert len(_recording()) == len(before) + 3
+
+
+def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
+    """With the pinned image: the hook reads the body as the caller sent it, without what
+    LiteLLM adds to the request afterwards."""
+    config_dir, repo_root = gateway["config_dir"], gateway["repo_root"]
+    admin = model_gateway.connect(config_dir)
+    model_gateway.wait_ready(admin, timeout=240)
+    aliases = ["papaia-chat", "papaia-embed", "papaia-structured"]
+    need = dict.fromkeys(aliases, "internal")
+    assert model_gateway.ensure_module_key(
+        config_dir, repo_root, MODULE, aliases, admin, need_classes=need) == "created"
+    key = common.parse_env_file(config_dir / "addons" / MODULE / ".env")["PAPAIA_MODEL_KEY"]
+    doc = _call(gateway["master"], "POST", "/key/generate", {
+        "key_alias": "module-settings", "models": aliases,
+        "allowed_routes": list(model_gateway.MODULE_ROUTES),
+        "metadata": {"papaia_need_classes": need},
+        "router_settings": {"num_retries": 0, "timeout": 30},
+    })
+    assert doc["status"] == 200, doc
+    with_settings = json.loads(doc["body"])["key"]
+
+    chat = {"model": "papaia-chat", "messages": [{"role": "user", "content": "say pong"}]}
+    for caller in (key, with_settings):
+        status, body = _as_module(caller, "POST", "/v1/chat/completions", chat)
+        assert status == 200, body
+        status, body = _as_module(caller, "POST", "/v1/chat/completions",
+                                  {**chat, "stream": True})
+        assert status == 200, body
+
+    before = _recording()
+    chain = [{"papaia-chat": ["papaia-structured"]}]
+    refused = [
+        ("/v1/chat/completions", {**chat, **extra}) for extra in (
+            {"fallbacks": ["papaia-structured"]},
+            {"context_window_fallbacks": chain},
+            {"content_policy_fallbacks": chain},
+            {"context_window_fallback_dict": {"a": "b"}},
+            {"router_settings_override": {"fallbacks": chain}},
+            {"custom_llm_provider": "hosted_vllm"},
+            {"specific_deployment": True},
+            {"silent_model": "papaia-structured"},
+        )
+    ]
+    refused.append(("/v1/embeddings", {"model": "papaia-embed", "input": "x",
+                                       "fallbacks": ["papaia-chat"]}))
+    for caller in (key, with_settings):
+        for path, payload in refused:
+            doc = _call(caller, "POST", path, payload)
+            assert doc["status"] == 400, (payload, doc)
+            assert doc["headers"].get("x-papaia-error-code") == "routing_field_refused", doc
+    assert _recording() == before, "a refused request reached the model"
+
+    outbox = config_dir / "audit" / "outbox" / "litellm.jsonl"
+    rows = [json.loads(line) for line in outbox.read_text("utf-8").splitlines()]
+    assert [r["error_code"] for r in rows] == ["routing_field_refused"] * 2 * len(refused)
+
+    # The master key is not judged.
+    doc = _call(gateway["master"], "POST", "/v1/chat/completions",
+                {**chat, "fallbacks": ["papaia-structured"]})
+    assert doc["status"] == 200, doc

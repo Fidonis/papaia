@@ -130,6 +130,19 @@ _ENDPOINT_KEY = re.compile(
     r"url|endpoint|base|region|location|project|credential|^aws_|^vertex|^azure|^api_version$"
     r"|^watsonx|^databricks|^sagemaker|^bedrock"
 )
+# litellm_params that send a request, or a copy of it, to another model than the entry's
+# own: fallbacks and mirroring. Routing is configured in router_settings and
+# litellm_settings, where the class of a route is computed.
+_ROUTING_PARAMS = (
+    "fallbacks",
+    "context_window_fallbacks",
+    "content_policy_fallbacks",
+    "context_window_fallback_dict",
+    "silent_model",
+)
+# litellm_params.model of a strategy router: not a provider model, LiteLLM picks another
+# model name for each request.
+_STRATEGY_ROUTER = "auto_router/"
 # The endpoints LiteLLM calls itself for its login; the browser-facing ones it never calls.
 _LOGIN_KEYS = ("GENERIC_TOKEN_ENDPOINT", "GENERIC_USERINFO_ENDPOINT")
 # Where the root .env names the identity provider the installation is configured with.
@@ -573,9 +586,32 @@ def _check_key_file(config_dir: Path, variables: set[str]) -> None:
 
 
 def _check_settings(config: object) -> None:
-    """Top-level keys that would open a route the model_list check does not see."""
+    """Keys that would give a request another route than the one of its model entry."""
     if not isinstance(config, dict):
         return
+    router = config.get("router_settings")
+    if isinstance(router, dict) and router.get("default_litellm_params") not in (None, {}):
+        # LiteLLM merges them into the calls of every model, whatever the entry says.
+        raise HostedModelError(
+            f"{LITELLM_CONFIG}: router_settings.default_litellm_params is not supported; give"
+            " each model its parameters in its own litellm_params"
+        )
+    for entry in layer_entries(config):
+        params = _params(entry)
+        if params is None:
+            continue
+        found = [key for key in _ROUTING_PARAMS if key in params]
+        if found:
+            raise HostedModelError(
+                f"model '{_name(entry)}': litellm_params.{found[0]} is not supported; a model"
+                " names no other model in its parameters. Fallbacks between models of"
+                " model_list go into router_settings.fallbacks"
+            )
+        if str(params.get("model")).startswith(_STRATEGY_ROUTER):
+            raise HostedModelError(
+                f"model '{_name(entry)}': {_STRATEGY_ROUTER} models are not supported; a model"
+                " of model_list names the provider model it calls"
+            )
     if config.get("credential_list"):
         # A credential brings its own api_base and key; an entry would use them over the
         # checked api_base, and a key would sit in the rendered file.
@@ -602,10 +638,11 @@ def guard(
 ) -> dict:
     """LiteLLM's merged configuration as the render may write it. Raises HostedModelError
     for a route outside the stack that is neither a declared inference host nor allowed by
-    the test switch. `names` are the service names of the rendered stack (stack_names),
-    `overlay` the operator overlay's own layer and `below` the entries of the layers under
-    it (layer_entries): only an entry the overlay adds may address a declared inference
-    host."""
+    the test switch, and for a routing setting that is not supported (_check_settings),
+    whichever layer brought it. `names` are the service names of the
+    rendered stack (stack_names), `overlay` the operator overlay's own layer and `below` the
+    entries of the layers under it (layer_entries): only an entry the overlay adds may
+    address a declared inference host."""
     from . import topology
 
     _check_settings(config)
