@@ -107,6 +107,12 @@ services:
       # (docs/model-gateway.md). Not in .env.example, like the other WORK settings.
       WORK_INPUT_DATA_CLASS: ${WORK_INPUT_DATA_CLASS:-professional_secret}
       WORK_MAIL_DATA_CLASS: ${WORK_MAIL_DATA_CLASS:-professional_secret}
+      # Web search (profile web-search, Fidonis/papaia#925): the catalog entry through
+      # which persons search. The catalog holds it only while web search is on. Whether it
+      # is on in a new conversation is `work.web_search_default`, which `start` sets with a
+      # generated override; without one, it is off.
+      WORK_WEB_SEARCH_SERVER: websearch.web
+      WORK_WEB_SEARCH_DEFAULT: "off"
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.
       WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}

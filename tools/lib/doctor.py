@@ -2527,6 +2527,14 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     if LIFECYCLE_PROFILE not in ctx.active_profiles:
+        if ctx.elsewhere(LIFECYCLE_PROFILE) and "web-search-mcp" in ctx.active_profiles:
+            return CheckResult(
+                name,
+                WARN,
+                "papaia-lifecycle runs on another node: the web search server of the workplace "
+                "does not read its revocation list, so a deactivated person keeps web search "
+                "until their token expires (docs/web-search.md)",
+            )
         return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
     found = _lifecycle_container(ctx)
     if found is None:

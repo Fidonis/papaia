@@ -36,6 +36,7 @@ from . import (
     revocations,
     sql_uplink,
     subnet_pool,
+    work_settings,
 )
 
 # `${VAR}` / `${VAR:-default}` — the two interpolation forms an add-on's
@@ -490,6 +491,16 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     tls = generate_module_tls_override(config_dir)
     if tls is not None:
         written.append(tls)
+    # Web search of the workplace: what is preselected, and the revocation list for its
+    # server where it can have one.
+    try:
+        search = generate_web_search_override(config_dir)
+    except work_settings.WorkSettingsError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+    if search is not None:
+        written.append(search)
     # The services that read the identity provider's configuration at its public address
     # reach the bundled proxy's edge and trust its CA (lib/edge_reach.py).
     from . import edge_reach  # edge_pki reaches this module through the render path
@@ -1174,6 +1185,7 @@ _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     # run: cleared, the servers read the keys of the provider's discovery document.
     "qdrant-mcp": ("OIDC_JWKS_URL",),
     "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
+    "mcp-websearch": ("OIDC_JWKS_URL",),
 }
 
 
@@ -1565,6 +1577,68 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
     common.atomic_write(
         out_path, common.generated_override_text(override)
     )
+    return out_path
+
+
+WEB_SEARCH_OVERRIDE = "docker-compose.web-search.override.yml"
+
+
+def web_search_revocations(config_dir: Path) -> str:
+    """Whether the web search server of the workplace (profile `web-search-mcp`) can read the
+    signed revocation list (ADR 0043): "on" while papaia-lifecycle writes it on the server's
+    host, "elsewhere" while it does on another node (the volume is local to a host), "off"
+    without the server or without papaia-lifecycle."""
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    if not {"web-search-mcp", "lifecycle"} <= profiles:
+        return "off"
+    from . import topology  # it imports this module through the render path
+
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError:
+        # Reported by `topology validate`; without a placement the list is not required.
+        return "elsewhere"
+    here = not topo.distributed or topo.node_of("lifecycle") == topo.controller
+    return "on" if here else "elsewhere"
+
+
+def generate_web_search_override(config_dir: Path) -> Path | None:
+    """Write or remove the override of the workplace's web search (profile `web-search-mcp`):
+    the value of `work.web_search_default` in effect for the workplace, and, where the server
+    can have it (web_search_revocations), the revocation list, which makes the server refuse
+    every call without a current one."""
+    out_path = config_dir / "overrides" / WEB_SEARCH_OVERRIDE
+    if "web-search-mcp" not in common.cluster_profiles(
+        common.parse_env_file(config_dir / ".env")
+    ):
+        out_path.unlink(missing_ok=True)
+        return None
+    services: dict[str, dict] = {
+        "papaia-work-bff": {
+            "environment": {"WORK_WEB_SEARCH_DEFAULT": work_settings.in_effect(config_dir)}
+        }
+    }
+    state = web_search_revocations(config_dir)
+    if state == "elsewhere":
+        print(
+            "WARNING: papaia-lifecycle runs on another node: the web search server of the "
+            "workplace does not read the revocation list, so a deactivated person keeps web "
+            "search until their token expires (docs/web-search.md).",
+            file=sys.stderr,
+        )
+    elif state == "on":
+        services["mcp-websearch"] = {
+            "environment": {"WEBSEARCH_REVOCATIONS_DIR": "/run/papaia/revocations"},
+            "volumes": [
+                {
+                    "type": "volume",
+                    "source": "papaia-security-state",
+                    "target": "/run/papaia/revocations",
+                    "read_only": True,
+                }
+            ],
+        }
+    common.atomic_write(out_path, common.generated_override_text({"services": services}))
     return out_path
 
 

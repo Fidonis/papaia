@@ -662,7 +662,10 @@ class Register:
 
     def exchange_scope(self, audience: str) -> str:
         """The client scope of `audience`: from the kit's snapshot for a registered one,
-        built by the vendored kit for the audience of an installed add-on."""
+        built by the vendored kit for the audience of an installed add-on, written out for
+        one of a core profile (PROFILE_EXCHANGE_SCOPES)."""
+        if audience in PROFILE_EXCHANGE_SCOPES:
+            return PROFILE_EXCHANGE_SCOPES[audience]
         if not self.is_installed(audience, "audience"):
             return exchange_scope(audience)
         try:
@@ -703,10 +706,17 @@ class Register:
 
 # Names a core profile declares that the kit's register does not list yet. The kit's
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
-# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). None at present: the register lists the role `connect-admin` of the
-# profile `connect` itself.
-PROFILE_ENTRIES: tuple[dict, ...] = ()
+# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py and
+# tests/test_websearch_profiles.py check that). The web search server of the workplace: its
+# audience and the bearer-only client of the same name.
+PROFILE_ENTRIES: tuple[dict, ...] = (
+    {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
+    {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
+)
+# The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
+# (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
+# installation runs on Keycloak's node, which has no kit to build it with.
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {"mcp-websearch": "aud-mcp-websearch"}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -715,6 +725,8 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # Web search for persons of the workplace: the audience mcp-websearch and its client.
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
