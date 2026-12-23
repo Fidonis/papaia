@@ -585,6 +585,17 @@ def _use(call, name: str) -> dict:
     }
 
 
+def _parents(call, roles: dict[str, dict]) -> dict[str, list[str]]:
+    """role -> the composite realm roles that include it: who holds it through one of those
+    is not among the users and groups of the role itself."""
+    found: dict[str, list[str]] = {}
+    for name, role in sorted(roles.items()):
+        if role.get("composite"):
+            for child in call("GET", f"{_role_path(name)}/composites/realm") or []:
+                found.setdefault(str(child.get("name")), []).append(name)
+    return found
+
+
 def _listing(
     call, module: str, candidates: list[str], needed: dict[str, str], exports: list[str]
 ) -> dict:
@@ -603,6 +614,10 @@ def _listing(
             keep[name] = reason
         else:
             delete.append(_use(call, name))
+    if delete:
+        parents = _parents(call, roles)
+        for use in delete:
+            use["included_in"] = parents.get(use["name"], [])
     live = call("GET", "/clients") or []
     clients = sorted(
         str(c.get("clientId"))
@@ -769,6 +784,8 @@ def _show(module: str, listing: dict, people: bool) -> None:
         text += f", {len(groups)} group(s)"
         if groups:
             text += f" ({', '.join(groups)})"
+        if use.get("included_in"):
+            text += f", included in {', '.join(use['included_in'])}"
         print(f"  {use['name']}: {text}")
     for name, reason in sorted(listing["keep"].items()):
         print(f"  {name} stays: {reason}")

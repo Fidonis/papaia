@@ -57,6 +57,7 @@ class Realm:
         self.clients: list[dict] = []
         self.users: dict[str, list[str]] = {}
         self.groups: dict[str, list[str]] = {}
+        self.composites: dict[str, list[str]] = {}
         self.deleted: list[str] = []
         self.down = False
         self.refuse: set[str] = set()
@@ -93,6 +94,8 @@ class Realm:
             self.clients.remove(client)
             self.deleted.append(client["clientId"])
             return None
+        if method == "GET" and route[2:] == ["composites", "realm"]:
+            return [{"name": n} for n in self.composites[name]]
         if method == "GET" and route[2:] == ["users"]:
             return [{"username": u} for u in self.users.get(name, [])]
         if method == "GET" and route[2:] == ["groups"]:
@@ -317,6 +320,21 @@ def test_review_lists_the_roles_with_their_assignments(
         "roles": ["acme-crm-admin", "acme-crm-old", "acme-crm-user"]
     }
     assert world.realm.deleted == []
+
+
+def test_review_names_the_composite_roles_that_include_a_role(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    world.realm.add("default-roles-papaia", None, managed=False)
+    world.realm.roles["default-roles-papaia"]["composite"] = True
+    world.realm.composites["default-roles-papaia"] = ["acme-crm-user"]
+
+    assert world.review("acme-crm") == af.CONFIRM
+
+    lines = capsys.readouterr().out.splitlines()
+    (user,) = [line for line in lines if line.startswith("  acme-crm-user:")]
+    assert "included in default-roles-papaia" in user
 
 
 def test_review_without_a_terminal_names_no_users(
@@ -1258,6 +1276,18 @@ def test_forget_passes_over_clients_of_other_names(world: World) -> None:
     world.realm.imported("acme-crm2", "acme-crm-web-ui", "librechat", "mcp-qdrant-ingest")
 
     assert world.forget("acme-crm", apply=True) == af.DONE
+
+
+def test_a_platform_addon_installs_again_without_a_question(world: World) -> None:
+    """The web interface uninstalls and installs without a terminal (ADR 0049)."""
+    world.install("paperless", _exposes("paperless-user", audience="mcp-paperless"))
+    checkout = world.tmp / "addons" / "paperless"
+    manifest = af.manifest_of(world.entries["paperless"], world.repo)[0]
+    assert _taken_away(world, "paperless") == 0
+
+    again = addon_names.review(world.config, world.repo, "paperless", checkout, manifest)
+
+    assert not again.required and not again.refusals and not again.export_refusals
 
 
 # ─── the shell ───────────────────────────────────────────────────────────

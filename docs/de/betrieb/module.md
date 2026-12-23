@@ -433,8 +433,10 @@ Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern u
 die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
 zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
 `--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
-Modul angelegt hat und die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
-Kernprofil deklariert oder nennt. Von Hand angelegte Rollen bleiben immer.
+Modul angelegt hat, die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
+Kernprofil deklariert oder nennt (auch in `visible_for_roles`) und die kein Pairing anderer
+Beteiligter nennt. Ist ein solches Manifest oder `security/pairings.yaml` nicht lesbar, wird
+keine Rolle gelöscht. Von Hand angelegte Rollen bleiben immer.
 
 Was stehen bleibt oder nicht entfernt werden konnte, ist vorgemerkt. War Keycloak nicht
 erreichbar, entfernt `addon uninstall <modul>` die Clients später, mit `--delete-roles` auch
@@ -442,7 +444,9 @@ die Rollen, auch wenn das Modul schon entfernt ist. Bei einem externen Identity 
 löscht der Core dort nichts und nennt, was zu entfernen ist.
 
 `addon forget <modul>` gibt den Namen frei. Der Befehl lehnt ab, solange das Modul
-installiert ist oder der Realm noch Rollen oder Clients davon hat. Er löscht danach
+installiert ist oder der Realm noch Rollen oder Clients davon hat, auch einen Client ohne
+Kennzeichen des Core, der den Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Diesen
+zuerst in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
 die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. Bindungen und

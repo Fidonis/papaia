@@ -2111,9 +2111,10 @@ serves it. Any other one stays and is named, as is a client that was imported by
 The realm roles are listed before anything is removed, with the users and groups that hold
 them. Deleting a role removes every assignment and cannot be undone, so it asks; without a
 terminal the roles stay unless `--delete-roles` is given. A role is deleted only when the
-core created it for this module and no other installed add-on, switched off ones included,
-or core profile declares or refers to it. Roles without the mark of the core are never
-deleted.
+core created it for this module, no other installed add-on, switched off ones included, or
+core profile declares or refers to it (`visible_for_roles` included) and no pairing between
+others names it. When such a manifest or `security/pairings.yaml` cannot be read, no role is
+deleted. Roles without the mark of the core are never deleted.
 
 What stays or cannot be removed is recorded. When Keycloak cannot be reached, `papaia-ctl
 addon uninstall <name>` removes the clients later, and with `--delete-roles` also the roles,
@@ -2121,8 +2122,10 @@ for an add-on that is already uninstalled. With an external identity provider th
 deletes nothing there and names what to remove.
 
 `papaia-ctl addon forget <name>` releases the name. It refuses while the add-on is installed
-or the realm still holds roles or clients of it, then removes `addons/<name>/` with every
-generated secret, the allow-lists of its audiences and the keys of its service accounts.
+or the realm still holds roles or clients of it, also a client without a mark of the core
+that carries its name (`<name>`, `mcp-<name>`, with or without a suffix): delete that one in
+Keycloak first. It then removes `addons/<name>/` with every generated secret, the
+allow-lists of its audiences and the keys of its service accounts.
 Volumes that were kept cannot be used with newly generated secrets. papaia-connect offers no
 removal of the bindings and keys of a service; those stay, and `forget` says so.
 
