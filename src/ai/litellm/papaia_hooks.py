@@ -6,7 +6,7 @@
 # litellm_settings.callbacks (LiteLLM resolves `papaia_hooks.<name>` against
 # the config file's directory).
 #
-# Three hooks. The first: a deployment marked `model_info: {discoverable: false}` disappears
+# Four hooks. The first: a deployment marked `model_info: {discoverable: false}` disappears
 # from the model listings (`/v1/models`, `/model/info`, ...) for EVERY key.
 # LiteLLM's own `discoverable` flag spares keys with an admin view, and the
 # one key this stack hands out to LibreChat aliases the master key — without
@@ -62,7 +62,16 @@
 # do a running upgrade (the write lock in the state folder) and more than
 # QUARANTINE_LIMIT quarantines within QUARANTINE_WINDOW seconds or a full quarantine,
 # which say that something other than one bad row is wrong.
+#
+# The fourth, the memory (docs/adr/0050), runs before the halt and the class guard: it takes
+# the access token a person's chat sent along (header x-papaia-person-token) out of every
+# place LiteLLM copied the request headers to, so that also a request refused afterwards
+# carries it nowhere. While papaia-memory runs (PAPAIA_MEMORY_URL) it then asks that service
+# for the block of the person and adds it to the system message. The class it asks with is
+# the lowest of the alias and of every model LiteLLM may fall back to; papaia-memory leaves
+# out what is above it. No answer means no memory, never a refused request.
 
+import asyncio
 import bisect
 import calendar
 import fcntl
@@ -555,6 +564,168 @@ class _ClassGuard(CustomLogger):
 
 
 papaia_class_guard = _ClassGuard()
+
+
+# ── memory ──────────────────────────────────────────────────────────────────
+
+MEMORY_URL_ENV = "PAPAIA_MEMORY_URL"
+MEMORY_KEY_FILE = "/run/papaia-memory/gateway-key"
+PERSON_TOKEN_HEADER = "x-papaia-person-token"
+MEMORY_TIMEOUT = 1.0
+# After a failure the service is left alone for this long: an outage costs one request its
+# timeout, not every request.
+MEMORY_PAUSE = 5.0
+MEMORY_MAX_BYTES = 128 * 1024
+# Chat completions only; every other call has no messages the block belongs to.
+MEMORY_CALLS = ("completion", "acompletion")
+_FALLBACK_LISTS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
+# What a person or a model wrote; no header is copied there, and it may be large.
+_CONTENT_FIELDS = ("messages", "input", "tools", "prompt")
+
+
+def _memory_log(reason):
+    print(f"papaia memory: {reason}", file=sys.stderr, flush=True)
+
+
+def take_header(data, name):
+    """Remove the header everywhere below `data` and return its value, or None. Two
+    different values are no value: then nobody can say whose request this is."""
+    found, seen, todo = set(), set(), [data]
+    while todo:
+        node = todo.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            for key in list(node):
+                raw = key.decode("latin-1") if isinstance(key, bytes) else key
+                if isinstance(raw, str) and raw.lower() == name:
+                    value = node.pop(key)
+                    found.add(value.decode("latin-1") if isinstance(value, bytes) else value)
+                elif node is not data or key not in _CONTENT_FIELDS:
+                    todo.append(node[key])
+        elif isinstance(node, (list, tuple, set)):
+            todo.extend(node)
+        elif type(node).__module__.split(".")[0] in ("litellm", "pydantic"):
+            todo.extend(vars(node).values() if hasattr(node, "__dict__") else ())
+    return found.pop() if len(found) == 1 else None
+
+
+def reachable_models(alias, router):
+    """The alias and every model name LiteLLM may fall back to from it, or None when that
+    cannot be told."""
+    if not isinstance(alias, str):
+        return None
+    models, todo = set(), [alias]
+    lists = [getattr(router, name, None) or [] for name in _FALLBACK_LISTS]
+    while todo:
+        name = todo.pop()
+        if name in models:
+            continue
+        models.add(name)
+        for entries in lists:
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    return None
+                for source, targets in entry.items():
+                    if source not in (name, "*"):
+                        continue
+                    if not isinstance(targets, list) or not all(
+                        isinstance(target, str) for target in targets
+                    ):
+                        return None
+                    todo.extend(targets)
+    return models
+
+
+def add_block(messages, block):
+    """The messages with the block at the end of the first system message, or as one. A
+    second system message is no way: the chat templates of several models refuse it."""
+    first = messages[0] if messages else None
+    if not isinstance(first, dict) or first.get("role") not in ("system", "developer"):
+        return [{"role": "system", "content": block}, *messages]
+    content = first.get("content")
+    if isinstance(content, list):
+        content = [*content, {"type": "text", "text": block}]
+    else:
+        content = f"{content}\n\n{block}" if content else block
+    return [{**first, "content": content}, *messages[1:]]
+
+
+class _PersonMemory(CustomLogger):
+    def __init__(self, url=None, key_file=MEMORY_KEY_FILE, guard=None, router=None,
+                 clock=time.monotonic):
+        super().__init__()
+        self._url = os.environ.get(MEMORY_URL_ENV, "") if url is None else url
+        self._key_file = key_file
+        self._guard = guard if guard is not None else papaia_class_guard
+        self._router, self._clock = router, clock
+        self._client, self._quiet_until = None, float("-inf")
+
+    def _live_router(self):
+        if self._router is not None:
+            return self._router
+        from litellm.proxy import proxy_server
+
+        return proxy_server.llm_router
+
+    def lowest_class(self, alias):
+        """The lowest class among the routes this request may take; None when one of them
+        has none."""
+        routes = self._guard.route_classes()
+        models = reachable_models(alias, self._live_router())
+        if not routes or not models or not all(model in routes for model in models):
+            return None
+        return min((routes[model] for model in models), key=_RANK.__getitem__)
+
+    async def _ask(self, token, route_class):
+        import httpx
+
+        if self._client is None:
+            # No proxy and no redirect: the token goes to this one address.
+            self._client = httpx.AsyncClient(timeout=MEMORY_TIMEOUT, trust_env=False,
+                                             follow_redirects=False)
+        with open(self._key_file, encoding="utf-8") as fh:
+            key = fh.read(256).strip()
+        answer = await asyncio.wait_for(self._client.post(
+            self._url + "/v1/context",
+            json={"route_class": route_class},
+            headers={"Authorization": f"Bearer {token}", "X-Papaia-Gateway-Key": key},
+        ), MEMORY_TIMEOUT)
+        if answer.status_code == 401:
+            return ""  # an expired token seen for the first time, or nobody's
+        if answer.status_code != 200 or len(answer.content) > MEMORY_MAX_BYTES:
+            raise ValueError(f"status {answer.status_code}")
+        block = answer.json()["block"]
+        if not isinstance(block, str):
+            raise ValueError("no block")
+        return block
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        token = take_header(data, PERSON_TOKEN_HEADER)
+        if not self._url or not isinstance(token, str) or not token.isascii():
+            return data
+        token = token.strip()
+        messages = data.get("messages")
+        if not token or call_type not in MEMORY_CALLS or not isinstance(messages, list):
+            return data
+        if self._clock() < self._quiet_until:
+            return data
+        try:
+            # A request that names a way of its own may end at a model nobody judged here.
+            own_way = any(data.get(name) for name in ROUTING_FIELDS)
+            route_class = None if own_way else self.lowest_class(data.get("model"))
+            block = await self._ask(token, route_class) if route_class else ""
+        except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
+            self._quiet_until = self._clock() + MEMORY_PAUSE
+            _memory_log(f"no memory ({type(error).__name__})")
+            return data
+        if block:
+            data["messages"] = add_block(messages, block)
+        return data
+
+
+papaia_person_memory = _PersonMemory()
 
 
 # ── delivery of the outbox to papaia-audit ──────────────────────────────────

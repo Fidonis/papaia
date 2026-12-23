@@ -1,0 +1,223 @@
+"""From the chat's request to the model: the pinned LiteLLM with the shipped hooks, the real
+papaia-memory and stand-ins for two models that write down everything they receive
+(docs/adr/0050).
+
+Needs Docker; skipped without it.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import live_names
+import pytest
+from test_memory_service_docker import (
+    ANNA,
+    BEN,
+    GATEWAY,
+    Service,
+    _docker,
+    _docker_available,
+    service,  # noqa: F401  (fixture)
+    stack,  # noqa: F401  (fixture)
+)
+from test_memory_service_docker import PROJECT as MEMORY_PROJECT
+
+REPO = Path(__file__).resolve().parents[2]
+LITELLM = REPO / "src" / "ai" / "litellm"
+IMAGE = re.search(r"image: (ghcr\.io/berriai/litellm:\S+)",
+                  (LITELLM / "docker-compose.yml").read_text(encoding="utf-8")).group(1)
+PROJECT = live_names.project("memory-gateway", "PAPAIA_MEMORY_GATEWAY_TEST_PROJECT")
+MASTER = "sk-" + "m" * 40
+FACT = "Arbeitet im Einkauf"
+
+pytestmark = pytest.mark.skipif(not _docker_available(), reason="Docker is not available")
+
+# Answers every chat completion and prints the whole request as one line. The model `down`
+# fails, so that LiteLLM takes its fallback.
+_MODEL = r"""
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        print("SEEN " + json.dumps({"headers": dict(self.headers), "body": body}), flush=True)
+        down = body["model"] == "down"
+        raw = json.dumps({"error": {"message": "down"}} if down else {
+            "id": "x", "object": "chat.completion", "created": 1, "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+        self.send_response(500 if down else 200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
+"""
+
+
+class Gateway:
+    def __init__(self, memory: Service, port: int) -> None:
+        self.memory, self.port = memory, port
+
+    def seen(self) -> list[dict[str, Any]]:
+        lines = _docker("logs", f"{PROJECT}-model").splitlines()
+        return [json.loads(line[5:]) for line in lines if line.startswith("SEEN ")]
+
+    def ask(self, model: str = "local", token: str | None = None, sub: str = ANNA,
+            messages: list | None = None, **body: Any) -> tuple[int, list[dict[str, Any]], bytes]:
+        """One chat request; the status and what the models received for it."""
+        before = len(self.seen())
+        headers = {"Authorization": f"Bearer {MASTER}", "Content-Type": "application/json",
+                   "X-Papaia-Person-Token": token or self.memory.realm.chat(sub)}
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            connection.request("POST", "/v1/chat/completions", json.dumps({
+                "model": model, "messages": messages or [{"role": "user", "content": "Hallo"}],
+                **body}).encode(), headers)
+            response = connection.getresponse()
+            raw = response.read()
+        finally:
+            connection.close()
+        return response.status, self.seen()[before:], raw
+
+
+@pytest.fixture(scope="module")
+def gateway(stack, tmp_path_factory) -> Iterator[Gateway]:  # noqa: F811
+    folder = tmp_path_factory.mktemp("gateway")
+    folder.chmod(0o755)
+
+    def model(name: str, upstream: str) -> dict[str, Any]:
+        return {"model_name": name, "litellm_params": {
+            "model": f"openai/{upstream}", "api_base": f"http://{PROJECT}-model:8000/v1",
+            "api_key": "none", "max_retries": 0}}
+
+    import yaml
+
+    config = yaml.safe_load((LITELLM / "config.yaml").read_text(encoding="utf-8"))
+    config["general_settings"] = {"store_prompts_in_spend_logs": False}
+    config["litellm_settings"]["num_retries"] = 0
+    config["model_list"] = [model("local", "local"), model("cloud", "cloud"),
+                            model("falls-to-cloud", "down")]
+    config["router_settings"]["fallbacks"] = [{"falls-to-cloud": ["cloud"]}]
+    (folder / "config.yaml").write_text(yaml.safe_dump(config))
+    (folder / "routes.json").write_text(json.dumps({
+        "format": "papaia.model-routes/1", "generated_at": "2026-12-23T00:00:00Z",
+        "routes": {"local": "professional_secret", "cloud": "internal",
+                   "falls-to-cloud": "professional_secret"}}))
+    (folder / "key").write_text(GATEWAY)
+    (folder / "state").mkdir()
+    port = live_names.port("PAPAIA_MEMORY_GATEWAY_TEST_PORT")
+    network = f"{MEMORY_PROJECT}-net"
+    names = [f"{PROJECT}-model", f"{PROJECT}-litellm"]
+    try:
+        _docker("run", "-d", "--name", names[0], "--network", network, "--entrypoint", "python3",
+                f"{MEMORY_PROJECT}:test", "-c", _MODEL)
+        _docker("run", "-d", "--name", names[1], "--network", network,
+                "-p", f"127.0.0.1:{port}:4000", "-e", f"LITELLM_MASTER_KEY={MASTER}",
+                "-e", "LITELLM_LOCAL_MODEL_COST_MAP=True",
+                "-e", f"PAPAIA_MEMORY_URL=http://{MEMORY_PROJECT}-service:8080",
+                "-v", f"{folder / 'config.yaml'}:/app/config.yaml:ro",
+                "-v", f"{LITELLM / 'papaia_hooks.py'}:/app/papaia_hooks.py:ro",
+                "-v", f"{folder / 'routes.json'}:/app/model-routes.json:ro",
+                "-v", f"{folder / 'key'}:/run/papaia-memory/gateway-key:ro",
+                "-v", f"{folder / 'state'}:/run/papaia-halt:ro",
+                IMAGE, "--config=/app/config.yaml")
+        found = Gateway(stack, port)
+        for _ in range(90):
+            try:
+                if found.ask()[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(1)
+        else:
+            raise AssertionError(_logs()[-4000:])
+        yield found
+    finally:
+        subprocess.run(["docker", "rm", "-f", *names], capture_output=True)
+
+
+def _logs() -> str:
+    result = subprocess.run(["docker", "logs", f"{PROJECT}-litellm"], capture_output=True,
+                            text=True)
+    return result.stdout + result.stderr
+
+
+def _systems(seen: dict[str, Any]) -> list[str]:
+    return [m["content"] for m in seen["body"]["messages"] if m["role"] == "system"]
+
+
+def test_a_fact_of_one_chat_reaches_the_model_in_the_next(gateway, service):  # noqa: F811
+    status, seen, _ = gateway.ask()
+    assert status == 200 and _systems(seen[0]) == []
+    service.add(FACT)
+    service.add("Geheimnis von Ben", sub=BEN)
+    status, seen, _ = gateway.ask(messages=[{"role": "system", "content": "Sei freundlich."},
+                                            {"role": "user", "content": "Hallo"}])
+    assert status == 200 and len(seen) == 1
+    [system] = _systems(seen[0])
+    assert system.startswith("Sei freundlich.\n\n[MEMORY]") and FACT in system
+    assert "Ben" not in system
+    assert "Geheimnis von Ben" in _systems(gateway.ask(sub=BEN)[1][0])[0]
+
+
+def test_personal_entries_reach_no_cloud_model_and_none_by_a_fallback(
+    gateway, service  # noqa: F811
+):
+    service.add(FACT)
+    status, seen, _ = gateway.ask("cloud")
+    assert status == 200 and FACT not in json.dumps(seen)
+    status, seen, _ = gateway.ask("falls-to-cloud")
+    assert status == 200 and [s["body"]["model"] for s in seen][-1] == "cloud"
+    assert FACT not in json.dumps(seen)
+
+
+def test_the_token_and_the_entries_stay_out_of_models_answers_and_logs(
+    gateway, service  # noqa: F811
+):
+    service.add(FACT)
+    token = service.realm.chat()
+    for model in ("local", "cloud", "falls-to-cloud", "missing"):
+        for body in ({}, {"stream": True}, {"temperature": "not a number"}):
+            _, seen, raw = gateway.ask(model, token, **body)
+            for part in token.split("."):
+                assert part not in json.dumps(seen) and part.encode() not in raw
+            assert GATEWAY not in json.dumps(seen)
+            assert "x-papaia-person-token" not in json.dumps(seen).lower()
+    logs = _logs()
+    # Lines are there, so that the search below means something.
+    assert "/v1/chat/completions" in logs
+    assert [part for part in (*token.split("."), GATEWAY, FACT) if part in logs] == []
+
+
+def test_a_forged_or_expired_token_gives_no_memory_and_no_error(gateway, service):  # noqa: F811
+    service.add(FACT)
+    good = service.realm.chat()
+    for token in (good[:-4] + "AAAA", service.realm.chat(now=time.time() - 600),
+                  service.realm.token(), "x"):
+        status, seen, _ = gateway.ask(token=token)
+        assert status == 200 and FACT not in json.dumps(seen)
+
+
+def test_the_chat_goes_on_while_the_memory_is_away(gateway, service):  # noqa: F811
+    service.add(FACT)
+    _docker("pause", f"{MEMORY_PROJECT}-service")
+    try:
+        started = time.monotonic()
+        answers = [gateway.ask() for _ in range(3)]
+        assert time.monotonic() - started < 6
+    finally:
+        _docker("unpause", f"{MEMORY_PROJECT}-service")
+    assert [status for status, _, _ in answers] == [200] * 3
+    assert all(FACT not in json.dumps(seen) for _, seen, _ in answers)
+    time.sleep(5.5)
+    assert FACT in json.dumps(gateway.ask()[1])

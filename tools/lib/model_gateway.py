@@ -161,10 +161,12 @@ NO_CONTENT_SETTINGS: tuple[tuple[str, str, bool], ...] = (
 )
 # prometheus counts, the listing filter hides routes, the halt hook refuses requests while
 # the platform halt is active (docs/halt.md), the class guard refuses a module request
-# above the class of its route (ADR 0031); none of them passes on a request body.
+# above the class of its route (ADR 0031), the memory hook hands the person's token to
+# papaia-memory (ADR 0050); none of them passes on a request body.
 ALLOWED_CALLBACKS = frozenset({
     "prometheus",
     "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_person_memory",
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
 })

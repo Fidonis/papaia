@@ -57,7 +57,8 @@ Constraints:
    the token from every copy LiteLLM keeps, before anything is logged or sent on.
 
 4. **The class of the route decides.** The gateway reads the class from its route file, also
-   for requests with the master key. Entries of a person are `personal`. A route below
+   for requests with the master key, and takes the lowest class among the model and every
+   model LiteLLM may fall back to from it. Entries of a person are `personal`. A route below
    receives none of them, and an unknown class receives nothing.
 
 5. **An expired token counts only if it was seen valid.** `papaia-memory` remembers the hash

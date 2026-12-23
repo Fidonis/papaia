@@ -1,0 +1,286 @@
+"""The memory hook of the gateway (src/ai/litellm/papaia_hooks.py, docs/adr/0050): the
+person's token leaves the request, and only entries every reachable model may see come in."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import http.server
+import importlib.util
+import json
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
+TOKEN = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+HEADER = "x-papaia-person-token"
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    monkeypatch.delenv("PAPAIA_AUDIT_URL", raising=False)
+    monkeypatch.delenv("PAPAIA_MEMORY_URL", raising=False)
+    names = ("litellm", "litellm.integrations", "litellm.integrations.custom_logger")
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules[names[-1]].CustomLogger = type("CustomLogger", (), {})
+    spec = importlib.util.spec_from_file_location("papaia_hooks_memory", HOOKS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Fields:
+    """Stands for the objects LiteLLM keeps headers in."""
+
+    __module__ = "litellm.types.utils"
+
+    def __init__(self, raw_headers):
+        self.raw_headers = raw_headers
+
+
+def request(value: str | None = TOKEN, **more) -> dict:
+    """A request as the pinned LiteLLM hands it to the hook, headers in all their places."""
+    headers = {"user-agent": "x"} if value is None else {HEADER: value, "user-agent": "x"}
+    return {
+        "model": "local",
+        "messages": [{"role": "system", "content": "Be kind."}, {"role": "user", "content": "Hi"}],
+        "proxy_server_request": {"url": "http://litellm", "headers": headers, "body": {}},
+        "metadata": {"headers": headers, "requester_metadata": {"headers": dict(headers)}},
+        "secret_fields": Fields({k.title(): v for k, v in headers.items()}),
+        "headers": [dict(headers)],
+        **more,
+    }
+
+
+def text_of(data: object) -> str:
+    return json.dumps(data, default=vars)
+
+
+class Router:
+    def __init__(self, **lists):
+        self.__dict__.update(lists)
+
+
+class Guard:
+    def __init__(self, routes):
+        self.routes = routes
+
+    def route_classes(self):
+        return self.routes
+
+
+ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal"}
+
+
+@pytest.fixture
+def memory(hooks):
+    """The hook with a stand-in for the call; `.asked` lists (token, class)."""
+    hook = hooks._PersonMemory(url="http://memory:8080", guard=Guard(ROUTES), router=Router())
+    hook.asked = []
+
+    async def ask(token, route_class):
+        hook.asked.append((token, route_class))
+        return "[MEMORY]\n- (person) X\n[/MEMORY]"
+
+    hook._ask = ask
+    return hook
+
+
+def run(hook, data, call_type="acompletion"):
+    return asyncio.run(hook.async_pre_call_hook(None, None, data, call_type))
+
+
+# ── The token ─────────────────────────────────────────────────────────────
+
+
+def test_the_token_is_nowhere_in_the_request_afterwards(memory):
+    data = run(memory, request())
+    assert TOKEN not in text_of(data) and HEADER not in text_of(data).lower()
+    assert data["proxy_server_request"]["headers"] == {"user-agent": "x"}
+    assert memory.asked == [(TOKEN, "professional_secret")]
+
+
+@pytest.mark.parametrize("call_type", ["aembedding", "aresponses", "atext_completion", None])
+def test_the_token_leaves_other_calls_too(memory, call_type):
+    data = run(memory, request(), call_type)
+    assert TOKEN not in text_of(data) and memory.asked == []
+
+
+def test_the_token_leaves_while_no_memory_runs(hooks):
+    assert hooks.papaia_person_memory._url == ""
+    assert TOKEN not in text_of(run(hooks.papaia_person_memory, request()))
+
+
+def test_the_hook_runs_before_the_ones_that_refuse():
+    lines = (HOOKS.parent / "config.yaml").read_text(encoding="utf-8")
+    order = [lines.index(f'"papaia_hooks.{n}"') for n in (
+        "papaia_person_memory", "papaia_platform_halt", "papaia_class_guard")]
+    assert order == sorted(order)
+
+
+def test_two_different_tokens_are_nobodys(memory):
+    data = request()
+    data["metadata"]["requester_metadata"]["headers"][HEADER] = TOKEN + "x"
+    assert TOKEN not in text_of(run(memory, data)) and memory.asked == []
+
+
+def test_bytes_and_other_spellings_are_found(hooks):
+    data = {"raw": [{b"X-Papaia-Person-Token": TOKEN.encode()}], "h": {"X-PAPAIA-PERSON-TOKEN":
+                                                                      TOKEN}}
+    assert hooks.take_header(data, HEADER) == TOKEN
+    assert data == {"raw": [{}], "h": {}}
+
+
+def test_a_request_that_contains_itself_ends(hooks):
+    data = request()
+    data["metadata"]["self"] = data
+    assert hooks.take_header(data, HEADER) == TOKEN
+
+
+def test_what_a_person_wrote_is_left_alone(hooks):
+    data = request(messages=[{"role": "user", HEADER: "text"}])
+    before = copy.deepcopy(data["messages"])
+    hooks.take_header(data, HEADER)
+    assert data["messages"] == before
+
+
+# ── The class ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("lists", "expected"), [
+    ({}, "professional_secret"),
+    ({"fallbacks": [{"local": ["mid"]}]}, "personal"),
+    ({"fallbacks": [{"local": ["mid"]}, {"mid": ["cloud"]}]}, "internal"),
+    ({"fallbacks": [{"*": ["cloud"]}]}, "internal"),
+    ({"context_window_fallbacks": [{"local": ["cloud"]}]}, "internal"),
+    ({"content_policy_fallbacks": [{"local": ["cloud"]}]}, "internal"),
+    ({"fallbacks": [{"cloud": ["local"]}]}, "professional_secret"),
+    ({"fallbacks": [{"local": ["mid"]}, {"mid": ["local"]}]}, "personal"),
+    # Nobody can tell where these end: no memory.
+    ({"fallbacks": [{"local": ["unknown"]}]}, None),
+    ({"fallbacks": [{"local": [{"model": "cloud"}]}]}, None),
+    ({"fallbacks": ["cloud"]}, None),
+])
+def test_the_lowest_class_on_the_way_counts(hooks, lists, expected):
+    hook = hooks._PersonMemory(url="http://m", guard=Guard(ROUTES), router=Router(**lists))
+    assert hook.lowest_class("local") == expected
+
+
+@pytest.mark.parametrize("model", [None, "", "unknown", 5, ["local"]])
+def test_an_unknown_model_gets_no_memory(memory, model):
+    data = run(memory, request(model=model))
+    assert memory.asked == [] and data["messages"][0]["content"] == "Be kind."
+
+
+def test_without_route_data_there_is_no_memory(hooks, memory):
+    memory._guard = Guard(None)
+    assert run(memory, request())["messages"][0]["content"] == "Be kind."
+
+
+def test_a_request_with_a_way_of_its_own_gets_no_memory(hooks, memory):
+    for name in hooks.ROUTING_FIELDS:
+        run(memory, request(**{name: ["cloud"]}))
+    assert memory.asked == []
+
+
+# ── The block ─────────────────────────────────────────────────────────────
+
+SYSTEM = {"role": "system", "content": "Be kind."}
+USER = {"role": "user", "content": "Hi"}
+
+
+@pytest.mark.parametrize(("messages", "expected"), [
+    ([USER], [{"role": "system", "content": "B"}, USER]),
+    ([], [{"role": "system", "content": "B"}]),
+    ([SYSTEM, USER], [{"role": "system", "content": "Be kind.\n\nB"}, USER]),
+    ([{"role": "developer", "content": "D"}], [{"role": "developer", "content": "D\n\nB"}]),
+    ([{"role": "system", "content": None}], [{"role": "system", "content": "B"}]),
+    ([{"role": "system", "content": [{"type": "text", "text": "a"}]}],
+     [{"role": "system", "content": [{"type": "text", "text": "a"},
+                                     {"type": "text", "text": "B"}]}]),
+])
+def test_there_is_one_system_message_and_the_application_comes_first(hooks, messages, expected):
+    before = copy.deepcopy(messages)
+    assert hooks.add_block(messages, "B") == expected
+    assert messages == before
+
+
+# ── Over HTTP ─────────────────────────────────────────────────────────────
+
+
+class Memory(http.server.BaseHTTPRequestHandler):
+    answer, delay, seen = (200, {"block": "B"}), 0.0, []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).seen.append((dict(self.headers), json.loads(body)))
+        time.sleep(self.delay)
+        status, document = self.answer
+        raw = json.dumps(document).encode()
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/elsewhere")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.fixture
+def live(hooks, tmp_path):
+    pytest.importorskip("httpx")
+    handler = type("Handler", (Memory,), {"seen": []})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (tmp_path / "key").write_text("k" * 43 + "\n")
+    clock = types.SimpleNamespace(now=0.0)
+
+    def make():
+        return hooks._PersonMemory(
+            url=f"http://127.0.0.1:{server.server_port}", key_file=tmp_path / "key",
+            guard=Guard(ROUTES), router=Router(), clock=lambda: clock.now)
+
+    yield types.SimpleNamespace(handler=handler, make=make, clock=clock)
+    server.shutdown()
+
+
+def test_the_service_gets_the_token_the_key_and_the_class(live):
+    data = run(live.make(), request(model="cloud"))
+    headers, body = live.handler.seen[0]
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    assert headers["X-Papaia-Gateway-Key"] == "k" * 43
+    assert body == {"route_class": "internal"}
+    assert data["messages"][0]["content"] == "Be kind.\n\nB"
+
+
+@pytest.mark.parametrize("answer", [
+    (500, {}), (302, {}), (200, {}), (200, {"block": 5}), (200, []), (401, {}),
+    (200, {"block": "x" * 200_000}), (200, {"block": ""}),
+])
+def test_a_faulty_answer_never_stops_the_conversation(live, capsys, answer):
+    live.handler.answer = answer
+    data = run(live.make(), request())
+    assert data["messages"] == [SYSTEM, USER]
+    assert TOKEN not in capsys.readouterr().err
+
+
+def test_an_outage_costs_one_wait_and_then_none(live):
+    live.handler.delay = 3
+    hook = live.make()
+
+    async def three():
+        started = time.monotonic()
+        for _ in range(3):
+            await hook.async_pre_call_hook(None, None, request(), "acompletion")
+        return time.monotonic() - started
+
+    assert asyncio.run(three()) < 1.8
+    assert len(live.handler.seen) == 1
