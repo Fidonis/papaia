@@ -275,7 +275,16 @@ crosses the LAN unencrypted and it receives at most 'internal'
 (docs/model-gateway.md#an-inference-host-of-your-own)
 ```
 
-and `papaia-ctl doctor model_endpoints` reports `warn`, naming each such route. The way out is
+and `papaia-ctl doctor model_endpoints` reports `warn`, naming each such route.
+
+Plain http does more than show the traffic to others on the LAN: nothing authenticates the
+server, so whoever can intercept the connection can also change requests and answers, and a
+key of the host (`INFERENCE_HOST_<NAME>`) travels readable. A redirect of an `http` host is
+not passed on: the gateway would follow it with the whole request, also to a name it reaches
+without the exit. The exit answers `502` (`redirect_refused`) instead, so name the final
+address of the server in `api_base`.
+
+The way out is
 the same as for `https`: `papaia-egress`, which opens the address as an internal target of
 `litellm` and forwards one plain-HTTP request per connection to exactly the declared `http`
 hosts and ports ([egress.md](egress.md#plain-http-to-a-declared-inference-host)). With a
@@ -332,7 +341,9 @@ Rules of the render:
 - An alias that reaches more than one model (several entries with its name, `fallbacks`,
   `context_window_fallbacks`, `content_policy_fallbacks`, `default_fallbacks` or
   `model_group_alias` in `router_settings` or `litellm_settings`) gets the lowest class of
-  every model it can reach.
+  every model it can reach. The keys of fallback rules count as LiteLLM matches them: a
+  generic `"*"` rule applies to every model, and a provider prefix does not tell two names
+  apart (`openai/x` and `x`).
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format

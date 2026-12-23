@@ -26,7 +26,8 @@ service --> egress network of its add-on --> papaia-egress --> [corporate proxy]
   addresses they resolve to; address ranges cover every address in them. See
   [Protected hosts](#protected-hosts-operators) for how names are resolved.
 - **Never reached:** loopback, link-local (including the metadata address 169.254.169.254),
-  multicast and unspecified addresses; the proxy's own addresses; its gateways; and every
+  the unique local addresses of cloud metadata services (`fd00:ec2::254`, `fd20:ce::254`,
+  `fd00:c1::a9fe:a9fe`), multicast and unspecified addresses; the proxy's own addresses; its gateways; and every
   network the proxy is attached to apart from its exit network, that is the egress networks of
   all add-ons. An add-on can therefore not reach another add-on's services, the proxy's
   gateways, or the proxy under another add-on's alias. The Docker host's other addresses (its
@@ -222,7 +223,8 @@ itself keeps them from internal addresses.
 Each decision is one JSON line on the proxy's standard output in the shape of `papaia.audit/1`:
 `operation` `connect`, `effect` `send`, `result` `allowed` or `denied`, `error_code`
 (`not_allowed`, `protected_host`, `blocked_address`, `unknown_source`, `unresolvable`,
-`bad_request`, `too_many_connections`, `plain_http_upstream`, `upstream_failed`), and `detail` with source, host and port (host and port
+`bad_request`, `too_many_connections`, `plain_http_upstream`, `upstream_failed`,
+`redirect_refused`), and `detail` with source, host and port (host and port
 are empty for a request that could not be read). A refused protected host has the event
 `protected_host_denied`. The correlation id is taken from the request header
 `X-Papaia-Correlation-Id` when it is valid (at most 64 characters `A-Z a-z 0-9 -`), otherwise a
@@ -252,6 +254,10 @@ and the proxy forwards a plain-http request of that source to exactly these targ
   exactly the bytes of its `Content-Length`; a request with `Transfer-Encoding` is refused
   with `411`. The response goes back with `Connection: close`, and the connection ends with
   it, so nothing else the source sends reaches the target;
+- a redirect (3xx, also behind interim 1xx responses) is not passed on: the source gets `502`
+  and one more audit row, `denied` with `redirect_refused`. LiteLLM follows a redirect with
+  the whole request body, also to a name it reaches without this proxy, and on plain http
+  anyone on the way can write one;
 - never through the corporate proxy: with `PAPAIA_EGRESS_UPSTREAM_PROXY` set, the address must
   be listed in `PAPAIA_EGRESS_NO_PROXY`, otherwise the request is refused as
   `plain_http_upstream`.

@@ -423,6 +423,10 @@ choices were to put the server behind TLS or to lose the collections.
    response goes back with `Connection: close` and the connection ends. Such a request never
    goes through a corporate proxy (`plain_http_upstream`). Every other source still gets `405`
    for anything but `CONNECT`. The `http` field is written only while such a route exists.
+5. A redirect of a plain-http target is not passed on: the proxy answers `502` and writes a
+   `denied` audit row (`redirect_refused`). LiteLLM follows a redirect of a model server with
+   the whole request body, also to a name it reaches without the proxy, and a plain-http
+   response can be written by anyone on the way.
 
 **Alternatives considered.**
 
