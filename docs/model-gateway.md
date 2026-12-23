@@ -343,7 +343,7 @@ Rules of the render:
   `model_group_alias` in `router_settings` or `litellm_settings`) gets the lowest class of
   every model it can reach. The keys of fallback rules count as LiteLLM matches them: a
   generic `"*"` rule applies to every model, and a provider prefix does not tell two names
-  apart (`openai/x` and `x`).
+  apart (`hosted_vllm/x` and `x`).
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format

@@ -186,7 +186,7 @@ def _names(value: object, where: str) -> list[str]:
 def _matched(key: str, names: set[str]) -> set[str]:
     """The model names the key of a fallback rule applies to, as LiteLLM reads it: the name
     itself, every name for the generic `*`, and a name that differs from the key by a
-    provider prefix only (`openai/x` and `x`). Read wider than LiteLLM does (any prefix, and
+    provider prefix only (`hosted_vllm/x` and `x`). Read wider than LiteLLM does (any prefix, and
     `*` also for a name with a rule of its own): a class is then lowered once too often,
     never once too seldom."""
     if key == "*":

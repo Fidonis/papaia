@@ -265,8 +265,8 @@ def test_a_default_fallback_lowers_every_alias(repo_root, config_dir):
     ("rule_key", "name"),
     [
         ("*", "papaia-chat"),  # the generic rule applies to every model
-        ("llama", "openai/llama"),  # a provider prefix does not tell two names apart
-        ("openai/llama", "llama"),
+        ("llama", "hosted_vllm/llama"),  # a provider prefix does not tell two names apart
+        ("hosted_vllm/llama", "llama"),
     ],
 )
 def test_a_fallback_lowers_the_class_as_litellm_matches_its_key(
