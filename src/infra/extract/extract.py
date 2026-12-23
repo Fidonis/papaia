@@ -441,7 +441,7 @@ def extract(engine: Engine, limits: Limits, data: bytes, deadline: float) -> dic
         text = text.partition("\n")[2].strip()
     cut = "tk:rendering:failed-page" in metadata or any(
         key.endswith("limit-reached") for key in metadata)
-    ocr_pages = _number(metadata, "pdf:ocr-page-count") or 0 if media == PDF else pictures
+    ocr_pages = (_number(metadata, "pdf:ocr-page-count") or 0) if media == PDF else pictures
     return _answer(media, text, form=form, pages=pages, ocr_pages=ocr_pages, cut=cut)
 
 
