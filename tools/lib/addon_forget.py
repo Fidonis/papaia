@@ -20,7 +20,8 @@ lists it under `client_secrets`, its name is the module's own (or the register g
 the module), it is no client of the platform and no other installed add-on brings or serves
 it. Until the realm no longer holds it, it is listed in security/addon-clients.json.
 `forget` also refuses while the realm holds a client without a mark of the core that carries
-the name.
+the name, or a role of the module that no other add-on declares, whatever keeps it from
+being deleted.
 
 Files are read where papaia-ctl runs. Keycloak is asked by the admin step
 `addon-roles-step`, which runs in the one-shot container where the host cannot reach the
@@ -281,7 +282,8 @@ def _later(previous: name_layers.Tombstone | None) -> int:
 class Others:
     """What other installed modules declare or refer to: name -> the module that does."""
 
-    roles: dict[str, str]
+    roles: dict[str, str]  # declared, referred to or named by a pairing: not deleted
+    declared: dict[str, str]  # the roles among them another module declares as its own
     service_accounts: dict[str, str]
     audiences: dict[str, str]
     # Why the picture is incomplete; with any of these nothing is deleted.
@@ -314,6 +316,7 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
     """Every other entry of deployment.yaml, switched off ones included, the active core
     profiles and what the core recorded for installed add-ons."""
     roles: dict[str, str] = {}
+    declared_roles: dict[str, str] = {}
     accounts: dict[str, str] = {}
     audiences: dict[str, str] = {}
     unreadable: list[str] = []
@@ -321,6 +324,8 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
     unreadable_clients: list[str] = []
 
     def add(owner: str, names: Names, references: frozenset[str] = frozenset()) -> None:
+        for name in names.roles:
+            declared_roles.setdefault(name, owner)
         for name in names.roles | references:
             roles.setdefault(name, owner)
         for name in names.service_accounts:
@@ -369,6 +374,8 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
         if row.owner in entries:
             kinds = {"role": roles, "service-account": accounts, "audience": audiences}
             kinds[row.kind].setdefault(row.name, row.owner)
+            if row.kind == "role":
+                declared_roles.setdefault(row.name, row.owner)
     for name, owner in (audiences | accounts).items():
         clients.setdefault(name, owner)
     try:
@@ -379,8 +386,9 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
         for name, pairing in paired.items():
             roles.setdefault(name, pairing)
     return Others(
-        roles, accounts, audiences, tuple(unreadable), clients, tuple(unreadable_clients)
-    )
+        roles, declared_roles, accounts, audiences, tuple(unreadable), clients,
+        tuple(unreadable_clients),
+    )  # fmt: skip
 
 
 def _paired_roles(config_dir: Path, repo_root: Path, module: str) -> dict[str, str]:
@@ -400,31 +408,45 @@ def _paired_roles(config_dir: Path, repo_root: Path, module: str) -> dict[str, s
     entry = _installed_entries(config_dir).get(module)
     manifest = manifest_of(entry, repo_root)[0] if entry else None
     register = realm_sync.load_register()
+    suite = _module_names(config_dir, repo_root)
     audiences = {
         a
         for a in own_names(config_dir, repo_root, module, manifest).audiences
-        if not _of_another(register, "audience", a, module)
+        if not _of_another(register, "audience", a, module, suite)
     }
     modules = client_bounds.bounds(repo_root, [*_installed_entries(config_dir), module]).modules
     found: dict[str, str] = {}
     for row in named:
         client, audience = str(row.get("client")), str(row.get("audience"))
-        if audience in audiences or client_bounds.owning_module(client, modules) == module:
+        listed = register.clients.get(client)
+        theirs = (
+            listed.declared_by(module)
+            if listed is not None
+            else client_bounds.owning_module(client, modules) == module
+        )
+        if audience in audiences or theirs:
             continue
         for role in _recordable(row["roles"]):
             found.setdefault(role, f"the pairing {client} -> {audience}")
     return found
 
 
-def _of_another(register: realm_sync.Register, kind: str, name: str, module: str) -> bool:
-    """The platform register gives the audience or service account `name` to a module that
-    `module` neither is nor serves; a manifest that names it gets nothing of it."""
-    entry = (
-        register.audience(name) if kind == "audience" else register.service_accounts.get(name)
-    )
-    if entry is None or entry.declared_by(module):
-        return False
-    return module not in realm_sync.AUDIENCE_ADDONS.get(name, ())
+def _module_names(config_dir: Path, repo_root: Path) -> frozenset[str]:
+    """The active add-ons and the components of the suite."""
+    return frozenset(catalog.module_names(repo_root, deployment.load(config_dir) or {}))
+
+
+def _of_another(
+    register: realm_sync.Register, kind: str, name: str, module: str, suite: frozenset[str]
+) -> bool:
+    """The platform register gives the audience or service account `name` to another module,
+    so a manifest of `module` that names it gets nothing of it. An audience is judged as the
+    allow-lists are built (lib/addon_azp.py)."""
+    if kind == "audience":
+        refusal = realm_sync.audience_claim_refusal(register, module, name, suite - {module})
+        return refusal is not None
+    entry = register.service_accounts.get(name)
+    return entry is not None and not entry.declared_by(module)
 
 
 def own_names(config_dir: Path, repo_root: Path, module: str, manifest: dict | None) -> Names:
@@ -483,13 +505,29 @@ def keep_reason(
     entry = register.roles.get(name)
     if entry is not None and not entry.declared_by(module):
         return f"the naming register gives it to {entry.owner}"
-    allowed = {realm_sync._owner_value(module)}
-    if entry is not None:
-        allowed |= {realm_sync._owner_value(d) for d in entry.declarers}
     owner = _attribute(role, realm_sync.OWNER)
-    if owner not in allowed:
+    if owner not in _owner_marks(name, module, register):
         return f"created for {owner or 'no module'}"
     return None
+
+
+def _owner_marks(name: str, module: str, register: realm_sync.Register) -> set[str]:
+    """The `papaia.owner` values under which `module` may have had the role `name`."""
+    marks = {realm_sync._owner_value(module)}
+    if entry := register.roles.get(name):
+        marks |= {realm_sync._owner_value(d) for d in entry.declarers}
+    return marks
+
+
+def _stands_for(name: str, role: dict, module: str, register: realm_sync.Register) -> bool:
+    """The role is the module's own, whatever keeps it from being deleted. One without the
+    mark of the core counts too: the realm sync uses a role that exists as it is."""
+    entry = register.roles.get(name)
+    if name in realm_sync.PLATFORM_ROLES or (entry and not entry.declared_by(module)):
+        return False
+    if not realm_sync._is_managed(role):
+        return True
+    return _attribute(role, realm_sync.OWNER) in _owner_marks(name, module, register)
 
 
 def _attribute(obj: dict, key: str) -> str:
@@ -597,7 +635,12 @@ def _parents(call, roles: dict[str, dict]) -> dict[str, list[str]]:
 
 
 def _listing(
-    call, module: str, candidates: list[str], needed: dict[str, str], exports: list[str]
+    call,
+    module: str,
+    candidates: list[str],
+    needed: dict[str, str],
+    declared_elsewhere: set[str],
+    exports: list[str],
 ) -> dict:
     register = realm_sync.load_register()
     owner = realm_sync._owner_value(module)
@@ -608,7 +651,13 @@ def _listing(
         if realm_sync._is_managed(role) and _attribute(role, realm_sync.OWNER) == owner
     }
     delete, keep = [], {}
-    for name in sorted((set(candidates) | mine) & set(roles)):
+    present = sorted((set(candidates) | mine) & set(roles))
+    left = [
+        name
+        for name in present
+        if name not in declared_elsewhere and _stands_for(name, roles[name], module, register)
+    ]
+    for name in present:
         reason = keep_reason(name, roles[name], module, register, needed)
         if reason:
             keep[name] = reason
@@ -646,6 +695,7 @@ def _listing(
     return {
         "delete": delete,
         "keep": keep,
+        "left": left,
         "clients": clients,
         "unmarked": unmarked,
         "exports": found,
@@ -676,6 +726,7 @@ def _delete(call, config_dir: Path, listing: dict, shown: set[str]) -> dict:
         "clients_failed": {},
         "exports_kept": listing["exports_kept"],
         "keep": listing["keep"],
+        "left": listing["left"],
     }
     if not targets and not listing["exports"]:
         return result
@@ -713,6 +764,7 @@ def step(tree: dict, config_dir: Path, request: dict) -> dict:
             module,
             list(request["candidates"]),
             dict(request["needed"]),
+            set(request["declared"]),
             list(request["exports"]),
         )
         if request["action"] == "delete":
@@ -755,6 +807,7 @@ def _request(action: str, module: str, names: Names, needed: Others, **more: obj
         "module": module,
         "candidates": sorted(names.roles),
         "needed": needed.roles,
+        "declared": sorted(needed.declared),
         "exports": [],
         **more,
     }
@@ -899,7 +952,9 @@ def hold(
             identity,
             _later(records.get(module)),
             False,
-            tuple(sorted(names.roles - set(needed.roles) - set(realm_sync.PLATFORM_ROLES))),
+            tuple(
+                sorted(names.roles - set(needed.declared) - set(realm_sync.PLATFORM_ROLES))
+            ),
             tuple(sorted(names.service_accounts - set(needed.service_accounts))),
             tuple(sorted(names.audiences - set(needed.audiences))),
         )
@@ -961,6 +1016,7 @@ def settle(
         return 1
     shown = _read_plan(plan_file)
     waiting, complete = set(held.roles), True
+    stays: set[str] = set()  # roles of the module that are not to be deleted now
     left = set(gone)  # imported clients that still have to leave the realm
     external = _external(config_dir)
     # `shown` is None when the roles could not be listed: then the realm is asked here.
@@ -1001,6 +1057,7 @@ def settle(
                 for name, why in sorted(result["failed"].items()):
                     _warn(f"realm role {name} was not deleted: {why}")
                 waiting = set(result["remaining"]) | set(result["failed"])
+                stays = set(result["left"]) - set(result["deleted"]) - waiting
                 for client_id in result["clients_deleted"]:
                     print(f"Client deleted: {client_id}")
                 kept |= result["exports_kept"]
@@ -1023,7 +1080,7 @@ def settle(
         with name_layers.lock(config_dir):
             records = tombstones(config_dir)
             current = records[module]
-            roles = tuple(sorted(_recordable(waiting)))
+            roles = tuple(sorted(_recordable(waiting | stays)))
             if roles != current.roles:
                 records[module] = name_layers.Tombstone(
                     current.identity,
@@ -1046,6 +1103,11 @@ def settle(
         )
     elif delete and not complete:
         _warn(f"run 'papaia-ctl addon uninstall {module} --delete-roles' again later")
+    if stays and not external:
+        _warn(
+            f"realm role(s) of '{module}' stay: {', '.join(sorted(stays))}. 'papaia-ctl addon "
+            f"forget {module}' does not release the name while the realm holds them"
+        )
     if left:
         _warn(
             f"client(s) of '{module}' stay in the realm: {', '.join(sorted(left))}; run "
@@ -1085,35 +1147,43 @@ def _connect_on(config_dir: Path) -> bool:
     return "connect" in common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
 
 
-def _leftovers(config_dir: Path, module: str, held: name_layers.Tombstone, needed: Others) -> list:
+def _leftovers(
+    config_dir: Path,
+    repo_root: Path,
+    module: str,
+    held: name_layers.Tombstone,
+    needed: Others,
+) -> tuple[list, list]:
     """(label, path) of what `forget` removes from the configuration directory: the settings
-    of the add-on, the allow-lists of its audiences and the keys of its service accounts."""
-    found = []
+    of the add-on, the allow-lists of its audiences and the keys of its service accounts.
+    The second list are folders of those names that stay: another module uses or owns them."""
+    found, stay = [], []
     bundle = config_dir / "addons" / module
     if bundle.is_dir() and not bundle.is_symlink():
         found.append(("settings and generated secrets", bundle))
     register = realm_sync.load_register()
+    suite = _module_names(config_dir, repo_root)
     for audience in held.audiences:
-        if audience in needed.audiences or audience in addon_azp.OWN_FOLDERS:
-            continue
-        if _of_another(register, "audience", audience, module):
+        if audience in addon_azp.OWN_FOLDERS:
             continue
         folder = addon_azp.allowlist_path(config_dir, audience).parent
         if folder.is_dir() and not folder.is_symlink():
-            found.append(("allow-list", folder))
+            other = audience in needed.audiences or _of_another(
+                register, "audience", audience, module, suite
+            )
+            (stay if other else found).append(("allow-list", folder))
     keys = realm_sync.keystore(config_dir)
     for account in held.service_accounts:
-        if account in needed.service_accounts:
-            continue
-        if _of_another(register, "service-account", account, module):
-            continue
         try:
             folder = keys.folder(account)
         except ValueError:  # no key folder is ever built from such a name
             continue
         if folder.is_dir() and not folder.is_symlink():
-            found.append(("keys", folder))
-    return found
+            other = account in needed.service_accounts or _of_another(
+                register, "service-account", account, module, suite
+            )
+            (stay if other else found).append(("keys", folder))
+    return found, stay
 
 
 def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> int:
@@ -1136,7 +1206,7 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         names = own_names(config_dir, repo_root, module, None)
         needed = others(config_dir, repo_root, module)
         external = _external(config_dir)
-        removals = _leftovers(config_dir, module, held, needed)
+        removals, staying = _leftovers(config_dir, repo_root, module, held, needed)
         pending = pending_clients(config_dir).get(module, [])
         gone = split_clients(config_dir, repo_root, module, pending, needed)[0]
     except STATE_ERRORS as exc:
@@ -1180,6 +1250,15 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                 f"the realm still holds its role(s) {', '.join(roles)}; run "
                 f"'papaia-ctl addon uninstall {module} --delete-roles' first"
             )
+        if listing["left"]:
+            held_back = ", ".join(
+                f"{name} ({listing['keep'].get(name, 'not deletable')})"
+                for name in listing["left"]
+            )
+            return refuse(
+                f"the realm still holds its role(s) {held_back}; remove what names them or "
+                "delete them in Keycloak, then run this again"
+            )
         clients = [c for c in listing["clients"] if c not in needed.audiences]
         if clients:
             return refuse(
@@ -1194,7 +1273,7 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
     accounts = frozenset(
         a
         for a in set(held.service_accounts) - set(needed.service_accounts)
-        if not _of_another(register, "service-account", a, module)
+        if not _of_another(register, "service-account", a, module, frozenset())
     )
     if problem := connect_refusal(config_dir, repo_root, accounts):
         return refuse(problem)
@@ -1208,6 +1287,8 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         print(f"Releasing the name '{module}' lets an add-on of any source take it.")
         for label, path in removals:
             print(f"  removed, {label}: {path}")
+        for label, path in staying:
+            print(f"  stays: {path} ({label} of another module)")
         if (config_dir / "addons" / module).is_dir():
             print("  Data volumes that were kept cannot be used with newly generated secrets.")
         return CONFIRM

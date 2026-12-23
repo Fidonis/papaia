@@ -444,9 +444,11 @@ die Rollen, auch wenn das Modul schon entfernt ist. Bei einem externen Identity 
 löscht der Core dort nichts und nennt, was zu entfernen ist.
 
 `addon forget <modul>` gibt den Namen frei. Der Befehl lehnt ab, solange das Modul
-installiert ist oder der Realm noch Rollen oder Clients davon hat, auch einen Client ohne
-Kennzeichen des Core, der den Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Diesen
-zuerst in Keycloak löschen. Er löscht danach
+installiert ist oder der Realm noch Rollen oder Clients davon hat. Dazu zählen eine Rolle des
+Moduls, die stehen bleibt, weil sie noch genannt wird oder von Hand angelegt ist (außer ein
+anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des Core, der den
+Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
+Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
 die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. Bindungen und

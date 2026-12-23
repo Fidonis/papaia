@@ -1290,6 +1290,106 @@ def test_a_platform_addon_installs_again_without_a_question(world: World) -> Non
     assert not again.required and not again.refusals and not again.export_refusals
 
 
+def _named_by_another_surface(world: World) -> None:
+    surface = {"visible_for_roles": ["acme-crm-user"]}
+    world.install("zeta", {"id": "z", "ui": [surface]})
+
+
+def _named_by_a_pairing(world: World) -> None:
+    _pairings(world, ("librechat", "mcp-qdrant", "acme-crm-user"))
+
+
+def _drop_the_reference(world: World) -> None:
+    world.entries.pop("zeta", None)
+    world._save()
+    (world.config / "security" / "pairings.yaml").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("name_it", [_named_by_another_surface, _named_by_a_pairing])
+def test_forget_refuses_while_a_role_that_something_else_names_is_there(
+    world: World, capsys: pytest.CaptureFixture, name_it
+) -> None:
+    _acme(world)
+    name_it(world)
+    assert _taken_away(world, "acme-crm") == 0
+    assert world.tombstone("acme-crm").roles == ("acme-crm-user",)
+    capsys.readouterr()
+
+    assert world.forget("acme-crm", apply=True) == af.REFUSED
+
+    assert "acme-crm-user" in capsys.readouterr().err
+    assert not world.tombstone("acme-crm").lifted
+
+    _drop_the_reference(world)
+    # `addon uninstall --delete-roles` on the uninstalled add-on lists again first.
+    assert world.review("acme-crm") == af.CONFIRM
+    assert world.settle("acme-crm", delete=True) == 0
+    assert world.forget("acme-crm", apply=True) == af.DONE
+
+
+def test_forget_refuses_while_an_unmarked_role_of_the_module_is_there(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    """The sync uses a role that exists as it is, with whoever holds it."""
+    _acme(world)
+    world.realm.add("acme-crm-admin", None, managed=False)
+    assert _taken_away(world, "acme-crm") == 0
+    capsys.readouterr()
+
+    assert world.forget("acme-crm", apply=True) == af.REFUSED
+
+    assert "acme-crm-admin" in capsys.readouterr().err
+    del world.realm.roles["acme-crm-admin"]
+    assert world.forget("acme-crm", apply=True) == af.DONE
+
+
+@pytest.mark.parametrize("first", ["paperless", "paperless-connect"])
+def test_forget_releases_a_name_whose_role_another_addon_declares(
+    world: World, first: str
+) -> None:
+    world.install("paperless", _exposes("paperless-user"))
+    world.install("paperless-connect", _exposes("paperless-user"))
+    world.realm.add("paperless-user", "paperless")
+    assert _taken_away(world, first) == 0
+
+    assert world.forget(first, apply=True) == af.DONE
+    assert list(world.realm.roles) == ["paperless-user"]
+
+
+def test_forget_removes_the_allow_list_of_an_audience_the_addon_may_serve(
+    world: World,
+) -> None:
+    """`mcp-wiki` is registered to a component repository, which is no module."""
+    world.install("mediawiki", _exposes(audience="mcp-wiki"))
+    azp = world.config / "security" / "addon-azp" / "mcp-wiki"
+    azp.mkdir(parents=True)
+    world.uninstall("mediawiki")
+
+    assert world.forget("mediawiki", apply=True) == af.DONE
+    assert not azp.exists()
+
+
+def test_forget_says_which_folders_of_others_stay(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.install("acme", _exposes(audience="mcp-qdrant"))
+    azp = world.config / "security" / "addon-azp" / "mcp-qdrant"
+    azp.mkdir(parents=True)
+    world.uninstall("acme")
+    capsys.readouterr()
+
+    assert world.forget("acme", apply=False) == af.CONFIRM
+
+    assert f"stays: {azp} (allow-list of another module)" in capsys.readouterr().out
+
+
+def test_a_pairing_of_a_registered_client_goes_with_its_module(world: World) -> None:
+    world.install("papaia-flow", _exposes("flow-admin"))
+    _pairings(world, ("flow-engine", "mcp-qdrant", "flow-admin"))
+
+    assert "flow-admin" not in af.others(world.config, world.repo, "papaia-flow").roles
+
+
 # ─── the shell ───────────────────────────────────────────────────────────
 
 _HARNESS = """

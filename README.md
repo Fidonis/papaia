@@ -2122,9 +2122,11 @@ for an add-on that is already uninstalled. With an external identity provider th
 deletes nothing there and names what to remove.
 
 `papaia-ctl addon forget <name>` releases the name. It refuses while the add-on is installed
-or the realm still holds roles or clients of it, also a client without a mark of the core
-that carries its name (`<name>`, `mcp-<name>`, with or without a suffix): delete that one in
-Keycloak first. It then removes `addons/<name>/` with every generated secret, the
+or the realm still holds roles or clients of it. That includes a role of the add-on that is
+kept because something names it or that was made by hand, unless another installed add-on
+declares it, and a client without a mark of the core that carries its name (`<name>`,
+`mcp-<name>`, with or without a suffix): remove what names the role, or delete the role or
+client in Keycloak first. It then removes `addons/<name>/` with every generated secret, the
 allow-lists of its audiences and the keys of its service accounts.
 Volumes that were kept cannot be used with newly generated secrets. papaia-connect offers no
 removal of the bindings and keys of a service; those stay, and `forget` says so.
