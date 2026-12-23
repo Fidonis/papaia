@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **Start page widgets in the platform catalog.** `platform/services.json` now carries the
+  `widgets` an add-on declares in `exposes`, so a workplace that renders them can show them. A
+  widget must name an operation of its own entry with effect `read` and roles the manifest
+  declares; an add-on with another widget is refused at `addon install` and `upgrade`, and an
+  installed one stops the catalog render until it is corrected. A module that reads the catalog
+  with a kit older than 0.4.0 refuses a catalog that carries a widget and keeps the last one it
+  read ([#938](https://github.com/Fidonis/papaia/issues/938)).
+
 ### Upgrade notes
 
 - **An add-on exports Keycloak clients of its own only.** A client in

@@ -134,6 +134,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+WIDGET_REFRESH_SECONDS = 300  # of a widget that declares no `refresh` (exposes.v1)
 AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
@@ -622,6 +623,23 @@ def _ui(item: dict, host_env: dict, where: str) -> dict:
     return result
 
 
+def _widget(widget: dict) -> dict:
+    """One widget as the catalog carries it: `input` and `refresh` filled with their defaults
+    and both languages of the title, so a reader needs no defaults of its own."""
+    result = {
+        "id": widget["id"],
+        "title": _text(widget["title"]),
+        "operation": widget["operation"],
+        "input": widget.get("input", {}),
+        "content_type": widget["content_type"],
+        "refresh": widget.get("refresh", WIDGET_REFRESH_SECONDS),
+        "visible_for_roles": list(widget["visible_for_roles"]),
+    }
+    if "link_target" in widget:
+        result["link_target"] = widget["link_target"]
+    return result
+
+
 def _entry(
     source: Source, index: int, declared: dict, services: dict, tls: dict | None = None
 ) -> dict:
@@ -651,6 +669,8 @@ def _entry(
             _ui(item, source.host_env, f"{where}/ui/{number}")
             for number, item in enumerate(declared["ui"])
         ]
+    if "widgets" in declared:
+        entry["widgets"] = [_widget(widget) for widget in declared["widgets"]]
     for key in ("downstream", "standard_operations"):
         if key in declared:
             entry[key] = declared[key]

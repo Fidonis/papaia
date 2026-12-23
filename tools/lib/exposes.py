@@ -8,8 +8,9 @@ catalog render. A section that does not pass is refused with the field and the r
 
 Besides the schema, the checks the schema cannot express on one section: every `id`
 is unique within the section (the catalog render checks uniqueness across the
-installation), and `resource.id_field` names a property of the operation's
-`input_schema`.
+installation), `resource.id_field` names a property of the operation's
+`input_schema`, and every widget has an id of its own within its entry, names a
+reading operation of that entry and roles the section declares in `roles[]`.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ def check(section: object, where: str) -> None:
     except schema_check.SchemaError as exc:
         raise ExposesError(f"{where}: exposes{exc.path}: {exc.reason}") from None
     assert isinstance(section, list)  # the schema says so
+    roles = {role["name"] for entry in section for role in entry.get("roles") or ()}
     seen: set[str] = set()
     for index, entry in enumerate(section):
         if entry["id"] in seen:
@@ -58,6 +60,33 @@ def check(section: object, where: str) -> None:
                     f"{where}: exposes/{index}/operations/{number}/resource/id_field: "
                     f"'{field}' names no property of input_schema"
                 )
+        _check_widgets(entry, f"{where}: exposes/{index}", roles)
+
+
+def _check_widgets(entry: dict, where: str, roles: set[str]) -> None:
+    """A start page calls the operation of a widget by itself, as the person who looks at it,
+    so only a reading operation of the widget's own entry may be named.
+
+    `input` against the operation's `input_schema` and `link_target` are left to the kit's
+    manifest check: the core's validator refuses schema keywords it does not implement, and
+    a start page leaves an unknown link off."""
+    effects = {op["name"]: op["effect"] for op in entry.get("operations") or ()}
+    seen: set[str] = set()
+    for number, widget in enumerate(entry.get("widgets") or ()):
+        at = f"{where}/widgets/{number}"
+        if widget["id"] in seen:
+            raise ExposesError(f"{at}/id: '{widget['id']}' is declared twice")
+        seen.add(widget["id"])
+        if effects.get(widget["operation"]) != "read":
+            raise ExposesError(
+                f"{at}/operation: '{widget['operation']}' is no operation of this entry "
+                "with effect read"
+            )
+        undeclared = sorted(set(widget["visible_for_roles"]) - roles)
+        if undeclared:
+            raise ExposesError(
+                f"{at}/visible_for_roles: not declared in roles[]: {', '.join(undeclared)}"
+            )
 
 
 def operation_names(section: list) -> set[str]:

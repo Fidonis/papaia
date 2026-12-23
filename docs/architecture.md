@@ -1552,6 +1552,13 @@ read-only; the core is their only writer.
   (`effect: write` with `retry: at_most_once`) may leave it out, since it names no
   existing object yet (kit 0.1.0, `exposes.v1` 1.3.0). The catalog schema
   `platform-services.v1` states the same rule for the rendered entry.
+- **Widgets.** An entry of kind `mcp` or `rest` that serves persons may declare start page
+  widgets in `widgets[]` (papaia-kit `contract/exposes.md`, Widgets). Besides the schema the
+  core requires an id that is unique within the entry, an `operation` of the same entry with
+  effect `read` and roles that the section declares in `roles[]`. `input` against the
+  operation's `input_schema` and `link_target` are checked by the kit's manifest check, not
+  by the core. The catalog carries each widget with `input` and `refresh` filled with their
+  defaults and both languages of the title; it is part of the entry's `content_hash`.
 - **`services.json`** (`papaia.platform-services/1`). `papaia-ctl catalog render`
   writes it, and so does every render (`setup`, `start`, every `addon` command) and
   `addon stop` and `stop --addons`. It holds one entry per declared id, sorted by id,
