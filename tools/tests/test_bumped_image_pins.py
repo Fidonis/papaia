@@ -41,8 +41,8 @@ BUMPED = {
         "@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
-        "docker.io/apache/tika:4.2.0-1"
-        "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
+        "docker.io/apache/tika:4.3.0-1"
+        "@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864"
     ),
     ("services/firecrawl", "firecrawl"): (
         "ghcr.io/firecrawl/firecrawl:2.11.952"
