@@ -216,6 +216,7 @@ cmd_upgrade() {
             --identity=*) identity="${1#*=}" ;;
             --stage=*) stage_sel="${1#*=}" ;;
             --addon-path=*) addon_paths+=(--addon-path="${1#*=}") ;;
+            --accept-names=*) UPGRADE_ACCEPT_NAMES+=("${1#*=}") ;;
             --resume) resume=1 ;;
             --release-lock) release_lock=1 ;;
             --finalize) finalize=1 ;;
@@ -619,6 +620,35 @@ cmd_upgrade() {
             >/dev/null || exit 3
     fi
 
+    # Stage 0: what the new checkouts of the add-on stages bring is confirmed here
+    # (ADR 0049), before anything changes. A dry run asks for nothing and only shows it.
+    if [ "${#addon_paths[@]}" -gt 0 ]; then
+        local -a name_flags=()
+        local item confirmed="" names_rc=0 key value
+        for item in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
+            name_flags+=(--accept-names="$item")
+        done
+        if [ "$dry_run" -eq 1 ]; then
+            _py_cli_at "$worktree" addon-names-stage ${addon_paths[@]+"${addon_paths[@]}"} \
+                ${name_flags[@]+"${name_flags[@]}"} </dev/null >/dev/null || names_rc=$?
+            # 4: a confirmation is missing, which the output above shows.
+            if [ "$names_rc" -ne 0 ] && [ "$names_rc" -ne 4 ]; then
+                error "Nothing has been changed."
+                exit "$names_rc"
+            fi
+        else
+            confirmed="$(_py_cli_at "$worktree" addon-names-stage ${addon_paths[@]+"${addon_paths[@]}"} \
+                ${name_flags[@]+"${name_flags[@]}"})" || names_rc=$?
+            if [ "$names_rc" -ne 0 ]; then
+                error "Nothing has been changed."
+                exit "$names_rc"
+            fi
+            while IFS=$'\t' read -r key value; do
+                [ "$key" = "ACCEPT" ] && UPGRADE_ACCEPT_NAMES+=("${value%$'\r'}")
+            done <<< "$confirmed"
+        fi
+    fi
+
     # Stage 0, last: the change manifests of the core and of the add-ons moved with
     # --addon-path between the installed and the target version (ADR 0039). Every answer
     # is given here, before R0 and the write lock; a dry run lists the entries. Run by the
@@ -806,6 +836,10 @@ cmd_upgrade() {
     )
     [ -n "$restore_point" ] && resume_flags+=(--resume-restore-point="$restore_point")
     [ -n "$stage_sel" ] && resume_flags+=(--resume-stages="$stage_sel")
+    local accepted_names
+    for accepted_names in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
+        resume_flags+=(--accept-names="$accepted_names")
+    done
     resume_flags+=(--resume-started="$stage_started")
     [ "$force" -eq 1 ] && resume_flags+=(--force)
     # This command's own second phase; the flag, the anchor and the correlation id are
@@ -953,6 +987,8 @@ _upgrade_continue_core() {
 # that kept one from starting stays due (a module that may hold erased records does not
 # start, see docs/lifecycle.md).
 _UPGRADE_ADDONS_DOWN=0
+# `<add-on>=<hash>` of the source and names confirmed for the add-on stages (ADR 0049).
+UPGRADE_ACCEPT_NAMES=()
 _upgrade_addons_down_warning() {
     _UPGRADE_ADDONS_DOWN=1
     warn "The core runs on $1; the add-on(s) named above did not start. The upgrade goes on."
@@ -1069,7 +1105,20 @@ _upgrade_awaiting() {
     warn "The upgrade is awaiting the required action(s) above before stage $3;"
     warn "the write lock stays on. Do their steps, then continue with:"
     warn "    papaia-ctl upgrade --resume"
+    _upgrade_names_hint warn
     _upgrade_log "$1" "$2" awaiting_action "stage=$3"
+}
+
+# The confirmations for the add-on stages (ADR 0049) are not part of the state of a run: the
+# command that continues it asks again, and without a terminal needs them repeated.
+# $1 = the function that prints
+_upgrade_names_hint() {
+    [ "${#UPGRADE_ACCEPT_NAMES[@]}" -gt 0 ] || return 0
+    local repeated="" item
+    for item in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
+        repeated="$repeated --accept-names=$item"
+    done
+    "$1" "  (without a terminal add:$repeated)"
 }
 
 # Stages 3-8 of a run in progress: the module stages that are due (or the ones named in
@@ -1104,10 +1153,21 @@ _upgrade_module_stages() {
                 local -a flags=("$addon" --path="$path" --no-backup -y --config-dir="$CONFIG_DIR")
                 [ "$force" = "1" ] && flags+=(--force)
                 [ "$insecure_images" = "1" ] && flags+=(--insecure-images)
+                local accepted
+                for accepted in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
+                    [ "${accepted%%=*}" != "$addon" ] || flags+=(--accept-names="${accepted#*=}")
+                done
                 # The restore point R0 covers the module; its own migrations run when the
                 # new version starts. In a subshell, so a refusal that exits still lands here.
-                if ! ( cmd_addon_upgrade ${flags[@]+"${flags[@]}"} ); then
+                local addon_rc=0
+                ( cmd_addon_upgrade ${flags[@]+"${flags[@]}"} ) || addon_rc=$?
+                if [ "$addon_rc" -ne 0 ]; then
                     error "Stage $stage: the upgrade of $addon did not complete."
+                    # Exit 4: the new version needs a confirmation (ADR 0049).
+                    if [ "$addon_rc" -eq 4 ]; then
+                        error "Without a terminal, confirm with the hash shown above:"
+                        error "    papaia-ctl upgrade --resume --accept-names=$addon=HASH --config-dir=$CONFIG_DIR"
+                    fi
                     _upgrade_failed "$from" "$target" "$restore_point" "v$from" \
                         "$addon did not complete its upgrade" "stage=$stage addon=$addon"
                 fi
@@ -1131,6 +1191,7 @@ _upgrade_module_stages() {
         warn "The write lock stays on until the remaining stages ran:"
         warn "    papaia-ctl upgrade --resume [--stage=NAME[,NAME]]"
         warn "  (with --identity=FILE when the upgrade has no rollback key)"
+        _upgrade_names_hint warn
         return 0
     fi
     _UPGRADE_STAGE="finish"
@@ -1251,6 +1312,7 @@ _upgrade_failed() {
         error "    papaia-ctl upgrade --resume --config-dir=$CONFIG_DIR"
         error "  (with --identity=FILE when the upgrade has no rollback key)"
     fi
+    _upgrade_names_hint error
     exit 3
 }
 

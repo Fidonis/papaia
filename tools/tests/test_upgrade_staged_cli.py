@@ -83,6 +83,11 @@ _cli_at() {
             echo "Traceback (most recent call last): check crashed" >&2
             return 1
         fi
+        # A confirmation of source and names the test asks for (ADR 0049).
+        if [ -n "${NAMES_STAGE_RC:-}" ] && [ "$1" = "addon-names-stage" ]; then
+            printf 'ACCEPT\tpapaia-data=%s\n' "${NAMES_HASH:-}"
+            return "$NAMES_STAGE_RC"
+        fi
         PYTHONPATH="@TOOLS@" "@PYTHON@" -m lib.cli --repo-root "$root" \
             --config-dir "$CONFIG_DIR" "$@"
     }
@@ -684,3 +689,37 @@ def test_resume_before_the_checkout_moved_points_back_to_the_upgrade(clone: dict
     assert resumed.returncode == 2
     assert "The checkout is at 1.8.0" in resumed.stderr
     assert "papaia-ctl upgrade --version=1.10.0' again" in resumed.stderr
+
+
+# ── confirmation of source and names (ADR 0049) ─────────────────────────────
+
+
+def _staged(clone: dict, *args: str, **env: str) -> subprocess.CompletedProcess:
+    return _run(clone, "--version=1.9.0", "-y", "--insecure-images",
+                f"--identity={clone['identity']}",
+                f"--addon-path=papaia-data={clone['new_data']}",
+                f"--addon-path=papaia-studio={clone['new_studio']}", *args, env=env)
+
+
+def test_what_stage_0_confirms_reaches_the_module_stage(clone: dict):
+    confirmed = "sha256:" + "a" * 64
+    result = _staged(clone, NAMES_STAGE_RC="0", NAMES_HASH=confirmed)
+    assert result.returncode == 0, result.stdout + result.stderr
+    upgrades = {c.split()[2]: c for c in _calls(clone) if c.startswith("addon-upgrade")}
+    assert f"--accept-names={confirmed}" in upgrades["papaia-data"]
+    assert "--accept-names" not in upgrades["papaia-studio"]
+
+
+def test_a_missing_confirmation_stops_the_upgrade_before_any_change(clone: dict):
+    result = _staged(clone, NAMES_STAGE_RC="4")
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert not any(c.startswith(("backup", "stop", "addon-upgrade")) for c in _calls(clone))
+
+
+@pytest.mark.parametrize(("status", "expected"), [("4", 0), ("2", 2)])
+def test_a_dry_run_shows_a_missing_confirmation_and_fails_on_a_refusal(
+    clone: dict, status: str, expected: int
+):
+    result = _staged(clone, "--dry-run", NAMES_STAGE_RC=status)
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert not any(c.startswith(("backup", "stop", "addon-upgrade")) for c in _calls(clone))
