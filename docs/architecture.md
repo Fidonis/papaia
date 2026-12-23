@@ -804,7 +804,8 @@ node see no change.
 
 The core is the only writer of realm-wide objects. `papaia-ctl realm sync` (also the
 last part of every `keycloak-role-sync` step, so of every `start`) reconciles the
-`papaia` realm with three sources:
+`papaia` realm with three sources, and, where add-ons brought names of their own, with the
+installation register (below):
 
 - the naming register `tools/lib/names_register.json`, a snapshot of the platform kit's
   register (release and commit in its `source`, written by `tools/kit_snapshot.py` from
@@ -846,6 +847,37 @@ pairings:
 the same way. A confirmed pairing with effect `w` or `d` (a write pairing) must name two
 different host accounts in `requested_by` and `confirmed_by`; otherwise the file is
 refused (exit 2) and nothing is changed. Both fields are `host:<login>`.
+
+#### Names of installed add-ons
+
+`$PAPAIA_CONFIG_DIR/security/names/names-installation.json` holds the confirmed names an
+add-on brings outside the platform register: roles, service accounts and audiences (ADR
+0049). The sync reads them beside the naming register, never from a manifest, and so do
+the allow lists, the pairing and chat commands, the platform catalog and the audit source
+certificates. An installed audience gets a bearer-only client without token exchange, and
+a service account of such an add-on gets roles of its own module and `prefs-read` and
+audiences of its own namespace only; the rest is left out and named in the output. It serves
+no platform audience the register does not give it by name, neither in the realm nor as the
+source of an audit certificate.
+
+- The register is missing and nothing records a confirmation: the platform register alone
+  counts.
+- It cannot be read, is a link, is writable by group or others, holds an entry outside
+  the rules, or is missing although `security/addon-provenance.json` records confirmed
+  names: the sync refuses and changes nothing (exit 2). Commands that only read warn, name
+  the file and know no installed name until it is restored.
+- A run as root (`sudo`) also refuses a register where the configuration directory is a
+  link, or where group or others may write it or `security/`, which is how `setup` leaves
+  them under `umask 002` (`chmod go-w` on both). Without a register such a run behaves as
+  before.
+- The manifest of an add-on no longer declares exactly its confirmed names: the sync plans
+  that add-on from its confirmed names, leaves its service accounts and the policies of its
+  audiences as they are, creates nothing from the new declarations and warns. Installing or
+  upgrading the add-on again confirms what it declares.
+
+A recorded pairing with the audience of an add-on that is gone stays in `pairings.yaml`,
+assigns nothing and is removed with `papaia-ctl pairing revoke`. papaia-connect mounts
+`security/names/` read-only and nothing else of `security/`.
 
 #### Pairing approval
 

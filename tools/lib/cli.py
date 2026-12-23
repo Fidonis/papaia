@@ -46,6 +46,7 @@ from . import (
     chat_optin,
     class_ceiling,
     cli_addon,
+    cli_catalog,
     cli_changes,
     cli_node,
     cli_overlay,
@@ -1122,7 +1123,7 @@ def cmd_rag_egress(args: argparse.Namespace) -> int:
 def cmd_settings_show(args: argparse.Namespace) -> int:
     """`papaia-ctl settings show`: contact point, brand and four-eyes rule in effect."""
     try:
-        shown = settings.show(Path(args.config_dir))
+        shown = settings.show(Path(args.config_dir), Path(args.repo_root))
     except settings.SettingsError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
@@ -1148,9 +1149,13 @@ def _settings_change(args: argparse.Namespace, change) -> int:
         return 3
     if not outcome.changed:
         print(f"{args.key} unchanged.")
+    elif outcome.at_start:
+        print(f"{args.key} stored; new chats start with it after the next 'papaia-ctl start'.")
     elif outcome.catalog_written is None:
         print(f"{args.key} stored; no platform catalog yet "
               f"({catalog.skip_reason(Path(args.config_dir), Path(args.repo_root))}).")
+    if outcome.note:
+        print(f"NOTE: {outcome.note}")
     return 0
 
 
@@ -3900,8 +3905,8 @@ def upgrade_preflight_findings(
     needs a backup recipient, a confirmed backup target and room for twice the last point.
     An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
     here unless the operator acknowledged it (lib/external_proxy.py). A RAG collection
-    whose embedding model is no embedding route of the target's gateway configuration
-    stops it too (lib/rag_models.py)."""
+    whose embedding model the upgrade would leave without an embedding route of the gateway
+    stops it too; one that had none before is a warning (lib/rag_models.py)."""
     findings: list[str] = []
     warnings: list[str] = []
     try:
@@ -3939,9 +3944,10 @@ def upgrade_preflight_findings(
             if rel_path == model_routes.LITELLM_CONFIG:
                 litellm_text = text
     # The RAG collections whose embedding model the target's module keys would not hold
-    # (Fidonis/papaia#915). Like a refused render, only a warning while migrations are due:
-    # a migration may change the overlay before the render. This runs from the release after
-    # the one that brings the check: the preflight is the installed code.
+    # (Fidonis/papaia#915), split into those the upgrade would break and those that had no
+    # route before. A finding is, like a refused render, only a warning while migrations are
+    # due: a migration may change the overlay before the render. This runs from the release
+    # after the one that brings the check: the preflight is the installed code.
     rag_findings, rag_warnings = rag_models.upgrade_findings(config_dir, litellm_text)
     (warnings if migrations_due else findings).extend(rag_findings)
     warnings.extend(rag_warnings)
@@ -4314,11 +4320,14 @@ def cmd_audit_source_certs(args: argparse.Namespace) -> int:
 def cmd_audit_cert(args: argparse.Namespace) -> int:
     """Issue a client certificate for one audit source. Exit 2 for an unknown source."""
     if args.source not in audit.SOURCES:
-        print(
-            f"ERROR: '{args.source}' is not an audit source. Known: {', '.join(audit.SOURCES)}.",
-            file=sys.stderr,
-        )
-        return 2
+        installed = audit.installed_audience_sources(Path(args.config_dir))
+        if args.source not in installed:
+            known = ", ".join(audit.SOURCES + installed)
+            print(
+                f"ERROR: '{args.source}' is not an audit source. Known: {known}.",
+                file=sys.stderr,
+            )
+            return 2
     try:
         out_dir = audit.issue_source_certificate(Path(args.config_dir), args.source)
     except (audit.AuditError, OSError) as exc:
@@ -5018,6 +5027,7 @@ def build_parser() -> argparse.ArgumentParser:
     pairing_approval.add_parsers(sub)
     paperless_gate_services.add_parsers(sub)
     class_ceiling.add_parsers(sub)
+    cli_catalog.add_parsers(sub)
     chat_optin.add_parsers(sub)
     people_members.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)

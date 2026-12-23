@@ -435,6 +435,38 @@ Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Pro
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
 
+## Add-on-Kataloge anbinden
+
+Ein Add-on-Katalog ist ein Git-Repository oder ein Verzeichnis mit Add-ons. `papaia-ctl
+catalog` bindet Kataloge an die Installation an und führt sie als Zustand des Cores
+(Einzelheiten: [Attached add-on catalogs](../../attached-catalogs.md)). Das ist nicht der
+Dienstekatalog der Plattform aus dem nächsten Abschnitt.
+
+```bash
+papaia-ctl catalog add https://git.example.org/acme/addons.git --key=acme.pub
+papaia-ctl catalog list
+papaia-ctl catalog refresh
+papaia-ctl catalog confirm addons
+papaia-ctl catalog detach addons
+```
+
+- `add` zeigt Herausgeber, beanspruchte Namensräume, Namen und Schlüssel und verlangt eine
+  Bestätigung. Ohne Terminal endet der Befehl mit Rückgabewert 4 und nennt den Hash für
+  `--accept=<hash>`; `-y` bestätigt keine Namen.
+- Abgelehnt werden Namensräume, die sich mit Namen der Plattform, mit einem anderen
+  Katalog, einem installierten fremden Add-on oder einem vorgemerkten Namen überschneiden.
+- Git-Kataloge holt der Core nur über `https` oder `ssh`. Die URL trägt weder Passwort noch
+  Token; Zugangsdaten kommen aus dem Host (Credential-Helper, SSH) oder aus einer
+  Umgebungsvariable (`--token-env`).
+- Den Katalog der Plattform-Add-ons erkennt der Core an seiner Adresse. Nennt `--ref` einen
+  Commit-Hash oder den Ref eines Pull Requests, wird er wie ein fremder Katalog angebunden:
+  Solche Stände kann unter derselben Adresse auch ein anderer als der Herausgeber liefern.
+- `refresh` übernimmt neue Inhalte von selbst. Ändern sich Namensräume, Herausgeber oder
+  Kontakt, oder gilt ein neuer Schlüssel oder Ref, verlangt `confirm` eine Bestätigung. Eine
+  niedrigere `serial` wird abgelehnt, ein signierter Katalog bleibt signiert.
+- `detach` geht nur, wenn kein Add-on des Katalogs installiert ist. Die Kopien unter
+  `$PAPAIA_CONFIG_DIR/catalogs/` bleiben liegen, weil Add-ons dort Daten ablegen können.
+
 ## Datenklasse eines Katalogeintrags senken
 
 Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine
@@ -677,8 +709,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Gateway-Konfiguration (Aliase, LocalAI-Modelle, Overlay). Ein Embedding-Modell, das nur in
   der Admin-Oberfläche von LiteLLM angelegt ist, steht auf keinem Schlüssel; die Sammlungen
   dieses Modells werden dann weder durchsucht noch befüllt. `doctor rag` meldet dafür einen
-  Fehler und nennt Modell und Sammlungen; `papaia-ctl upgrade` hält ab 1.15 vor jeder Änderung
-  an. Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
+  Fehler und nennt Modell und Sammlungen. `papaia-ctl upgrade` hält ab 1.15 nur dann vor jeder
+  Änderung an, wenn erst das Upgrade die Route wegnähme: Die installierte Gateway-Konfiguration
+  führt das Modell als Embedding-Route, die des Ziels nicht. Hatte das Modell schon vorher keine
+  Route, warnt es mit Modell, Sammlungen und Reparaturweg und läuft weiter; `doctor rag` meldet
+  den Fehler, bis die Route da ist. Ist der Stand vor dem Upgrade unbekannt (installierte
+  Gateway-Konfiguration nicht lesbar, oder die RAG-Dienste halten noch den Hauptschlüssel),
+  hält es ebenfalls an; `papaia-ctl start` klärt beides, danach das Upgrade wiederholen.
+  Halten die Dienste noch den Hauptschlüssel, die Overlay-Einträge **vor** diesem `start`
+  anlegen: Er ersetzt den Schlüssel durch Modulschlüssel; ein Modell ohne Eintrag, das bisher
+  über den Hauptschlüssel lief, wird danach nicht mehr erreicht, und das wiederholte Upgrade
+  warnt nur noch. Solange Migrationen des Core fällig sind, warnt es nur.
+  Das Upgrade von 1.14 prüft das noch nicht, es zeigt nur den Hinweis des
   Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
   Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der
   Admin-Oberfläche auf einem Server außerhalb des Stacks kommt erst nach dem Upgrade ins

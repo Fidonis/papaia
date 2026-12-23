@@ -696,7 +696,7 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     if not clients and not any(p in profiles for p, _ in PAIRED_CORE_SERVERS.values()):
         return {}
     try:
-        register = rs.load_register()
+        register = rs.reading_register(config_dir)
         pairings, _ = rs.counted_pairings(config_dir, register)
     except (rs.RealmSyncError, OSError, ValueError) as exc:
         print(
@@ -714,6 +714,8 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
         addon = audiences.get(pairing.audience)
         if not pairing.confirmed or service is None or addon is None:
             continue
+        if pairing.audience not in register.audiences:
+            continue  # the audience of an add-on whose names are gone (ADR 0049)
         services = found.setdefault(addon, [])
         if service not in services:
             services.append(service)

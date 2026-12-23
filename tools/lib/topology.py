@@ -324,6 +324,7 @@ CORE_OVERRIDES = (
     "docker-compose.voice-gpu.override.yml",
     "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
+    "docker-compose.librechat-config.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are

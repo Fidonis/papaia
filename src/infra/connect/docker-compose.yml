@@ -114,6 +114,9 @@ services:
       - ${PAPAIA_CONFIG_DIR}/pki/core/connect:/run/papaia/tls:ro
       - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-connect:/run/papaia/audit:ro
       - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia/platform:ro
+      # The confirmed names of installed add-ons (ADR 0049): this folder of security/ and
+      # nothing else of it, which also holds private keys. papaia-ctl creates it before up.
+      - ${PAPAIA_CONFIG_DIR}/security/names:/etc/papaia/names:ro
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
     read_only: true
     tmpfs:

@@ -455,6 +455,7 @@ switch of their own. The table is the same as in that module (a test compares th
 | Add-on without a `pki:` request | allowed | refused |
 | Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
 | A key of the overlay or override files conflicts with the standard or names what the standard lost (`papaia-ctl doctor overlay_drift`) | warns | fails |
+| Web search preselected in a new chat (model specs, `chat.default_tools`) | by default, while its profile is on | only if the operator sets it |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces

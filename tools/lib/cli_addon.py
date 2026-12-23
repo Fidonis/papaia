@@ -595,11 +595,27 @@ def _audience_servers(
     config_dir: Path, repo_root: Path, manifests: list[tuple[str, dict | None]]
 ) -> dict[str, set[str]]:
     """MCP source -> who serves its audience: the add-ons of `manifests` whose `exposes`
-    declares it, and `core profile <name>` for an enabled core profile that does."""
+    declares it, and `core profile <name>` for an enabled core profile that does. The
+    audience of an installed add-on is served by the add-on the installation register gives
+    it, whatever its manifest says now, and by no other. An add-on with names of its own
+    serves no platform audience the register does not give it by name."""
     servers: dict[str, set[str]] = {}
+    register = realm_sync.reading_register(config_dir)
+    installed = {
+        row.name: row.owner for row in register.installed.values() if row.kind == "audience"
+    }
+    platform_sources = set(audit.AUDIENCE_SOURCES)
+    own_names = register.installed_modules()
     for name, manifest in manifests:
-        for audience in _served_audiences(manifest) & set(audit.AUDIENCE_SOURCES):
+        for audience in _served_audiences(manifest) & platform_sources:
+            if name in own_names and realm_sync.audience_claim_refusal(
+                register, name, audience, register.owners
+            ):
+                continue
             servers.setdefault(audience, set()).add(name)
+        for audience, owner in installed.items():
+            if owner == name:
+                servers.setdefault(audience, set()).add(name)
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     for profile, directory in catalog.CORE_PROFILES.items():
         if profile not in profiles:
@@ -608,7 +624,7 @@ def _audience_servers(
             doc = yaml.safe_load((repo_root / directory / "exposes.yaml").read_text("utf-8"))
         except (OSError, yaml.YAMLError):
             continue
-        for audience in _served_audiences(doc) & set(audit.AUDIENCE_SOURCES):
+        for audience in _served_audiences(doc) & platform_sources:
             servers.setdefault(audience, set()).add(f"core profile {profile}")
     return servers
 
@@ -618,7 +634,7 @@ def addon_source_owners(
 ) -> dict[str, str]:
     """Audit source -> the active add-on that delivers as it: a module add-on as the
     source of its own name, and the add-on whose `exposes` serves the audience of an MCP
-    source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
+    source (audit.audience_sources). An audience that two active add-ons serve, or that an
     enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
     refuses the first, and the certificate never goes to a second server. A manifest that
     cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
@@ -630,17 +646,39 @@ def addon_source_owners(
         if module:
             owners[module] = name
     servers = _audience_servers(config_dir, repo_root, manifests)
-    for audience in audit.AUDIENCE_SOURCES:
+    for audience in audit.audience_sources(config_dir):
         served = servers.get(audience, set())
         if len(served) == 1 and not next(iter(served)).startswith("core profile "):
             owners[audience] = next(iter(served))
-    return {source: owners[source] for source in audit.ADDON_SOURCES if source in owners}
+    return {source: owners[source] for source in audit.addon_sources(config_dir)
+            if source in owners}
+
+
+def _issuable_sources(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """addon_source_owners as far as a certificate is issued or handed over. While the
+    installation register cannot be used, an add-on whose manifest names an audience
+    outside the platform register may have names of its own and gets none of a platform
+    audience. Only here: who serves a source, and so what is revoked, stays as it is."""
+    owners = addon_source_owners(config_dir, repo_root)
+    register = realm_sync.reading_register(config_dir)
+    if not register.degraded:
+        return owners
+    unknown = {
+        name
+        for name, manifest in _source_manifests(config_dir, repo_root)
+        if _served_audiences(manifest) - register.audiences
+    }
+    return {
+        source: owner
+        for source, owner in owners.items()
+        if owner not in unknown or source not in audit.AUDIENCE_SOURCES
+    }
 
 
 def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
-    """The add-on sources of the active add-ons (addon_source_owners), in the order of
-    audit.ADDON_SOURCES."""
-    return list(addon_source_owners(config_dir, repo_root))
+    """The add-on sources of the active add-ons (addon_source_owners) a certificate is
+    issued for, in the order of audit.addon_sources."""
+    return list(_issuable_sources(config_dir, repo_root))
 
 
 def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> int:
@@ -649,7 +687,7 @@ def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> i
     that folder holds no usable one. The folder exists before `up`, so Docker never
     creates it for root. Exit 2 with the cause when it cannot be issued; nothing for an
     add-on that is no source."""
-    owned = [s for s, owner in addon_source_owners(config_dir, repo_root).items()
+    owned = [s for s, owner in _issuable_sources(config_dir, repo_root).items()
              if owner == name]  # fmt: skip
     if not owned:
         return 0
@@ -704,7 +742,7 @@ def _revoke_sources(config_dir: Path, due: list[str], who: str) -> int:
 
 def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> int:
     """Before `addon remove` or `addon uninstall` takes the add-on out of deployment.yaml:
-    revoke the MCP sources (audit.AUDIENCE_SOURCES) it serves and no other active add-on
+    revoke the MCP sources (audit.audience_sources) it serves and no other active add-on
     would serve without it, with one audit row each. First, so a revocation that fails
     stops the command while the add-on is still registered, and running it again retries;
     `start` also revokes what no add-on serves (prune_audience_sources). Module sources
@@ -712,8 +750,9 @@ def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> 
     install takes it over."""
     before = addon_source_owners(config_dir, repo_root)
     after = addon_source_owners(config_dir, repo_root, without=name)
+    mcp = audit.audience_sources(config_dir)
     due = [s for s, owner in before.items()
-           if owner == name and s in audit.AUDIENCE_SOURCES and s not in after]  # fmt: skip
+           if owner == name and s in mcp and s not in after]  # fmt: skip
     return _revoke_sources(config_dir, due, f"addon '{name}'")
 
 
@@ -737,7 +776,17 @@ def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
     servers = _audience_servers(config_dir, repo_root, manifests)
     listed = set(audit.load_sources(config_dir))
     clients = audit.audit_dir(config_dir) / "clients"
-    due = [s for s in audit.AUDIENCE_SOURCES
+    candidates = audit.audience_sources(config_dir)
+    # Sources of add-ons whose names are gone again. While the installation register
+    # cannot be used nobody knows which those are, and they keep their certificates.
+    register = realm_sync.reading_register(config_dir)
+    if register.layered and not register.degraded:
+        folders = {p.name for p in clients.iterdir() if p.is_dir()} if clients.is_dir() else set()
+        candidates += tuple(
+            s for s in sorted(listed | folders)
+            if s not in candidates and audit.former_addon_source(s)
+        )
+    due = [s for s in candidates
            if not servers.get(s) and (s in listed or (clients / s).is_dir())]  # fmt: skip
     return _revoke_sources(config_dir, due, "audit source certificates")
 
