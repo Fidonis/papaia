@@ -612,7 +612,7 @@ def test_no_other_addon_takes_a_client_a_held_name_left_behind(
     world.export("acme", "acme-crm-ui")
     env = world.config / "addons" / "acme" / ".env"
     env.parent.mkdir(parents=True)
-    env.write_text("CLIENT_SECRET=0123456789abcdef\n", encoding="utf-8")
+    env.write_text("CLIENT_SECRET=canary-client-value-1\n", encoding="utf-8")
 
     assert kcs.addon_clients(world.config, world.repo) == []
     assert "is not a client of acme" in capsys.readouterr().err
@@ -625,7 +625,7 @@ def test_without_the_held_names_only_the_module_s_own_id_is_imported(
     world.export("acme", "acme", "acme-crm-ui")
     env = world.config / "addons" / "acme" / ".env"
     env.parent.mkdir(parents=True)
-    env.write_text("CLIENT_SECRET=0123456789abcdef\n", encoding="utf-8")
+    env.write_text("CLIENT_SECRET=canary-client-value-1\n", encoding="utf-8")
     path = name_layers.tombstones_path(world.config)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{", encoding="utf-8")
