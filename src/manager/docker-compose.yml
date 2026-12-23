@@ -27,8 +27,7 @@ x-papaia-logging: &papaia-logging
 services:
   papaia-manager:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 1.14.0, see the steps of this change.
-    image: ghcr.io/fidonis/papaia-manager:1.14.0
+    image: ghcr.io/fidonis/papaia-manager:1.13.0@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
     restart: unless-stopped
     env_file:
       - ./.env

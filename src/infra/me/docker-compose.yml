@@ -46,8 +46,7 @@ services:
 
   me-web:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 0.4.0, see the steps of this change.
-    image: ghcr.io/fidonis/papaia-me:0.4.0
+    image: ghcr.io/fidonis/papaia-me:0.4.0@sha256:80764cd3324c6a556202e5a772da2e2c02aa18336d6dcd7e8b75e9aec1e0cea6
     restart: unless-stopped
     environment:
       OIDC_ISSUER: ${OIDC_ISSUER}
@@ -139,8 +138,7 @@ services:
 
   prefs:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 0.4.0, see the steps of this change.
-    image: ghcr.io/fidonis/papaia-me:0.4.0
+    image: ghcr.io/fidonis/papaia-me:0.4.0@sha256:80764cd3324c6a556202e5a772da2e2c02aa18336d6dcd7e8b75e9aec1e0cea6
     entrypoint: ["python", "-m", "prefs"]
     restart: unless-stopped
     depends_on:

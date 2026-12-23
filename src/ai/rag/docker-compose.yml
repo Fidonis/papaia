@@ -114,8 +114,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 0.7.0, see the steps of this change.
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.7.0
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.7.0@sha256:ff741eef091c3b1c94cddd44778c254d39de90d5660a842066f8a30be81a2ba1
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
@@ -180,8 +179,8 @@ services:
       # Text extraction of personal documents (`add_personal_document` with a file,
       # Fidonis/papaia-me#101): the search server hands the file to Tika on the internal
       # extraction network and stores the text; it refuses a file above the limit before
-      # it calls Tika. Read from the release that accepts files (Fidonis/papaia#864);
-      # 0.5.3 ignores both.
+      # it calls Tika. Read from qdrant-mcp-rbac 0.7.0 on (Fidonis/papaia#864); 0.5.3
+      # ignores both.
       RBAC_EXTRACT_URL:         http://qdrant-ingest-tika:9998
       RBAC_EXTRACT_MAX_BYTES:   "20971520"
     extra_hosts:
@@ -272,8 +271,7 @@ services:
   # private folders the ingester made (a hand-over with CAP_CHOWN alone stops there).
   qdrant-ingest-init:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 1.4.0, see the steps of this change.
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0
+    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
     restart: "no"
     user: "0:0"
     command:
@@ -334,8 +332,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    # TODO(release day): pin the digest of 1.4.0, see the steps of this change.
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0
+    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s
@@ -435,8 +432,8 @@ services:
   #  and /tmp are in memory. Callbacks, remote services and external plugins are
   #  off, so it opens no connection of its own. No API key: its peers are the two
   #  callers on the extraction network, of which only the ingester uses it.
-  #  qdrant-ingest uses it from the release that reads QI_DOCLING_URL on
-  #  (Fidonis/papaia#864); the pinned 1.1.3 ignores the setting and never calls it.
+  #  The pinned qdrant-ingest 1.4.0 reads QI_DOCLING_URL (Fidonis/papaia#864) and
+  #  calls the service for a job that selects docling.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-docling:
     logging: *papaia-logging

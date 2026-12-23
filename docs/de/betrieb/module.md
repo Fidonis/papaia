@@ -785,8 +785,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
   hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
   je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
-  weder Extraktion noch ein neues Netz. Das wirkt erst mit der Version des Suchservers, die
-  Dateien annimmt (Fidonis/papaia#864); 0.5.3 ignoriert beide Einstellungen.
+  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.7.0 nimmt Dateien an
+  (Fidonis/papaia#864).
 - **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
   Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
   Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert

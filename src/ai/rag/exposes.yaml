@@ -131,7 +131,7 @@ exposes:
         data_class_max: confidential
         rights_check: server
       # From qdrant-mcp-rbac 0.7.0 on (search_my_collections, search_collection_by_keyword,
-      # read_document); the pinned 0.5.3 does not offer them yet.
+      # read_document).
       - name: search_my_collections
         version: 1
         title: {de: "In eigenen Sammlungen suchen", en: "Search own collections"}
@@ -243,7 +243,7 @@ exposes:
         rights_check: server
       # From qdrant-mcp-rbac 0.7.0 on: documents written as text, and the personal
       # collection of the signed-in person (`personal-<SHA-256 of sub>`), which no
-      # operation that names a collection reaches. The pinned 0.5.3 does not offer them.
+      # operation that names a collection reaches.
       - name: upsert_documents
         version: 1
         title: {de: "Dokumente schreiben", en: "Upsert documents"}
