@@ -449,8 +449,13 @@ Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. B
 Schlüssel, die papaia-connect für ein Dienstkonto hält, bleiben, weil der Dienst dafür noch
 keine Löschung anbietet.
 
-Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden. Ein
-danach freigegebener Name ist wieder belegt, weil mit dem Stand auch dessen Realm zurückkommt.
+Mit dem Entfernen verfällt auch die Bestätigung der Namen: eine Neuinstallation fragt erneut.
+Ein Client, den ein belegter Name zurückgelassen haben kann, bleibt dessen Client; kein
+anderes Modul darf ihn exportieren.
+
+Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
+die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
+belegt, weil mit dem Stand auch dessen Realm zurückkommt.
 
 ### Ganze Installation entfernen
 
