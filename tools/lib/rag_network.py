@@ -43,6 +43,7 @@ this host:
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -412,9 +413,13 @@ def generate_override(config_dir: Path) -> Path | None:
         return None
     if _connect_wired(env):
         if write_connect_trust(config_dir) is None:
-            raise RagNetworkError(
-                "the ingester's CA file for the connection registry cannot be written: "
-                f"{PLATFORM_CA} or {LOCAL_CA} is missing"
+            # A first setup renders before the local CA and the platform PKI exist;
+            # `start` renders again once they do, before the ingester runs.
+            print(
+                "NOTE: rag: the CA file of the ingester for the connection registry follows "
+                f"with the next render, once {PLATFORM_CA.as_posix()} and "
+                f"{LOCAL_CA.as_posix()} exist ('papaia-ctl start')",
+                file=sys.stderr,
             )
         # The client secret exists before the ingester starts; the realm sync, which runs
         # after the containers are up, then sets the same value on the account.

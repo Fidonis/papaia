@@ -214,6 +214,42 @@ def test_the_ingester_secret_exists_before_its_container_starts(tmp_path, monkey
     assert (config_dir / rag_network.TRUST_DIR / "ca.pem").read_text().count("BEGIN") == 2
 
 
+def test_a_first_setup_renders_the_override_before_the_certificates_exist(
+    tmp_path, monkeypatch
+):
+    """`setup` renders the overrides before the local CA and the platform PKI are issued;
+    the CA file follows with the next render, which `start` does."""
+    from lib import me_connect, rag_ingest_account
+
+    monkeypatch.setattr(me_connect, "rag_service_registered", lambda: True)
+    config_dir = _config(tmp_path, "rag,connect,keycloak")
+    (config_dir / "ai" / "rag").mkdir(parents=True)
+    (config_dir / "ai" / "rag" / ".env").write_text("QDRANT_API_KEY=x\n")
+
+    assert rag_network.generate_override(config_dir) is not None
+
+    assert rag_ingest_account.secret(config_dir, create=False)
+    assert not (config_dir / rag_network.TRUST_DIR / "ca.pem").exists()
+    for rel in (rag_network.PLATFORM_CA, rag_network.LOCAL_CA):
+        (config_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (config_dir / rel).write_text("-----BEGIN CERTIFICATE-----\nx\n")
+    rag_network.generate_override(config_dir)
+    assert (config_dir / rag_network.TRUST_DIR / "ca.pem").read_text().count("BEGIN") == 2
+
+
+def test_setup_of_a_new_installation_with_rag_and_the_registry(tmp_path):
+    from test_legacy_migration import Installation
+
+    inst = Installation(
+        tmp_path,
+        ["--app-host=https://papaia.example.org", "--enable-rag=true",
+         "--enable-connect=true", "--qdrant-host=https://qdrant.example.org"],
+    )
+    inst.setup(*inst.flags)
+
+    assert (inst.config / "overrides" / rag_network.OVERRIDE).is_file()
+
+
 def test_a_client_certificate_for_profiles_that_are_off_is_no_request():
     from lib import pki
 
