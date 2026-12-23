@@ -138,3 +138,16 @@ entries:
       a field other than role, collection, access and doc_policy; 0.5.3 ignored such
       fields. A skipped entry grants nothing. Check entries written by other tools before
       the upgrade.
+  - id: core.rag-personal-collections
+    kind: info
+    title: Export and erasure of one person do not reach personal collections
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      From qdrant-mcp-rbac 0.7.0 on a person can keep documents of their own in the search
+      server. `papaia-ctl person export` and `person erase` do not reach them, and deleting
+      the account does not remove them. Handle such a request in the search server: the
+      person exports and deletes the documents (export_personal_documents,
+      delete_personal_document), or an administrator of the search server with global
+      manage does it by the account's sub (export_personal_data, erase_personal_data;
+      docs/person-requests.md).

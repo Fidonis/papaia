@@ -74,6 +74,13 @@ based on merged pull requests; this file mirrors the published releases.
   The shipped `librechat.yaml` has no model specs: without specs of your own or of an add-on
   nothing changes. From this release on, `start` recreates LibreChat whenever its rendered
   `librechat.yaml` changed ([#904](https://github.com/Fidonis/papaia/issues/904)).
+- **Export and erasure of one person do not reach personal collections.** With
+  qdrant-mcp-rbac 0.7.0 a person can keep documents of their own in the search server.
+  `papaia-ctl person export` and `person erase` do not include them, and deleting the account
+  does not remove them. The person exports and deletes the documents in the search server, or
+  an administrator of the search server with global manage does it by the account's `sub`
+  ([person requests](docs/person-requests.md),
+  [#866](https://github.com/Fidonis/papaia/issues/866)).
 
 ## [1.14.0] - 2026-12-17
 
