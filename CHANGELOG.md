@@ -12,8 +12,25 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- **Web search is the profile `web-search` and runs without the chat.** An installation with
+  web search gets the profile at the upgrade. `librechat-websearch` now holds only the chat's
+  Firecrawl tool server and the reranker; a Compose override or script of your own that
+  addresses SearXNG or Firecrawl by the old profile names `web-search`. Switching the chat
+  off leaves web search on while the workplace runs; `--no-web-search` switches it off.
+- **An installation with web search also starts `mcp-websearch`** for persons of the
+  workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
+  (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
+  and a workplace administrator approves the server.
+
 ### Added
 
+- **Web search for persons of the workplace**, with and without LibreChat: a server of the
+  core with its own audience that offers `web_search`, checks the person's token and writes
+  one audit row per search without the search text. New setting `work.web_search_default`
+  (off under `kritis` while unset). See `docs/web-search.md` and ADR 0050
+  ([#925](https://github.com/Fidonis/papaia/issues/925)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget

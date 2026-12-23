@@ -59,7 +59,7 @@ same contract a customer would use for their own; there is no privileged path.
                    │                                                                            │
   Tier 1: CORE     │  Identity (Keycloak + oauth2-proxy)  Ingress (Nginx Proxy Manager)       │
   (always,         │  AI-Runtime (LibreChat + LiteLLM [+ LocalAI])  Management (papaia-manager) │
-  self-sufficient) │  Web search (SearXNG + Firecrawl + MCP bridge + reranker, opt-in)          │
+  self-sufficient) │  Web search (SearXNG + Firecrawl + servers for chat and workplace, opt-in) │
                    │  Integration Registry = EMPTY, app-agnostic intake points:                │
                    │    mcpServers slot · Realm (base clients) · NPM host                       │
                    │                           ▲     ▲     ▲                                    │
@@ -98,7 +98,7 @@ Only what every instance needs as a generic platform stays in the Core:
 | Ingress | Nginx Proxy Manager (NPM) |
 | AI-Runtime | LibreChat (chat UI), LiteLLM (LLM gateway), LocalAI (opt-in local inference) |
 | Management | papaia-manager (opt-in; dashboard, add-on lifecycle, host health and backup scheduling UI) |
-| Web search | SearXNG, Firecrawl, the Firecrawl MCP bridge and a reranker (opt-in, internal-only) — a generic capability of the chat layer, not an application |
+| Web search | SearXNG and Firecrawl; for the chat the Firecrawl MCP bridge and a reranker, for persons of the workplace `mcp-websearch` (opt-in, internal-only) — a generic capability of the chat layer and the workplace, not an application; see [web-search.md](web-search.md) |
 | Mail | `smtp-relay`, a Postfix relay (opt-in, profile `smtp`) that holds the mail server's credentials once; Keycloak and the add-ons that attach it send through it without any — see [ADR 0007](adr/0007-outbound-mail-through-an-internal-relay.md) |
 | RAG | Qdrant, `qdrant-mcp-rbac` and `qdrant-ingest` (opt-in, profile `rag`) — retrieval is a capability of the chat layer that an installation either wants or does not; see [ADR 0004](adr/0004-rag-system-as-optional-core-profile.md) |
 | Knowledge map | `knowledge-map-mcp` (opt-in, profile `knowledge-map`) — a role-trimmed MCP directory of the installation's knowledge sources, rendered from the `knowledge:` declarations of active add-ons and core modules; see [ADR 0013](adr/0013-knowledge-map-as-optional-core-profile.md) / [ADR 0014](adr/0014-knowledge-manifest-key-and-map-format.md) / [ADR 0016](adr/0016-knowledge-map-governance-metadata.md) (governance metadata) and [docs/knowledge-map.md](knowledge-map.md) |
@@ -1531,6 +1531,7 @@ read-only; the core is their only writer.
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
+  `src/ai/websearch/exposes.yaml` while `web-search-mcp` is,
   `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). A core profile with
   settings or data of a person in Mein Bereich ships its `personal_settings:` section as
   `personal-settings.yaml` beside it (`src/infra/work/`), which names its entry of kind

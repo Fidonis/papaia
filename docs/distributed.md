@@ -25,7 +25,8 @@ system. Every other node is reached over SSH and holds only what its own service
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
-| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` |
+| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` while the chat is on, otherwise anywhere |
+| `websearch-mcp` | `mcp-websearch`, the [web search](web-search.md) server of the workplace | on the controller |
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |

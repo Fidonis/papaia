@@ -1184,7 +1184,8 @@ def derive_web_search_profiles(tree: EnvTree) -> EnvTree:
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
     on = WEB_SEARCH_PROFILE in profiles
-    for derived, host in ((WEB_SEARCH_MCP_PROFILE, "work"), (CHAT_WEB_SEARCH_PROFILE, CHAT_PROFILE)):
+    hosts = ((WEB_SEARCH_MCP_PROFILE, "work"), (CHAT_WEB_SEARCH_PROFILE, CHAT_PROFILE))
+    for derived, host in hosts:
         if on and host in profiles:
             _before_proxy(profiles, derived)
         else:
