@@ -1,0 +1,75 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — Text extraction for the workplace · papaia-extract
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Part of the profile `work` (docs/extraction.md, ADR 0050). The workplace hands a
+# document or picture here and gets its text back; it never parses a foreign file itself.
+# The service holds each file to its limits and has the Apache Tika server of the
+# platform parse it (qdrant-ingest-tika, src/ai/rag/docker-compose.yml, which runs for
+# the profile `work` as well as for `rag`, once for both).
+#
+# Safety:
+#   - No port is published. papaia-work-bff reaches it as http://papaia-extract:8000 on
+#     papaia-extract-net (internal: no route out), which holds the workplace's backend,
+#     this service and Tika, nothing else.
+#   - No authentication of its own: the network is the guard, as for Tika itself. No
+#     add-on may attach it (compat.NEVER_ATTACHABLE).
+#   - Keeps no state and no volume, writes nothing, logs neither file names nor content.
+#     Read-only, without capabilities, as an unprivileged user.
+#
+# Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env.
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  papaia-extract:
+    logging: *papaia-logging
+    # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
+    # standard-library Python file on a pinned Python base. Built, signed and pinned by
+    # tools/build-images.
+    image: ghcr.io/fidonis/papaia-extract:1.14.0
+    restart: unless-stopped
+    command:
+      - python3
+      - -I
+      - /opt/papaia-extract/extract.py
+      - run
+      - --engine=http://qdrant-ingest-tika:9998
+      - --listen=0.0.0.0:8000
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Empty: the defaults of the service (20 MiB, 500 pages, 50 of them scanned).
+      EXTRACT_MAX_BYTES: ${EXTRACT_MAX_BYTES:-}
+      EXTRACT_MAX_PAGES: ${EXTRACT_MAX_PAGES:-}
+      EXTRACT_MAX_OCR_PAGES: ${EXTRACT_MAX_OCR_PAGES:-}
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 64
+    healthcheck:
+      # Healthy only while Tika answers too.
+      test: [CMD, python3, -I, /opt/papaia-extract/extract.py, health, --port=8000]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - papaia-extract-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-extract
+      de.fidonis.role:   gate
+    profiles: [work]
+
+networks:
+  # The workplace's backend, the extraction service and Tika; no route out.
+  papaia-extract-net:
+    driver: bridge
+    internal: true

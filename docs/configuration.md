@@ -150,7 +150,8 @@ must not be set in this file.
 | `QDRANT_MCP_OIDC_JWKS_CACHE_TTL`, `QDRANT_MCP_QDRANT_JWT_TTL`, `QDRANT_MCP_RBAC_ACL_CACHE_TTL`, `QDRANT_MCP_RBAC_SERVICE_TOKEN_TTL`, `QDRANT_MCP_LOG_LEVEL` | Optional tuning of `qdrant-mcp`, commented out with their defaults |
 | `EMBEDDING_META_COLLECTION`, `RBAC_ACL_COLLECTION` | Names of the metadata and the ACL collection, commented out with their defaults `_collection_meta` and `_rbac_acl`. One key each reaches both `qdrant-mcp` and `qdrant-ingest` (as `QI_EMBED_META_COLLECTION` and `QI_RBAC_ACL_COLLECTION`, which are set by the compose file and therefore not to be set here). Renaming on an installation with data moves nothing, see [`src/ai/README.md`](../src/ai/README.md#renaming-the-system-collections). |
 | `QI_OIDC_OPERATOR_ROLE` | Not configurable: fixed to `qdrant-ingest-operator` in the compose file, because the realm template, `keycloak_role_sync` and the `papaia-admin` composite name that role |
-| `QI_LOCAL_MOUNT`, `QI_TIKA_HEAP` | Document directory for local sources and the Tika heap, interpolated in the compose file |
+| `QI_LOCAL_MOUNT` | Document directory for local sources, interpolated in the compose file |
+| `QI_TIKA_HEAP`, `QI_TIKA_MEM_LIMIT` | Heap of each JVM of the Tika server (default `2g`; the server and its two parsers) and the memory limit of its container (default `6g`). The server also reads files for the workplace, so both apply without the profile `rag` ([extraction](extraction.md)) |
 | `QI_*` | Every other ingester setting (scheduling, extraction, embedding batches, metrics) is read straight from this file; the list is in the `qdrant-ingest` repository's `docs/operations.md` |
 
 ## Voice variables
@@ -259,6 +260,20 @@ rows.
 
 The volume `prefs-pgdata` belongs to the module `me` in a backup
 (`papaia-ctl restore --only=module:me`).
+
+## Text extraction variables
+
+Root `.env` (profile `work`), read by `papaia-extract` ([extraction](extraction.md)). Empty
+values mean the default; a value out of range stops the start of the service.
+
+| Variable | Purpose |
+|---|---|
+| `EXTRACT_MAX_BYTES` | Largest file in bytes (default 20971520, at most 104857600) |
+| `EXTRACT_MAX_PAGES` | Most pages of a PDF or a TIFF (default 500, at most 1000) |
+| `EXTRACT_MAX_OCR_PAGES` | Most pages without a text layer, which are read by OCR (default 50, at most 200) |
+
+The workplace receives the address as `WORK_EXTRACT_URL=http://papaia-extract:8000`, set in
+its compose file.
 
 ## Workplace variables
 

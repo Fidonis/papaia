@@ -398,29 +398,57 @@ services:
   #  TEXT EXTRACTOR — Apache Tika server
   #
   #  A JVM plus roughly 200 parsers, kept out of the ingester image so that
-  #  image stays small and a parser OOM has its own blast radius. OCR for
-  #  scanned PDFs needs the -full image variant, which also wants a larger heap.
-  #  Tika 4 takes its OCR settings from its own configuration, not from the
-  #  ingester's QI_TIKA_OCR_* variables, and needs qdrant-ingest 1.1.0 or later.
+  #  image stays small and a parser OOM has its own blast radius. It is the
+  #  extraction service of the whole platform: it runs for the profile `rag`
+  #  and for the profile `work` (ADR 0050, docs/extraction.md), once for both.
   #
-  #  It reads foreign documents, so it sits on the internal extraction network
-  #  alone: the ingester and the search server (the text of a person's own
-  #  documents) are its only peers, and it has no route out of the host.
+  #  The -full image brings Tesseract with German and English. OCR is off unless
+  #  a request names the preset `workplace` (tika-config.json), so the ingester
+  #  and the search server read a file as before. Tika 4 takes its OCR settings
+  #  from that configuration, not from the ingester's QI_TIKA_OCR_* variables,
+  #  and needs qdrant-ingest 1.1.0 or later.
+  #
+  #  It reads foreign documents, so it sits on internal networks only and has no
+  #  route out of the host. In this file it is on papaia-extract-net, with the
+  #  workplace's backend and papaia-extract (src/infra/extract). While the
+  #  profile rag runs, the override of lib/rag_network.py adds
+  #  papaia-rag-extract-net, where the ingester and the search server reach it.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-tika:
     logging: *papaia-logging
-    image: docker.io/apache/tika:4.3.0-1@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864
+    image: docker.io/apache/tika:4.3.0-1-full@sha256:e1355a6497d8250d76e62ec7e71eb9e48f3c6a713b2130a5ca1dd85c61a30aff
     restart: unless-stopped
+    command: ["-c", "/opt/tika-config.json"]
     environment:
-      JAVA_OPTS: "-Xmx${QI_TIKA_HEAP:-2g}"
+      # Read by every JVM of the server: the server itself and its two parsers.
+      JDK_JAVA_OPTIONS: "-Xmx${QI_TIKA_HEAP:-2g}"
+    volumes:
+      - type: bind
+        source: ./tika-config.json
+        target: /opt/tika-config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    # Uploads and the working files of a parse live in memory and end with it.
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    mem_limit: ${QI_TIKA_MEM_LIMIT:-6g}
+    pids_limit: 1024
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:9998/tika"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
     networks:
-      - papaia-rag-extract-net
+      - papaia-extract-net
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     labels:
-      de.fidonis.module: papaia-rag
+      de.fidonis.module: papaia-extract
       de.fidonis.role:   text-extractor
-    profiles: [rag]
+    profiles: [rag, work]
 
   # ═══════════════════════════════════════════════════════════════════════════
   #  LAYOUT EXTRACTOR — docling-serve (optional, profile rag-docling)
