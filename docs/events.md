@@ -143,8 +143,9 @@ and refuses a structured CloudEvent with any other source (Flow: `wrong_source`)
 renders it into the source key of a core send; an add-on sets it itself.
 
 A core send counts only while its profile is on for the installation and the profile's
-`exposes.yaml` declares the entry with `events`. While it does not, the render adds nothing
-to the profile's env file and empties the keys it once wrote there. A change takes effect at
+`exposes.yaml` declares the entry with `events`. While it does not, or while nobody receives
+its events, the render adds nothing to the profile's env file and empties the keys it once
+wrote there. A change takes effect at
 the next `papaia-ctl start`.
 
 The ingester's entry `qdrant.ingest` declares `document.added@1`, `document.updated@1` and

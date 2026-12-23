@@ -818,6 +818,29 @@ def test_without_the_profile_rag_the_env_file_of_the_ingester_stays(config, tmp_
 
 
 @pytest.mark.usefixtures("rag_on")
+def test_without_a_receiver_the_env_file_of_the_ingester_gets_no_key(config, capsys):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    before = (config / "ai" / "rag" / ".env").read_bytes()
+
+    assert events.render(config, REPO) == []
+
+    assert (config / "ai" / "rag" / ".env").read_bytes() == before
+    assert "NOTE" not in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_a_receiver_that_goes_away_empties_the_ingesters_keys(config, tmp_path, monkeypatch):
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+    events.render(config, REPO)
+    _register(config, tmp_path, (_consumer(), False))
+
+    assert "core:rag" in events.render(config, REPO)
+
+    assert set(_rag_env(config).values()) == {""}
+
+
+@pytest.mark.usefixtures("rag_on")
 def test_the_ingester_gets_address_secret_source_and_ca(config, tmp_path, monkeypatch, capsys):
     _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
     _register(config, tmp_path, (_consumer(), True))
