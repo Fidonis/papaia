@@ -1771,7 +1771,7 @@ _addon_settle_roles() {
         settle_flags+=(--delete-roles)
     fi
     py_cli join-stack-network || true
-    py_cli addon-roles-settle "${settle_flags[@]}" || rc=$?
+    py_cli addon-roles-settle ${settle_flags[@]+"${settle_flags[@]}"} || rc=$?
     rm -f "$2"
     return "$rc"
 }
