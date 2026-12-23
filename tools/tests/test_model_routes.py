@@ -783,9 +783,9 @@ def test_the_start_check_warns_about_the_workplace_above_its_routes(
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
     for alias in ("papaia-chat", "papaia-structured"):
         assert (f"WARNING: core module 'papaia-work': its requests of {alias} name up to "
-                "professional_secret (WORK_INPUT_DATA_CLASS=professional_secret, "
-                "WORK_MAIL_DATA_CLASS=professional_secret in infra/work/.env), above the "
-                "class of the route (internal)") in err
+                "professional_secret (WORK_FILE_DATA_CLASS=professional_secret, "
+                "WORK_MAIL_DATA_CLASS=professional_secret, WORK_TEXT_DATA_CLASS=internal "
+                "in infra/work/.env), above the class of the route (internal)") in err
     (row,) = gateway.keys.values()  # the key is made all the same
     assert row["metadata"]["papaia_need_classes"] == {
         "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
@@ -868,7 +868,7 @@ def test_doctor_judges_the_workplace_by_the_class_its_requests_name(repo_root, c
     _work_env(config_dir, "WORK_INPUT_DATA_CLASS=personal\nWORK_MAIL_DATA_CLASS=\n")
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
-    # An empty value is the compose default, the highest class.
+    # An empty value is the default, for mail the highest class.
     assert {i["need_class"] for i in result.details["above_route"]} == {"professional_secret"}
 
     _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=personal\n")
@@ -889,10 +889,53 @@ def test_doctor_fails_on_a_workplace_setting_off_the_scale(repo_root, config_dir
     assert result.summary.startswith("papaia-work: WORK_MAIL_DATA_CLASS='secret'")
 
 
-def test_the_default_of_the_workplace_settings_is_the_one_of_its_compose_file():
-    compose = (REAL_REPO / "src/infra/work/docker-compose.yml").read_text(encoding="utf-8")
-    for var in model_gateway.CORE_REQUEST_CLASSES["papaia-work"]:
-        assert f"{var}: ${{{var}:-{model_routes.scale()[-1]}}}" in compose, var
+def test_the_workplace_settings_are_the_ones_of_its_compose_file():
+    compose = yaml.safe_load(
+        (REAL_REPO / "src/infra/work/docker-compose.yml").read_text(encoding="utf-8")
+    )
+    environment = compose["services"]["papaia-work-bff"]["environment"]
+    for var, (default, fallback) in model_gateway.CORE_REQUEST_CLASSES["papaia-work"].items():
+        # With a fallback, compose folds it in and passes the value empty while nothing is
+        # set: the default is the workplace's own. Without one, compose states the default.
+        expected = (
+            f"${{{var}:-${{{fallback}:-}}}}"
+            if fallback
+            else f"${{{var}:-{default or model_routes.scale()[-1]}}}"
+        )
+        assert environment[var] == expected, var
+    assert "WORK_INPUT_DATA_CLASS" not in environment
+
+
+@pytest.mark.parametrize(
+    ("work_env", "expected"),
+    [
+        ("", {"TEXT": "internal", "FILE": "professional_secret"}),
+        ("WORK_INPUT_DATA_CLASS=\nWORK_TEXT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=\n",
+         {"TEXT": "internal", "FILE": "professional_secret"}),
+        ("WORK_INPUT_DATA_CLASS=personal\n", {"INPUT": "personal"}),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n",
+         {"TEXT": "public", "INPUT": "personal"}),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_FILE_DATA_CLASS=confidential\n",
+         {"INPUT": "personal", "FILE": "confidential"}),
+        # Both set themselves: the single setting reaches nothing, not even a bad value.
+        ("WORK_INPUT_DATA_CLASS=Secret\nWORK_TEXT_DATA_CLASS=public\n"
+         "WORK_FILE_DATA_CLASS=internal\n", {"TEXT": "public", "FILE": "internal"}),
+    ],
+)
+def test_the_workplace_text_and_file_classes(repo_root, config_dir, work_env, expected):
+    _work_env(config_dir, work_env)
+
+    assert model_gateway.core_request_classes(config_dir, "papaia-work") == {
+        **{f"WORK_{name}_DATA_CLASS": value for name, value in expected.items()},
+        "WORK_MAIL_DATA_CLASS": "professional_secret",
+    }
+
+
+def test_a_text_class_off_the_scale_is_named_by_its_setting(repo_root, config_dir):
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_TEXT_DATA_CLASS=open\n")
+
+    with pytest.raises(model_gateway.ModelGatewayError, match="WORK_TEXT_DATA_CLASS='open'"):
+        model_gateway.core_request_classes(config_dir, "papaia-work")
 
 
 def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, config_dir):

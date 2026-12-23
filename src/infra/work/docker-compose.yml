@@ -102,10 +102,13 @@ services:
       WORK_LITELLM_API_KEY: ${WORK_LITELLM_API_KEY:-}
       WORK_MODELS: ${WORK_MODELS:-}
       WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
-      # The data class every model request names in x-papaia-data-class: the highest of
-      # these two, the classes of the tool results and the class the conversation holds
-      # (docs/model-gateway.md). Not in .env.example, like the other WORK settings.
-      WORK_INPUT_DATA_CLASS: ${WORK_INPUT_DATA_CLASS:-professional_secret}
+      # The data classes a model request names in x-papaia-data-class: the highest of those
+      # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
+      # Text and files: empty means not set, the workplace's default applies.
+      # WORK_INPUT_DATA_CLASS is folded in here and never passed on: a workplace image
+      # before 0.6.0 refuses an empty value.
+      WORK_TEXT_DATA_CLASS: ${WORK_TEXT_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-}}
+      WORK_FILE_DATA_CLASS: ${WORK_FILE_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-}}
       WORK_MAIL_DATA_CLASS: ${WORK_MAIL_DATA_CLASS:-professional_secret}
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.
