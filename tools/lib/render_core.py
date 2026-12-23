@@ -59,6 +59,7 @@ from . import (
     me_profile,
     model_gateway,
     model_routes,
+    name_layers,
     rag_chat,
     realm_hardening,
     replay_access,
@@ -307,6 +308,50 @@ def unreadable_paths(config_dir: Path) -> list[str]:
     return found
 
 
+def ensure_names_folder(config_dir: Path) -> None:
+    """The folder of the installation register, which papaia-connect mounts: made before
+    Compose would create it as root. A link in its place would mount whatever it points
+    to. Where a root run takes no state file (a linked or group-writable configuration
+    directory), the folder is made by `_open_names_folder`."""
+    from . import config_owner  # POSIX only
+
+    folder = name_layers.installation_register_path(config_dir).parent
+    if folder.is_symlink():
+        raise RenderError(f"names of installed add-ons: {folder} is a link; remove it")
+    try:
+        name_layers.ensure_shared_folder(config_dir)
+    except (name_layers.StateError, OSError) as exc:
+        if not config_owner.refused_for_root(config_dir, "security"):
+            raise RenderError(f"names of installed add-ons: {exc}") from exc
+        try:
+            _open_names_folder(Path(config_dir), folder)
+        except (OSError, config_owner.OwnerError) as failed:
+            raise RenderError(f"names of installed add-ons: {failed}") from failed
+
+
+def _open_names_folder(config_dir: Path, folder: Path) -> None:
+    """The folder of the installation register for a root run where the group may write:
+    every folder is opened below its parent, never through a link, a missing one is handed
+    to the owner of the configuration directory (lib/config_owner.py), and only the folder
+    of the register is made readable for the service that mounts it."""
+    from . import config_owner  # POSIX only
+
+    # The configuration directory is the one the command was given, linked or not.
+    path = config_dir.resolve()
+    fd = os.open(path, config_owner.DIR_FLAGS)
+    try:
+        owner = config_owner.owner_of(os.fstat(fd))
+        for part in folder.relative_to(config_dir).parts:
+            path = path / part
+            below = config_owner.open_folder(fd, part, owner, path, create=True)
+            os.close(fd)
+            fd = below
+            config_owner.check_folder(fd, (0, owner[0]), path, private=False)
+        os.fchmod(fd, 0o755)
+    finally:
+        os.close(fd)
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -400,6 +445,8 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
+    if "connect" in profiles:
+        ensure_names_folder(config_dir)
     # The knowledge map is a generated artifact like the baked realm, not a
     # merge target; it is rendered only while its profile is active so a lean
     # installation's output stays byte-identical.

@@ -1714,6 +1714,11 @@ _restore_restart_scoped() {
             _restore_step restart "addon:$addon_name" missing
             continue
         fi
+        # What was confirmed is what starts (ADR 0049), here as with `addon start`.
+        if ! py_cli addon-names-check --name="$addon_name"; then
+            _restore_step restart "addon:$addon_name" failed
+            continue
+        fi
         _verify_addon_images restore "$insecure_images" "$addon_name" "$addon_path"
         info "Starting addon $addon_name from $addon_path"
         _addon_compose_up "$addon_name" "$addon_path"

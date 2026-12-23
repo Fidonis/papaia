@@ -101,16 +101,28 @@ with `--accept-names=<hash>`. The hash covers all of that and the commit of the 
 register, and it is computed again right before deploying. `-y` does not confirm names.
 Without a terminal and without the option the command stops before the first change and
 prints the hash. This applies to `addon install`, `upgrade` and `rollback` and to the
-add-on stages of `papaia-ctl upgrade`, which collect it before anything changes.
+add-on stages of `papaia-ctl upgrade`, which collect it before anything changes. These
+confirmations are not part of the state of a run: `upgrade --resume` asks again.
 
 The content hash covers what an add-on ships. For a Git catalog it is the commit, and the
 files that are deployed are checked against its tree; for a local catalog and a directory
 given by path it is taken over every shipped file. `.env` files and the data directories of
 the add-on, which change at run time, are left out. A change after the confirmation makes
-the deploy refuse.
+the deploy refuse, also where a restore starts the add-on. Of an add-on with names of its own,
+or from a catalog other than the platform catalog, what it is read from (manifest, Compose
+file, `.env.example`, client exports and the files the manifest and the Compose file name) lies
+outside the data directories, what the Compose file includes, extends or builds from lies within
+the add-on, and no link leads into a data directory or out of the add-on.
 
 An upgrade or a rollback never moves an add-on from one strong identity to another.
-`platform` and a weak identity may change, with a confirmation.
+`platform` and a weak identity may change, with a confirmation. A catalog cannot claim a
+namespace that overlaps the module name of an installed add-on of another source, so an
+add-on does not move in place to a catalog that claims its names: it is uninstalled and its
+name released (`papaia-ctl addon forget`) before that catalog is attached.
+
+An add-on in an older copy of a catalog keeps what that copy was accepted with: whether it
+was the platform catalog and its name register, as far as the catalog still claims those
+namespaces.
 
 ### What no catalog or installation entry grants
 
@@ -119,10 +131,26 @@ audience, realm-management roles or `trust: platform`. A service account of an a
 roles of its own module and `prefs-read` only and names audiences of its own namespace. An
 attached catalog other than the platform catalog may not bring an add-on named like a
 module of the platform register, a component of the compatibility matrix or an add-on that
-serves a platform audience.
+serves a platform audience. No add-on at all takes the name of a module of the core's
+profiles (`papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag`, `papaia-work`),
+declares a name the naming register gives one of them or exports one of its clients.
 
 The Keycloak client exports of an add-on name only clients of its own module or of a
-platform audience it serves, and grant nothing this record keeps from the two layers.
+platform audience it serves, and grant nothing this record keeps from the two layers:
+
+- For every add-on, also one without `exposes`, and for managed and manual exports alike, the
+  `clientId` of an export of module `<m>` is `<m>`, `<m>-*`, `mcp-<m>` or `mcp-<m>-*`, where the
+  longest matching module name wins, or is the client of a platform audience the core lists
+  the add-on as serving. It is otherwise never a client of the core or of Keycloak, a `svc-`
+  name or a client the platform register gives to another module. `addon install` and
+  `upgrade` refuse another export, a rollback warns, and the client sync leaves it out.
+- An add-on with names of its own, or from a catalog other than the platform catalog, exports
+  a client only with `fullScopeAllowed: false`, without a service account, authorization
+  services, token exchange, authentication flow overrides, `papaia.*` attributes or client
+  scopes beyond those Keycloak
+  brings, and with no protocol mapper other than the realm role, user property, user
+  attribute, group membership and full name mappers. No mapper writes `aud` or `azp`, and only
+  the realm role mapper writes `realm_access` or `resource_access`.
 
 These rules bound what names and declarations get in the realm. They do not contain the
 containers of an add-on: whoever installs one vouches for its Compose project.
@@ -157,8 +185,10 @@ A migration records where each installed add-on came from. It runs in the apply 
 the new version, also on `--resume`, and the first command that needs a missing record
 writes it. A missing record never stops an add-on whose names are all platform names. The
 upgrade preflight only reads; it refuses a target release that registers or reserves a name
-(a kit name, a service, a profile or a matrix component) an installed add-on already holds,
-which would otherwise make the sync refuse the installation register.
+an installed add-on already holds, which would otherwise make the sync refuse the
+installation register. It runs in the installed release, so it reads the register and the
+matrix of the target; a service or profile name that only the target adds is refused by the
+realm sync after the upgrade.
 
 ### Uninstall, held names and forget
 

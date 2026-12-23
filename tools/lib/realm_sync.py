@@ -186,6 +186,7 @@ which is written last, once every managed client carries PKCE S256.
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import itertools
 import json
@@ -199,6 +200,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -212,6 +214,7 @@ from . import (
     delegation_lifetime,
     deployment,
     kit_names,
+    name_layers,
     uninstall_journal,
 )
 from . import client_addresses as ca
@@ -589,6 +592,83 @@ class Register:
         # Every module that may declare some entry (an owner, or one the entry names).
         self.declarers = {m for e in entries for m in e.declarers}
         self._removed = {r["name"]: r for r in data["removed"]}
+        # The installation layer (ADR 0049), added by `with_installation`: the confirmed
+        # names of installed add-ons, (name, kind) -> entry. Empty without one.
+        self.installed: dict[tuple[str, str], name_layers.InstalledName] = {}
+        # There is an installation register: a recorded pairing may name the audience of an
+        # add-on that is gone (`dormant_audience`).
+        self.layered = False
+        # Why the installation layer could not be read (`reading_register`).
+        self.degraded: str | None = None
+
+    def with_installation(self, installation: name_layers.InstallationRegister) -> Register:
+        """A register that also holds the confirmed names of `installation`; this one stays
+        as it is. The platform layer wins over a name it holds itself. An installed name may
+        be declared by its module alone, and an installed audience gets a bearer-only client
+        without token exchange."""
+        merged = copy.copy(self)
+        by_kind = {kind: dict(names) for kind, names in self._by_kind.items()}
+        installed: dict[tuple[str, str], name_layers.InstalledName] = {}
+        for row in installation.entries:
+            known = by_kind.setdefault(row.kind, {})
+            if row.name in known:
+                continue
+            known[row.name] = Name(row.name, row.kind, row.owner, modules=(row.owner,))
+            installed[(row.name, row.kind)] = row
+            if row.kind == "audience":
+                by_kind.setdefault("client", {}).setdefault(
+                    row.name, Name(row.name, "client", row.owner, modules=(row.owner,))
+                )
+        merged._by_kind = by_kind
+        merged.installed = installed
+        merged.layered = True
+        merged.clients = by_kind.setdefault("client", {})
+        merged.roles = by_kind.setdefault("role", {})
+        merged.service_accounts = by_kind.setdefault("service-account", {})
+        merged.audiences = set(by_kind.setdefault("audience", {}))
+        owners = {row.owner for row in installed.values()}
+        merged.owners = self.owners | owners
+        merged.declarers = self.declarers | owners
+        return merged
+
+    def is_installed(self, name: object, kind: str) -> bool:
+        """Whether `name` of `kind` comes from the installation register."""
+        return isinstance(name, str) and (name, kind) in self.installed
+
+    def installed_of(self, module: str) -> list[name_layers.InstalledName]:
+        return [row for row in self.installed.values() if row.owner == module]
+
+    def installed_modules(self) -> frozenset[str]:
+        return frozenset(row.owner for row in self.installed.values())
+
+    def platform_lists(self, name: str, kind: str) -> bool:
+        """Whether the platform layer itself holds `name` of `kind`."""
+        return name in self._by_kind.get(kind, {}) and (name, kind) not in self.installed
+
+    def dormant_audience(self, name: object) -> bool:
+        """`name` may be the audience of an add-on that was installed once. A recorded
+        pairing that names it stays in the file and is never assigned."""
+        return (
+            self.layered
+            and isinstance(name, str)
+            and len(name) <= 60
+            and name.startswith("mcp-")
+            and bool(_NAME_RE.match(name))
+            and name not in self._removed
+            and not any(name in names for names in self._by_kind.values())
+        )
+
+    def exchange_scope(self, audience: str) -> str:
+        """The client scope of `audience`: from the kit's snapshot for a registered one,
+        built by the vendored kit for the audience of an installed add-on."""
+        if not self.is_installed(audience, "audience"):
+            return exchange_scope(audience)
+        try:
+            return kit_names.installed_exchange_scope(audience)
+        except (ImportError, ValueError) as exc:
+            raise RealmSyncError(
+                f"the exchange scope of the audience {audience!r} cannot be built: {exc}"
+            ) from None
 
     def successor(self, name: str, kind: str | None = None) -> str | None:
         removed = self._removed.get(name)
@@ -646,9 +726,17 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
 PROFILE_BEARER_CLIENTS: dict[str, str] = {"papaia-manager-api": "papaia-manager"}
 
 
+# The modules of the core's profiles: those above, and those of `manager` and `rag`, which
+# have no row there. No add-on takes one of these names.
+CORE_PROFILE_NAMES = (
+    *(name for name, _ in CORE_PROFILE_MODULES.values()),
+    "papaia-manager",
+    "papaia-rag",
+)
+
 # Owners in the register that are the core: the core itself and the modules of its
 # profiles. Their clients' addresses come from the core's own settings (realm_hardening).
-CORE_OWNERS = frozenset({"papaia", *(name for name, _ in CORE_PROFILE_MODULES.values())})
+CORE_OWNERS = frozenset({"papaia", *CORE_PROFILE_NAMES})
 
 
 # The add-ons that serve the audience of a tool server whose owner in the register is a
@@ -677,10 +765,21 @@ def audience_claim_refusal(
     and no module, the entry's `modules` or else AUDIENCE_ADDONS names the add-ons; with
     neither (`mcp-mssql`, `mcp-wiki`) any add-on may declare it, and an audience the
     register does not list is left to the other checks (`catalog.conflicts` refuses a
-    second add-on that serves it)."""
+    second add-on that serves it).
+
+    An add-on with names of its own (ADR 0049) serves no platform audience the register
+    does not give it by name, installed or not."""
     if not isinstance(audience, str):
         return None
     entry = register.audience(audience)
+    if (
+        entry is not None
+        and addon in register.installed_modules()
+        and not register.is_installed(audience, "audience")
+        and not entry.declared_by(addon)
+    ):
+        return (f"audience '{audience}' belongs to {entry.owner}; an add-on with names of "
+                f"its own serves no platform audience, so not {addon}")
     if entry is None or not entry.modules:
         addons = AUDIENCE_ADDONS.get(audience)
         if addons is not None:
@@ -697,17 +796,163 @@ def audience_claim_refusal(
     return None
 
 
-def load_register(path: Path = REGISTER_PATH) -> Register:
+def load_register(path: Path = REGISTER_PATH, *, config_dir: Path | None = None) -> Register:
+    """The naming register of the platform; with `config_dir`, also the confirmed names of
+    the add-ons installed there (ADR 0049). RealmSyncError where that layer cannot be used."""
     data = json.loads(path.read_text(encoding="utf-8"))
     known = {(e["name"], e["kind"]) for e in data["entries"]}
     extra = [dict(e) for e in PROFILE_ENTRIES if (e["name"], e["kind"]) not in known]
-    return Register({**data, "entries": [*data["entries"], *extra]})
+    register = Register({**data, "entries": [*data["entries"], *extra]})
+    return register if config_dir is None else _add_installation(register, config_dir, path)
 
 
 # Exchange scopes are built only by the platform kit (PLT-12): the kit-built scope of a
 # registered audience, and the kit's test of the exchange form for scopes found in the realm.
+# The scope of an installed add-on's audience comes from `Register.exchange_scope`.
 exchange_scope = kit_names.exchange_scope
 is_exchange_scope = kit_names.has_exchange_prefix
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the installation layer (ADR 0049)
+# ─────────────────────────────────────────────────────────────────────────
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_WARNED: set[str] = set()
+
+
+def _present(path: Path) -> bool:
+    """Whether something stands at `path`. What cannot be looked at is an error, never a
+    missing file."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise RealmSyncError(f"{path} cannot be read: {exc.strerror}") from None
+    return True
+
+
+def _state_document(config_dir: Path, path: Path) -> object:
+    """The document of a state file that exists, read by the rules of `name_layers`."""
+    try:
+        raw = name_layers.read_state(config_dir, path)
+        if raw is None:
+            raise RealmSyncError(f"{path} cannot be read")
+        return name_layers.parse_json(raw, str(path))
+    except (name_layers.StateError, name_layers.InvalidRegister) as exc:
+        raise RealmSyncError(str(exc)) from None
+    except OSError as exc:
+        raise RealmSyncError(f"{path} cannot be read: {exc.strerror}") from None
+
+
+def installation_register(
+    config_dir: Path, register_path: Path = REGISTER_PATH
+) -> name_layers.InstallationRegister | None:
+    """The confirmed names of the installed add-ons, None while there is no installation
+    register. RealmSyncError for a file that cannot be used, or that is missing although
+    the provenance records confirmed names."""
+    from . import suite
+
+    config_dir = Path(config_dir)
+    path = name_layers.installation_register_path(config_dir)
+    if not _present(path):
+        _refuse_lost_names(config_dir, path, register_path)
+        return None
+    document = _state_document(config_dir, path)
+    try:
+        return name_layers.load_installation_register(
+            document,
+            name_layers.platform(register_path),
+            name_layers.core_reserved(_REPO_ROOT),
+        )
+    except (name_layers.InvalidRegister, suite.SuiteError) as exc:
+        raise RealmSyncError(f"{path}: {exc}") from None
+
+
+def _provenance_document(config_dir: Path, path: Path) -> object:
+    """The provenance for the check for a lost register. It only ever makes a command
+    refuse, so a root run reads it also where it takes no state file (a linked or
+    group-writable configuration directory): an installation without installed names
+    behaves there as it did before."""
+    try:
+        return _state_document(config_dir, path)
+    except RealmSyncError:
+        if os.geteuid() != 0:
+            raise
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(name_layers.MAX_STATE_BYTES + 1)
+    except OSError as exc:
+        raise RealmSyncError(f"{path} cannot be read: {exc.strerror}") from None
+    return name_layers.parse_json(raw, str(path))
+
+
+def _refuse_lost_names(config_dir: Path, register_file: Path, register_path: Path) -> None:
+    """A register that is gone while the provenance names confirmed names outside the
+    platform register: the sync would take them for undeclared and remove their objects."""
+    path = name_layers.provenance_path(config_dir)
+    if not _present(path):
+        return
+    try:
+        records = name_layers.load_provenance(_provenance_document(config_dir, path))
+    except name_layers.InvalidRegister as exc:
+        raise RealmSyncError(f"{path}: {exc}") from None
+    platform = name_layers.platform(register_path)
+    lost = sorted(
+        module
+        for module, record in records.items()
+        if record.confirmation is not None
+        and any(
+            not platform.lists(name, kind)
+            for kind, names in (
+                ("role", record.roles),
+                ("service-account", record.service_accounts),
+                ("audience", record.audiences),
+            )
+            for name in names
+        )
+    )
+    if lost:
+        raise RealmSyncError(
+            f"{register_file} is missing although {path} records confirmed names of "
+            f"{', '.join(lost)}; restore it from a backup of the configuration"
+        )
+
+
+def _add_installation(register: Register, config_dir: Path, register_path: Path) -> Register:
+    installation = installation_register(config_dir, register_path)
+    return register if installation is None else register.with_installation(installation)
+
+
+def layered_register(config_dir: Path) -> Register:
+    """`load_register` with the installation layer of `config_dir`, for whoever changes the
+    realm or releases rights: RealmSyncError where the layer cannot be used."""
+    return _add_installation(load_register(), config_dir, REGISTER_PATH)
+
+
+def reading_register(config_dir: Path) -> Register:
+    """`layered_register` for readers that must not stop the stack: a layer that cannot be
+    used is a warning, and the platform layer alone counts, so no installed name is known
+    and nothing is released for one."""
+    try:
+        return layered_register(config_dir)
+    except RealmSyncError as exc:
+        reason = str(exc)
+    if reason not in _WARNED:
+        _WARNED.add(reason)
+        print(
+            f"WARNING: the names of installed add-ons cannot be used: {reason}. Until this is "
+            "repaired only the platform register counts, nothing is released for add-ons "
+            "with names of their own and 'papaia-ctl realm sync' refuses to run.",
+            file=sys.stderr,
+            flush=True,
+        )
+    register = copy.copy(load_register())
+    register.layered = True
+    register.degraded = reason
+    return register
 
 
 def _owner_value(owner: str) -> str:
@@ -887,7 +1132,11 @@ def parse_pairings(doc: object, register: Register) -> list[Pairing]:
             raise RealmSyncError(f"{label}: {client!r} exists only in the test profile")
         if not entry.token_exchange:
             raise RealmSyncError(f"{label}: {client!r} has no token exchange")
-        audience = register.check(row["audience"], "audience", label)
+        # The audience of an add-on that is gone must not refuse the whole file: its
+        # pairing stays recorded and inactive, and `pairing revoke` removes it.
+        audience = row["audience"]
+        if not register.dormant_audience(audience):
+            audience = register.check(audience, "audience", label)
         if audience in PLATFORM_AUDIENCES:
             raise RealmSyncError(f"{label}: {audience} is paired by the realm sync itself")
         if audience in exchange_clients and audience != CHAIN_HOLDER:
@@ -1039,10 +1288,20 @@ class Module:
     hosts: dict[str, str] = field(default_factory=dict)
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
+    # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
+    # read, so only its confirmed names are planned; the three below are the roles, service
+    # accounts and audiences recorded at the confirmation, which the sync leaves as they are.
+    changed: str | None = None
+    recorded_roles: tuple[str, ...] = ()
+    recorded_accounts: tuple[str, ...] = ()
+    recorded_audiences: tuple[str, ...] = ()
 
 
 def load_modules(
-    config_dir: Path, repo_root: Path, root: dict[str, str] | None = None
+    config_dir: Path,
+    repo_root: Path,
+    root: dict[str, str] | None = None,
+    keep: frozenset[str] = frozenset(),
 ) -> list[Module]:
     """The active add-ons that declare `exposes:`, `client_keys:` or `client_addresses:`
     and that `start` starts (an add-on whose `.env` still holds CHANGE_ME is left out with
@@ -1050,22 +1309,47 @@ def load_modules(
     configuration directory), and the core profiles of CORE_PROFILE_MODULES that are on.
     `root` is the root `.env` (read from the configuration directory when not given): it
     names the host of each interface of an add-on that declares `client_addresses`.
+    `keep`: add-ons that are loaded also when their manifest declares none of the three
+    (those the installation register holds names of, `Register.installed_modules`).
 
     The module identity decides which clients a module owns, whether it may hold a
     delegation and which roles join papaia-admin. It is the deployment entry's name, and
     the manifest must carry the same `name`: an add-on installed as `foo` cannot claim to
     be `papaia-flow`."""
+    from . import addon_names  # it imports this module
+
     modules = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
         if not isinstance(name, str) or len(name) > 64 or not _NAME_RE.match(name):
             raise RealmSyncError(f"add-on {name!r}: not a module name")
-        manifest, reason = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
+            why, record = found
+            print(
+                f"WARNING: add-on {name}: {why}; its manifest is not read and only its "
+                "confirmed names are planned",
+                file=sys.stderr,
+                flush=True,
+            )
+            env = common.parse_env_file(config_dir / "addons" / name / ".env")
+            modules.append(
+                Module(
+                    name,
+                    [],
+                    {k: kcs._compose_value(v) for k, v in env.items()},
+                    folder=config_dir / "addons" / name,
+                    changed=why,
+                    recorded_roles=() if record is None else record.roles,
+                    recorded_accounts=() if record is None else record.service_accounts,
+                    recorded_audiences=() if record is None else record.audiences,
+                )
+            )
+            continue
+        manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise RealmSyncError(f"add-on {name}: {reason}")
-        if not {"exposes", "client_keys", ca.KEY} & set(manifest):
+        if not {"exposes", "client_keys", ca.KEY} & set(manifest) and name not in keep:
             continue
         unset = _unset_values(config_dir, name, manifest)
         if unset:
@@ -1259,6 +1543,103 @@ class ClientSpec:
         return rep
 
 
+def declared_names(module: Module) -> set[tuple[str, str]]:
+    """The roles, service accounts and audiences the manifest of `module` declares, as
+    (name, kind). Reads what is there and refuses nothing."""
+    found: set[tuple[str, str]] = set()
+
+    def items(value: object) -> list[dict]:
+        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+    def add(name: object, kind: str) -> None:
+        if isinstance(name, str) and name:
+            found.add((name, kind))
+
+    for entry in items(module.exposes):
+        add(entry.get("audience"), "audience")
+        for role in items(entry.get("roles")):
+            add(role.get("name"), "role")
+        for account in items(entry.get("service_accounts")):
+            add(account.get("id"), "service-account")
+    return found
+
+
+def _drift(register: Register, module: Module) -> list[str]:
+    """How the manifest of an add-on differs from its confirmed names, empty where it
+    does not. Names of the platform layer need no confirmation."""
+    confirmed = {(row.name, row.kind) for row in register.installed_of(module.name)}
+    declared = {
+        (name, kind)
+        for name, kind in declared_names(module)
+        if not register.platform_lists(name, kind)
+    }
+    return [
+        f"{what} {kind.replace('-', ' ')} {name!r}"
+        for what, names in (("unconfirmed", declared - confirmed), ("lost", confirmed - declared))
+        for name, kind in sorted(names)
+    ]
+
+
+def _declared_identity(entries: list[dict], audience: str) -> list[str]:
+    """The identity kinds the manifest still gives a confirmed audience; empty where it
+    says nothing usable, which plans no new right and no new restriction for it."""
+    found: set[str] = set()
+    for entry in entries:
+        if entry.get("audience") == audience:
+            with contextlib.suppress(RealmSyncError):
+                found.update(_check_identity(entry, audience) or ())
+    return sorted(found)
+
+
+def _confirmed_only(register: Register, module: Module) -> Module:
+    """`module` as far as it is confirmed: its confirmed roles and audiences and, of the
+    manifest, only who may use those. Nothing else the manifest declares counts."""
+    rows = register.installed_of(module.name)
+    roles = sorted(r.name for r in rows if r.kind == "role")
+    audiences = sorted(r.name for r in rows if r.kind == "audience")
+    declared = [e for e in module.exposes if isinstance(e, dict)] if isinstance(
+        module.exposes, list
+    ) else []
+    visible: set[str] = set()
+    for entry in declared:
+        surfaces = entry.get("ui")
+        for surface in surfaces if isinstance(surfaces, list) else []:
+            wanted = surface.get("visible_for_roles") if isinstance(surface, dict) else None
+            if isinstance(wanted, list):
+                visible |= {r for r in wanted if isinstance(r, str)} & set(roles)
+    entries = []
+    for audience in audiences:
+        entry: dict = {"id": audience, "audience": audience}
+        if identity := _declared_identity(declared, audience):
+            entry["identity"] = identity
+        entries.append(entry)
+    entries = entries or [{}]
+    entries[0] = {**entries[0], "roles": [{"name": r} for r in roles]}
+    if visible:
+        entries[0]["ui"] = [{"visible_for_roles": sorted(visible)}]
+    return Module(module.name, entries, module.install_input, folder=module.folder)
+
+
+def confirmed_modules(
+    register: Register, modules: list[Module]
+) -> tuple[list[Module], dict[str, list[str]]]:
+    """(modules, drifted): `modules` as the realm may be planned from them. An installed
+    add-on whose declarations no longer match its confirmed names is planned from those
+    names alone (ADR 0049); `drifted` says for each how it differs."""
+    installed = register.installed_modules()
+    planned, drifted = [], {}
+    for module in modules:
+        if module.changed:
+            difference = ["changed since it was confirmed"]
+        else:
+            difference = _drift(register, module) if module.name in installed else []
+        if difference:
+            drifted[module.name] = difference
+            module = _confirmed_only(register, module)
+        planned.append(module)
+    return planned, drifted
+
+
 @dataclass
 class Plan:
     clients: dict[str, ClientSpec]
@@ -1303,6 +1684,19 @@ class Plan:
     chat_clients: tuple[str, ...] = ()
     # The realm roles each exchange scope maps from its pairings' `roles` (ADR 0040).
     scope_roles: dict[str, frozenset[str]] = field(default_factory=dict)
+    # Installed add-ons whose declarations differ from their confirmed names
+    # (`confirmed_modules`): what to tell the operator, and the service accounts, audiences
+    # and exchange scopes the sync leaves as they are.
+    warnings: list[str] = field(default_factory=list)
+    held_accounts: frozenset[str] = frozenset()
+    # (account, owner attribute): what those add-ons still declare and the realm holds as
+    # theirs is not removed either, also where the register lost its row.
+    held_declared: frozenset[tuple[str, str]] = frozenset()
+    held_audiences: frozenset[str] = frozenset()
+    held_scopes: frozenset[str] = frozenset()
+    # Roles of changed add-ons: a token scope that has one keeps it. Who may see the add-on
+    # is in the manifest that is not read, so it is no reason to take a role away.
+    held_token_roles: frozenset[str] = frozenset()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -1378,8 +1772,49 @@ def _purpose(value: object, label: str) -> dict[str, str]:
     return dict(value)
 
 
+def account_limits(
+    register: Register, account: str, module: str, roles: list, audiences: list
+) -> tuple[list, list, list[str]]:
+    """(roles, audiences, notes): what a service account may get of what it declares. One
+    from the installation register holds roles of its own module and `prefs-read` only and
+    names audiences of its own namespace (ADR 0049); every other account keeps its lists."""
+    row = register.installed.get((account, "service-account"))
+    if row is None:
+        return roles, audiences, []
+
+    def may_hold(role: object) -> bool:
+        entry = register.roles.get(role) if isinstance(role, str) else None
+        return isinstance(role, str) and name_layers.may_hold(
+            module, role, entry.owner if entry is not None else None
+        )
+
+    def own(audience: object) -> bool:
+        if not isinstance(audience, str):
+            return False
+        found = register.installed.get((audience, "audience"))
+        return found is not None and found.namespace == row.namespace
+
+    notes = [
+        f"service account {account}: role {role!r} is not assigned; an account of an installed "
+        "add-on holds roles of its own module and prefs-read only"
+        for role in roles
+        if not may_hold(role)
+    ]
+    notes += [
+        f"service account {account}: audience {audience!r} is not assigned; an account of an "
+        "installed add-on reaches audiences of its own namespace only"
+        for audience in audiences
+        if not own(audience)
+    ]
+    return [r for r in roles if may_hold(r)], [a for a in audiences if own(a)], notes
+
+
 def _parse_accounts(
-    accounts: object, module: Module, register: Register, label: str
+    accounts: object,
+    module: Module,
+    register: Register,
+    label: str,
+    notes: list[str] | None = None,
 ) -> list[Account]:
     """The service accounts of one exposes entry (security 1.9, kit exposes schema). A
     declaration that could never be created stops the sync before any change."""
@@ -1426,8 +1861,19 @@ def _parse_accounts(
             raise RealmSyncError(
                 f"{sa_label}: effects must be distinct values out of {', '.join(ACCOUNT_EFFECTS)}"
             )
+        declared_roles = _names_list(
+            account.get("roles", []), MAX_ACCOUNT_ROLES, f"{sa_label}: roles"
+        )
+        declared_audiences = _names_list(
+            account["audiences"], MAX_ACCOUNT_AUDIENCES, f"{sa_label}: audiences"
+        )
+        declared_roles, declared_audiences, withheld = account_limits(
+            register, name, module.name, declared_roles, declared_audiences
+        )
+        if notes is not None:
+            notes.extend(withheld)
         roles = []
-        for role in _names_list(account.get("roles", []), MAX_ACCOUNT_ROLES, f"{sa_label}: roles"):
+        for role in declared_roles:
             role = register.check(role, "role", f"{sa_label}: roles")
             if register.roles[role].owner == "papaia" or role.endswith("-admin"):
                 raise RealmSyncError(
@@ -1436,9 +1882,7 @@ def _parse_accounts(
                 )
             roles.append(role)
         audiences = []
-        for audience in _names_list(
-            account["audiences"], MAX_ACCOUNT_AUDIENCES, f"{sa_label}: audiences"
-        ):
+        for audience in declared_audiences:
             audience = register.check(audience, "audience", f"{sa_label}: audiences")
             if audience in exchange_clients:
                 raise RealmSyncError(
@@ -1463,7 +1907,9 @@ def _parse_accounts(
     return parsed
 
 
-def _account_spec(account: Account, audiences: list[str]) -> ClientSpec:
+def _account_spec(
+    account: Account, audiences: list[str], scope_of: Callable[[str], str]
+) -> ClientSpec:
     default_scopes = set(ACCOUNT_DEFAULT_SCOPES)
     if PAPERLESS_AUDIENCE in audiences:
         default_scopes.add(ACCOUNT_NAME_SCOPE)
@@ -1472,7 +1918,7 @@ def _account_spec(account: Account, audiences: list[str]) -> ClientSpec:
         account.module,
         SERVICE_ACCOUNT,
         False,
-        optional_scopes={exchange_scope(a) for a in audiences},
+        optional_scopes={scope_of(a) for a in audiences},
         default_scopes=default_scopes,
         role_scope=set(account.roles),
         record={
@@ -1625,6 +2071,7 @@ def _client_policies(
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
     policy here names planned exchange scopes only."""
     policies: dict[str, dict] = {}
+    scope_of = {audience: scope for scope, audience in exchange_scopes.items()}
 
     # Exactly one audience: a request that asks for two aud-* scopes of a client is
     # rejected, one policy per pair (k*(k-1)/2 per client, at most 66). No grant-type
@@ -1639,8 +2086,8 @@ def _client_policies(
                 name,
                 f"rejects a sign-in or token exchange for both {x} and {y}",
                 [
-                    _scope_condition(exchange_scope(x), "Optional"),
-                    _scope_condition(exchange_scope(y), "Optional"),
+                    _scope_condition(scope_of[x], "Optional"),
+                    _scope_condition(scope_of[y], "Optional"),
                 ],
                 REJECT_PROFILE,
             )
@@ -1655,8 +2102,8 @@ def _client_policies(
     # request or of its client session and never abstains on a client_credentials request
     # or an exchange, so both refusals stay.
     for audience in sorted(person_audiences):
-        scope = exchange_scope(audience)
-        if scope not in exchange_scopes:
+        scope = scope_of.get(audience)
+        if scope is None:
             continue
         name = f"{PERSON_POLICY_PREFIX}{audience}-client-credentials"
         refused = [_grant("client_credentials"), _scope_condition(scope, "Any")]
@@ -1817,6 +2264,16 @@ def build_plan(
         kind = client_kind(register, client_id)
         clients[client_id] = ClientSpec(client_id, owner, kind, entry.token_exchange)
 
+    declared_modules = modules
+    modules, drifted = confirmed_modules(register, modules)
+    installed_modules = register.installed_modules()
+    held = [row for name in drifted for row in register.installed_of(name)]
+    held_audiences = frozenset(row.name for row in held if row.kind == "audience") | {
+        audience for module in declared_modules for audience in module.recorded_audiences
+    }
+    # Roles an installed add-on wants in the token scope: its own only.
+    installed_visible: dict[str, set[object]] = {}
+
     chain_owner = register.clients[CHAIN_HOLDER].owner
     person_audiences: set[str] = set()
     # audience -> the first entry that uses it for a personal area, or lists `service` on it.
@@ -1853,7 +2310,10 @@ def build_plan(
                 origins = found
             if "audience" in entry:
                 audience = entry["audience"]
-                if isinstance(audience, str) and audience in register.audiences:
+                foreign = _foreign_audience(register, module.name, audience, installed_modules)
+                if foreign is not None:
+                    notes.append(f"{entry_label}: {foreign}; ignored")
+                elif isinstance(audience, str) and audience in register.audiences:
                     audiences.add(audience)
                     if audience == PAPERLESS_AUDIENCE:
                         paperless_modules.add(module.name)
@@ -1896,17 +2356,28 @@ def build_plan(
                 if not isinstance(surface, dict):
                     raise RealmSyncError(f"{entry_label}: a ui surface must be a mapping")
                 for role in _list(surface, "visible_for_roles", entry_label):
+                    if module.name in installed_modules:
+                        installed_visible.setdefault(module.name, set()).add(str(role))
+                        continue
                     visible.add(register.check(role, "role", f"{entry_label}: visible_for_roles"))
             if "delegation" in entry:
                 holders.add(_check_delegation(entry["delegation"], module, entry_label))
             if "service_accounts" in entry:
                 accounts += _parse_accounts(
-                    entry["service_accounts"], module, register, entry_label
+                    entry["service_accounts"], module, register, entry_label, notes
                 )
         if module.name in register.declarers:
             for client_id, entry in product_clients.items():
                 if entry.declared_by(module.name):
                     manage(client_id, module.name)
+
+    for name, wanted_roles in sorted(installed_visible.items()):
+        visible |= wanted_roles & own_roles[name]
+        for role in sorted(wanted_roles - own_roles[name]):
+            notes.append(
+                f"module {name}: visible_for_roles: {role!r} is not a role of this add-on; it "
+                "is not added to the token scope"
+            )
 
     for audience in sorted(core_audiences):
         register.check(audience, "audience", "core audience")
@@ -1952,6 +2423,7 @@ def build_plan(
         relay_jwks,
         chat_clients,
         notes,
+        held_audiences,
     )
 
     exchange_scopes: dict[str, str] = {}
@@ -1969,7 +2441,7 @@ def build_plan(
         ):
             notes.append(f"pairing inactive until both sides are installed: {text}")
         else:
-            scope = exchange_scope(pairing.audience)
+            scope = register.exchange_scope(pairing.audience)
             exchange_scopes[scope] = pairing.audience
             paired_roles[(pairing.client, scope)] = frozenset(pairing.roles)
             if pairing.client in clients:
@@ -1992,7 +2464,7 @@ def build_plan(
         if pairing.audience not in audiences:
             notes.append(f"platform pairing inactive, {pairing.audience} is not served: {text}")
             continue
-        scope = exchange_scope(pairing.audience)
+        scope = register.exchange_scope(pairing.audience)
         exchange_scopes[scope] = pairing.audience
         if pairing.client in clients:
             clients[pairing.client].optional_scopes.add(scope)
@@ -2006,7 +2478,7 @@ def build_plan(
     for client_id, sign_in in SIGN_IN_AUDIENCES.items():
         for audience in sign_in:
             if client_id in clients and audience in audiences:
-                scope = exchange_scope(audience)
+                scope = register.exchange_scope(audience)
                 exchange_scopes[scope] = audience
                 clients[client_id].optional_scopes.add(scope)
 
@@ -2036,7 +2508,7 @@ def build_plan(
                 if granted is not None and granted.issuperset(account.person_fields):
                     members[account.id] = account
                     active.append(audience)
-                    exchange_scopes[exchange_scope(audience)] = audience
+                    exchange_scopes[register.exchange_scope(audience)] = audience
                 else:
                     notes.append(
                         f"service account {account.id}: audience {audience} lists persons and "
@@ -2044,13 +2516,19 @@ def build_plan(
                         f"('papaia-ctl addon members allow {account.module}')"
                     )
             elif "service" not in identities.get(audience, set()):
+                if audience in held_audiences:
+                    notes.append(
+                        f"service account {account.id}: audience {audience} is not assigned "
+                        "while its add-on differs from its confirmed names"
+                    )
+                    continue
                 raise RealmSyncError(
                     f"service account {account.id}: audience {audience} accepts persons only"
                 )
             else:
                 active.append(audience)
-                exchange_scopes[exchange_scope(audience)] = audience
-        clients[account.id] = _account_spec(account, active)
+                exchange_scopes[register.exchange_scope(audience)] = audience
+        clients[account.id] = _account_spec(account, active, register.exchange_scope)
         if MEMBERS_AUDIENCE in account.audiences:
             clients[account.id].record[MEMBERS_ATTRIBUTE] = (
                 "true" if account.id in members else "false"
@@ -2133,7 +2611,52 @@ def build_plan(
         retired=frozenset() if chat_relay.RELAY in clients else frozenset({chat_relay.RELAY}),
         chat_clients=relay_chats,
         scope_roles=scope_roles,
+        warnings=[
+            f"add-on {name} differs from its confirmed names ({', '.join(difference)}): only "
+            "the confirmed names are planned and its service accounts are left as they are; "
+            "install or upgrade it again to confirm what it declares now"
+            for name, difference in sorted(drifted.items())
+        ],
+        held_accounts=frozenset(row.name for row in held if row.kind == "service-account"),
+        held_declared=frozenset(
+            (name, _owner_value(module.name))
+            for module in declared_modules
+            if module.name in drifted
+            for name in (
+                *(n for n, kind in declared_names(module) if kind == "service-account"),
+                *module.recorded_accounts,
+            )
+        ),
+        held_audiences=held_audiences,
+        held_scopes=frozenset(register.exchange_scope(a) for a in held_audiences),
+        held_token_roles=frozenset(
+            name
+            for module in declared_modules
+            if module.changed
+            for name in (
+                *(r.name for r in register.installed_of(module.name) if r.kind == "role"),
+                *module.recorded_roles,
+            )
+        ),
     )
+
+
+def _foreign_audience(
+    register: Register, module: str, audience: object, installed: frozenset[str]
+) -> str | None:
+    """Why the installation layer keeps `module` away from `audience`: the audience of an
+    installed add-on is that add-on's alone, and an installed add-on serves no audience the
+    register gives to another. None for every other case."""
+    if not isinstance(audience, str):
+        return None
+    row = register.installed.get((audience, "audience"))
+    if row is not None:
+        if row.owner == module:
+            return None
+        return f"audience {audience!r} belongs to the add-on {row.owner}"
+    if module not in installed:
+        return None
+    return audience_claim_refusal(register, module, audience, register.owners)
 
 
 def _plan_scope_roles(
@@ -2188,6 +2711,7 @@ def _plan_chat_relay(
     jwks: list[dict] | None,
     chat_clients: tuple[str, ...],
     notes: list[str],
+    held: frozenset[str] = frozenset(),
 ) -> None:
     """The relay's client while at least one opt-in is confirmed and a chat runs (ADR
     0029). An opt-in is a pairing of the relay with an add-on's audience; one whose
@@ -2198,6 +2722,12 @@ def _plan_chat_relay(
     active = False
     for pairing in pairings:
         if pairing.client != relay:
+            continue
+        if pairing.audience in held and pairing.audience not in eligible:
+            notes.append(
+                f"pairing {relay} -> {pairing.audience}: its add-on differs from its confirmed "
+                "names and offers no tool server for the chat now"
+            )
             continue
         if pairing.audience in audiences and pairing.audience not in eligible:
             raise RealmSyncError(
@@ -3624,12 +4154,28 @@ class _Reconciler(_Actions):
                     roles,
                 )
 
+    def _holds_policy(self, policy: dict) -> bool:
+        """A policy that restricts a held scope stays, as long as every scope it names
+        stays too: the identity provider refuses a policy that names a missing one."""
+        named = {
+            scope
+            for condition in policy.get("conditions") or []
+            for scope in (condition.get("configuration") or {}).get("scopes") or []
+        }
+        kept = self.plan.held_scopes | set(self.plan.exchange_scopes)
+        return bool(named & self.plan.held_scopes) and named <= kept
+
     def stale_exchange_scopes(self) -> None:
         """A managed `aud-*` scope without a confirmed pairing is removed; this runs after
         the client policies, which no longer name it by then."""
         for name, scope in sorted(self._scopes().items()):
             managed = (scope.get("attributes") or {}).get(MANAGED) == "true"
-            if managed and is_exchange_scope(name) and name not in self.plan.exchange_scopes:
+            if (
+                managed
+                and is_exchange_scope(name)
+                and name not in self.plan.exchange_scopes
+                and name not in self.plan.held_scopes
+            ):
                 self.do(
                     Change(
                         "client-scope",
@@ -4095,11 +4641,14 @@ class _Reconciler(_Actions):
         sync account). A managed account without declaration is deleted with its key
         folder; another client loses its service account. `--check` reports both first.
         A registered legacy account of a module's own setup is named, not changed."""
+        kept = set(self.plan.clients) | set(CORE_ACCOUNTS) | self.plan.held_accounts
         for client_id, client in sorted(clients.items()):
-            if client_id in self.plan.clients or client_id in CORE_ACCOUNTS:
+            if client_id in kept:
                 continue
             attributes = client.get("attributes") or {}
             if attributes.get(MANAGED) == "true" and attributes.get(KIND) == SERVICE_ACCOUNT:
+                if (client_id, attributes.get(OWNER)) in self.plan.held_declared:
+                    continue
                 self.do(
                     Change(
                         SERVICE_ACCOUNT,
@@ -4281,7 +4830,7 @@ class _Reconciler(_Actions):
         wanted = self._token_scope(spec)
         have = {r["name"]: r for r in mappings.get("realmMappings") or []}
         missing = sorted(wanted - set(have))
-        extra = sorted(set(have) - wanted)
+        extra = sorted(set(have) - wanted - self.plan.held_token_roles)
         if missing:
             reps = (
                 [self.call("GET", f"/roles/{urllib.parse.quote(n)}") for n in missing]
@@ -4343,6 +4892,8 @@ class _Reconciler(_Actions):
             attributes = client.get("attributes") or {}
             exchange = attributes.get(TOKEN_EXCHANGE) == "true"
             if client_id in self.plan.clients or (client.get("bearerOnly") and not exchange):
+                continue
+            if client_id in self.plan.held_accounts:
                 continue
             if attributes.get(MANAGED) == "true" and attributes.get(KIND) == SERVICE_ACCOUNT:
                 continue  # an undeclared account is removed as a whole
@@ -4577,7 +5128,13 @@ class _Reconciler(_Actions):
         policies = (self.call("GET", "/client-policies/policies") or {}).get("policies") or []
         profiles = self._align("profiles", profiles, self.plan.profiles, lambda n: False)
         policies = self._align("policies", policies, self.plan.policies, _managed_policy)
-        self._align("profiles", profiles, self.plan.profiles, MANAGED_PROFILES.__contains__)
+        used = {name for policy in policies for name in policy.get("profiles") or []}
+        self._align(
+            "profiles",
+            profiles,
+            self.plan.profiles,
+            lambda n: n in MANAGED_PROFILES and n not in used,
+        )
 
     def _align(self, kind: str, items: list[dict], wanted: dict[str, dict], stale) -> list[dict]:
         """Remove each item named `stale(name)` that is not wanted, then add or correct
@@ -4591,7 +5148,7 @@ class _Reconciler(_Actions):
 
         for item in list(items):
             name = item.get("name") or ""
-            if stale(name) and name not in wanted:
+            if stale(name) and name not in wanted and not self._holds_policy(item):
                 change = Change(
                     label,
                     name,
@@ -4977,7 +5534,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
         return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
-        register = load_register()
+        register = layered_register(config_dir)
         from . import (  # they import this module
             addon_azp,
             audit_report_account,
@@ -4988,7 +5545,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             rag_manager_access,
         )
 
-        modules = load_modules(config_dir, repo_root, root)
+        modules = load_modules(config_dir, repo_root, root, register.installed_modules())
         pairings, four_eyes_notes = counted_pairings(config_dir, register)
         members_confirmed = people_members.confirmed(config_dir)
         from . import paperless_gate_services  # it imports this module
@@ -5046,6 +5603,8 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     except (RealmSyncError, rh.HardeningError, delegation_lifetime.LifetimeError) as exc:
         print(f"Realm sync refused: {exc}. Nothing was changed.", file=sys.stderr, flush=True)
         return 2
+    for warning in plan.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
     for note in plan.notes + plan.hardening.notes:
         print(f"  {note}", flush=True)
 
@@ -5253,6 +5812,8 @@ def sync_external_allowlist(
     root = tree.get("", {})
     try:
         plan, pairings = installation_plan(tree, config_dir, repo_root, person_policies=False)
+        for warning in plan.warnings:
+            print(f"WARNING: {warning}", file=sys.stderr, flush=True)
         # Checked before the first write: a refused operator list changes nothing.
         paperless_gate_users.names(config_dir)
         audit = None if check else AuditLog(audit_path(config_dir), new_correlation_id())
@@ -5324,8 +5885,8 @@ def installation_plan(
     )
 
     root = tree.get("", {})
-    register = load_register()
-    modules = load_modules(config_dir, repo_root, root)
+    register = layered_register(config_dir)
+    modules = load_modules(config_dir, repo_root, root, register.installed_modules())
     pairings, four_eyes_notes = counted_pairings(config_dir, register)
     if catalog_doc is None:
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
@@ -5394,7 +5955,7 @@ def write_report_inputs(call, tree: dict, config_dir: Path, repo_root: Path) -> 
     delegation lifetime and the recertification period."""
     from . import access_report, audit_report_account, breakglass, me_area  # they import this
 
-    register = load_register()
+    register = layered_register(config_dir)
     try:
         document = access_report.build_inputs(
             call,
@@ -5428,8 +5989,8 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
         return 2
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
-        register = load_register()
-        modules = load_modules(config_dir, repo_root)
+        register = layered_register(config_dir)
+        modules = load_modules(config_dir, repo_root, None, register.installed_modules())
         plan = build_plan(
             register,
             modules,

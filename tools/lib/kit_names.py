@@ -7,7 +7,8 @@ the vendored kit builds it, and the form the kit's `has_exchange_prefix()` recog
 The CI checks the section against the vendored kit (tests/test_kit_names.py).
 
 This module never assembles a scope name: `exchange_scope()` looks it up, and a name
-that is not a registered audience has none.
+that is not a registered audience has none. The audience of an installed add-on is in no
+snapshot (ADR 0049): `installed_exchange_scope()` has the vendored kit build its scope.
 """
 
 from __future__ import annotations
@@ -110,6 +111,15 @@ _SCOPES = load()
 def exchange_scope(audience: str) -> str:
     """The client scope that requests exactly this one registered audience (kit-built)."""
     return _SCOPES.scope(audience)
+
+
+def installed_exchange_scope(audience: str) -> str:
+    """The exchange scope of an audience that only the installation register knows, built by
+    the vendored kit, which refuses a name outside its naming rule. ImportError where the
+    kit is not installed."""
+    from papaia_kit import names  # the controller has the kit, a node does not
+
+    return names.exchange_scope(audience)
 
 
 def has_exchange_prefix(name: str) -> bool:

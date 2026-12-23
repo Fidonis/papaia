@@ -126,6 +126,8 @@ def bom_pairings(doc: dict, register: rs.Register) -> list[rs.Pairing]:
         raise PairingError(
             str(exc).replace("pairings.yaml: pairing", "bill of materials: pairing")
         ) from None
+    for p in parsed:
+        _refuse_dormant(register, p.audience, "bill of materials: ")
     if any(p.client == chat_relay.RELAY for p in parsed):
         raise PairingError(
             f"bill of materials: {chat_relay.RELAY} is paired only by the operator "
@@ -520,6 +522,13 @@ def _names(client: object, audience: object, command: str) -> None:
         )
 
 
+def _refuse_dormant(register: rs.Register, audience: str, label: str = "") -> None:
+    """A recorded pairing may keep the audience of an add-on that is gone
+    (`Register.dormant_audience`); nothing is granted for one."""
+    if register.dormant_audience(audience):
+        raise PairingError(f"{label}{audience!r} is not a registered audience")
+
+
 def approve(
     config_dir: Path,
     register: rs.Register,
@@ -538,6 +547,7 @@ def approve(
     (ADR 0040: the roles are approved with the pairing, a recorded pairing keeps its own).
     """
     _names(client, audience, "allow")
+    _refuse_dormant(register, audience)
     wanted = _check_effects(effects)
     wanted_roles = _check_roles(roles)
     pid = _pid(client, audience)
@@ -726,7 +736,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    register = rs.load_register()
+    register = rs.reading_register(Path(args.config_dir))
     try:
         entries = bom_pairings(doc, register) if doc else []
         config_dir = Path(args.config_dir)
@@ -816,8 +826,8 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    register = rs.load_register()
     config_dir = Path(args.config_dir)
+    register = rs.reading_register(config_dir)
     try:
         if doc is None:
             raise PairingError("no signed bill of materials in this checkout")
@@ -891,7 +901,7 @@ def refresh_catalog(config_dir: Path, repo_root: Path) -> None:
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
-    register = rs.load_register()
+    register = rs.reading_register(Path(args.config_dir))
     try:
         outcome = approve(Path(args.config_dir), register, args.client, args.audience,
                           _effects_arg(args.effects), person=acting_person(),
@@ -910,7 +920,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 
 def cmd_revoke(args: argparse.Namespace) -> int:
-    register = rs.load_register()
+    register = rs.reading_register(Path(args.config_dir))
     try:
         revoke(Path(args.config_dir), register, args.client, args.audience,
                person=acting_person())

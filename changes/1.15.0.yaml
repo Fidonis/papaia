@@ -33,6 +33,29 @@ entries:
       profile kritis. `papaia-ctl settings set chat.default_tools none` (or fileSearch)
       changes it, effective with the next `papaia-ctl start`. An installation without model
       specs does not change.
+  - id: core.addon-names-confirmation
+    kind: info
+    title: Add-ons with names of their own are confirmed, and every add-on exports its own clients only
+    explanation: >
+      `addon install` and `addon upgrade` register an add-on with roles, service accounts
+      or audiences the platform register does not list, or from an attached catalog, only
+      once you confirmed its source and names (`--accept-names`; `-y` does not); such an
+      add-on declares addon_api 30. An installed one keeps running until its next install
+      or upgrade, which refuses a name not formed from the module name
+      (`mcp-<module>[-<surface>]`) and a name of its own on an add-on that serves a
+      platform audience. What such an add-on is read from lies within it, outside its data
+      directories. No add-on takes the name, a declared name or a client of
+      `papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`. An
+      add-on exports clients of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or
+      of a platform audience it serves only; another one is refused at the next install or
+      upgrade and left out of the client sync, so rename it before the upgrade. An add-on
+      with a name of its own, or from an attached catalog, also has a client left out
+      unless its export sets `fullScopeAllowed: false` and brings no service account,
+      authorization services, token exchange, flow overrides or further mappers and
+      scopes: correct the export before the upgrade. The add-ons of the platform meet the
+      rules. Fidonis/papaia-addons attached by a commit hash is a catalog like any other.
+      Installed add-ons are not affected: earlier releases had no attached catalogs
+      (docs/addon-names.md).
   - id: core.addon-uninstall-names
     kind: info
     title: Uninstalling an add-on keeps its name held and deletes its roles only after a confirmation

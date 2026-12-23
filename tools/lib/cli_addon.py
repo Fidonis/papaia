@@ -24,10 +24,12 @@ from . import (
     addon_data,
     addon_forget,
     addon_image_pins,
+    addon_names,
     addon_upgrade,
     addons,
     audit,
     catalog,
+    catalog_state,
     chat_optin,
     chat_servers,
     common,
@@ -597,11 +599,27 @@ def _audience_servers(
     config_dir: Path, repo_root: Path, manifests: list[tuple[str, dict | None]]
 ) -> dict[str, set[str]]:
     """MCP source -> who serves its audience: the add-ons of `manifests` whose `exposes`
-    declares it, and `core profile <name>` for an enabled core profile that does."""
+    declares it, and `core profile <name>` for an enabled core profile that does. The
+    audience of an installed add-on is served by the add-on the installation register gives
+    it, whatever its manifest says now, and by no other. An add-on with names of its own
+    serves no platform audience the register does not give it by name."""
     servers: dict[str, set[str]] = {}
+    register = realm_sync.reading_register(config_dir)
+    installed = {
+        row.name: row.owner for row in register.installed.values() if row.kind == "audience"
+    }
+    platform_sources = set(audit.AUDIENCE_SOURCES)
+    own_names = register.installed_modules()
     for name, manifest in manifests:
-        for audience in _served_audiences(manifest) & set(audit.AUDIENCE_SOURCES):
+        for audience in _served_audiences(manifest) & platform_sources:
+            if name in own_names and realm_sync.audience_claim_refusal(
+                register, name, audience, register.owners
+            ):
+                continue
             servers.setdefault(audience, set()).add(name)
+        for audience, owner in installed.items():
+            if owner == name:
+                servers.setdefault(audience, set()).add(name)
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     for profile, directory in catalog.CORE_PROFILES.items():
         if profile not in profiles:
@@ -610,7 +628,7 @@ def _audience_servers(
             doc = yaml.safe_load((repo_root / directory / "exposes.yaml").read_text("utf-8"))
         except (OSError, yaml.YAMLError):
             continue
-        for audience in _served_audiences(doc) & set(audit.AUDIENCE_SOURCES):
+        for audience in _served_audiences(doc) & platform_sources:
             servers.setdefault(audience, set()).add(f"core profile {profile}")
     return servers
 
@@ -620,7 +638,7 @@ def addon_source_owners(
 ) -> dict[str, str]:
     """Audit source -> the active add-on that delivers as it: a module add-on as the
     source of its own name, and the add-on whose `exposes` serves the audience of an MCP
-    source (audit.AUDIENCE_SOURCES). An audience that two active add-ons serve, or that an
+    source (audit.audience_sources). An audience that two active add-ons serve, or that an
     enabled core profile serves (its own exposes.yaml), has no add-on owner: the catalog
     refuses the first, and the certificate never goes to a second server. A manifest that
     cannot be read adds nothing here; `addon start` refuses it itself. `without` names an
@@ -632,17 +650,39 @@ def addon_source_owners(
         if module:
             owners[module] = name
     servers = _audience_servers(config_dir, repo_root, manifests)
-    for audience in audit.AUDIENCE_SOURCES:
+    for audience in audit.audience_sources(config_dir):
         served = servers.get(audience, set())
         if len(served) == 1 and not next(iter(served)).startswith("core profile "):
             owners[audience] = next(iter(served))
-    return {source: owners[source] for source in audit.ADDON_SOURCES if source in owners}
+    return {source: owners[source] for source in audit.addon_sources(config_dir)
+            if source in owners}
+
+
+def _issuable_sources(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """addon_source_owners as far as a certificate is issued or handed over. While the
+    installation register cannot be used, an add-on whose manifest names an audience
+    outside the platform register may have names of its own and gets none of a platform
+    audience. Only here: who serves a source, and so what is revoked, stays as it is."""
+    owners = addon_source_owners(config_dir, repo_root)
+    register = realm_sync.reading_register(config_dir)
+    if not register.degraded:
+        return owners
+    unknown = {
+        name
+        for name, manifest in _source_manifests(config_dir, repo_root)
+        if _served_audiences(manifest) - register.audiences
+    }
+    return {
+        source: owner
+        for source, owner in owners.items()
+        if owner not in unknown or source not in audit.AUDIENCE_SOURCES
+    }
 
 
 def audit_addon_sources(config_dir: Path, repo_root: Path) -> list[str]:
-    """The add-on sources of the active add-ons (addon_source_owners), in the order of
-    audit.ADDON_SOURCES."""
-    return list(addon_source_owners(config_dir, repo_root))
+    """The add-on sources of the active add-ons (addon_source_owners) a certificate is
+    issued for, in the order of audit.addon_sources."""
+    return list(_issuable_sources(config_dir, repo_root))
 
 
 def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> int:
@@ -651,7 +691,7 @@ def _ensure_audit_certificate(config_dir: Path, repo_root: Path, name: str) -> i
     that folder holds no usable one. The folder exists before `up`, so Docker never
     creates it for root. Exit 2 with the cause when it cannot be issued; nothing for an
     add-on that is no source."""
-    owned = [s for s, owner in addon_source_owners(config_dir, repo_root).items()
+    owned = [s for s, owner in _issuable_sources(config_dir, repo_root).items()
              if owner == name]  # fmt: skip
     if not owned:
         return 0
@@ -706,7 +746,7 @@ def _revoke_sources(config_dir: Path, due: list[str], who: str) -> int:
 
 def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> int:
     """Before `addon remove` or `addon uninstall` takes the add-on out of deployment.yaml:
-    revoke the MCP sources (audit.AUDIENCE_SOURCES) it serves and no other active add-on
+    revoke the MCP sources (audit.audience_sources) it serves and no other active add-on
     would serve without it, with one audit row each. First, so a revocation that fails
     stops the command while the add-on is still registered, and running it again retries;
     `start` also revokes what no add-on serves (prune_audience_sources). Module sources
@@ -714,8 +754,9 @@ def _revoke_audit_certificates(config_dir: Path, repo_root: Path, name: str) -> 
     install takes it over."""
     before = addon_source_owners(config_dir, repo_root)
     after = addon_source_owners(config_dir, repo_root, without=name)
+    mcp = audit.audience_sources(config_dir)
     due = [s for s, owner in before.items()
-           if owner == name and s in audit.AUDIENCE_SOURCES and s not in after]  # fmt: skip
+           if owner == name and s in mcp and s not in after]  # fmt: skip
     return _revoke_sources(config_dir, due, f"addon '{name}'")
 
 
@@ -739,7 +780,17 @@ def prune_audience_sources(config_dir: Path, repo_root: Path) -> int:
     servers = _audience_servers(config_dir, repo_root, manifests)
     listed = set(audit.load_sources(config_dir))
     clients = audit.audit_dir(config_dir) / "clients"
-    due = [s for s in audit.AUDIENCE_SOURCES
+    candidates = audit.audience_sources(config_dir)
+    # Sources of add-ons whose names are gone again. While the installation register
+    # cannot be used nobody knows which those are, and they keep their certificates.
+    register = realm_sync.reading_register(config_dir)
+    if register.layered and not register.degraded:
+        folders = {p.name for p in clients.iterdir() if p.is_dir()} if clients.is_dir() else set()
+        candidates += tuple(
+            s for s in sorted(listed | folders)
+            if s not in candidates and audit.former_addon_source(s)
+        )
+    due = [s for s in candidates
            if not servers.get(s) and (s in listed or (clients / s).is_dir())]  # fmt: skip
     return _revoke_sources(config_dir, due, "audit source certificates")
 
@@ -785,7 +836,44 @@ def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
     return 0
 
 
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+def _with_names(args: argparse.Namespace, command) -> int:
+    """Run `command(args, held)`: `held` keeps the lock of the add-on names until it returns.
+    Refusals about names (ADR 0049) end here, before or instead of the change."""
+    try:
+        with contextlib.ExitStack() as held:
+            return command(args, held)
+    except addon_names.NamesError as exc:
+        print(f"ERROR: addon '{args.name}': {exc}", file=sys.stderr)
+        return 2
+    except addon_names.Unconfirmed:
+        return catalog_state.EXIT_CONFIRMATION_REQUIRED
+
+
+@contextlib.contextmanager
+def _names_undo(config_dir: Path, name: str, env_before):
+    """Put the bundle `.env` back where the names step fails after it was changed."""
+    try:
+        yield
+    except addon_names.NamesError:
+        _put_bundle_env_back(config_dir, name, env_before)
+        raise
+
+
+def _names_refused(name: str, refusals) -> bool:
+    for refusal in refusals:
+        print(f"ERROR: addon '{name}': {refusal}", file=sys.stderr)
+    return bool(refusals)
+
+
 def cmd_addon_install(args: argparse.Namespace) -> int:
+    return _with_names(args, _addon_install)
+
+
+def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
     name = args.name
@@ -797,6 +885,9 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
 
     addon_entries: list[dict] = deployed.setdefault("addons", [])
     existing = next((a for a in addon_entries if a.get("name") == name), None)
+    registered_at = (
+        None if existing is None else deployment.resolve_addon_path(existing, repo_root)
+    )
 
     if existing is None and not args.path:
         print(
@@ -932,12 +1023,37 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         return 2
     if _conflicts_refuse(config_dir, repo_root, deployed, name):
         return 2
+    # What the add-on brings and where it comes from, before the first change (ADR 0049).
+    names = addon_names.review(
+        config_dir, repo_root, name, addon_path, manifest, current_path=registered_at
+    )
+    refusals = [*names.refusals, *names.export_refusals]
+    if getattr(args, "dry_run", False):
+        if getattr(args, "json", False):
+            print(json.dumps({"names": addon_names.summary(names)}, indent=2))
+        elif names.required:
+            print(addon_names.describe(names))
+        else:
+            print(f"Addon {name} needs no confirmation of names.")
+        return 2 if _names_refused(name, refusals) else 0
+    if _names_refused(name, refusals):
+        return 2
+    confirmation = addon_names.confirm(
+        names, getattr(args, "accept_names", None),
+        command=f"papaia-ctl addon install {name} --path={addon_path}",
+        interactive=_interactive(),
+    )  # fmt: skip
+    writer = held.enter_context(addon_names.writing(
+        config_dir, required=names.offer.restricted or confirmation is not None,
+        offer=names.offer,
+    ))  # fmt: skip
     try:
         # Installed again: its realm clients and proxy hosts are kept from now on.
         uninstall_journal.forget(config_dir, name)
     except (uninstall_journal.JournalError, OSError) as exc:
         print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
         return 2
+    env_before = _bundle_env_text(config_dir, name)
     addons.seed_addon_env(addon_path, config_dir, name)
 
     bundle_env_path = config_dir / "addons" / name / ".env"
@@ -956,7 +1072,14 @@ def cmd_addon_install(args: argparse.Namespace) -> int:
         warning = addon_image_pins.kept_warning(
             pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
         print(f"WARNING: {warning}", file=sys.stderr)
+    with _names_undo(config_dir, name, env_before):
+        if confirmation is not None or names.offer.restricted:
+            addon_names.check_again(
+                config_dir, repo_root, names, addon_path, current_path=registered_at
+            )
+        writer.record(names.offer, confirmation, "install")
     deployment.save(config_dir, deployed)
+    held.close()  # recorded and registered
     _render_integration(config_dir, repo_root)
     # The add-on is registered; `addon start` tries again after a failure here.
     if _ensure_audit_certificate(config_dir, repo_root, name):
@@ -1039,6 +1162,11 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     if _compat_gate_addon(
         name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path
     ):
+        return 2
+    # What was confirmed is what starts (ADR 0049).
+    refusal = addon_names.start_refusal(config_dir, name, addon_path, manifest)
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
         return 2
     # A lost erasure journal keeps this add-on down, and only this one (journal_missing).
     try:
@@ -1461,6 +1589,14 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
 
 
 def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
+    return _with_names(args, _addon_upgrade_plan)
+
+
+def _upgrade_command(args: argparse.Namespace) -> str:
+    return f"papaia-ctl addon upgrade {args.name} --path={args.path}"
+
+
+def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     """Check an upgrade and print what it would change. Changes nothing.
 
     With `--answers-out` this is also the first half of a real upgrade: the
@@ -1511,9 +1647,17 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
         "message": data_refusal,
         "warnings": data_warnings,
     }
-    plan["blocked"] = bool(exit_code) or images_refused or bool(folders)
+    names = addon_names.review(
+        config_dir, repo_root, args.name, candidate.new_path, candidate.new_manifest,
+        current_path=candidate.current_path,
+    )  # fmt: skip
+    plan["names"] = addon_names.summary(names)
+    refusals = [*names.refusals, *names.export_refusals]
+    plan["blocked"] = bool(exit_code) or images_refused or bool(folders) or bool(refusals)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
     print(json.dumps(plan, indent=2) if args.json else addon_upgrade.format_plan(plan))
+    if names.required and not args.json and not args.answers_out:
+        print(addon_names.describe(names))
     # A caller that merges stderr into stdout must get the document in one piece.
     sys.stdout.flush()
     _report_compat_result(result, fatal=bool(exit_code), force=args.force)
@@ -1521,10 +1665,18 @@ def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
         print(f"WARNING: {warning}", file=sys.stderr)
     if data_refusal:
         print(f"ERROR: {data_refusal}", file=sys.stderr)
+    _names_refused(args.name, refusals)
     if plan["blocked"]:
         return 2
 
     if args.answers_out:
+        # Before the restore point and the first change; bash hands the hash to the apply.
+        confirmation = addon_names.confirm(
+            names, getattr(args, "accept_names", None), command=_upgrade_command(args),
+            interactive=_interactive(),
+        )  # fmt: skip
+        if getattr(args, "names_out", None):
+            Path(args.names_out).write_text(confirmation or "", encoding="utf-8")
         try:
             given = addon_upgrade.read_answers(Path(args.answers_file)) if args.answers_file else {}
             answers = addon_upgrade.collect_answers(plan, given, interactive=sys.stdin.isatty())
@@ -1653,6 +1805,10 @@ def _print_image_pins(pins: addon_image_pins.Pins) -> None:
 def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     """Move the registration to the new version. Docker is bash's part: it has
     taken the restore point before this and recreates the containers after."""
+    return _with_names(args, _addon_upgrade_apply)
+
+
+def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     found = _upgrade_candidate(args)
     if found is None:
         return 2
@@ -1681,6 +1837,23 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    # The names once more, as computed right before the switch.
+    names = addon_names.review(
+        config_dir, repo_root, name, candidate.new_path, candidate.new_manifest,
+        current_path=candidate.current_path,
+    )  # fmt: skip
+    if _names_refused(name, [*names.refusals, *names.export_refusals]):
+        return 2
+    confirmation = addon_names.confirm(
+        names, getattr(args, "accept_names", None), command=_upgrade_command(args),
+        interactive=False,
+    )  # fmt: skip
+    writer = held.enter_context(addon_names.writing(
+        config_dir, required=names.offer.restricted or confirmation is not None,
+        offer=names.offer,
+    ))  # fmt: skip
+    kept = addon_names.snapshot(names.records, name)
+
     env_before = _bundle_env_text(config_dir, name)
     addon_upgrade.apply_upgrade(
         candidate, plan, answers, config_dir=config_dir, restore_point=args.restore_point
@@ -1688,7 +1861,19 @@ def cmd_addon_upgrade_apply(args: argparse.Namespace) -> int:
     if _catalog_refuses(config_dir, repo_root, deployed, name):
         _put_bundle_env_back(config_dir, name, env_before)
         return 2
+    previous = candidate.entry.get("previous")
+    if isinstance(previous, dict) and not plan["in_place"] and kept is not None:
+        # What an automatic way back puts in place again; a retry keeps the first one.
+        previous["names"] = kept
+    with _names_undo(config_dir, name, env_before):
+        if confirmation is not None or names.offer.restricted:
+            addon_names.check_again(
+                config_dir, repo_root, names, candidate.new_path,
+                current_path=candidate.current_path,
+            )  # fmt: skip
+        writer.record(names.offer, confirmation, "upgrade")
     deployment.save(config_dir, deployed)
+    held.close()
     # The switch itself, before anything that may still fail after it: the configuration
     # now belongs to the new version, whatever happens to the containers.
     detail = {
@@ -1787,9 +1972,30 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     return deployed, entry, target, manifest
 
 
+def _rollback_names(
+    args: argparse.Namespace, entry: dict, target: Path, manifest: dict
+) -> addon_names.Review:
+    """What going back to `target` means for the names. Raises for a refusal; an export of
+    the old version the sync would leave out does not close the way back."""
+    repo_root = Path(args.repo_root)
+    names = addon_names.review(
+        Path(args.config_dir), repo_root, args.name, target, manifest,
+        current_path=deployment.resolve_addon_path(entry, repo_root), way_back=True,
+    )  # fmt: skip
+    for refusal in names.export_refusals:
+        print(f"WARNING: addon '{args.name}': {refusal}", file=sys.stderr)
+    if names.refusals:
+        raise addon_names.NamesError("; ".join(names.refusals))
+    return names
+
+
 def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     """Check a rollback and print what bash needs to carry it out, one
     `KEY<TAB>value` line each. Changes nothing."""
+    return _with_names(args, _addon_rollback_plan)
+
+
+def _addon_rollback_plan(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     found = _rollback_target(args)
     if found is None:
         return 2
@@ -1805,6 +2011,12 @@ def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     pins = addon_upgrade.rollback_image_pins(entry, current_path, target, Path(args.config_dir))
     for pin in pins.kept:
         print(f"WARNING: {addon_image_pins.kept_back_warning(pin, env_file)}", file=sys.stderr)
+    confirmation = addon_names.confirm(
+        _rollback_names(args, entry, target, manifest), getattr(args, "accept_names", None),
+        command=f"papaia-ctl addon rollback {args.name}", interactive=_interactive(),
+    )  # fmt: skip
+    if confirmation:
+        print(f"NAMES\t{confirmation}")
     print(f"FROM\t{addon_upgrade.manifest_version(current or {}) or entry.get('version', '')}")
     print(f"TO\t{addon_upgrade.manifest_version(manifest) or ''}")
     print(f"PATH\t{target}")
@@ -1812,7 +2024,28 @@ def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _record_way_back(
+    config_dir: Path, repo_root: Path, name: str, target: Path, manifest: dict,
+    kept: dict | None,
+) -> None:
+    """The record of the version an upgrade takes itself back to: what was confirmed of it
+    before, or a new record of it where nothing was. Never stops the way back."""
+    try:
+        with addon_names.writing(config_dir, required=False) as writer:
+            if kept is not None:
+                writer.restore(name, kept, "rollback")
+            else:
+                o = addon_names.offer(config_dir, repo_root, name, target, manifest)
+                writer.record(o, None, "rollback")
+    except addon_names.NamesError as exc:
+        print(f"WARNING: addon '{name}': {exc}", file=sys.stderr)
+
+
 def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
+    return _with_names(args, _addon_rollback_apply)
+
+
+def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     found = _rollback_target(args)
     if found is None:
         return 2
@@ -1824,11 +2057,38 @@ def cmd_addon_rollback_apply(args: argparse.Namespace) -> int:
     pins = addon_upgrade.rollback_image_pins(
         entry, deployment.resolve_addon_path(entry, repo_root), target, config_dir
     )
+    # --automatic: the upgrade takes its own switch back to the version that was in place,
+    # which asks for no new confirmation and puts back what was recorded of it.
+    automatic = getattr(args, "automatic", False)
+    kept = (entry.get("previous") or {}).get("names") if automatic else None
+    names = confirmation = writer = None
+    if not automatic:
+        names = _rollback_names(args, entry, target, manifest)
+        confirmation = addon_names.confirm(
+            names, getattr(args, "accept_names", None),
+            command=f"papaia-ctl addon rollback {args.name}", interactive=False,
+        )  # fmt: skip
+        writer = held.enter_context(addon_names.writing(
+            config_dir, required=names.offer.restricted or confirmation is not None,
+            offer=names.offer,
+        ))  # fmt: skip
+
     env_before = _bundle_env_text(config_dir, args.name)
+    registered_at = deployment.resolve_addon_path(entry, repo_root)
     addon_upgrade.apply_rollback(entry, target, manifest, config_dir=config_dir, pins=pins)
     if _catalog_refuses(config_dir, repo_root, deployed, args.name):
         _put_bundle_env_back(config_dir, args.name, env_before)
         return 2
+    if names is not None:
+        with _names_undo(config_dir, args.name, env_before):
+            if confirmation is not None or names.offer.restricted:
+                addon_names.check_again(
+                    config_dir, repo_root, names, target, current_path=registered_at,
+                    way_back=True,
+                )  # fmt: skip
+            writer.record(names.offer, confirmation, "rollback")
+    else:
+        _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
     deployment.save(config_dir, deployed)
     _render_integration(config_dir, repo_root)
     _print_image_pins(pins)
@@ -2372,6 +2632,72 @@ def cmd_active_addons(args: argparse.Namespace) -> int:
     for name in compat.dependency_order(names, manifests):
         print(name)
     return 0
+
+
+def cmd_addon_catalog_path(args: argparse.Namespace) -> int:
+    """The directory of an add-on in an attached catalog, for `addon install --catalog`."""
+    try:
+        print(addon_names.catalog_addon_path(Path(args.config_dir), args.catalog, args.name))
+    except addon_names.NamesError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_addon_names_check(args: argparse.Namespace) -> int:
+    """Whether what lies at an installed add-on may still be started, for a start that does
+    not go through `addon start` (`restore`)."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        if entry.get("name") != args.name:
+            continue
+        refusal = addon_names.start_refusal(
+            config_dir, args.name, deployment.resolve_addon_path(entry, repo_root)
+        )
+        if refusal:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+            return 2
+    return 0
+
+
+def cmd_addon_names_stage(args: argparse.Namespace) -> int:
+    """Stage 0 of `upgrade`: collect the confirmations the add-on stages need, before
+    anything changes. Prints `ACCEPT<TAB>name=hash` for each; status 4 when one is missing."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    accepted = dict(item.partition("=")[::2] for item in args.accept_names or [])
+    by_name = {
+        a.get("name"): a for a in (deployment.load(config_dir) or {}).get("addons") or []
+    }
+    status = 0
+    for item in args.addon_path or []:
+        name, _, raw = item.partition("=")
+        entry, path = by_name.get(name), Path(raw).resolve()
+        if entry is None:
+            continue  # the stage plan refuses it
+        manifest, reason = deployment.load_addon_manifest(path)
+        if manifest is None:
+            print(f"ERROR: addon '{name}': {reason}", file=sys.stderr)
+            return 2
+        try:
+            names = addon_names.review(
+                config_dir, repo_root, name, path, manifest,
+                current_path=deployment.resolve_addon_path(entry, repo_root),
+            )  # fmt: skip
+            if _names_refused(name, [*names.refusals, *names.export_refusals]):
+                return 2
+            confirmation = addon_names.confirm(
+                names, accepted.get(name), command="papaia-ctl upgrade",
+                option=f"--accept-names={name}=", interactive=_interactive(),
+            )  # fmt: skip
+        except addon_names.NamesError as exc:
+            print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
+            return 2
+        except addon_names.Unconfirmed:
+            status = catalog_state.EXIT_CONFIRMATION_REQUIRED
+            continue
+        if confirmation:
+            print(f"ACCEPT\t{name}={confirmation}")
+    return status
 
 
 def cmd_addon_path(args: argparse.Namespace) -> int:

@@ -250,9 +250,12 @@ def _drop_from_list(config_dir: Path, module: str, audit) -> None:
 
 def declared(config_dir: Path, repo_root: Path) -> dict[str, list[rs.Account]]:
     """module -> its declared service accounts with the audience papaia-people."""
-    register = rs.load_register()
+    register = rs.layered_register(Path(config_dir))
+    modules = rs.load_modules(
+        Path(config_dir), Path(repo_root), None, register.installed_modules()
+    )
     found: dict[str, list[rs.Account]] = {}
-    for module in rs.load_modules(Path(config_dir), Path(repo_root)):
+    for module in rs.confirmed_modules(register, modules)[0]:
         for entry in module.exposes if isinstance(module.exposes, list) else []:
             if not isinstance(entry, dict) or "service_accounts" not in entry:
                 continue

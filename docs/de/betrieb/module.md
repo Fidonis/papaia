@@ -472,6 +472,75 @@ Lässt sich ein Volume oder Netz nicht löschen (ein Container eines anderen Pro
 noch daran), endet der Befehl mit 1, nennt es mit dem Befehl, der es löscht, und lässt das
 Konfigurationsverzeichnis stehen. Danach `papaia-ctl uninstall --clean-up` wiederholen.
 
+## Add-on-Kataloge anbinden
+
+Ein Add-on-Katalog ist ein Git-Repository oder ein Verzeichnis mit Add-ons. `papaia-ctl
+catalog` bindet Kataloge an die Installation an und führt sie als Zustand des Cores
+(Einzelheiten: [Attached add-on catalogs](../../attached-catalogs.md)). Das ist nicht der
+Dienstekatalog der Plattform aus dem nächsten Abschnitt.
+
+```bash
+papaia-ctl catalog add https://git.example.org/acme/addons.git --key=acme.pub
+papaia-ctl catalog list
+papaia-ctl catalog refresh
+papaia-ctl catalog confirm addons
+papaia-ctl catalog detach addons
+```
+
+- `add` zeigt Herausgeber, beanspruchte Namensräume, Namen und Schlüssel und verlangt eine
+  Bestätigung. Ohne Terminal endet der Befehl mit Rückgabewert 4 und nennt den Hash für
+  `--accept=<hash>`; `-y` bestätigt keine Namen.
+- Abgelehnt werden Namensräume, die sich mit Namen der Plattform, mit einem anderen
+  Katalog, einem installierten fremden Add-on oder einem vorgemerkten Namen überschneiden.
+- Git-Kataloge holt der Core nur über `https` oder `ssh`. Die URL trägt weder Passwort noch
+  Token; Zugangsdaten kommen aus dem Host (Credential-Helper, SSH) oder aus einer
+  Umgebungsvariable (`--token-env`).
+- Den Katalog der Plattform-Add-ons erkennt der Core an seiner Adresse. Nennt `--ref` einen
+  Commit-Hash oder den Ref eines Pull Requests, wird er wie ein fremder Katalog angebunden:
+  Solche Stände kann unter derselben Adresse auch ein anderer als der Herausgeber liefern.
+- `refresh` übernimmt neue Inhalte von selbst. Ändern sich Namensräume, Herausgeber oder
+  Kontakt, oder gilt ein neuer Schlüssel oder Ref, verlangt `confirm` eine Bestätigung. Eine
+  niedrigere `serial` wird abgelehnt, ein signierter Katalog bleibt signiert.
+- `detach` geht nur, wenn kein Add-on des Katalogs installiert ist. Die Kopien unter
+  `$PAPAIA_CONFIG_DIR/catalogs/` bleiben liegen, weil Add-ons dort Daten ablegen können.
+
+## Quelle und Namen eines Add-ons bestätigen
+
+Bringt ein Add-on Rollen, Dienstkonten oder Audiences mit, die das Namensregister der
+Plattform nicht führt, oder kommt es aus einem fremden Katalog, registriert `papaia-ctl` es
+erst nach einer Bestätigung (Einzelheiten:
+[Source and names of an add-on](../../addon-names.md)). Add-ons mit ausschließlich
+Plattform-Namen aus einem Verzeichnis oder dem Plattform-Katalog laufen unverändert.
+
+```bash
+papaia-ctl addon install <addon> --catalog=<katalog> --dry-run
+papaia-ctl addon install <addon> --catalog=<katalog> --accept-names=sha256:...
+```
+
+- Auf dem Terminal fragt der Befehl. Ohne Terminal ändert er nichts, endet mit Rückgabewert 4
+  und nennt den Hash für `--accept-names=<hash>`; bei `papaia-ctl upgrade` heißt die Option
+  `--accept-names=<addon>=<hash>`. `-y` bestätigt keine Namen.
+- Gezeigt werden Quelle, Inhalts-Hash, Rollen (auch, welche `papaia-admin` erhält),
+  Dienstkonten, Audiences mit den Wirkungen ihrer Werkzeuge und die Images.
+- Ein Add-on wechselt nicht von einem Katalog auf eine andere Quelle. Nach der Bestätigung
+  geänderte Dateien starten nicht; `addon install` zeigt das Add-on erneut, und der
+  Realm-Sync liest das geänderte Manifest nicht. Das gilt auch beim Start durch `restore`.
+- Kein Add-on heißt wie ein Modul des Cores (`papaia-connect`, `papaia-manager`, `papaia-me`,
+  `papaia-rag`, `papaia-work`), deklariert einen Namen, den das Register diesen Modulen gibt,
+  oder exportiert einen ihrer Clients.
+- Bei Add-ons mit eigenen Namen oder aus fremdem Katalog liegen Manifest, Compose-Datei,
+  `.env.example`, Client-Exporte und die darin genannten Dateien außerhalb der
+  Datenverzeichnisse, was die Compose-Datei per `include`, `extends` oder `build` einbindet,
+  liegt im Add-on, und kein Link führt in ein Datenverzeichnis oder aus dem Add-on hinaus.
+- `papaia-ctl upgrade --resume` kennt die Bestätigungen der Add-on-Stufen nicht mehr: Er
+  fragt erneut; ohne Terminal ist `--accept-names` noch einmal anzugeben.
+- `Fidonis/papaia-addons` gilt nur über Standardzweig, Branch oder Tag als Plattform-Katalog.
+  Mit einem Commit-Hash eingebunden ist er ein Katalog wie jeder andere: Seine Add-ons, die
+  wie Plattformmodule heißen, werden abgelehnt.
+- Für alle Add-ons gilt: Ein exportierter Keycloak-Client gehört zum eigenen Modul
+  (`<modul>[-...]`, `mcp-<modul>[-...]`) oder zu einer Plattform-Audience, die das Add-on
+  bedient. Andere Exporte werden abgelehnt.
+
 ## Datenklasse eines Katalogeintrags senken
 
 Ein Anbieter erklärt die höchste Datenklasse jeder Operation, ohne zu wissen, was eine

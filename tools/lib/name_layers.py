@@ -95,6 +95,10 @@ class StateError(Exception):
     """A state file cannot be used, or another command holds the lock."""
 
 
+class LockHeld(StateError):
+    """Another command holds the lock."""
+
+
 # ─── the platform register ───────────────────────────────────────────────
 
 
@@ -165,6 +169,7 @@ def core_reserved(repo_root: Path) -> frozenset[str]:
         names.update(str(component) for component in matrix["components"])
     for serving in realm_sync.AUDIENCE_ADDONS.values():
         names.update(serving)
+    names.update(realm_sync.CORE_PROFILE_NAMES)
     for service, spec in topology.CATALOGUE.items():
         names.add(service)
         names.update(spec.profiles)
@@ -856,8 +861,10 @@ def read_state(config_dir: Path, path: Path) -> bytes | None:
         return None
     folder = found[0]
     try:
+        # Without O_NONBLOCK a FIFO in place of the file would block the command for good.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+            fd = os.open(path.name, flags, dir_fd=folder)
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -912,7 +919,10 @@ def ensure_shared_folder(config_dir: Path) -> None:
     path = installation_register_path(config_dir)
     folder, _ = _open_folder(config_dir, path, create=True)
     try:
-        os.fchmod(folder, 0o755)
+        # Only where the mode differs: Compose makes a missing folder 0755 as root, and
+        # changing the mode of another account's folder is refused even to the same one.
+        if stat.S_IMODE(os.fstat(folder).st_mode) != 0o755:
+            os.fchmod(folder, 0o755)
     except OSError as exc:
         raise StateError(f"{path.parent} cannot be made readable: {exc}") from None
     finally:
@@ -934,7 +944,7 @@ def lock(config_dir: Path) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise StateError(
+            raise LockHeld(
                 "another papaia-ctl command is changing catalogs or add-on names; "
                 "run this one again when it has ended"
             ) from None
