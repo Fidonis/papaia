@@ -75,3 +75,29 @@ entries:
       The same catalog may install the add-on again, with a new confirmation; one with names
       of its own from a local directory needs `papaia-ctl addon forget` first. A restore of
       the configuration keeps the names held since the restore point.
+  - id: core.model-fallback-classes
+    kind: info
+    title: Fallback rules with "*" or a provider prefix now count towards the data class of a route
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      A route gets the lowest data class of every model it can reach. In `fallbacks`,
+      `context_window_fallbacks` and `content_policy_fallbacks`, a rule keyed `"*"` now
+      applies to every model, and a provider prefix no longer tells a key and a model name
+      apart (`hosted_vllm/x` and `x`); 1.14 counted exact keys only. Where such a rule
+      reaches a model of a lower class, the route gets that class, and requests that passed
+      before can be refused (403 `class_exceeded`). Check these rules in the overlay and in
+      add-on fragments before the upgrade. `"*"` counts also for a model with a rule of its
+      own, so either replace it with rules that name the models, or give the fallback target
+      a higher `model_info.papaia_max_class`, only where that model may receive such data
+      (docs/model-gateway.md, "Data class of a route").
+  - id: core.plain-http-redirects
+    kind: info
+    title: A model server declared with http must not redirect
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      `papaia-egress` does not pass on a redirect of an inference host declared with
+      `http://` in PAPAIA_MODEL_TRUSTED_ENDPOINTS; the call fails with 502
+      (`redirect_refused`). `api_base` has to name the final address of the server
+      (docs/model-gateway.md, "An inference host of your own").
