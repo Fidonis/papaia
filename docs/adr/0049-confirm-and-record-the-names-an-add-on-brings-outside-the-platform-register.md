@@ -197,7 +197,13 @@ module name held for the identity it was installed from. It lists the realm role
 module with their assignments and deletes them after confirmation; without a terminal it
 keeps them unless `--delete-roles` is given. Only roles the core manages for the module
 and no other installed module declares are touched, and a deletion that cannot run stays
-recorded. An upgrade that drops a role handles it the same way.
+recorded.
+
+Handling a role that an upgrade drops in the same way is still open (#903): no upgrade
+deletes it. The role and its assignments stay in the realm, and a module admin role only
+leaves `papaia-admin`. After the add-on is uninstalled, `papaia-ctl addon uninstall <name>
+--delete-roles` deletes such a role where the core created it for the module and nothing
+else names it.
 
 The same strong identity may install the module again. Another identity, or a weak one (a
 directory), needs `papaia-ctl addon forget <module>`. It first checks that the realm holds
@@ -210,8 +216,11 @@ accounts and offers no removal.
 
 A restore brings the realm back as it was at the restore point, so a name held there is
 held again, also when it was released since. Otherwise the newer record counts, as does the
-higher accepted catalog serial. The first sync afterwards reports where the confirmed
-register and the realm differ.
+higher accepted catalog serial.
+
+A comparison of the confirmed register with the realm after a restore is still open (#903).
+The first sync afterwards reports what it changes and warns about, as every sync does; it
+does not name a realm role that nothing declares any more.
 
 ### Contract generation
 
@@ -231,6 +240,8 @@ that an older core refuses it at the compatibility gate instead of in the realm 
   (#903).
 - `forget` removes bindings in papaia-connect only through a removal that service offers,
   and keeps the lifted hold as a record (#903).
+- Deleting the roles an upgrade drops and comparing register and realm after a restore are
+  not implemented yet (#903).
 
 ## Consequences
 
