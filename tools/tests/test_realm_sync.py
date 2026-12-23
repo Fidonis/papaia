@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -1972,3 +1974,88 @@ def test_a_composite_that_widens_the_sync_rights_stops_before_any_correction():
     with pytest.raises(rs.RealmSyncError, match="composite"):
         rs.align_sync_account(realm.call, "s3cr3t-value", apply=True)
     assert len(realm.writes) == writes
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# widgets: the roles they name reach the workplace like the roles of a page
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _widget_module(*visible_for_roles: str, operation: str = "echo") -> rs.Module:
+    """A tool server of `papaia-studio` with one widget, valid against the kit schema."""
+    manifest = yaml.safe_load(
+        (Path(__file__).parent / "fixtures" / "catalog" / "addon-probe" / "papaia-app.yaml")
+        .read_text(encoding="utf-8")
+    )
+    entry = manifest["exposes"][0]
+    del entry["service_accounts"]
+    entry.update(
+        id="studio.mcp",
+        audience="papaia-studio",
+        identity=["person"],
+        roles=[
+            {"name": name, "title": {"en": name}}
+            for name in ("studio-member", "studio-admin")
+        ],
+        widgets=[
+            {
+                "id": "latest",
+                "title": {"en": "Latest"},
+                "operation": operation,
+                "content_type": "list",
+                "visible_for_roles": list(visible_for_roles),
+            }
+        ],
+    )
+    return rs.Module("papaia-studio", [entry], {})
+
+
+def _workplace() -> rs.Module:
+    source = Path(__file__).parents[2] / "src" / "infra" / "work" / "exposes.yaml"
+    return rs.Module(
+        "papaia-work", yaml.safe_load(source.read_text(encoding="utf-8"))["exposes"], {}
+    )
+
+
+def _workplace_scope(*modules: rs.Module) -> set[str]:
+    return set(_plan([_workplace(), *modules]).clients["papaia-work"].role_scope)
+
+
+def test_a_role_only_a_widget_names_is_in_the_scope_of_the_workplace():
+    scope = _workplace_scope(_widget_module("studio-admin"))
+
+    assert "studio-admin" in scope
+    assert "studio-member" not in scope
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        # Roles the module does not declare: the catalog leaves the whole widget out.
+        _widget_module("studio-admin", "flow-admin", "papaia-auditor", "papaia-admin"),
+        _widget_module("studio-admin", operation="write_note"),
+    ],
+    ids=["foreign and platform roles", "widget on a writing operation"],
+)
+def test_a_widget_left_out_of_the_catalog_adds_no_role(module):
+    scope = _workplace_scope(_flow(), module)
+
+    assert not scope & {"studio-admin", "flow-admin", "papaia-auditor", "papaia-admin"}
+
+
+def test_a_widget_of_a_section_the_catalog_refuses_does_not_fail_the_sync():
+    module = _widget_module("studio-admin")
+    module.exposes[0]["widgets"] = [None]
+
+    assert "studio-admin" not in _workplace_scope(module)
+
+
+def test_a_drifted_add_on_keeps_the_confirmed_roles_its_widgets_name():
+    register = SimpleNamespace(
+        installed_of=lambda _: [SimpleNamespace(kind="role", name="studio-admin")]
+    )
+
+    planned = rs._confirmed_only(register, _widget_module("studio-admin", "studio-member"))
+
+    # studio-member is declared by the manifest but not confirmed.
+    assert planned.exposes[0]["ui"] == [{"visible_for_roles": ["studio-admin"]}]

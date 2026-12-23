@@ -2,9 +2,9 @@
 
 Kit 0.4.0 adds `widgets` (entries) and `data_class_declared` (operations and events) to
 `papaia.platform-services/1`, and a reader of an older kit refuses the whole catalog when it
-meets a field it does not know. Widgets are written: every module of a suite that reads the
-catalog is on kit 0.4.0 or later since suite 1.14.0 (test_catalog_widgets.py), and a catalog
-without a declared widget does not change. `data_class_declared` is not written.
+meets a field it does not know. Widgets are written, except while a profile is on whose
+pinned server is such a reader (catalog.NO_WIDGETS_PROFILES, test_catalog_widgets.py), and a
+catalog without a declared widget does not change. `data_class_declared` is not written.
 """
 
 from __future__ import annotations

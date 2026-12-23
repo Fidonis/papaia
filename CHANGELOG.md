@@ -15,12 +15,15 @@ based on merged pull requests; this file mirrors the published releases.
 ### Added
 
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
-  `widgets` an add-on declares in `exposes`, so a workplace that renders them can show them. A
-  widget must name an operation of its own entry with effect `read` and roles the manifest
-  declares; an add-on with another widget is refused at `addon install` and `upgrade`, and an
-  installed one stops the catalog render until it is corrected. A module that reads the catalog
-  with a kit older than 0.4.0 refuses a catalog that carries a widget and keeps the last one it
-  read ([#938](https://github.com/Fidonis/papaia/issues/938)).
+  `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
+  show them, and the roles a widget names are part of the token scope of the workplace. A widget
+  must name an operation of its own entry with effect `read`, roles the manifest declares and
+  carry an `input` that has a JSON form. Another widget is left out of the catalog with a
+  warning, so an add-on that is already installed keeps running; `addon check` names it, and
+  `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
+  `knowledge-map` is on, whose server is such a module, no widget is rendered
+  ([#938](https://github.com/Fidonis/papaia/issues/938)).
 
 ## [1.15.0] - 2026-12-23
 

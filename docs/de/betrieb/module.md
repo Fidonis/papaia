@@ -226,7 +226,7 @@ papaia-ctl doctor
 Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen
 Werkzeug-Server mit einem Token, das es für dessen Zielgruppe tauscht. Ohne weitere Angabe trägt
 dieses Token nur die Rollen des Moduls selbst (seine eigenen Rollen, die `visible_for_roles` der
-installierten Module und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
+installierten Module, die Rollen ihrer Widgets und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
 Qdrant-Server mit Zugriffsliste, sieht dieselbe Person über den Arbeitsplatz dann mit weniger
 Rollen als über den Chat.
 

@@ -196,10 +196,13 @@ Kit 0.4.0 adds two fields to the catalog: `widgets` of an entry and `data_class_
 of an operation or event. Kit 0.4.0 is `visual`, so the manager, Me and the workplace moved
 to it together with suite 1.14.0. From core 1.16.0 on, `services.json` carries the `widgets`
 a module declares: each names a reading operation of its own entry and roles the manifest
-declares (other declarations are refused, like any manifest fault), with `input` and
-`refresh` filled with their defaults. A module that still reads the catalog with an older kit
-refuses a catalog that carries a widget and keeps the last one it read; this concerns Studio,
-Data, Flow and the assistant in releases on kit 0.1.0. `data_class_declared` is not written.
+declares (another widget is left out with a warning, and refused with a new version of its
+add-on), with `input` and `refresh` filled with their defaults. A module that still reads the
+catalog with an older kit refuses a catalog that carries a widget and keeps the last one it
+read; after a restart it has none. This concerns the knowledge map of the core
+(`papaia-knowledge-map` 0.3.1, kit 0.1.0), so no widget is rendered while its profile
+`knowledge-map` is on, and Studio, Data, Flow and the assistant in releases on kit 0.1.0.
+`data_class_declared` is not written.
 
 Kit 0.5.0 registers the service account of the RAG ingester (`svc-rag-ingest`) and the
 audience of the manager's API (`papaia-manager-api`). It changes nothing kit UI renders,

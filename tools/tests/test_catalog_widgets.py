@@ -1,14 +1,28 @@
 """Start page widgets of catalog entries (`exposes[].widgets[]`, Fidonis/papaia#938): the
 catalog carries them with their defaults, and only as views of a reading operation of their
-own entry."""
+own entry. A widget that is none is left out of the catalog of an installation and refused
+with a new version of its add-on."""
 
 from __future__ import annotations
 
+import argparse
+import datetime
+import shutil
+
 import pytest
 import yaml
-from test_catalog import FIXTURES, NOW, REPO, _install, _schema, _services
+from test_catalog import (
+    FIXTURES,
+    NOW,
+    REPO,
+    _install,
+    _install_args,
+    _schema,
+    _services,
+    _unchanged_after,
+)
 
-from lib import catalog, exposes, schema_check
+from lib import catalog, cli_addon, compat, exposes, schema_check
 
 WIDGET = {
     "id": "latest",
@@ -110,20 +124,48 @@ def test_the_widgets_of_a_core_profile_are_in_the_catalog(tmp_path, monkeypatch)
     assert entry["widgets"] == [{**WIDGET, "refresh": 300}]
 
 
-@pytest.mark.parametrize(
-    ("widgets", "where"),
-    [
-        ([{**WIDGET, "operation": "write_note"}], "widgets/0/operation"),
-        ([{**WIDGET, "operation": "check_access"}], "widgets/0/operation"),
-        ([{**WIDGET, "operation": "missing"}], "widgets/0/operation"),
-        ([WIDGET, {**WIDGET, "content_type": "count"}], "widgets/1/id"),
-        ([{**WIDGET, "visible_for_roles": ["probe-admin"]}], "widgets/0/visible_for_roles"),
-    ],
-)
-def test_a_widget_that_is_no_view_of_a_reading_operation_is_refused(widgets, where):
-    with pytest.raises(exposes.ExposesError) as err:
-        exposes.check(_section(widgets), "probe")
-    assert f"probe: exposes/0/{where}: " in str(err.value)
+FAULTS = [
+    ([{**WIDGET, "operation": "write_note"}], "widgets/0/operation"),
+    ([{**WIDGET, "operation": "check_access"}], "widgets/0/operation"),
+    ([{**WIDGET, "operation": "missing"}], "widgets/0/operation"),
+    ([WIDGET, {**WIDGET, "content_type": "count"}], "widgets/1/id"),
+    ([{**WIDGET, "visible_for_roles": ["probe-admin"]}], "widgets/0/visible_for_roles"),
+    ([{**WIDGET, "input": {"since": datetime.date(2026, 1, 1)}}], "widgets/0/input"),
+    ([{**WIDGET, "input": {"ratio": float("nan")}}], "widgets/0/input"),
+    ([{**WIDGET, "input": {1: "one"}}], "widgets/0/input"),
+]
+
+
+@pytest.mark.parametrize(("widgets", "where"), FAULTS)
+def test_a_faulty_widget_is_named_and_does_not_refuse_the_section(widgets, where):
+    section = _section(widgets)
+
+    exposes.check(section, "probe")
+    ((entry, number), reason), = exposes.widget_faults(section).items()
+
+    assert reason.startswith(f"exposes/{entry}/{where}: ")
+    assert where.split("/")[1] == str(number)
+
+
+def test_an_operation_that_also_writes_is_no_view():
+    section = _section([{**WIDGET, "operation": "write_note"}])
+    (write,) = [op for op in section[0]["operations"] if op["name"] == "write_note"]
+    section[0]["operations"].append({**write, "effect": "read"})
+
+    assert list(exposes.widget_faults(section)) == [(0, 0)]
+
+
+@pytest.mark.parametrize(("widgets", "where"), FAULTS)
+def test_a_faulty_widget_is_left_out_of_the_catalog_with_a_warning(
+    tmp_path, caplog, widgets, where
+):
+    entry = _entry(_with_widgets(tmp_path, widgets))
+
+    kept = widgets[: int(where.split("/")[1])]
+    assert [w["id"] for w in entry.get("widgets", [])] == [w["id"] for w in kept]
+    assert ("widgets" in entry) is bool(kept)
+    assert f"probe: widget left out of the catalog: exposes/0/{where}: " in caplog.text
+    assert entry["content_hash"] == catalog.content_hash(entry)
 
 
 def test_an_entry_that_serves_no_person_declares_no_widget():
@@ -135,9 +177,77 @@ def test_an_entry_that_serves_no_person_declares_no_widget():
         exposes.check(section, "probe")
 
 
-def test_a_refused_widget_leaves_the_catalog_as_it_was(tmp_path):
-    config_dir = _with_widgets(tmp_path, [{**WIDGET, "operation": "write_note"}])
+def test_the_add_on_check_warns_about_a_faulty_widget():
+    manifest = yaml.safe_load((FIXTURES / "addon-probe" / "papaia-app.yaml").read_text())
+    manifest["exposes"] = _section([{**WIDGET, "operation": "write_note"}])
 
-    with pytest.raises(catalog.CatalogError, match="widgets/0/operation"):
-        catalog.render(config_dir, REPO, now=NOW)
-    assert not (config_dir / "platform" / "services.json").exists()
+    result = compat.evaluate_addon("probe", manifest, compat.resolve_core_target(REPO))
+
+    assert result.status == compat.STATUS_OK
+    assert any("exposes/0/widgets/0/operation" in warning for warning in result.warnings)
+
+
+def _faulty_copy(tmp_path, directory: str):
+    """The probe add-on with a widget on a writing operation, in `directory`."""
+    path = tmp_path / directory / "addon-probe"
+    shutil.copytree(FIXTURES / "addon-probe", path)
+    manifest = yaml.safe_load((path / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["exposes"][0]["widgets"] = [{**WIDGET, "operation": "write_note"}]
+    (path / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return path
+
+
+def test_a_new_install_with_a_faulty_widget_is_refused(tmp_path, capsys):
+    config_dir = _install(tmp_path, "rag", [])
+    catalog.render(config_dir, REPO, now=NOW)
+    path = _faulty_copy(tmp_path, "new")
+
+    def run() -> None:
+        assert cli_addon.cmd_addon_install(_install_args(config_dir, "probe", path)) == 2
+
+    _unchanged_after(config_dir, run)
+    assert "ERROR: addon 'probe': exposes/0/widgets/0/operation" in capsys.readouterr().err
+    assert not (config_dir / "addons" / "probe").exists()
+
+
+def test_an_upgrade_to_a_version_with_a_faulty_widget_is_refused(tmp_path, capsys):
+    config_dir = _install(tmp_path, "", [("addon-probe", "probe", "running")])
+    args = argparse.Namespace(
+        config_dir=str(config_dir), repo_root=str(REPO), name="probe",
+        path=str(_faulty_copy(tmp_path, "v2")),
+    )
+
+    assert cli_addon._upgrade_candidate(args) is None
+    assert "widgets/0/operation" in capsys.readouterr().err
+
+
+def test_no_widget_is_rendered_while_the_knowledge_map_is_on(tmp_path, caplog):
+    plain = _entry(_with_widgets(tmp_path / "plain", None))
+    config_dir = _with_widgets(tmp_path / "map", [WIDGET])
+    env = config_dir / ".env"
+    env.write_text(
+        env.read_text(encoding="utf-8").replace(
+            "COMPOSE_PROFILES=", "COMPOSE_PROFILES=knowledge-map"
+        ),
+        encoding="utf-8",
+    )
+
+    entry = _entry(config_dir)
+
+    assert entry == plain
+    assert "widgets left out of the catalog (probe.echo)" in caplog.text
+
+
+def test_the_held_back_widgets_follow_the_pinned_knowledge_map():
+    """A new pin of the knowledge map decides NO_WIDGETS_PROFILES again: remove the
+    profile there once the pinned image reads `widgets` (kit 0.4.0 or later)."""
+    compose = yaml.safe_load(
+        (REPO / "src" / "ai" / "knowledge-map" / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    (image,) = {
+        service["image"]
+        for service in compose["services"].values()
+        if "papaia-knowledge-map:" in service.get("image", "")
+    }
+    held = catalog.NO_WIDGETS_PROFILES["knowledge-map"]
+    assert image.split("@")[0].endswith("/" + held.replace(" ", ":"))
