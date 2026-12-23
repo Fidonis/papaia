@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.14.0 |
-| **Manager** | papaia-manager 1.12.1 |
-| **Date** | 2026-12-17 |
-| **Status** | Active — describes the 1.14.0 release as built |
+| **Version** | 1.15.0 |
+| **Manager** | papaia-manager 1.13.0 |
+| **Date** | 2026-12-23 |
+| **Status** | Active — describes the 1.15.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |

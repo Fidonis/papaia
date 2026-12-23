@@ -80,6 +80,7 @@ Abschnitt 8.
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |
 | Qdrant (`qdrant/qdrant`) | Apache-2.0 | ja | nein | keine |
 | Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | keine |
+| docling-serve (`quay.io/docling-project/docling-serve-cpu`) | MIT; enthält HAProxy (GPL-2.0, Paket `ray-haproxy`) und LGPL-Bibliotheken | ja | nein | unverändert betreiben; nur mit dem Profil `rag-docling` |
 | speaches (`ghcr.io/speaches-ai/speaches`) | MIT; enthält espeak-ng (GPL-3.0) und ffmpeg (GPL) | ja | nein | unverändert betreiben; nur mit dem Profil `voice` |
 | Chatterbox TTS Server (`ghcr.io/devnen/chatterbox-tts-server`) | MIT | ja | nein | nur mit dem Profil `voice` |
 | Firecrawl (`ghcr.io/firecrawl/firecrawl`) | AGPL-3.0 | ja | nein | unverändert betreiben; Quellangebot (Abschnitt 6) |
