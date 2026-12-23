@@ -17,7 +17,8 @@ entries:
       entry model_info.mode: embedding. A model of the Admin UI on a server outside the
       stack goes into $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml after the upgrade,
       under the same name with model_info.mode: embedding and declared in
-      PAPAIA_MODEL_TRUSTED_ENDPOINTS (https only, single host only), because 1.14 refuses
+      PAPAIA_MODEL_TRUSTED_ENDPOINTS (https, or http at a private IP address of the LAN
+      with the route class capped at internal; single host only), because 1.14 refuses
       such an entry; then run `papaia-ctl start`. `papaia-ctl doctor rag` names every
       collection whose model is no embedding route (docs/rag.md, "Embedding models at the
       upgrade").

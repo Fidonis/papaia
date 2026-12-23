@@ -13,7 +13,9 @@ service --> egress network of its add-on --> papaia-egress --> [corporate proxy]
 ## What it does
 
 - **Only tunnels.** The proxy accepts HTTP `CONNECT host:port` and nothing else. TLS stays end to
-  end between the service and its target; the proxy sees host and port, never content.
+  end between the service and its target; the proxy sees host and port, never content. The one
+  exception is the model gateway's plain-http inference host in the LAN
+  ([below](#plain-http-to-a-declared-inference-host)).
 - **Allow list per source.** A source is one add-on. A connection is allowed only when
   `host:port` is on the allow list of the add-on whose egress network it arrived on, and the
   connecting container sits in the subnet of that network (a container elsewhere that routes to
@@ -24,7 +26,8 @@ service --> egress network of its add-on --> papaia-egress --> [corporate proxy]
   addresses they resolve to; address ranges cover every address in them. See
   [Protected hosts](#protected-hosts-operators) for how names are resolved.
 - **Never reached:** loopback, link-local (including the metadata address 169.254.169.254),
-  multicast and unspecified addresses; the proxy's own addresses; its gateways; and every
+  the unique local addresses of cloud metadata services (`fd00:ec2::254`, `fd20:ce::254`,
+  `fd00:c1::a9fe:a9fe`), multicast and unspecified addresses; the proxy's own addresses; its gateways; and every
   network the proxy is attached to apart from its exit network, that is the egress networks of
   all add-ons. An add-on can therefore not reach another add-on's services, the proxy's
   gateways, or the proxy under another add-on's alias. The Docker host's other addresses (its
@@ -220,7 +223,8 @@ itself keeps them from internal addresses.
 Each decision is one JSON line on the proxy's standard output in the shape of `papaia.audit/1`:
 `operation` `connect`, `effect` `send`, `result` `allowed` or `denied`, `error_code`
 (`not_allowed`, `protected_host`, `blocked_address`, `unknown_source`, `unresolvable`,
-`bad_request`, `too_many_connections`), and `detail` with source, host and port (host and port
+`bad_request`, `too_many_connections`, `plain_http_upstream`, `upstream_failed`,
+`redirect_refused`), and `detail` with source, host and port (host and port
 are empty for a request that could not be read). A refused protected host has the event
 `protected_host_denied`. The correlation id is taken from the request header
 `X-Papaia-Correlation-Id` when it is valid (at most 64 characters `A-Z a-z 0-9 -`), otherwise a
@@ -230,13 +234,41 @@ new one is generated. Content, credentials and tokens are never written.
 docker compose logs papaia-egress | grep '"format": "papaia.audit/1"'
 ```
 
-A refused tunnel is answered with `403` (`400`/`405` for a malformed request, `503` over the
-connection limit) and the header `X-Papaia-Error: <error_code>`, so the calling service can show
+A refused tunnel is answered with `403` (`400`/`405`/`411` for a malformed request, `502` when
+the target cannot be reached, `503` over the connection limit) and the header `X-Papaia-Error: <error_code>`, so the calling service can show
 why.
+
+## Plain http to a declared inference host
+
+A model server in the LAN that the operator declared with `http://` and a private IP address
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) cannot be tunnelled to:
+an HTTP client sends a plain-http request to its proxy as the request itself
+(`POST http://10.20.0.15:8080/v1/embeddings HTTP/1.1`), not as `CONNECT`. The render therefore
+lists such a host and port as an `http` target of the source `litellm`, beside its allow list,
+and the proxy forwards a plain-http request of that source to exactly these targets:
+
+- the same checks as for a tunnel decide it (source, protected hosts, internal addresses,
+  allow list), and the decision is one audit row like any other;
+- one request per connection: the request goes on in origin form with `Host` taken from the
+  target and `Connection: close`, without `Proxy-*` and hop-by-hop headers, followed by
+  exactly the bytes of its `Content-Length`; a request with `Transfer-Encoding` is refused
+  with `411`. The response goes back with `Connection: close`, and the connection ends with
+  it, so nothing else the source sends reaches the target;
+- a redirect (3xx, also behind interim 1xx responses) is not passed on: the source gets `502`
+  and one more audit row, `denied` with `redirect_refused`. LiteLLM follows a redirect with
+  the whole request body, also to a name it reaches without this proxy, and on plain http
+  anyone on the way can write one;
+- never through the corporate proxy: with `PAPAIA_EGRESS_UPSTREAM_PROXY` set, the address must
+  be listed in `PAPAIA_EGRESS_NO_PROXY`, otherwise the request is refused as
+  `plain_http_upstream`.
+
+The proxy sees the content of such a request; it does not log it. Every other source still
+gets `405` for anything but `CONNECT`.
 
 ## Limits
 
-- Only `CONNECT`. Plain-HTTP proxying and protocols that cannot be tunnelled through an HTTP
+- Only `CONNECT`, apart from the plain-http targets of the model gateway above. Plain-HTTP
+  proxying for add-ons and protocols that cannot be tunnelled through an HTTP
   proxy (for example SMTP from Postfix) do not go through this service.
 - The allow lists come from the add-on manifests. The one core source is LiteLLM in a test
   stack with the hosted test model switched on ([hosted-test-model.md](hosted-test-model.md)).

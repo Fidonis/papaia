@@ -50,10 +50,20 @@ based on merged pull requests; this file mirrors the published releases.
   embeddings under a name of its own `model_info.mode: embedding`. A model of the Admin UI on
   a server outside the stack goes into `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
   after the upgrade, under the same name with `model_info.mode: embedding` and declared in
-  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` (`https` only, single host only), since 1.14 refuses such
-  an entry; then run `papaia-ctl start` and `papaia-ctl doctor rag`. See `docs/rag.md`,
-  "Embedding models at the upgrade", for an example
-  ([#915](https://github.com/Fidonis/papaia/issues/915)).
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` (`https`, or `http` at a private address of the LAN; single
+  host only), since 1.14 refuses such an entry; then run `papaia-ctl start` and
+  `papaia-ctl doctor rag`. See `docs/rag.md`, "Embedding models at the upgrade", for an
+  example ([#915](https://github.com/Fidonis/papaia/issues/915)).
+- **A model server in the LAN without TLS can be declared with `http://`.**
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` takes `http://address[:port]` for an IP address in
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`; a name, any other address and
+  link-local addresses stay refused for `http`. A route to such a host receives at most
+  `internal` (the render lowers a higher class and says so), `papaia-ctl start` warns on every
+  run and `papaia-ctl doctor model_endpoints` reports `warn` while it exists. `papaia-egress`
+  forwards one plain-HTTP request per connection to exactly these hosts and ports, never
+  through a corporate proxy: list the address in `PAPAIA_EGRESS_NO_PROXY` where one is set.
+  See `docs/model-gateway.md`, "An inference host of your own", and ADR 0031, amendment 3
+  ([#916](https://github.com/Fidonis/papaia/issues/916)).
 - **New chats of a model spec start with web search and file search.** Every model spec of the
   rendered `librechat.yaml` (own specs in the overlay, specs of add-ons) now preselects both,
   unless the spec sets `webSearch` or `fileSearch` itself. Web search is preselected only while
