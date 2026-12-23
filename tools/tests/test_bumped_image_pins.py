@@ -33,24 +33,24 @@ BUMPED = {
         "@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3"
     ),
     ("ai/rag", "qdrant"): (
-        "qdrant/qdrant:v1.20.3"
-        "@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"
+        "qdrant/qdrant:v1.20.4"
+        "@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
     ),
     ("ai/rag", "qdrant-ingest"): (
         "ghcr.io/fidonis/qdrant-ingest:1.4.0"
         "@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
-        "docker.io/apache/tika:4.2.0-1"
-        "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
+        "docker.io/apache/tika:4.3.0-1"
+        "@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864"
     ),
     ("ai/rag", "qdrant-ingest-docling"): (
         "quay.io/docling-project/docling-serve-cpu:v1.40.0"
         "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.972"
-        "@sha256:fd488d66802e5ff7d0fcdc7e13dee868e0caf433c023bcb7e2a7b3cd242f2ad7"
+        "ghcr.io/firecrawl/firecrawl:2.11.987"
+        "@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c"
     ),
 }
 
@@ -58,7 +58,7 @@ BUMPED = {
 TAGLESS = {
     ("ai/mcp-firecrawl", "mcp-firecrawl"): (
         "ghcr.io/firecrawl/firecrawl-mcp-server"
-        "@sha256:fb9c5e275afcdbea2342f2c628a2e10a578588c80506e149b3b6a1ff4cb98e19"
+        "@sha256:7736e52bc922dd22a7462cc51872c0c1471b543af822abb9656d5323a2a80b71"
     ),
 }
 
