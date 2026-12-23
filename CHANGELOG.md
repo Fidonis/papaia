@@ -116,6 +116,14 @@ papaia-flow, papaia-assist) are still no part of the suite.
   entry of the ACL collection as malformed when it has a field other than `role`, `collection`,
   `access` and `doc_policy`; 0.5.3 ignored such fields. A skipped entry grants nothing: check
   entries written by other tools before the upgrade.
+- **`papaia-ctl upgrade` does not confirm pairings.** The bill of materials of 1.15.0 adds
+  `papaia-manager -> papaia-connect` (r, w, d; the accounts a service owns),
+  `papaia-me -> mcp-qdrant` (r, w, d; documents of a person's own), `flow-engine -> mcp-qdrant`
+  (r) and `flow-engine -> papaia-manager-api` (w). After the upgrade,
+  `papaia-ctl pairing list` shows them and
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them; a pairing that writes
+  then waits for `papaia-ctl pairing approve`, by a second host account while
+  `approvals.four_eyes` is on.
 - `upgrade` shows the notes of `changes/1.15.0.yaml` and asks you to
   acknowledge them.
 
