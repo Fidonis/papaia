@@ -166,6 +166,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         "`networks.audit`: an internal network of the add-on for its audit rows, which only"
         " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
     ),
+    30: (
+        "roles, service accounts and audiences the platform register does not list: an add-on"
+        " declaring one declares this generation; `addon install` and `addon upgrade` show its"
+        " source and names and register them only once the operator confirmed them"
+        " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it

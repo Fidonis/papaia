@@ -36,6 +36,8 @@ Welcome to the papAIa documentation.
   OpenID Connect provider, groups mapped by immutable id, the status sync of locks
 - [Attached add-on catalogs](./attached-catalogs.md) — `papaia-ctl catalog add | confirm |
   refresh | detach`: catalogs as core state, publisher name registers and their signature
+- [Source and names of an add-on](./addon-names.md) — the confirmation at `addon install` and
+  `upgrade`, `--accept-names`, what starts and which clients an add-on may export
 - [Model gateway](./model-gateway.md) — LiteLLM for the modules: aliases, the default model,
   one key per module, no stored contents
 - [RAG system: networks, keys and data classes](./rag.md) — the internal extraction network,

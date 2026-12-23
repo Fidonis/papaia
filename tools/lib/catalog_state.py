@@ -6,7 +6,8 @@ signed (`names.yaml.sig`). `papaia-ctl catalog add | confirm | refresh | detach`
 (lib/cli_catalog.py) is the only writer of what lies below:
 
     security/catalogs/<handle>.json                   what was accepted last
-    security/catalogs/<handle>.files/<content>.json   the files of one accepted content
+    security/catalogs/<handle>.files/<content>.json   one accepted content: its files, its
+                                                     name register and its platform standing
     security/catalogs/_serials.json                   highest accepted serial per identity
     catalogs/<handle>/<content>/                      the core's own copy of that content
 
@@ -18,8 +19,9 @@ For the add-on commands:
 - `attached(config_dir)`, `load(config_dir, handle)` -> `CatalogState` (`identity`,
   `fingerprint`, `platform`, `namespaces`, `register()`, `content`)
 - `confirmed_namespaces(config_dir)` -> namespace -> handle
-- `origin_of(config_dir, path)` -> `Origin(state, content, relative)`: the attached catalog
-  an add-on directory lies in, None outside the copies
+- `origin_of(config_dir, path)` -> `Origin(state, content, relative, platform, ref,
+  names)`: the attached catalog an add-on directory lies in, None outside the copies. An
+  older copy keeps the standing and the names it was accepted with
 - `content_root(config_dir, handle, content)` and `verify(config_dir, handle, content,
   relative)`: whether the files of a copy are still those that were accepted
 - `installed_from(config_dir, handle, identity)`: modules installed from a catalog
@@ -315,6 +317,15 @@ class Origin:
     state: CatalogState
     content: str  # of the copy the directory lies in, not necessarily the accepted one
     relative: str
+    # As the copy was accepted: the catalog may be attached with another ref by now.
+    platform: bool
+    ref: str | None
+    names: Mapping | None
+
+    def register(self) -> nl.CatalogRegister | None:
+        if self.names is None:
+            return None
+        return nl.load_catalog_register(dict(self.names), nl.platform())
 
 
 def origin_of(config_dir: Path, path: Path) -> Origin | None:
@@ -330,7 +341,32 @@ def origin_of(config_dir: Path, path: Path) -> Origin | None:
         raise CatalogError(f"{path} belongs to the catalog '{parts[0]}', which is not attached")
     content = parts[1].replace("sha256-", "sha256:", 1)
     _folder_name(content)
-    return Origin(state, content, "/".join(parts[2:]))
+    relative = "/".join(parts[2:])
+    accepted = _accepted(config_dir, state, content)
+    platform = accepted.get("platform") is True and state.source in PLATFORM_CATALOG_URLS
+    if content == state.content:
+        return Origin(
+            state, content, relative, state.platform or platform, state.ref, state.names
+        )
+    names = accepted.get("names")
+    # A namespace the catalog has given up since is not claimed for an older copy either.
+    if names is not None and not set(names.get("namespaces") or ()) <= state.namespaces:
+        names = None
+    return Origin(state, content, relative, platform, accepted.get("ref"), names)
+
+
+def _accepted(config_dir: Path, state: CatalogState, content: str) -> dict:
+    """What was kept about one content when it was accepted; empty where it is unknown or
+    was accepted from another address."""
+    data = _document(config_dir, _files_path(config_dir, state.handle, content))
+    if (
+        not isinstance(data, dict)
+        or data.get("content") != content
+        or data.get("source") != state.source
+        or not isinstance(data.get("names"), (dict, type(None)))
+    ):
+        return {}
+    return data
 
 
 @dataclass(frozen=True)
@@ -929,6 +965,13 @@ def apply(config_dir: Path, repo_root: Path, proposal: Proposal) -> list[str]:
         "content": state.content,
         "files": {e.path: f"{e.mode}:{e.digest}" for e in proposal.fetched.entries},
     }
+    # What an add-on of this copy keeps when the catalog moves on. A content once accepted
+    # from a ref of the platform's publisher stays one, whatever names it later.
+    earlier = _accepted(config_dir, state, state.content)
+    kept = earlier.get("platform") is True and not state.platform
+    manifest["platform"] = state.platform or kept
+    manifest["ref"] = earlier.get("ref") if kept else state.ref
+    manifest["names"] = None if state.names is None else dict(state.names)
     operation = proposal.action
     state = replace(state, updated_at=int(time.time()))
     with _audit_log(config_dir) as audit:

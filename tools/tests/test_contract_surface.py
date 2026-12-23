@@ -175,7 +175,9 @@ _SURFACE_CHANGED = (
 # with the fields `module_members.fields` declares. A core below 28 refuses the realm sync over
 # such an account, so the add-on declares addon_api 28 and the gate refuses it there
 # (GENERATION_FEATURES).
-ADDON_API_WINDOW = (1, 29)
+# Gen 30 names no manifest key: an add-on with names of its own declares it, and the core
+# refuses one that does not (lib/addon_names.py).
+ADDON_API_WINDOW = (1, 30)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -292,6 +294,12 @@ ADDON_API_GENERATIONS = {
     29: (
         "`networks.audit`: an internal network of the add-on for its audit rows, which only"
         " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
+    ),
+    30: (
+        "roles, service accounts and audiences the platform register does not list: an add-on"
+        " declaring one declares this generation; `addon install` and `addon upgrade` show its"
+        " source and names and register them only once the operator confirmed them"
+        " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
     ),
 }
 
