@@ -173,18 +173,20 @@ _CORE_REASONS = {
         "kept: the tombstone stays as long as the erasure journal (security 1.14 no. 2b)",
     ),
     "papaia-audit": (_NO_PATH, "kept: the audit trail is evidence and is not erased"),
-    # Fidonis/papaia#866. The search server exports and erases the personal collection of
-    # one person (export_personal_data, erase_personal_data) from qdrant-mcp-rbac 0.7.0 on,
-    # for a token with its administrator role; the core holds no identity with that role
-    # for the search server's audience, and the pinned release has neither operation.
+    # Fidonis/papaia#866. The search server (qdrant-mcp-rbac 0.7.0 on) exports and erases
+    # the personal collection of one person (export_personal_data, erase_personal_data) for
+    # a token with global manage; the core holds no identity with that right for the search
+    # server's audience.
     "qdrant-personal": (
         "the person's own documents in the search server (collection personal-<SHA-256 of "
-        "sub>) are not part of this version: the pinned search server keeps none, and "
-        "export_personal_data of qdrant-mcp-rbac 0.7.0 needs a service account of the core "
-        "with the search server's administrator role (Fidonis/papaia#864, #866)",
-        "not erased by the core: the pinned search server keeps no personal collection; "
-        "once it does, erase_personal_data of qdrant-mcp-rbac 0.7.0 removes it for an "
-        "administrator's token, which the core does not hold yet (Fidonis/papaia#864, #866)",
+        "sub>) are not part of this version: export_personal_data of qdrant-mcp-rbac 0.7.0 "
+        "needs a token with the search server's global manage right, which the core does not "
+        "hold yet (Fidonis/papaia#864, #866); the person reads them herself with "
+        "export_personal_documents",
+        "not erased by the core: the person's documents stay in her collection of the search "
+        "server until she deletes them (delete_personal_document) or an administrator of the "
+        "search server erases them by sub with erase_personal_data (qdrant-mcp-rbac 0.7.0); "
+        "the core holds no token with that right yet (Fidonis/papaia#864, #866)",
     ),
     # Shared collections belong to their source: the ingester writes them again from it.
     "qdrant-shared": (
