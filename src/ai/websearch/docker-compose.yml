@@ -1,0 +1,93 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — web search server · MCP server over SearXNG for persons of the workplace
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+# Profile web-search-mcp, on while the operator switched web search on and the workplace
+# runs (docs/web-search.md, ADR 0050). It checks the person's token itself, reads web
+# search through SearXNG of the profile web-search and records every search in the audit,
+# without the search text. No published port.
+#
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mcp-websearch:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-websearch:1.14.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    restart: unless-stopped
+    environment:
+      # The token check: issuer exact, signing keys at the identity provider's internal
+      # address. Cleared through docker-compose.ssl-cert.override.yml with AUTH_PROVIDER=
+      # external_oidc, where the keys are read from the provider's discovery document.
+      OIDC_ISSUER:   ${OIDC_ISSUER}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      # The local CA of the bundled Keycloak and the company roots; a file that is not
+      # there is left out.
+      WEBSEARCH_OIDC_CA_FILES: /certs/local-ca.crt,/certs/trust/ca-bundle.pem
+      # The clients a confirmed pairing releases for mcp-websearch (folder mounted below).
+      # Missing or unreadable, nobody is allowed.
+      WEBSEARCH_ALLOWLIST_FILE: /run/papaia/authz/azp-allowlist.json
+      WEBSEARCH_SEARXNG_URL: http://searxng:8080
+      # The server certificate of the platform PKI (pki.yaml).
+      WEBSEARCH_TLS_CERT_FILE: /run/papaia/pki/tls.crt
+      WEBSEARCH_TLS_KEY_FILE: /run/papaia/pki/tls.key
+      WEBSEARCH_TLS_CA_FILE: /run/papaia/pki/ca.crt
+      # The audit source mcp-websearch: an outbox on the volume below, delivered to
+      # papaia-audit over mutual TLS with the client certificate `start` issues.
+      WEBSEARCH_AUDIT_OUTBOX: /var/lib/papaia-websearch/outbox.db
+      WEBSEARCH_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      WEBSEARCH_AUDIT_CERT_FILE: /run/papaia/audit/client.crt
+      WEBSEARCH_AUDIT_KEY_FILE: /run/papaia/audit/client.key
+      WEBSEARCH_AUDIT_CA_FILE: /run/papaia/audit/ca.crt
+      # The platform halt (docs/halt.md), mounted below; in the suite the folder is
+      # required.
+      PAPAIA_MODE: suite
+      PAPAIA_HALT_DIR: /run/papaia-halt
+      # With the profile lifecycle on this host, docker-compose.web-search.override.yml
+      # adds WEBSEARCH_REVOCATIONS_DIR and its volume: the revocation list is then
+      # required (docs/lifecycle.md).
+    volumes:
+      # The folders, not the files: each is replaced atomically.
+      - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+      - ${PAPAIA_CONFIG_DIR}/pki/core/mcp-websearch:/run/papaia/pki:ro
+      - ${PAPAIA_CONFIG_DIR}/security/addon-azp/mcp-websearch:/run/papaia/authz:ro
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/mcp-websearch:/run/papaia/audit:ro
+      # The platform halt (docs/halt.md): the folder, never the file, which is replaced
+      # by a rename. `render` makes it; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state
+        target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+      # The audit outbox: nothing else is written, and no search text is stored.
+      - papaia-websearch-audit:/var/lib/papaia-websearch
+    healthcheck:
+      test: ["CMD", "python3", "-I", "/opt/papaia-websearch/websearch.py", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    read_only: true
+    mem_limit: 256m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      # The workplace, SearXNG and the identity provider's signing keys.
+      - papaia-net
+      # Only for papaia-audit:8443, the delivery of its outbox.
+      - papaia-audit-ingest-net
+    labels:
+      de.fidonis.module: papaia-websearch
+      de.fidonis.role:   mcp-server
+    profiles: [web-search-mcp]
+
+volumes:
+  papaia-websearch-audit:

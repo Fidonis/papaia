@@ -1,0 +1,81 @@
+# Catalog declaration of the core profile `web-search-mcp` (contract generation 7, schema
+# exposes.v1; docs/web-search.md, ADR 0050). The profile is on while the operator switched web
+# search on and the workplace runs.
+#
+# The profile has no add-on manifest, so its surface is declared here under the same key as
+# an add-on's `exposes:`. `papaia-ctl catalog render` reads this file while the profile is
+# active and renders the entry into $PAPAIA_CONFIG_DIR/platform/services.json.
+# `address.service` names the service of this directory's docker-compose.yml.
+#
+# The operations are the tools the server reports (websearch.py); a test keeps the two alike.
+# `data_class_max` is `internal`: the pages are public, but what a person searches for is not.
+# The server offers no page fetch: an address a model chose can carry data out.
+exposes:
+  - id: websearch.web
+    kind: mcp
+    title: {de: "Websuche", en: "Web search"}
+    description:
+      de: "Im öffentlichen Web suchen, über die Suchmaschine dieser Installation. Jede Suche wird der Person im Protokoll zugeordnet, ohne den Suchtext; der Suchtext verlässt die Installation."
+      en: "Search the public web through the search engine of this installation. The audit assigns every search to the person, without the search text; the search text leaves the installation."
+    address: {service: mcp-websearch, port: 8443, scheme: https, path: /mcp}
+    audience: mcp-websearch
+    identity: [person]
+    standard_operations: [describe_access, check_access]
+    operations:
+      - name: web_search
+        version: 1
+        title: {de: "Im Web suchen", en: "Search the web"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [query]
+          properties:
+            query: {type: string, minLength: 1, maxLength: 400, pattern: "\\S"}
+            language: {type: string, pattern: "^[a-z]{2}(-[A-Z]{2})?$"}
+            limit: {type: integer, minimum: 1, maximum: 10}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: describe_access
+        version: 1
+        title: {de: "Eigenen Zugriff beschreiben", en: "Describe own access"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: check_access
+        version: 1
+        title: {de: "Zugriff prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        resource: {type: web, id_field: resources}
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [resources, right]
+          properties:
+            resources:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {enum: [web]}
+                  id: {type: string, minLength: 1, maxLength: 255}
+            right: {enum: [read, write, delete]}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
