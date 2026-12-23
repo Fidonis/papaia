@@ -111,8 +111,9 @@ class EgressError(ValueError):
 
 def normalise_host(value: object, *, networks: bool = False) -> str:
     """A host name in lower case without its trailing dot, or an IP address (or, with
-    `networks`, an address range) in normal form. Wildcards, URLs and IPv6 zones are
-    refused: papaia-egress refuses a whole configuration with a zone in it."""
+    `networks`, an address range) in normal form. Wildcards, URLs, IPv6 zones and a name
+    with a final line feed are refused: papaia-egress refuses a whole configuration with
+    one of these in it."""
     if not isinstance(value, str) or not value or len(value) > 253 or "%" in value:
         raise ValueError(f"not a host: {value!r}")
     try:
@@ -125,7 +126,7 @@ def normalise_host(value: object, *, networks: bool = False) -> str:
         except ValueError:
             raise ValueError(f"not an address range: {value!r}") from None
     host = value.lower().rstrip(".")
-    if not _HOST_RE.match(host):
+    if not _HOST_RE.fullmatch(host):  # `$` would also match before a final line feed
         raise ValueError(f"not a host: {value!r}")
     return host
 

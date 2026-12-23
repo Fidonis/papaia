@@ -1923,3 +1923,21 @@ def test_an_interim_response_is_dropped(tmp_path, monkeypatch):
     )
 
     assert answer == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+
+@pytest.mark.parametrize("host", ["api.example.org\n", "fd00::7%eth0"])
+def test_the_render_refuses_every_host_the_proxy_refuses(host):
+    # One such host from a manifest would otherwise make the proxy drop the whole
+    # configuration, and with it the way out of every source.
+    for normalise in (egress.normalise_host, proxy.normalise_host):
+        with pytest.raises(ValueError, match="not a host"):
+            normalise(host)
+
+
+def test_a_chunked_answer_of_a_plain_http_target_is_passed_on(tmp_path, monkeypatch):
+    body = b"Transfer-Encoding: chunked\r\n\r\n6\r\ndata: \r\n2\r\nok\r\n0\r\n\r\n"
+
+    answer = _through_the_proxy(tmp_path, monkeypatch, b"HTTP/1.1 200 OK\r\n" + body)
+
+    head, _, rest = body.partition(b"\r\n\r\n")
+    assert answer == b"HTTP/1.1 200 OK\r\n" + head + b"\r\nConnection: close\r\n\r\n" + rest
