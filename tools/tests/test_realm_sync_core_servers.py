@@ -54,7 +54,7 @@ def _plan(served: dict[str, frozenset[str]] | None) -> rs.Plan:
 def test_the_tool_server_of_rag_serves_mcp_qdrant_while_the_profile_is_on(tmp_path):
     config = _config(tmp_path, "litellm,rag,work")
     assert rs.core_profile_audiences(config, REPO, REGISTER) == {
-        "mcp-qdrant": frozenset({"person"})
+        "mcp-qdrant": frozenset({"person"}), "mcp-qdrant-ingest": frozenset({"person"}),
     }
 
 
