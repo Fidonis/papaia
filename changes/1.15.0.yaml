@@ -44,8 +44,9 @@ entries:
       such a name keeps running until its next install or upgrade, which also refuses a name
       not formed from the module name (`mcp-<module>[-<surface>]`), as it refuses an add-on
       with a name of its own that serves a platform audience. Such an add-on keeps its
-      manifest, Compose file, `.env.example` and client exports outside its data
-      directories, and no link in it leads into one or out of the add-on. No add-on is
+      manifest, Compose file, `.env.example`, client exports and the files these name
+      outside its data directories, includes, extends and builds from within itself, and
+      has no link into a data directory or out of the add-on. No add-on is
       named `papaia-connect`, `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`,
       or declares a name the register gives these modules of the core. A Keycloak client an add-on
       exports is one of its own module (`<module>[-...]`, `mcp-<module>[-...]`) or the client

@@ -109,9 +109,10 @@ files that are deployed are checked against its tree; for a local catalog and a 
 given by path it is taken over every shipped file. `.env` files and the data directories of
 the add-on, which change at run time, are left out. A change after the confirmation makes
 the deploy refuse, also where a restore starts the add-on. Of an add-on with names of its own,
-or from a catalog other than the platform catalog, the files the core reads (manifest, Compose
-file, `.env.example`, client exports) lie outside the data directories, and no link leads into
-one or out of the add-on.
+or from a catalog other than the platform catalog, what it is read from (manifest, Compose
+file, `.env.example`, client exports and the files the manifest and the Compose file name) lies
+outside the data directories, what the Compose file includes, extends or builds from lies within
+the add-on, and no link leads into a data directory or out of the add-on.
 
 An upgrade or a rollback never moves an add-on from one strong identity to another.
 `platform` and a weak identity may change, with a confirmation. A catalog cannot claim a

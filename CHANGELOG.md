@@ -31,8 +31,9 @@ based on merged pull requests; this file mirrors the published releases.
   confirmation and refuses a name that is not formed from its module name
   (`<module>-<role>`, `svc-<module>-<purpose>`, `mcp-<module>[-<surface>]`), and an
   add-on with a name of its own that serves a platform audience such as `mcp-wiki`. Such an
-  add-on keeps the files the core reads outside its data directories, and no link in it
-  leads into one or out of the add-on. No add-on is named `papaia-connect`,
+  add-on keeps the files it is read from (manifest, Compose file and what these name)
+  outside its data directories, includes, extends and builds from within itself, and has no
+  link into a data directory or out of the add-on. No add-on is named `papaia-connect`,
   `papaia-manager`, `papaia-me`, `papaia-rag` or `papaia-work`, or declares a name the
   register gives these modules of the core.
   `Fidonis/papaia-addons` attached as a catalog counts as the platform catalog only by its

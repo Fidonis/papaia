@@ -493,8 +493,9 @@ papaia-ctl addon install <addon> --catalog=<katalog> --accept-names=sha256:...
   `papaia-rag`, `papaia-work`), deklariert einen Namen, den das Register diesen Modulen gibt,
   oder exportiert einen ihrer Clients.
 - Bei Add-ons mit eigenen Namen oder aus fremdem Katalog liegen Manifest, Compose-Datei,
-  `.env.example` und Client-Exporte außerhalb der Datenverzeichnisse, und kein Link führt in
-  ein Datenverzeichnis oder aus dem Add-on hinaus.
+  `.env.example`, Client-Exporte und die darin genannten Dateien außerhalb der
+  Datenverzeichnisse, was die Compose-Datei per `include`, `extends` oder `build` einbindet,
+  liegt im Add-on, und kein Link führt in ein Datenverzeichnis oder aus dem Add-on hinaus.
 - `papaia-ctl upgrade --resume` kennt die Bestätigungen der Add-on-Stufen nicht mehr: Er
   fragt erneut; ohne Terminal ist `--accept-names` noch einmal anzugeben.
 - `Fidonis/papaia-addons` gilt nur über Standardzweig, Branch oder Tag als Plattform-Katalog.

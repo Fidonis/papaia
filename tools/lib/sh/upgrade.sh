@@ -1115,7 +1115,9 @@ _upgrade_awaiting() {
 _upgrade_names_hint() {
     [ "${#UPGRADE_ACCEPT_NAMES[@]}" -gt 0 ] || return 0
     local repeated="" item
-    for item in "${UPGRADE_ACCEPT_NAMES[@]}"; do repeated="$repeated --accept-names=$item"; done
+    for item in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
+        repeated="$repeated --accept-names=$item"
+    done
     "$1" "  (without a terminal add:$repeated)"
 }
 
@@ -1157,8 +1159,15 @@ _upgrade_module_stages() {
                 done
                 # The restore point R0 covers the module; its own migrations run when the
                 # new version starts. In a subshell, so a refusal that exits still lands here.
-                if ! ( cmd_addon_upgrade ${flags[@]+"${flags[@]}"} ); then
+                local addon_rc=0
+                ( cmd_addon_upgrade ${flags[@]+"${flags[@]}"} ) || addon_rc=$?
+                if [ "$addon_rc" -ne 0 ]; then
                     error "Stage $stage: the upgrade of $addon did not complete."
+                    # Exit 4: the new version needs a confirmation (ADR 0049).
+                    if [ "$addon_rc" -eq 4 ]; then
+                        error "Without a terminal, confirm with the hash shown above:"
+                        error "    papaia-ctl upgrade --resume --accept-names=$addon=HASH --config-dir=$CONFIG_DIR"
+                    fi
                     _upgrade_failed "$from" "$target" "$restore_point" "v$from" \
                         "$addon did not complete its upgrade" "stage=$stage addon=$addon"
                 fi

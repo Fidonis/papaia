@@ -85,16 +85,22 @@ def origin_of(config_dir: Path, addon_path: Path) -> catalog_state.Origin | None
         raise NamesError(str(exc)) from None
 
 
+def _environments(root: Path, config_dir: Path, module: str) -> tuple[dict, dict]:
+    """The values the Compose file is read with: the shipped defaults, and these under the
+    installed `.env`."""
+    defaults = common.parse_env_file(root / ".env.example")
+    installed = common.parse_env_file(config_dir / "addons" / module / ".env")
+    return defaults, {**defaults, **installed}
+
+
 def data_folders(addon_path: Path, config_dir: Path, module: str) -> frozenset[str]:
     """The directories below the add-on that its Compose file mounts writable, relative to
     it: they change at run time and are not part of what the add-on ships. Read with the
     shipped defaults and with the installed `.env`, so a value set at install time does not
     change what was confirmed."""
     root = Path(addon_path).resolve()
-    defaults = common.parse_env_file(root / ".env.example")
-    installed = {**defaults, **common.parse_env_file(config_dir / "addons" / module / ".env")}
     found = set()
-    for env in (defaults, installed):
+    for env in _environments(root, config_dir, module):
         try:
             binds = backup.addon_bind_sources(root, env, config_dir)
         except (OSError, yaml.YAMLError, AttributeError, TypeError, ValueError):
@@ -175,18 +181,119 @@ def _tree_digest(entries: list[cf.Entry]) -> str:
         raise NamesError("a file name of the add-on is not valid UTF-8") from None
 
 
+def _strings_below(document: object) -> Iterator[str]:
+    """Every string a parsed document holds as a value."""
+    todo, seen = [document], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, Mapping | list) and id(value) not in seen:  # YAML may recurse
+            seen.add(id(value))
+            todo += value.values() if isinstance(value, Mapping) else value
+
+
+def _listed(value: object) -> list:
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def _compose_references(compose: object) -> Iterator[tuple[object, bool]]:
+    """What a Compose file reads besides itself, as written, each with whether it defines
+    what runs (`include`, `extends`, `build`) and so has to be shipped with the add-on."""
+    if not isinstance(compose, Mapping):
+        return
+    for entry in _listed(compose.get("include")):
+        if not isinstance(entry, Mapping):
+            yield entry, True
+            continue
+        yield from ((path, True) for path in _listed(entry.get("path")))
+        yield from ((path, False) for path in _listed(entry.get("env_file")))
+    for section in ("configs", "secrets"):
+        named = compose.get(section)
+        for entry in _mappings(list(named.values()) if isinstance(named, Mapping) else []):
+            yield entry.get("file"), False
+    services = compose.get("services")
+    for service in _mappings(list(services.values()) if isinstance(services, Mapping) else []):
+        extends = service.get("extends")
+        if isinstance(extends, Mapping):
+            yield extends.get("file"), True
+        for entry in _listed(service.get("env_file")):
+            yield entry.get("path") if isinstance(entry, Mapping) else entry, False
+        build = service.get("build")
+        if isinstance(build, str):
+            yield build, True
+        elif isinstance(build, Mapping):
+            context, dockerfile = build.get("context", "."), build.get("dockerfile")
+            yield context, True
+            if isinstance(context, str) and isinstance(dockerfile, str):
+                yield f"{context}/{dockerfile}", True
+            more = build.get("additional_contexts")
+            if isinstance(more, Mapping):
+                yield from ((path, True) for path in more.values())
+            else:
+                yield from ((str(item).partition("=")[2], True) for item in _listed(more))
+
+
+def _unhashed_references(
+    root: Path, config_dir: Path, module: str, manifest: Mapping, folders: frozenset[str]
+) -> Iterator[str]:
+    """The files the manifest and the Compose file name that the content hash leaves out."""
+
+    def place(written: str) -> tuple[Path, str | None]:
+        target = (root / written).resolve()
+        inside = target == root or root in target.parents
+        return target, target.relative_to(root).as_posix() if inside else None
+
+    def left_out(relative: str) -> bool:
+        return _under(relative, folders) or ".git" in relative.lower().split("/")
+
+    for written in _strings_below(manifest):
+        try:
+            target, relative = place(written)
+            if relative is not None and target.is_file() and left_out(relative):
+                yield relative
+        except (OSError, RuntimeError, ValueError):
+            continue  # a value that is no path
+    path = root / "docker-compose.yml"
+    if not path.is_file():
+        return
+    try:
+        compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        yield path.name
+        return
+    references = list(_compose_references(compose))
+    for env in _environments(root, config_dir, module):
+        for reference, defines in references:
+            if not isinstance(reference, str) or "://" in reference:
+                continue  # nothing, or an address the Compose file itself fixes
+            written = backup.expand(reference, env)
+            if not written or written.startswith("git@"):
+                continue
+            try:
+                _, relative = place(written)
+            except (OSError, RuntimeError, ValueError):
+                yield written
+                continue
+            if relative is not None:
+                if left_out(relative):
+                    yield relative
+            elif defines and not written.startswith(("/", "~")):
+                yield written
+
+
 def uncovered(
     addon_path: Path, config_dir: Path, module: str, manifest: Mapping
 ) -> str | None:
-    """Why the content hash does not stand for the add-on: a file the core reads lies where
-    the hash does not look, or a link leads there or out of the add-on."""
+    """Why the content hash does not stand for the add-on: a file the core or Compose reads
+    lies where the hash does not look, or a link leads there or out of the add-on."""
     root = Path(addon_path).resolve()
     folders = data_folders(root, config_dir, module)
 
     def left_out(path: str) -> bool:
         try:
             target = (root / path).resolve()
-        except (OSError, RuntimeError):  # RuntimeError: a loop of links
+        except (OSError, RuntimeError, ValueError):  # RuntimeError: a loop of links
             return True
         if target == root:
             return False
@@ -215,13 +322,14 @@ def uncovered(
             for name in directories
             if name.lower() != ".git" and (below / name).as_posix() not in folders
         ]
-    found = sorted({path for path in [*read, *links] if left_out(path)})
+    found = {path for path in [*read, *links] if left_out(path)}
+    found.update(_unhashed_references(root, config_dir, module, manifest, folders))
     if not found:
         return None
     return (
-        f"the content hash does not cover {', '.join(found[:5])}: a file the core reads lies "
-        "outside the data directories of the add-on, and no link leads into one or out of "
-        "the add-on"
+        f"the content hash does not cover {', '.join(sorted(found)[:5])}: what the add-on is "
+        "read from lies within it and outside its data directories, and no link leads into "
+        "one or out of the add-on"
     )
 
 

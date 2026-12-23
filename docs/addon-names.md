@@ -56,9 +56,10 @@ Compose file names them. A new version of the same add-on is confirmed again.
   of the core: no add-on takes one of these names, declares a role, service account or
   audience the register gives them, or exports one of their clients. This holds for every
   add-on.
-- An add-on with names of its own, or from another catalog, whose manifest, Compose file,
-  `.env.example` or client export lies in a data directory, or that has a link leading into
-  a data directory or out of the add-on: the content hash would not cover it.
+- An add-on with names of its own, or from another catalog, that the content hash would not
+  cover: its manifest, Compose file, `.env.example`, a client export or a file the manifest or
+  the Compose file names lies in a data directory; the Compose file includes, extends or builds
+  from a path outside the add-on; or a link leads into a data directory or out of the add-on.
 
 ## Start
 

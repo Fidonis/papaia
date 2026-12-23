@@ -835,14 +835,71 @@ def _link_into_data(world: dict, name: str) -> None:
         lambda world: _link_out(world, "papaia-app.yaml"),
         lambda world: _link_out(world, "docker-compose.yml"),
         lambda world: _link_into_data(world, "papaia-app.yaml"),
+        lambda world: _exporting(world["acme"], mount="./data:/data")
+        or (world["acme"] / "loop").symlink_to("loop"),
     ],
-    ids=["export-in-data", "manifest-link-out", "compose-link-out", "manifest-link-data"],
+    ids=[
+        "export-in-data", "manifest-link-out", "compose-link-out", "manifest-link-data",
+        "link-loop",
+    ],
 )
 def test_what_the_hash_does_not_cover_is_refused(world, capsys, arrange):
     arrange(world)
     assert cli_addon.cmd_addon_install(_args(world, dry_run=True)) == 2
     assert "content hash does not cover" in capsys.readouterr().err
     assert _installed(world) == []
+
+
+def _named_in_data(folder: Path, *, manifest: dict | None = None, compose: dict | None = None):
+    """`acme` with `./data` mounted writable, a file in it, and a reference to that file."""
+    _exporting(folder, mount="./data:/data")
+    (folder / "data").mkdir()
+    (folder / "data" / "extra.yml").write_text("services: {}\n", encoding="utf-8")
+    (folder / ".env").write_text("LOCAL=1\n", encoding="utf-8")
+    for name, more in (("papaia-app.yaml", manifest), ("docker-compose.yml", compose)):
+        if more:
+            document = yaml.safe_load((folder / name).read_text(encoding="utf-8"))
+            services = more.pop("service", None)
+            document.update(more)
+            if services:
+                document["services"]["acme-mcp"].update(services)
+            (folder / name).write_text(yaml.safe_dump(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"manifest": {"extra": {"file": "data/extra.yml"}}},
+        {"compose": {"include": ["data/extra.yml"]}},
+        {"compose": {"include": [{"path": ["./data/extra.yml"]}]}},
+        {"compose": {"service": {"extends": {"file": "data/extra.yml", "service": "x"}}}},
+        {"compose": {"service": {"env_file": ["data/extra.yml"]}}},
+        {"compose": {"service": {"build": {"context": "./data"}}}},
+        {"compose": {"configs": {"c": {"file": "./data/extra.yml"}}}},
+        {"compose": {"secrets": {"s": {"file": "${DIR:-./data}/extra.yml"}}}},
+        {"compose": {"include": ["../shared/compose.yml"]}},
+    ],
+    ids=["manifest", "include", "include-map", "extends", "env-file", "build", "config",
+         "secret", "include-outside"],
+)
+def test_a_file_named_in_a_data_directory_is_refused(world, capsys, reference):
+    _named_in_data(world["acme"], **json.loads(json.dumps(reference)))
+    assert cli_addon.cmd_addon_install(_args(world, dry_run=True)) == 2
+    assert "content hash does not cover" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"compose": {"service": {"env_file": [".env"]}}},
+        {"compose": {"secrets": {"s": {"file": "/run/secrets/acme"}}}},
+        {"manifest": {"extra": {"file": "docker-compose.yml", "path": "data"}}},
+    ],
+    ids=["env-file", "secret-outside", "files-and-folders-beside"],
+)
+def test_a_reference_beside_the_data_directories_is_accepted(world, capsys, reference):
+    _named_in_data(world["acme"], **json.loads(json.dumps(reference)))
+    assert cli_addon.cmd_addon_install(_args(world, dry_run=True)) == 0
 
 
 def test_a_data_directory_beside_what_the_core_reads_is_left_out(world, capsys):
