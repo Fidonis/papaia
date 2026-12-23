@@ -44,8 +44,9 @@ The message names the model entries and the switch:
 ```
 ai/litellm/config.yaml: model(s) 'test-hosted-chat' route outside the stack. An inference host
 of your own is a route when PAPAIA_MODEL_TRUSTED_ENDPOINTS in $PAPAIA_CONFIG_DIR/.env names its
-https://host[:port] and the overlay addresses it (docs/model-gateway.md); the shipped model
-stays local, and a hosted model is allowed only in the test stack (PAPAIA_TEST_EXTERNAL_MODEL=1)
+https://host[:port] (or http://address[:port] for a private address of the LAN) and the overlay
+addresses it with that scheme (docs/model-gateway.md); the shipped model stays local, and a
+hosted model is allowed only in the test stack (PAPAIA_TEST_EXTERNAL_MODEL=1)
 ```
 
 The render decides which entries are test backends; a `model_info.test_backend` written in a

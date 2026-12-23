@@ -1,7 +1,7 @@
 """papaia-egress: the single exit of the stack.
 
-A forward proxy that only tunnels (HTTP CONNECT). Every connection is decided against
-the configuration `papaia-ctl` renders into /etc/papaia-egress/egress.json:
+A forward proxy that tunnels (HTTP CONNECT). Every connection is decided against the
+configuration `papaia-ctl` renders into /etc/papaia-egress/egress.json:
 
   1. The source is the add-on whose egress network the connection arrived on. The proxy
      joins that network under the alias `egress-<add-on>`; the local address a
@@ -27,6 +27,16 @@ proxy's resolver as a way out. The proxy connects to the address it checked, nev
 a second resolution of the name. With a corporate proxy configured, the tunnel is
 opened through it instead, to the checked addresses (one after another) whenever the
 name resolved here.
+
+One exception to tunnelling: a source whose configuration lists `http` targets (the model
+gateway, for a plain-http inference host the operator declared in the LAN) may send one
+plain-HTTP request in absolute form (`POST http://host:port/path HTTP/1.1`) per connection
+to exactly those `host:port` pairs. The same checks decide it; the request goes on in
+origin form with `Connection: close`, without `Proxy-*` and hop-by-hop headers, and with
+the body of its `Content-Length` only (no chunked body), and the connection ends with the
+response. A redirect (3xx) is answered with 502 instead of being passed on. Such a request
+is never sent through a corporate proxy. Every other source gets 405 for anything but
+CONNECT.
 
 Connections are capped in total and per source, and a tunnel without traffic in either
 direction is closed after a while, so one source cannot use up the exit of the others.
@@ -73,11 +83,22 @@ RESOLVE_TIMEOUT_SECONDS = 5
 IDLE_TIMEOUT_SECONDS = 300
 MAX_CONNECTIONS = 512
 MAX_CONNECTIONS_PER_SOURCE = 128
+# The largest body of a plain-HTTP request (`http` targets only).
+MAX_FORWARD_BODY_BYTES = 256 * 1024 * 1024
+# Interim (1xx) response heads in front of the final one that a forward passes over.
+MAX_INTERIM_RESPONSES = 8
 
 _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
 _HOST_RE = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _CORRELATION_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_STATUS_LINE_RE = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?")
+_TOKEN_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+# Headers of one hop that a forwarded plain-HTTP request or its response does not carry on.
+_HOP_HEADERS = frozenset(
+    {"connection", "keep-alive", "te", "trailer", "upgrade", "expect", "host",
+     "proxy-connection", "proxy-authorization", "proxy-authenticate"}
+)
 
 # Never a destination, whatever a list says: the proxy itself, the metadata service of
 # a cloud host, and addresses that are no single host.
@@ -92,6 +113,11 @@ _BLOCKED = tuple(
         "::ffff:0:0/96",
         "fe80::/10",
         "ff00::/8",
+        # Cloud metadata services with a unique local address (AWS, Google, Oracle): they
+        # sit in fc00::/7, which an operator may open for a source.
+        "fd00:ec2::254/128",
+        "fd20:ce::254/128",
+        "fd00:c1::a9fe:a9fe/128",
     )
 )
 # Not global, whatever the Python release thinks of `is_global`: refused unless the
@@ -136,6 +162,19 @@ class Config:
     protected_names: frozenset[str] = frozenset()
     protected_networks: tuple = ()
     upstream: Upstream | None = None
+    # source -> the allowed `host:port` pairs it may send a plain-HTTP request to
+    plain_http: dict[str, frozenset[tuple[str, int]]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Forward:
+    """A plain-HTTP request in absolute form, ready to go on in origin form."""
+
+    host: str
+    port: int
+    head: bytes
+    length: int
+    headers: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -169,15 +208,16 @@ class Decision:
 
 def normalise_host(value: object) -> str:
     """A host name in lower case without the trailing dot, or an IP address in normal
-    form. Raises ValueError for anything else (wildcards, ranges, URLs)."""
-    if not isinstance(value, str) or not value:
+    form. Raises ValueError for anything else (wildcards, ranges, URLs, IPv6 zones: an
+    address with a zone does not compare equal to the same address without one)."""
+    if not isinstance(value, str) or not value or "%" in value:
         raise ValueError(f"not a host: {value!r}")
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
         pass
     host = value.lower().rstrip(".")
-    if not _HOST_RE.match(host):
+    if not _HOST_RE.fullmatch(host):
         raise ValueError(f"not a host: {value!r}")
     return host
 
@@ -206,8 +246,9 @@ def load_config(data: object) -> Config:
     aliases: dict[str, str] = {}
     allow: dict[str, frozenset[tuple[str, int]]] = {}
     internal: dict[str, tuple] = {}
+    plain_http: dict[str, frozenset[tuple[str, int]]] = {}
     for source in top["sources"] if isinstance(top["sources"], list) else [None]:
-        entry = _fields(source, {"name", "alias", "allow", "internal"}, set(), "source")
+        entry = _fields(source, {"name", "alias", "allow", "internal"}, {"http"}, "source")
         name = entry["name"]
         if not isinstance(name, str) or not _NAME_RE.match(name) or name in aliases:
             raise ValueError(f"source: bad or repeated name {name!r}")
@@ -219,6 +260,16 @@ def load_config(data: object) -> Config:
             ports = rule["ports"] if isinstance(rule["ports"], list) and rule["ports"] else [0]
             pairs.update((host, _port(p, f"source {name}: {host}")) for p in ports)
         allow[name] = frozenset(pairs)
+        if "http" in entry:
+            plain = set()
+            for rule in entry["http"] if isinstance(entry["http"], list) else [None]:
+                rule = _fields(rule, {"host", "ports"}, set(), f"source {name}: http")
+                host = normalise_host(rule["host"])
+                ports = rule["ports"] if isinstance(rule["ports"], list) and rule["ports"] else [0]
+                plain.update((host, _port(p, f"source {name}: http {host}")) for p in ports)
+            if not plain <= pairs:
+                raise ValueError(f"source {name}: an http target is not on its allow list")
+            plain_http[name] = frozenset(plain)
         ranges = entry["internal"] if isinstance(entry["internal"], list) else [None]
         try:
             internal[name] = tuple(ipaddress.ip_network(r, strict=False) for r in ranges)
@@ -243,7 +294,9 @@ def load_config(data: object) -> Config:
             up["user"],
             tuple(normalise_host(h) for h in up["no_proxy"]),
         )
-    return Config(aliases, allow, internal, frozenset(names), tuple(networks), upstream)
+    return Config(
+        aliases, allow, internal, frozenset(names), tuple(networks), upstream, plain_http
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -341,10 +394,10 @@ def parse_request(head: bytes) -> tuple[str, int, dict[str, str]]:
         host = host[1:-1]
     if not sep or not port_text.isdigit():
         raise RequestError(400, "target is not host:port")
-    port = int(port_text)
     try:
+        # int() refuses a number of a few thousand digits with a ValueError of its own.
+        port = _port(int(port_text), "target")
         host = normalise_host(host)
-        _port(port, "target")
     except ValueError as exc:
         raise RequestError(400, str(exc)) from exc
     headers = {}
@@ -353,6 +406,129 @@ def parse_request(head: bytes) -> tuple[str, int, dict[str, str]]:
         if sep:
             headers[name.strip().lower()] = value.strip()
     return host, port, headers
+
+
+def request_method(head: bytes) -> bytes:
+    """The method of a request head, as sent."""
+    return head.split(b"\r\n", 1)[0].split(b" ", 1)[0]
+
+
+def parse_forward(head: bytes) -> Forward:
+    """Parse the head of a plain-HTTP request in absolute form and build the head that
+    goes on: origin form, `Host` from the target, `Connection: close`, no `Proxy-*` or
+    hop-by-hop header. Raises RequestError with the HTTP status."""
+    try:
+        text = head.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise RequestError(400, "request is not ASCII") from exc
+    lines = text.split("\r\n")
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or parts[2] not in ("HTTP/1.1", "HTTP/1.0"):
+        raise RequestError(400, "malformed request line")
+    method, target, version = parts
+    # fullmatch: `$` also matches before a final line feed, which would go on as a line end.
+    if not _TOKEN_RE.fullmatch(method) or method == "CONNECT":
+        raise RequestError(400, "malformed request line")
+    if not target.startswith("http://"):
+        raise RequestError(400, "target is not an absolute http URL")
+    authority, slash, rest = target[len("http://"):].partition("/")
+    path = slash + rest if slash else "/"
+    if (
+        not authority
+        or "@" in authority
+        or "#" in path
+        or any(not "\x21" <= char <= "\x7e" for char in authority + path)
+    ):
+        raise RequestError(400, "target is not an absolute http URL")
+    if authority.startswith("["):
+        host, end, tail = authority[1:].partition("]")
+        if not end or tail and not tail.startswith(":"):
+            raise RequestError(400, "target is not an absolute http URL")
+        port_text = tail[1:] if tail else "80"
+    else:
+        host, sep, port_text = authority.partition(":")
+        port_text = port_text if sep else "80"
+    if not port_text.isdigit():
+        raise RequestError(400, "target is not an absolute http URL")
+    try:
+        host = normalise_host(host)
+        port = _port(int(port_text), "target")
+    except ValueError as exc:
+        raise RequestError(400, str(exc)) from exc
+    headers: dict[str, str] = {}
+    kept: list[tuple[str, str]] = []
+    per_hop: set[str] = set()  # the headers `Connection` names
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if (
+            not sep
+            or not _TOKEN_RE.fullmatch(name)
+            or any(char != "\t" and not " " <= char <= "\x7e" for char in value)
+        ):
+            # Also an obsolete folded line or a bare CR or LF in a value: one reader takes
+            # it for a line of its own, another not.
+            raise RequestError(400, "malformed header")
+        key = name.lower()
+        if key in headers and key in ("content-length", "host", "transfer-encoding"):
+            raise RequestError(400, f"repeated {key}")
+        headers[key] = value.strip()
+        if key == "connection":
+            per_hop.update(token.strip().lower() for token in value.split(","))
+        if key not in _HOP_HEADERS and not key.startswith("proxy-"):
+            kept.append((key, f"{name}: {value.strip()}"))
+    if "transfer-encoding" in headers:
+        raise RequestError(411, "a plain-http request needs a Content-Length")
+    length_text = headers.get("content-length", "0")
+    if (
+        not length_text.isdigit()
+        or len(length_text) > 10
+        or int(length_text) > MAX_FORWARD_BODY_BYTES
+    ):
+        raise RequestError(400, "bad Content-Length")
+    length = int(length_text)
+    # `Content-Length` is written from the number the body is cut by, and `Connection`
+    # cannot take it away: without it the target would read the body as a request of its own.
+    passed_on = [
+        f"Content-Length: {length}" if key == "content-length" else line
+        for key, line in kept
+        if key == "content-length" or key not in per_hop
+    ]
+    shown = f"[{host}]" if ":" in host else host
+    authority = shown if port == 80 else f"{shown}:{port}"
+    out = [f"{method} {path} {version}", f"Host: {authority}", *passed_on, "Connection: close"]
+    return Forward(
+        host, port, ("\r\n".join(out) + "\r\n\r\n").encode("ascii"), length, headers
+    )
+
+
+def response_head(head: bytes) -> bytes:
+    """The head of a response to a forwarded request as the source gets it: the
+    connection ends with this response."""
+    lines = head.split(b"\r\n")
+    kept = [lines[0]]
+    for line in lines[1:]:
+        name = line.split(b":", 1)[0].strip().lower()
+        if name not in (b"connection", b"keep-alive", b"proxy-connection"):
+            kept.append(line)
+    kept.append(b"Connection: close")
+    return b"\r\n".join(kept) + b"\r\n\r\n"
+
+
+async def final_response(reader, idle: float) -> tuple[int, bytes]:
+    """Status and head (without the blank line) of the final response of a forwarded
+    request; interim 1xx heads are dropped, so none can hide the status behind it. A head
+    with a bare CR or LF or without a plain status line is refused: the source may read it
+    differently."""
+    for _ in range(MAX_INTERIM_RESPONSES + 1):
+        head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle))[:-4]
+        lines = head.split(b"\r\n")
+        match = _STATUS_LINE_RE.fullmatch(lines[0])
+        if match is None or any(b"\r" in line or b"\n" in line for line in lines):
+            raise ConnectionError("malformed response")
+        status = int(match.group(1))
+        if status >= 200:
+            return status, head
+    raise ConnectionError("too many interim responses")
 
 
 def _ipv4_le(text: str):
@@ -664,9 +840,15 @@ class Proxy:
                 writer.close()
 
     async def _handle(self, reader, writer, source) -> None:
+        config = self.config
+        forward = None
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEADER_TIMEOUT_SECONDS)
-            host, port, headers = parse_request(head[:-4])
+            if request_method(head) != b"CONNECT" and config.plain_http.get(source):
+                forward = parse_forward(head[:-4])
+                host, port, headers = forward.host, forward.port, forward.headers
+            else:
+                host, port, headers = parse_request(head[:-4])
         except (
             RequestError,
             asyncio.TimeoutError,
@@ -678,7 +860,6 @@ class Proxy:
             await _reply(writer, getattr(exc, "status", 400), "bad_request")
             return
         correlation = correlation_id(headers)
-        config = self.config
         upstream = config.upstream
         direct = upstream is None or any(
             host == h or host.endswith("." + h) for h in upstream.no_proxy
@@ -698,6 +879,13 @@ class Proxy:
             local,
             protected_complete=self.protected_complete,
         )
+        if decision.result == "allowed" and forward is not None:
+            if (host, port) not in config.plain_http[source]:
+                decision = Decision("denied", "not_allowed", "operation")
+            elif not direct:
+                # Plain text goes to the operator's own host only, never through a proxy
+                # of someone else.
+                decision = Decision("denied", "plain_http_upstream", "operation")
         if decision.result == "allowed" and not addresses and direct:
             decision = Decision("denied", "unresolvable", "operation")
         _audit(decision, source, host, port, correlation)
@@ -712,6 +900,11 @@ class Proxy:
                 remote = await _open_upstream_any(upstream, self.config_path.parent, targets, port)
         except (OSError, asyncio.TimeoutError, RequestError):
             await _reply(writer, 502, "upstream_failed", correlation)
+            return
+        if forward is not None:
+            refused = await _forward(reader, writer, *remote, forward, correlation)
+            if refused:
+                _audit(Decision("denied", refused, "operation"), source, host, port, correlation)
             return
         await _reply(writer, 200, None, correlation)
         await _tunnel(reader, writer, *remote)
@@ -730,7 +923,8 @@ def _audit(decision: Decision, source, host, port, correlation: str) -> None:
 
 async def _reply(writer, status: int, error: str | None, correlation: str | None = None) -> None:
     reasons = {200: "Connection Established", 400: "Bad Request", 403: "Forbidden"}
-    reasons.update({405: "Method Not Allowed", 502: "Bad Gateway", 503: "Service Unavailable"})
+    reasons.update({405: "Method Not Allowed", 411: "Length Required", 502: "Bad Gateway"})
+    reasons[503] = "Service Unavailable"
     lines = [f"HTTP/1.1 {status} {reasons[status]}"]
     if error:
         lines.append(f"X-Papaia-Error: {error}")
@@ -814,6 +1008,65 @@ async def _tunnel(
                 writer.close()
 
     await asyncio.gather(pipe(client_reader, remote_writer), pipe(remote_reader, client_writer))
+
+
+async def _forward(
+    client_reader,
+    client_writer,
+    remote_reader,
+    remote_writer,
+    request: Forward,
+    correlation: str,
+    idle=IDLE_TIMEOUT_SECONDS,
+) -> str | None:
+    """Send one plain-HTTP request and the bytes of its Content-Length, hand back the
+    response, then close both sides: nothing the source sends after the body reaches the
+    target, and the source cannot reuse the connection for another target. A redirect is
+    not handed back: the model gateway follows one with the whole request body, also to a
+    name it reaches without this proxy, and on plain http anyone on the way can write one.
+    Returns the error code of such a refusal."""
+    answered = False
+    try:
+        remote_writer.write(request.head)
+        left = request.length
+        while left:
+            data = await asyncio.wait_for(client_reader.read(min(left, 65536)), idle)
+            if not data:
+                raise ConnectionError("the body ended early")
+            left -= len(data)
+            remote_writer.write(data)
+            await remote_writer.drain()
+        await remote_writer.drain()
+        status, head = await final_response(remote_reader, idle)
+        if 300 <= status < 400:
+            answered = True
+            # The refusal is audited also when the source is gone by now.
+            with contextlib.suppress(Exception):
+                await _reply(client_writer, 502, "redirect_refused", correlation)
+            return "redirect_refused"
+        client_writer.write(response_head(head))
+        answered = True
+        await client_writer.drain()
+        while True:
+            data = await asyncio.wait_for(remote_reader.read(65536), idle)
+            if not data:
+                break
+            client_writer.write(data)
+            await client_writer.drain()
+    except (
+        OSError,
+        asyncio.TimeoutError,
+        asyncio.IncompleteReadError,
+        asyncio.LimitOverrunError,
+    ):
+        if not answered:
+            with contextlib.suppress(Exception):
+                await _reply(client_writer, 502, "upstream_failed", correlation)
+    finally:
+        for writer in (remote_writer, client_writer):
+            with contextlib.suppress(Exception):
+                writer.close()
+    return None
 
 
 async def serve(config_path: Path, port: int) -> None:

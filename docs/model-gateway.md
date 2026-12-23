@@ -144,7 +144,8 @@ and the two servers of `rag` call with module keys of their own.
 
 A model server outside the stack, for example a GPU host in the company network, is a
 production route once the operator declares it. The declaration is the root variable, a
-comma-separated list of at most eight `https://host[:port]` addresses:
+comma-separated list of at most eight `https://host[:port]` addresses (an `http://` address
+is possible only in the LAN, see **Plain http in the LAN** below):
 
 ```
 # $PAPAIA_CONFIG_DIR/.env
@@ -175,7 +176,8 @@ The render keeps an entry that leaves the stack only when all of these hold:
 - its provider sends to `api_base` and nowhere else (the prefixes are listed in
   [hosted-test-model.md](hosted-test-model.md#production-installations-no-route-outside-the-stack))
   and `litellm_params` names no other endpoint;
-- `api_base` is an `https` URL on a declared host and port;
+- `api_base` is a URL with the declared scheme on a declared host and port (`https`, or
+  `http` for a host declared as `http://`);
 - `api_key` is `os.environ/INFERENCE_HOST_<NAME>` (upper case) or `none`. Without a key
   LiteLLM would fall back to a provider variable, and no other secret of the gateway may go
   to the host. LiteLLM resolves `os.environ/` in any value, so every other reference in
@@ -218,14 +220,81 @@ roots imported with `papaia-ctl setup --ca-bundle=FILE` ([pki.md](pki.md)); it h
 store, so this holds for every TLS connection it opens with that store. It reads the bundle
 at its start: after a later import, restart LiteLLM.
 
-**Checking it.** `papaia-ctl doctor model_endpoints` opens a TLS connection from the gateway
-to every declared host a route uses and names one it cannot reach or whose certificate it
-does not trust. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
+**Checking it.** `papaia-ctl doctor model_endpoints` opens a TLS connection (plain http for a
+host declared so) from the gateway to every declared host a route uses and names one it
+cannot reach, one the exit refuses, or one whose certificate it does not trust; it reports
+`warn` while a route goes over plain http. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
 `Model source: outside the installation`.
+
+**Plain http in the LAN.** A model server inside the company network that speaks only `http`
+(an embedding server connected in the LiteLLM Admin UI of 1.14, for example) can be declared
+with the scheme `http://`, under these conditions:
+
+- the host is written as an IP address in a private range of the LAN: `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `fc00::/7` (RFC 4193), not in its
+  IPv4-mapped IPv6 form (`::ffff:…`), which the exit never reaches. A name is refused
+  for `http`: the render cannot show that it keeps resolving to a private address, and the
+  exit resolves it only later. Loopback and link-local addresses stay refused as for `https`,
+  and so does every other address, public, shared (`100.64.0.0/10`) or benchmark
+  (`198.18.0.0/15`) alike; such a server needs TLS in front of it;
+- the overlay entry uses `http://` with exactly that address and port; a host declared for
+  `http` is not reached over `https`, nor the other way round, and one address and port
+  cannot be declared with both;
+- every other rule of the list above holds as for `https` (except that there is no
+  certificate to verify).
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080
+```
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: lan-embed
+    litellm_params:
+      model: hosted_vllm/bge-m3
+      api_base: http://10.20.0.15:8080/v1
+      api_key: none
+    model_info:
+      papaia_max_class: internal
+      papaia_features: [embeddings]
+```
+
+The requests and answers of such a route cross the LAN unencrypted, so the route receives
+at most `internal`: the render lowers a higher class of the overlay or of
+`PAPAIA_MODEL_MAX_CLASS` to `internal` and says so, and an alias that reaches the route
+(`PAPAIA_DEFAULT_MODEL`, a fallback) gets the lower class too. The gateway then refuses a
+request above `internal` on it ([Refusal above the route class](#refusal-above-the-route-class)),
+and a RAG collection above `internal` cannot embed with it. Every render (`papaia-ctl start`,
+`papaia-ctl render`) warns while such a route exists:
+
+```
+model 'lan-embed': its route goes to a declared inference host over plain http; its traffic
+crosses the LAN unencrypted and it receives at most 'internal'
+(docs/model-gateway.md#an-inference-host-of-your-own)
+```
+
+and `papaia-ctl doctor model_endpoints` reports `warn`, naming each such route.
+
+Plain http does more than show the traffic to others on the LAN: nothing authenticates the
+server, so whoever can intercept the connection can also change requests and answers, and a
+key of the host (`INFERENCE_HOST_<NAME>`) travels readable. A redirect of an `http` host is
+not passed on: the gateway would follow it with the whole request, also to a name it reaches
+without the exit. The exit answers `502` (`redirect_refused`) instead, so name the final
+address of the server in `api_base`.
+
+The way out is
+the same as for `https`: `papaia-egress`, which opens the address as an internal target of
+`litellm` and forwards one plain-HTTP request per connection to exactly the declared `http`
+hosts and ports ([egress.md](egress.md#plain-http-to-a-declared-inference-host)). With a
+corporate proxy configured, list the address in `PAPAIA_EGRESS_NO_PROXY`: a plain-http
+request never goes through the corporate proxy.
 
 **Limits.**
 
-- `https` only: `papaia-egress` carries nothing else.
+- `https`, or `http` to a private address of the LAN with the class cap above; nothing else
+  passes `papaia-egress`.
 - Single-host installations only; a distributed installation refuses the route.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
@@ -272,7 +341,9 @@ Rules of the render:
 - An alias that reaches more than one model (several entries with its name, `fallbacks`,
   `context_window_fallbacks`, `content_policy_fallbacks`, `default_fallbacks` or
   `model_group_alias` in `router_settings` or `litellm_settings`) gets the lowest class of
-  every model it can reach.
+  every model it can reach. The keys of fallback rules count as LiteLLM matches them: a
+  generic `"*"` rule applies to every model, and a provider prefix does not tell two names
+  apart (`hosted_vllm/x` and `x`).
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format

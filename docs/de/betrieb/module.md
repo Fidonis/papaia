@@ -685,7 +685,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Änderungsmanifests. **Vor dem Upgrade von 1.14 prüfen:** Ein Overlay-Eintrag unter eigenem
   Namen auf einem Modellserver im Stack braucht `model_info.mode: embedding`. Ein Modell der
   Admin-Oberfläche auf einem Server außerhalb des Stacks kommt erst nach dem Upgrade ins
-  Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` und in
+  Overlay (unter demselben Namen, mit `model_info.mode: embedding`, per `https` oder, bei
+  einer privaten IP-Adresse im LAN, per `http` mit Routenklasse höchstens `internal`, und in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` deklariert), denn 1.14 lehnt einen solchen Eintrag ab;
   danach `papaia-ctl start` und `doctor rag`. Ein Job, der noch nie lief, wird nicht erfasst.
   In einer verteilten Installation vergleicht `doctor rag` nur, wenn auf dem Host des

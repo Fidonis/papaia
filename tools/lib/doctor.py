@@ -4545,9 +4545,11 @@ def check_model_ready(ctx: Context) -> CheckResult:
 
 
 
-# One TLS connection per declared inference host, made by the interpreter of LiteLLM's
-# container: through its proxy (papaia-egress) and with its trust store, with no path, key
-# or body of its own; redirects are not followed. One line of fixed words.
+# One connection per declared inference host (TLS, or plain http for a host declared so),
+# made by the interpreter of LiteLLM's container: through its proxy (papaia-egress) and with
+# its trust store, with no path, key or body of its own; redirects are not followed. An
+# answer of papaia-egress itself (X-Papaia-Error) is a refusal, not the host -- except
+# redirect_refused: there the host did answer. One line of fixed words.
 _ENDPOINT_PROBE = (
     "import json,sys,urllib.error,urllib.request\n"
     "class N(urllib.request.HTTPRedirectHandler):\n"
@@ -4556,8 +4558,10 @@ _ENDPOINT_PROBE = (
     "out=[]\n"
     "for t in sys.argv[1:]:\n"
     "    try:\n"
-    "        with o.open('https://'+t+'/',timeout=10): r='ok'\n"
-    "    except urllib.error.HTTPError: r='ok'\n"
+    "        with o.open(t+'/',timeout=10): r='ok'\n"
+    "    except urllib.error.HTTPError as e:\n"
+    "        r=('ok' if e.headers.get('X-Papaia-Error') in (None,'redirect_refused')\n"
+    "           else 'exit')\n"
     "    except Exception as e:\n"
     "        s=str(getattr(e,'reason',e))\n"
     "        r=('exit' if 'Tunnel connection failed' in s\n"
@@ -4574,8 +4578,9 @@ _ENDPOINT_PROBLEMS = {
 
 
 def check_model_endpoints(ctx: Context) -> CheckResult:
-    """The declared inference hosts that a model route uses answer LiteLLM over TLS
-    (`doctor model_endpoints`, docs/model-gateway.md)."""
+    """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
+    over plain http for a host declared so (`doctor model_endpoints`,
+    docs/model-gateway.md). `warn` while a route goes over plain http."""
     name = "model_endpoints"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4586,17 +4591,27 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     try:
         names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
         found = hosted_model.declared_routes(ctx.files_dir, names)
+        plain = hosted_model.plain_http_routes(ctx.files_dir, names)
     except hosted_model.HostedModelError as exc:
         return CheckResult(name, FAIL, str(exc))
     if not found:
         return CheckResult(name, SKIP, "no model route uses a declared inference host")
     targets = [f"[{h}]:{p}" if ":" in h else f"{h}:{p}" for h, p in found]
+    over_http = {(h, p) for _, h, p in plain}
+    urls = [
+        ("http://" if (h, p) in over_http else "https://") + target
+        for (h, p), target in zip(found, targets, strict=True)
+    ]
     details: dict[str, Any] = {"endpoints": targets}
+    if plain:
+        details["plain_http"] = [
+            f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
+        ]
     gateway = _gateway_container(ctx)
     if gateway is None or gateway[0] is None or gateway[1] != "running":
         return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
                            details)
-    argv = ["docker", "exec", gateway[0], "python", "-I", "-c", _ENDPOINT_PROBE, *targets]
+    argv = ["docker", "exec", gateway[0], "python", "-I", "-c", _ENDPOINT_PROBE, *urls]
     done = ctx.run(argv, ENDPOINT_PROBE_TIMEOUT_SECONDS)
     try:
         answer = json.loads(status.first_line(done.stdout)) if done.returncode == 0 else None
@@ -4615,9 +4630,18 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     ]
     if problems:
         return CheckResult(name, FAIL, "; ".join(problems), details)
-    return CheckResult(
-        name, PASS, f"{', '.join(targets)} answer(s) through papaia-egress", details
-    )
+    from . import model_routes
+
+    answered = f"{', '.join(targets)} answer(s) through papaia-egress"
+    if plain:
+        return CheckResult(
+            name, WARN,
+            f"{answered}; model route(s) {', '.join(details['plain_http'])} go over plain"
+            " http: their traffic crosses the LAN unencrypted and they receive at most"
+            f" '{model_routes.PLAIN_HTTP_CEILING}'",
+            details,
+        )
+    return CheckResult(name, PASS, answered, details)
 
 
 def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
