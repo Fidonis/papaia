@@ -2126,9 +2126,11 @@ generated secret, the allow-lists of its audiences and the keys of its service a
 Volumes that were kept cannot be used with newly generated secrets. papaia-connect offers no
 removal of the bindings and keys of a service; those stay, and `forget` says so.
 
-Uninstall also drops what was confirmed for the add-on, so installing it again asks for the
-confirmation again. A client that a held name may have left behind stays its own: no other
-add-on may export it ([add-on names](docs/addon-names.md)).
+Uninstall also drops what was confirmed for the add-on. The same catalog may install it
+again, with a new confirmation. An add-on with names of its own from a local directory is
+refused until `addon forget` releases its name, which also removes its settings. A client that
+a held name may have left behind stays its own: no other add-on may export it
+([add-on names](docs/addon-names.md)).
 
 A restore of the configuration keeps the names held since the restore point and the highest
 accepted catalog serials. A name released after that point is held again, because the realm

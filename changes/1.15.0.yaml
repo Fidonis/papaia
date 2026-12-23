@@ -69,5 +69,6 @@ entries:
       `--delete-roles` is given; `papaia-ctl addon uninstall <name> --delete-roles` deletes
       them later. `papaia-ctl addon forget <name>` releases the name once the realm holds
       nothing of the module, and removes its settings in the configuration directory.
-      Installing the add-on again asks for the confirmation of its names again. A restore of
+      The same catalog may install the add-on again, with a new confirmation; one with names
+      of its own from a local directory needs `papaia-ctl addon forget` first. A restore of
       the configuration keeps the names held since the restore point.

@@ -8,6 +8,7 @@ uninstall journal are the real ones in a temporary configuration directory.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import io
 import json
 import shutil
@@ -25,6 +26,7 @@ sys.path.insert(0, str(TOOLS))
 
 from lib import addon_forget as af  # noqa: E402
 from lib import (  # noqa: E402
+    addon_names,
     catalog_state,
     cli_addon,
     client_bounds,
@@ -137,6 +139,11 @@ class World:
         self.entries[name] = {"name": name, "path": str(checkout), "active": active}
         self._save()
         return manifest
+
+    def install_entry(self, name: str, checkout: Path) -> None:
+        """Register a checkout that is there already."""
+        self.entries[name] = {"name": name, "path": str(checkout), "active": True}
+        self._save()
 
     def export(self, name: str, *client_ids: str, by_hand: bool = False) -> None:
         """Give the installed add-on export files: imported by the core, or by hand."""
@@ -611,6 +618,65 @@ def test_no_other_addon_takes_a_client_a_held_name_left_behind(
     assert "is not a client of acme" in capsys.readouterr().err
 
 
+def test_without_the_held_names_only_the_module_s_own_id_is_imported(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.install("acme")
+    world.export("acme", "acme", "acme-crm-ui")
+    env = world.config / "addons" / "acme" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("CLIENT_SECRET=0123456789abcdef\n", encoding="utf-8")
+    path = name_layers.tombstones_path(world.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{", encoding="utf-8")
+    path.chmod(0o600)
+
+    assert [c["clientId"] for c in kcs.addon_clients(world.config, world.repo)] == ["acme"]
+    assert "acme-crm-ui.json: the names uninstalled add-ons hold" in capsys.readouterr().err
+
+
+def test_an_uninstalled_addon_is_confirmed_again_and_held_until_forget(world: World) -> None:
+    """What uninstall leaves, read by the check of an install."""
+    entry = _exposes("acme-user")
+    world.install("acme", entry)
+    checkout = world.tmp / "addons" / "acme"
+    manifest = {
+        "name": "acme",
+        "requires": {"addon_api": [addon_names.CONTRACT_GENERATION]},
+        "exposes": [entry],
+    }
+    (checkout / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    def check() -> addon_names.Review:
+        return addon_names.review(world.config, world.repo, "acme", checkout, manifest)
+
+    def confirm(offer: addon_names.Offer) -> None:
+        with addon_names.writing(world.config, required=True) as writer:
+            writer.record(offer, offer.confirmation, "install")
+
+    confirm(check().offer)
+    assert not check().required
+    world.uninstall("acme")
+    assert world.settle("acme", delete=True) == 0
+
+    # A local directory is a weak source: the name stays held until `forget` (ADR 0049).
+    again = check()
+    assert again.required
+    assert "addon forget acme" in "".join(again.refusals)
+    assert world.forget("acme", apply=True) == 0
+    assert check().required and not check().refusals
+
+    # Installed from a catalog: that source may install it again, a directory may not.
+    catalog_identity = "catalog:https://example.test/c.git#0123456789abcdef"
+    world.install_entry("acme", checkout)
+    confirm(dataclasses.replace(again.offer, identity=catalog_identity))
+    world.uninstall("acme")
+    assert world.settle("acme", delete=True) == 0
+    held = af.tombstones(world.config)
+    assert name_layers.tombstone_refusal(held, "acme", catalog_identity) is None
+    assert check().refusals
+
+
 def test_a_client_another_addon_brings_stays(world: World) -> None:
     world.install("acme", _exposes())
     world.install("zeta", _exposes())
@@ -957,9 +1023,12 @@ def test_an_unreadable_file_does_not_stop_a_restore(
 
 def test_a_restore_keeps_the_higher_accepted_serial(world: World) -> None:
     identity = "catalog:https://example.test/c.git#unsigned"
+    world.install("acme", _exposes())
+    world.uninstall("acme")
     with name_layers.lock(world.config):
         catalog_state.raise_serials(world.config, {identity: 7})
     af.keep_for_restore(world.config)
+    name_layers.tombstones_path(world.config).unlink()
     path = world.config / "security" / "catalogs" / "_serials.json"
     path.unlink()  # the restore point is older
     with name_layers.lock(world.config):
@@ -968,6 +1037,7 @@ def test_a_restore_keeps_the_higher_accepted_serial(world: World) -> None:
     af.merge_after_restore(world.config)
 
     assert catalog_state.accepted_serials(world.config) == {identity: 7}
+    assert not world.tombstone("acme").lifted
     assert not list((world.config / "state" / "names-restore").glob("*.json"))
 
 

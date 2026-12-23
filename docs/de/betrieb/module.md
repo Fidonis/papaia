@@ -449,9 +449,11 @@ Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. B
 Schlüssel, die papaia-connect für ein Dienstkonto hält, bleiben, weil der Dienst dafür noch
 keine Löschung anbietet.
 
-Mit dem Entfernen verfällt auch die Bestätigung der Namen: eine Neuinstallation fragt erneut.
-Ein Client, den ein belegter Name zurückgelassen haben kann, bleibt dessen Client; kein
-anderes Modul darf ihn exportieren.
+Mit dem Entfernen verfällt auch die Bestätigung der Namen. Aus demselben Katalog lässt sich
+das Modul mit neuer Bestätigung wieder installieren. Ein Modul mit eigenen Namen aus einem
+lokalen Verzeichnis wird abgelehnt, bis `addon forget` den Namen freigibt; dabei gehen auch
+seine Einstellungen verloren. Ein Client, den ein belegter Name zurückgelassen haben kann,
+bleibt dessen Client; kein anderes Modul darf ihn exportieren.
 
 Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
 die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
