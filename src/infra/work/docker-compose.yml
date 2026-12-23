@@ -104,11 +104,13 @@ services:
       WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
       # The data classes a model request names in x-papaia-data-class: the highest of those
       # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
-      # Text and files: empty means not set, the workplace's default applies.
-      # WORK_INPUT_DATA_CLASS is folded in here and never passed on: a workplace image
-      # before 0.6.0 refuses an empty value.
-      WORK_TEXT_DATA_CLASS: ${WORK_TEXT_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-}}
-      WORK_FILE_DATA_CLASS: ${WORK_FILE_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-}}
+      # Text and files fall back to WORK_INPUT_DATA_CLASS, the one setting of earlier
+      # releases, then to their default. WORK_INPUT_DATA_CLASS keeps its former default: a
+      # workplace before 0.6.0 reads only it and refuses an empty value, a later one takes it
+      # for conversations that carry no class of their own.
+      WORK_TEXT_DATA_CLASS: ${WORK_TEXT_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-internal}}
+      WORK_FILE_DATA_CLASS: ${WORK_FILE_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-professional_secret}}
+      WORK_INPUT_DATA_CLASS: ${WORK_INPUT_DATA_CLASS:-professional_secret}
       WORK_MAIL_DATA_CLASS: ${WORK_MAIL_DATA_CLASS:-professional_secret}
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.

@@ -1283,7 +1283,8 @@ def core_module_needs(repo_root: Path, module: str, config_dir: Path | None = No
 # The settings of a core module that make each of its model requests name a class in
 # `x-papaia-data-class` (papaia-work, Fidonis/papaia-work#5 and #56): module -> variable of
 # its .env -> (the class the module takes while nothing sets it, None for the highest class
-# of the scale; the variable that applies instead where this one is not set, or None). A
+# of the scale, "" for a setting that is judged only where it is set; the variable that
+# applies instead where this one is not set, or None). A
 # request names the highest of the settings that apply to it, the classes of its tool results
 # and the class its conversation already holds, so the highest setting is what the routes of
 # the module have to take.
@@ -1291,6 +1292,10 @@ CORE_REQUEST_CLASSES: dict[str, dict[str, tuple[str | None, str | None]]] = {
     "papaia-work": {
         "WORK_TEXT_DATA_CLASS": ("internal", "WORK_INPUT_DATA_CLASS"),
         "WORK_FILE_DATA_CLASS": (None, "WORK_INPUT_DATA_CLASS"),
+        # Passed on as well: a workplace before 0.6.0 names it in every request, a later one
+        # in conversations without a class of their own. Set, it reaches the module whatever
+        # the two above say.
+        "WORK_INPUT_DATA_CLASS": ("", None),
         "WORK_MAIL_DATA_CLASS": (None, None),
     },
 }
@@ -1311,7 +1316,9 @@ def core_request_classes(config_dir: Path, module: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for var, (default, fallback) in settings.items():
         source = fallback if fallback and not env.get(var) and env.get(fallback) else var
-        value = env.get(source) or default or model_routes.scale()[-1]
+        value = env.get(source) or (model_routes.scale()[-1] if default is None else default)
+        if not value:
+            continue
         if value not in model_routes.scale():
             raise ModelGatewayError(
                 f"{source}={value!r} in {path} is not a data class of the scale "

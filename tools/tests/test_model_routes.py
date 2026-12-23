@@ -895,15 +895,13 @@ def test_the_workplace_settings_are_the_ones_of_its_compose_file():
     )
     environment = compose["services"]["papaia-work-bff"]["environment"]
     for var, (default, fallback) in model_gateway.CORE_REQUEST_CLASSES["papaia-work"].items():
-        # With a fallback, compose folds it in and passes the value empty while nothing is
-        # set: the default is the workplace's own. Without one, compose states the default.
+        # A setting judged only where set still has a default in compose: the highest class,
+        # since a workplace before 0.6.0 refuses an empty value.
+        default = default or model_routes.scale()[-1]
         expected = (
-            f"${{{var}:-${{{fallback}:-}}}}"
-            if fallback
-            else f"${{{var}:-{default or model_routes.scale()[-1]}}}"
+            f"${{{var}:-${{{fallback}:-{default}}}}}" if fallback else f"${{{var}:-{default}}}"
         )
         assert environment[var] == expected, var
-    assert "WORK_INPUT_DATA_CLASS" not in environment
 
 
 @pytest.mark.parametrize(
@@ -917,9 +915,10 @@ def test_the_workplace_settings_are_the_ones_of_its_compose_file():
          {"TEXT": "public", "INPUT": "personal"}),
         ("WORK_INPUT_DATA_CLASS=personal\nWORK_FILE_DATA_CLASS=confidential\n",
          {"INPUT": "personal", "FILE": "confidential"}),
-        # Both set themselves: the single setting reaches nothing, not even a bad value.
-        ("WORK_INPUT_DATA_CLASS=Secret\nWORK_TEXT_DATA_CLASS=public\n"
-         "WORK_FILE_DATA_CLASS=internal\n", {"TEXT": "public", "FILE": "internal"}),
+        # Both set themselves: the single setting is still passed on, and still judged.
+        ("WORK_INPUT_DATA_CLASS=special\nWORK_TEXT_DATA_CLASS=public\n"
+         "WORK_FILE_DATA_CLASS=internal\n",
+         {"TEXT": "public", "FILE": "internal", "INPUT": "special"}),
     ],
 )
 def test_the_workplace_text_and_file_classes(repo_root, config_dir, work_env, expected):
@@ -929,6 +928,16 @@ def test_the_workplace_text_and_file_classes(repo_root, config_dir, work_env, ex
         **{f"WORK_{name}_DATA_CLASS": value for name, value in expected.items()},
         "WORK_MAIL_DATA_CLASS": "professional_secret",
     }
+
+
+def test_the_single_setting_off_the_scale_is_reported_beside_the_newer_ones(
+    repo_root, config_dir
+):
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=Secret\nWORK_TEXT_DATA_CLASS=public\n"
+              "WORK_FILE_DATA_CLASS=internal\n")
+
+    with pytest.raises(model_gateway.ModelGatewayError, match="WORK_INPUT_DATA_CLASS='Secret'"):
+        model_gateway.core_request_classes(config_dir, "papaia-work")
 
 
 def test_a_text_class_off_the_scale_is_named_by_its_setting(repo_root, config_dir):

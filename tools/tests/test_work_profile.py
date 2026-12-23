@@ -288,24 +288,28 @@ def _bff_environment(tmp_path: Path, work_env: str) -> dict:
     return json.loads(done.stdout)["services"]["papaia-work-bff"]["environment"]
 
 
+HIGHEST = "professional_secret"
+
+
 @pytest.mark.parametrize(
-    ("work_env", "text", "file"),
+    ("work_env", "text", "file", "single"),
     [
-        # Nothing set: empty, so the workplace's own defaults apply.
-        ("", "", ""),
-        ("WORK_INPUT_DATA_CLASS=personal\n", "personal", "personal"),
-        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n", "public", "personal"),
-        ("WORK_INPUT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=confidential\n", "", "confidential"),
+        ("", "internal", HIGHEST, HIGHEST),
+        ("WORK_INPUT_DATA_CLASS=personal\n", "personal", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n",
+         "public", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=confidential\n",
+         "internal", "confidential", HIGHEST),
     ],
 )
-def test_the_backend_gets_the_text_and_file_classes_that_are_set(tmp_path, work_env, text, file):
+def test_the_backend_gets_the_data_classes(tmp_path, work_env, text, file, single):
     environment = _bff_environment(tmp_path, work_env)
 
     assert environment["WORK_TEXT_DATA_CLASS"] == text
     assert environment["WORK_FILE_DATA_CLASS"] == file
-    assert environment["WORK_MAIL_DATA_CLASS"] == "professional_secret"
-    # An empty value of the single setting stops a workplace image before 0.6.0.
-    assert "WORK_INPUT_DATA_CLASS" not in environment
+    # The only one a workplace before 0.6.0 reads: never empty, and what the operator set.
+    assert environment["WORK_INPUT_DATA_CLASS"] == single
+    assert environment["WORK_MAIL_DATA_CLASS"] == HIGHEST
 
 
 def test_the_compose_file_reads_the_key_the_sync_writes():

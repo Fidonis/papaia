@@ -17,7 +17,7 @@ based on merged pull requests; this file mirrors the published releases.
 - **The workplace sends typed text as `internal` by default.** It separates the data class of
   typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
   uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
-  papaia-work 0.6.0 on, and the core no longer passes `WORK_INPUT_DATA_CLASS` with a default.
+  papaia-work 0.6.0 on.
   Every model route of class `internal` or higher, also one of an external provider, now
   receives typed text that the gateway refused before. A route up to `internal` still refuses a
   conversation that holds a file, mail or a higher tool result. Typed text can also reach a

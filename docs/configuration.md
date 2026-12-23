@@ -281,7 +281,7 @@ reads every key through `${VAR}` interpolation (path 1). The browser address is
 | `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use |
 | `WORK_PARTNER_NAME` | Name of the default conversation partner (default `papaia`) |
 | `WORK_TEXT_DATA_CLASS`, `WORK_FILE_DATA_CLASS` | Data class of what a person types (messages, personal notes) and of uploaded files and tables, sent with every model request in `x-papaia-data-class` (papaia-work 0.6.0 and later). Not set or empty: `internal` for text, `professional_secret` for files ([the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
-| `WORK_INPUT_DATA_CLASS` | The one setting for text and files of earlier releases, without a default: where set, it applies to each of the two that is not set itself |
+| `WORK_INPUT_DATA_CLASS` | The one setting for text and files of earlier releases: where set, it applies to each of the two that is not set itself. A papaia-work before 0.6.0 reads only it, a later one takes it for conversations that carry no class of their own (`professional_secret` while not set). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_MAIL_DATA_CLASS` | Data class of mail, sent the same way (default `professional_secret`) |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |

@@ -410,9 +410,10 @@ results and the class the conversation already holds, which never drops. Since p
 | uploaded files and tables | `WORK_FILE_DATA_CLASS` | `professional_secret` |
 | mail, beside a mailbox | `WORK_MAIL_DATA_CLASS` | `professional_secret` |
 
-`WORK_INPUT_DATA_CLASS`, the one setting for text and files of earlier releases, has no default
-any more. Where an operator set it, it applies to each of the two that is not set itself. An
-empty value counts as not set.
+`WORK_INPUT_DATA_CLASS`, the one setting for text and files of earlier releases, stays: where
+set, it applies to each of the two that is not set itself. It is also what a workplace before
+0.6.0 reads, and what a later one takes for conversations that carry no class of their own
+(`professional_secret` while not set). An empty value counts as not set.
 
 With these defaults a conversation of typed text only is sent as `internal`, so every route of
 that class or higher receives it, also one of an external provider. Typed text can also reach a
@@ -442,8 +443,9 @@ raised by a module. Where people upload and mail nothing above a lower class, th
 lowers `WORK_FILE_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in
 `$PAPAIA_CONFIG_DIR/infra/work/.env` to it instead, and routes of that class serve; the key
 keeps the declared ceiling, so a conversation that a tool result raises above the route is
-refused with `class_exceeded`. `papaia-ctl doctor model_gateway_classes` and the warning of
-`papaia-ctl start` judge the workplace by the highest of the three classes its settings give,
+refused with `class_exceeded`. So is a conversation from before papaia-work 0.6.0 while
+`WORK_INPUT_DATA_CLASS` is not set, since it counts as `professional_secret`. `papaia-ctl doctor model_gateway_classes` and the warning of
+`papaia-ctl start` judge the workplace by the highest class its settings give,
 capped at the declared class: they name a route that refuses what the settings make a request
 name, and stay silent once the settings or the routes meet.
 

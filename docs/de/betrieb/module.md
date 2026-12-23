@@ -650,9 +650,10 @@ Gespräch schon hat. Ab papaia-work 0.6.0 trennen die Einstellungen, was eine Pe
 | Post, neben einem Postfach | `WORK_MAIL_DATA_CLASS` | `professional_secret` |
 
 Die Einstellungen stehen in `$PAPAIA_CONFIG_DIR/infra/work/.env`. `WORK_INPUT_DATA_CLASS`,
-bisher die eine Einstellung für Text und Dateien, hat keinen Standardwert mehr. Ist sie
-gesetzt, gilt sie für jede der beiden, die nicht selbst gesetzt ist. Ein leerer Wert gilt als
-nicht gesetzt.
+bisher die eine Einstellung für Text und Dateien, bleibt erhalten: Ist sie gesetzt, gilt sie
+für jede der beiden, die nicht selbst gesetzt ist. Nur sie liest ein Arbeitsplatz vor 0.6.0,
+und ein neuerer nimmt sie für Gespräche ohne eigene Klasse (ohne Wert `professional_secret`).
+Ein leerer Wert gilt als nicht gesetzt.
 
 Mit diesen Standardwerten geht ein Gespräch, das nur getippten Text enthält, als `internal` an
 das Gateway: Jede Route dieser Klasse oder höher erhält ihn, auch die eines externen Anbieters.
@@ -670,10 +671,12 @@ und `class_exceeded`. Der Betreiber hat dann zwei Wege:
 - Laden Personen nichts über einer niedrigeren Klasse hoch und steht in der Post nichts
   darüber, senkt er stattdessen `WORK_FILE_DATA_CLASS` und `WORK_MAIL_DATA_CLASS` auf diese
   Klasse, danach `papaia-ctl start`. Hebt ein Werkzeugergebnis ein Gespräch über die Route,
-  lehnt das Gateway dessen Anfragen weiter mit `class_exceeded` ab.
+  lehnt das Gateway dessen Anfragen weiter mit `class_exceeded` ab. Ebenso die eines Gesprächs
+  aus der Zeit vor papaia-work 0.6.0, solange `WORK_INPUT_DATA_CLASS` nicht gesetzt ist: Es
+  zählt als `professional_secret`.
 
 `papaia-ctl start` und `papaia-ctl doctor model_gateway_classes` beurteilen den Arbeitsplatz
-nach der höchsten der drei Klassen, die sich aus den Einstellungen ergeben, höchstens nach
+nach der höchsten Klasse, die sich aus den Einstellungen ergibt, höchstens nach
 seiner Obergrenze: Sie nennen eine Route, die ablehnt, was die Einstellungen eine Anfrage
 nennen lassen, und schweigen, sobald Einstellungen oder Routen passen. Ein Wert außerhalb der
 Skala lässt die Prüfung fehlschlagen.
