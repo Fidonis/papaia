@@ -58,6 +58,9 @@ ADMIN_COMMANDS = frozenset(
         "service-account-list",
         "service-account-rotate",
         "addon-clients-sync",
+        # The realm roles of an add-on that is uninstalled or forgotten: list and delete,
+        # the request on standard input (lib/addon_forget.py).
+        "addon-roles-step",
         # The realm's signing keys for papaia-audit's read API, fetched where the admin
         # steps reach Keycloak and printed; papaia-ctl writes them on the host.
         "audit-token-keys-fetch",

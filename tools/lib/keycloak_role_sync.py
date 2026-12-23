@@ -612,7 +612,7 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
 
     clients: list[dict] = []
     deployed = deployment.load(config_dir)
-    known = None
+    known, unread = None, False
     for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not name or (names is not None and name not in names):
@@ -629,7 +629,13 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
         env = common.parse_env_file(env_path)
         if known is None:
             installed = [a["name"] for a in deployed.get("addons") or [] if a.get("name")]
-            known = client_bounds.bounds(repo_root, installed)
+            try:
+                records = addon_names.read_records(config_dir)
+            except addon_names.NamesError as exc:
+                print(f"  held add-on names cannot be read: {exc}", file=sys.stderr)
+                records, unread = None, True
+            held = addon_names.held_modules(records)
+            known = client_bounds.bounds(repo_root, [*installed, *held])
         restricted = addon_names.restricted(config_dir, name, addon_path, manifest)
         for entry in entries:
             try:
@@ -637,7 +643,12 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
             except ValueError as exc:
                 print(f"  client of add-on {name} skipped: {exc}", file=sys.stderr)
                 continue
-            refusal = client_bounds.client_refusal(client.get("clientId"), name, known)
+            client_id = client.get("clientId")
+            refusal = client_bounds.client_refusal(client_id, name, known)
+            # Without the held names, a longer id may be one an uninstalled add-on left.
+            if refusal is None and unread and client_id != name:
+                if client_id not in known.register.clients:
+                    refusal = "the names uninstalled add-ons hold cannot be read"
             if refusal is None and restricted:
                 refusal = client_bounds.grant_refusal(client)
             if refusal:

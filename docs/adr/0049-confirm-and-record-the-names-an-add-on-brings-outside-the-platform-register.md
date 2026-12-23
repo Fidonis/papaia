@@ -165,6 +165,7 @@ leaves an audit row with its hash:
 | `names/names-installation.json` | confirmed names | 0644, folder 0755 |
 | `names-tombstones.json` | held names of uninstalled add-ons | 0600 |
 | `addon-provenance.json` | source, content and names of installed add-ons | 0600 |
+| `addon-clients.json` | imported clients an uninstall still has to delete | 0600 |
 | `catalogs/` | accepted state per catalog | 0700 |
 
 papaia-connect mounts `security/names/` read-only and nothing else of `security/`, which

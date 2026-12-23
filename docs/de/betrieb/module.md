@@ -394,6 +394,7 @@ kein Recht in Keycloak. Einzelheiten:
 papaia-ctl addon remove <modul>        # abschalten; Einstellungen und Daten bleiben
 papaia-ctl addon uninstall <modul>     # Container, Netze, Proxy-Hosts, Anmeldeclients und Modulschlüssel weg;
                                        # Einstellungen und Volumes nur mit --purge-data
+papaia-ctl addon forget <modul>        # den noch belegten Modulnamen freigeben
 ```
 
 Ohne `--purge-data` bleiben die Einstellungen des Moduls (`addons/<modul>/` im
@@ -415,6 +416,54 @@ Module, die ein Betreiber oder Dritte mit einer solchen Abhängigkeit hinzufüge
 
 Bei „erweitert um …“ läuft das Entfernen; ein Hinweis nennt das Modul, das danach ohne die
 Zusatzfunktion weiterläuft.
+
+### Name und Rollen eines entfernten Moduls
+
+`addon uninstall` belegt den Modulnamen weiter für die Quelle, aus der das Modul installiert
+wurde.
+
+Die Clients und Dienstkonten des Moduls verlassen den Realm, mit und ohne Terminal: die vom
+Realm-Abgleich verwalteten und die, die der Core aus Export-Dateien des Moduls importiert hat
+(`client_secrets`). Einen importierten Client löscht er nur, wenn der Name zum Modul gehört
+(`<modul>`, `mcp-<modul>`, auch mit Anhang, oder laut Namensregister dem Modul zugeordnet), er
+kein Client der Plattform ist und kein anderes installiertes Modul ihn mitbringt oder bedient.
+Jeder andere bleibt und wird genannt, ebenso ein von Hand importierter.
+
+Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern und Gruppen,
+die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
+zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
+`--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
+Modul angelegt hat, die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
+Kernprofil deklariert oder nennt (auch in `visible_for_roles`) und die kein Pairing anderer
+Beteiligter nennt. Ist ein solches Manifest oder `security/pairings.yaml` nicht lesbar, wird
+keine Rolle gelöscht. Von Hand angelegte Rollen bleiben immer.
+
+Was stehen bleibt oder nicht entfernt werden konnte, ist vorgemerkt. War Keycloak nicht
+erreichbar, entfernt `addon uninstall <modul>` die Clients später, mit `--delete-roles` auch
+die Rollen, auch wenn das Modul schon entfernt ist. Bei einem externen Identity Provider
+löscht der Core dort nichts und nennt, was zu entfernen ist.
+
+`addon forget <modul>` gibt den Namen frei. Der Befehl lehnt ab, solange das Modul
+installiert ist oder der Realm noch Rollen oder Clients davon hat. Dazu zählen eine Rolle des
+Moduls, die stehen bleibt, weil sie noch genannt wird oder von Hand angelegt ist (außer ein
+anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des Core, der den
+Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
+Rolle bzw. Client in Keycloak löschen. Er löscht danach
+`addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
+die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. Bindungen und
+Schlüssel, die papaia-connect für ein Dienstkonto hält, bleiben, weil der Dienst dafür noch
+keine Löschung anbietet.
+
+Mit dem Entfernen verfällt auch die Bestätigung der Namen. Aus demselben Katalog lässt sich
+das Modul mit neuer Bestätigung wieder installieren. Ein Modul mit eigenen Namen aus einem
+lokalen Verzeichnis wird abgelehnt, bis `addon forget` den Namen freigibt; dabei gehen auch
+seine Einstellungen verloren. Ein Client, den ein belegter Name zurückgelassen haben kann,
+bleibt dessen Client; kein anderes Modul darf ihn exportieren.
+
+Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
+die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
+belegt, weil mit dem Stand auch dessen Realm zurückkommt.
 
 ### Ganze Installation entfernen
 

@@ -57,3 +57,21 @@ entries:
       rules. Fidonis/papaia-addons attached by a commit hash is a catalog like any other.
       Installed add-ons are not affected: earlier releases had no attached catalogs
       (docs/addon-names.md).
+  - id: core.addon-uninstall-names
+    kind: info
+    title: Uninstalling an add-on keeps its name held and deletes its roles only after a confirmation
+    explanation: >
+      `papaia-ctl addon uninstall` keeps the module name held for the source it was
+      installed from and removes the clients and service accounts of the module from the
+      realm, also the clients imported from its export files. It lists the realm roles of
+      the module with their assignments before anything is removed. On a terminal it asks
+      before it deletes them. Without a terminal,
+      for example from papaia-manager, the roles stay and are recorded unless
+      `--delete-roles` is given; `papaia-ctl addon uninstall <name> --delete-roles` deletes
+      them later. A role that another add-on, a core profile or a pairing between others
+      names stays. `papaia-ctl addon forget <name>` releases the name once the realm holds
+      nothing of the module, also no role or client made by hand under its names, and
+      removes its settings in the configuration directory.
+      The same catalog may install the add-on again, with a new confirmation; one with names
+      of its own from a local directory needs `papaia-ctl addon forget` first. A restore of
+      the configuration keeps the names held since the restore point.

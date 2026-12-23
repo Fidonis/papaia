@@ -22,6 +22,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_forget,
     addon_image_pins,
     addon_names,
     addon_upgrade,
@@ -1988,6 +1989,25 @@ def _rollback_names(
     return names
 
 
+def cmd_addon_way_back(args: argparse.Namespace) -> int:
+    """After a failed recreate: 10, and why, where the names refuse `addon rollback` to the
+    version before (ADR 0049); 0 otherwise, also when that cannot be told."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        entry, target, manifest = addon_upgrade.rollback_target(
+            deployment.load(config_dir) or {}, repo_root, args.name
+        )
+        names = addon_names.review(
+            config_dir, repo_root, args.name, target, manifest,
+            current_path=deployment.resolve_addon_path(entry, repo_root), way_back=True,
+        )  # fmt: skip
+    except (addon_upgrade.UpgradeError, addon_names.NamesError):
+        return 0
+    for refusal in names.refusals:
+        print(f"ERROR: addon '{args.name}': {refusal}", file=sys.stderr)
+    return 10 if names.refusals else 0
+
+
 def cmd_addon_rollback_plan(args: argparse.Namespace) -> int:
     """Check a rollback and print what bash needs to carry it out, one
     `KEY<TAB>value` line each. Changes nothing."""
@@ -2371,6 +2391,11 @@ def cmd_addon_dependents(args: argparse.Namespace) -> int:
     deployed = deployment.load(config_dir)
     if not deployed:
         return 0
+    # An add-on that is uninstalled already is not taken away a second time: what is left of
+    # it in the realm can always be removed. `addon-leftover` reports a broken state file.
+    with contextlib.suppress(*addon_forget.STATE_ERRORS):
+        if addon_forget.is_leftover(config_dir, args.name):
+            return 0
     for other in dependent_addons(args.name, deployed, repo_root, optional=True):
         print(
             f"NOTICE: addon '{other}' uses '{args.name}' optionally; it keeps running"
@@ -2497,6 +2522,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     with audit:
+        # The name stays held for where the add-on came from, recorded before the realm is
+        # cleaned up and the deployment entry goes (lib/addon_forget.py).
+        try:
+            addon_forget.hold(config_dir, repo_root, name, manifest, audit)
+        except addon_forget.STATE_ERRORS as exc:
+            print(f"ERROR: addon '{name}': its name cannot be held: {exc}. "
+                  "Nothing was uninstalled.", file=sys.stderr)
+            return 2
         try:
             uninstall_journal.record(config_dir, name, hostnames)
         except (uninstall_journal.JournalError, OSError) as exc:

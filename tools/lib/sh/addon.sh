@@ -46,6 +46,14 @@ _addon_core_project() {
     printf '%s\n' "${value:-papaia}"
 }
 
+# A restore that was cut off before it merged the held add-on names left them in state/
+# (lib/addon_forget.py). They are merged before anything takes or releases a name; `start`
+# does the same (lib/sh/lifecycle.sh).
+_complete_name_restore() {
+    [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ] || return 0
+    py_cli names-restore-merge
+}
+
 cmd_addon_install() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" addon_path="" addon_version="" force=0
     local node="" insecure_images=0 accept_unlisted=0
@@ -83,6 +91,7 @@ cmd_addon_install() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _complete_name_restore || exit 2
     if [ -n "$catalog" ]; then
         addon_path="$(py_cli addon-catalog-path --name="$addon_name" --catalog="$catalog" | tr -d '\r')" || exit 2
     fi
@@ -1425,8 +1434,16 @@ _addon_upgrade_failed() {
         fi
         error "Moving $addon_name back to the old version failed as well."
     fi
+    # The hint names `addon rollback` only where the names do not close that way.
+    local way_back=0
+    py_cli addon-way-back --name="$addon_name" || way_back=$?
     py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=recreate-failed || true
-    error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
+    if [ "$way_back" -eq 10 ]; then
+        error "Nothing was rolled back, and 'addon rollback' cannot go back to the old version (see"
+        error "above). Fix the cause and run 'addon upgrade $addon_name' again with the same --path."
+    else
+        error "Nothing was rolled back. To go back to the old version: papaia-ctl addon rollback $addon_name"
+    fi
     exit 3
 }
 
@@ -1653,13 +1670,15 @@ _addon_has_chat_content() {
 }
 
 cmd_addon_uninstall() {
-    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0
+    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0 delete_roles=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             # --clean-up is the older name of --purge-data.
             --purge-data|--clean-up) purge_data=1 ;;
             --force) force=1 ;;
+            # Without a terminal the add-on's realm roles are deleted only with this.
+            --delete-roles) delete_roles=1 ;;
             -h|--help) usage; exit 0 ;;
             -*) error "Unknown option: $1"; exit 2 ;;
             *) addon_name="$1" ;;
@@ -1667,14 +1686,32 @@ cmd_addon_uninstall() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon uninstall <name> [--purge-data] [--force]"
+        error "Usage: papaia-ctl addon uninstall <name> [--purge-data] [--delete-roles] [--force]"
         exit 2
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
     _addon_refuse_while_required "$addon_name" "$force"
+    local leftover=0
+    py_cli addon-leftover --name="$addon_name" || leftover=$?
+    case "$leftover" in
+        0) ;;
+        10)
+            if [ "$purge_data" -eq 1 ]; then
+                warn "$addon_name is uninstalled already: --purge-data does nothing now. Its volumes stay,"
+                warn "and 'papaia-ctl addon forget $addon_name' removes its settings."
+            fi
+            _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
+        *) exit "$leftover" ;;
+    esac
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
+    # The add-on's realm roles are listed and confirmed before anything is removed.
+    local roles_plan
+    roles_plan="$(mktemp)"
+    if _addon_review_roles "$addon_name" "$roles_plan" "$delete_roles"; then
+        delete_roles=1
+    fi
     # Only --purge-data deletes the add-on's own data, and only then does the clean-up
     # action it marks with `on_uninstall: true` run first. Without it the data stays for
     # a later install, and so does what the add-on wrote elsewhere.
@@ -1707,6 +1744,8 @@ cmd_addon_uninstall() {
         _librechat_sync_addon_content "$addon_name"
     fi
     _addon_uninstall_sync "$addon_name"
+    _addon_settle_roles "$addon_name" "$roles_plan" "$delete_roles" \
+        || warn "Not everything of $addon_name in the realm is dealt with; see above."
     _addon_release_networks "$addon_name" "$addon_project"
     _docker_gate_refresh "$addon_name" uninstall
     if [ "$purge_data" -eq 0 ]; then
@@ -1714,6 +1753,94 @@ cmd_addon_uninstall() {
         info "a later 'addon install' uses them again."
     fi
     success "addon uninstall complete: $addon_name"
+}
+
+# List the realm roles `addon uninstall` would delete, with their assignments, and decide about
+# them (lib/addon_forget.py). Returns 0 when they are to be deleted (--delete-roles, or a yes on
+# a terminal) and 1 when they stay. $1 = addon name, $2 = plan file, $3 = 1 with --delete-roles
+_addon_review_roles() {
+    local addon_name="$1" plan="$2" delete="$3" rc=0
+    py_cli join-stack-network || true
+    py_cli addon-roles-review --name="$addon_name" --plan-file="$plan" || rc=$?
+    case "$rc" in
+        # 11: the roles cannot be listed now, so nobody is asked about them.
+        0|11) ;;
+        10)
+            if [ "$delete" -eq 0 ] && is_tty \
+                && confirm "Delete these realm roles and their assignments? This cannot be undone." "N"; then
+                delete=1
+            fi
+            ;;
+        *) rm -f "$plan"; exit "$rc" ;;
+    esac
+    [ "$delete" -eq 1 ]
+}
+
+# After the realm sync: remove the imported clients, delete the confirmed roles, record what
+# stays and drop what the core recorded about the add-on's names. $1 = addon name, $2 = plan file, $3 = 1 to delete
+_addon_settle_roles() {
+    local -a settle_flags=(--name="$1" --plan-file="$2")
+    local rc=0
+    if [ "$3" -eq 1 ]; then
+        settle_flags+=(--delete-roles)
+    fi
+    py_cli join-stack-network || true
+    py_cli addon-roles-settle ${settle_flags[@]+"${settle_flags[@]}"} || rc=$?
+    rm -f "$2"
+    return "$rc"
+}
+
+# An uninstalled add-on whose name is still held: only realm roles and imported clients can
+# be left to delete.
+# $1 = addon name, $2 = 1 with --delete-roles
+_addon_uninstall_leftover() {
+    local addon_name="$1" delete="$2" plan
+    plan="$(mktemp)"
+    info "Addon $addon_name is uninstalled and its name is still held."
+    if _addon_review_roles "$addon_name" "$plan" "$delete"; then
+        delete=1
+    fi
+    _addon_uninstall_sync "$addon_name"
+    _addon_settle_roles "$addon_name" "$plan" "$delete"
+}
+
+# `papaia-ctl addon forget <name>`: release the name an uninstalled add-on still holds, once the
+# realm holds nothing of it, and remove its settings (lib/addon_forget.py).
+cmd_addon_forget() {
+    local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" yes=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -y|--yes) yes=1 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) error "Unknown option: $1"; exit 2 ;;
+            *) addon_name="$1" ;;
+        esac
+        shift
+    done
+    if [ -z "$addon_name" ]; then
+        error "Usage: papaia-ctl addon forget <name> [-y]"
+        exit 2
+    fi
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    _complete_name_restore || exit 2
+    py_cli join-stack-network || true
+    local rc=0
+    py_cli addon-forget --name="$addon_name" || rc=$?
+    # 10: it may be released once confirmed; anything else is done or refused.
+    [ "$rc" -eq 10 ] || return "$rc"
+    if [ "$yes" -eq 0 ]; then
+        if ! is_tty; then
+            error "Nothing was changed. Without a terminal, confirm with -y."
+            exit 2
+        fi
+        if ! confirm "Release the name '$addon_name'? This cannot be undone." "N"; then
+            info "Nothing was changed."
+            return 0
+        fi
+    fi
+    py_cli addon-forget --name="$addon_name" --apply
 }
 
 # Core services that joined a network of the add-on keep it after the add-on's own `down`

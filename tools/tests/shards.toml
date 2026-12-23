@@ -42,6 +42,7 @@ files = [
   "test_catalog_fetch.py",
   "test_catalog_state.py",
   "test_addon_names.py",
+  "test_addon_forget.py",
 ]
 
 # 297 s

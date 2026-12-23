@@ -594,6 +594,12 @@ def read_records(config_dir: Path) -> Records:
     )
 
 
+def held_modules(records: Records | None) -> list[str]:
+    """The names uninstalled add-ons still hold: a client one of them left behind stays
+    its own, so no other add-on may export it."""
+    return [] if records is None else [m for m, r in records.tombstones.items() if not r.lifted]
+
+
 def snapshot(records: Records | None, module: str) -> dict | None:
     """What was confirmed of `module`, in the form `addon upgrade` keeps for the way back.
     None where nothing was confirmed: the way back records the old version anew then."""
@@ -814,10 +820,15 @@ def review(
         except NamesError:
             if o.restricted:
                 raise
-    confirmed = recorded is not None and recorded.confirmation == o.confirmation
     installed = _installed_modules(config_dir)
+    # An uninstall that was cut off leaves its records behind; they confirm nothing.
+    uninstalled = module not in installed and module in held_modules(records)
+    confirmed = (
+        not uninstalled and recorded is not None and recorded.confirmation == o.confirmation
+    )
     exports = client_bounds.export_refusals(
-        addon_path, manifest, module, client_bounds.bounds(repo_root, installed),
+        addon_path, manifest, module,
+        client_bounds.bounds(repo_root, [*installed, *held_modules(records)]),
         restricted=o.restricted,
     )  # fmt: skip
     refusals = tuple(
