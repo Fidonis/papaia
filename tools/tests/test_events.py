@@ -154,8 +154,14 @@ def _register(config_dir: Path, tmp_path: Path, *addons: tuple[dict, bool]) -> N
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     config_dir = tmp_path / "papaia-config"
-    _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
+    # Without the profile rag: its ingester is a sender of its own, next to the add-ons.
+    _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "litellm"})
     return config_dir
+
+
+@pytest.fixture
+def rag_on(config: Path) -> None:
+    _write_env(config / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
 
 
 def _bundle(config_dir: Path, name: str) -> dict[str, str]:
@@ -785,7 +791,23 @@ def _rag_env(config_dir: Path) -> dict[str, str]:
     return common.parse_env_file(config_dir / "ai" / "rag" / ".env")
 
 
-def test_the_pinned_rag_profile_sends_nothing_and_keeps_its_env_file(config, tmp_path):
+@pytest.mark.usefixtures("rag_on")
+def test_the_pinned_rag_profile_sends_the_events_of_the_ingester(config, tmp_path):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    _register(config, tmp_path, (_consumer(), True))
+    active, idle = events.core_sends(config, REPO)
+    assert [c.send.entry for c in active] == ["qdrant.ingest"] and idle == []
+
+    assert events.render(config, REPO) == ["core:rag", "flow"]
+
+    env = _rag_env(config)
+    secret = (config / events.secret_ref("qdrant.ingest", "flow")).read_text(encoding="ascii")
+    assert env["QI_API_TOKEN"] == "x" and env["QI_EVENTS_SECRET"] == secret
+    assert env["QI_EVENTS_TARGET_URL"].endswith("/links/qdrant-ingest/events")
+    assert env["QI_EVENTS_SOURCE"] == "urn:papaia:addon:qdrant-ingest"
+
+
+def test_without_the_profile_rag_the_env_file_of_the_ingester_stays(config, tmp_path):
     _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
     before = (config / "ai" / "rag" / ".env").read_bytes()
     _register(config, tmp_path, (_consumer(), True))
@@ -795,6 +817,7 @@ def test_the_pinned_rag_profile_sends_nothing_and_keeps_its_env_file(config, tmp
     assert (config / "ai" / "rag" / ".env").read_bytes() == before
 
 
+@pytest.mark.usefixtures("rag_on")
 def test_the_ingester_gets_address_secret_source_and_ca(config, tmp_path, monkeypatch, capsys):
     _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
     _register(config, tmp_path, (_consumer(), True))
@@ -817,6 +840,7 @@ def test_the_ingester_gets_address_secret_source_and_ca(config, tmp_path, monkey
     assert secret not in err
 
 
+@pytest.mark.usefixtures("rag_on")
 def test_the_source_is_the_link_the_receiver_derives_from_the_entry(
     config, tmp_path, monkeypatch
 ):
@@ -833,6 +857,7 @@ def test_the_source_is_the_link_the_receiver_derives_from_the_entry(
     )
 
 
+@pytest.mark.usefixtures("rag_on")
 def test_an_http_receiver_gets_no_ca_file(config, tmp_path, monkeypatch):
     _register(config, tmp_path, (_consumer(), True))
     _core_catalog(monkeypatch, scheme="http")
@@ -840,6 +865,7 @@ def test_an_http_receiver_gets_no_ca_file(config, tmp_path, monkeypatch):
     assert _rag_env(config)["QI_EVENTS_CA_FILE"] == ""
 
 
+@pytest.mark.usefixtures("rag_on")
 def test_switching_the_profile_off_empties_the_ingesters_keys(config, tmp_path, monkeypatch):
     _register(config, tmp_path, (_consumer(), True))
     _core_catalog(monkeypatch)
