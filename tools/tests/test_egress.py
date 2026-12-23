@@ -1793,3 +1793,133 @@ def test_an_address_in_the_no_proxy_list_takes_plain_http_past_the_corporate_pro
 
     assert asyncio.run(scenario()) == (502, "upstream_failed")
     assert opened == [(_ips("127.0.0.1"), 8080)]
+
+
+@pytest.mark.parametrize("length", ["5", "0005"])
+def test_the_length_of_the_body_is_written_and_cannot_be_named_away(length):
+    # Without it the target would read the body as a request of its own.
+    forward = proxy.parse_forward(
+        b"POST http://10.20.0.15/ HTTP/1.1\r\nConnection: content-length, x-a\r\n"
+        b"X-A: 1\r\nContent-Length: " + length.encode() + b"\r\nConnection: close\r\n"
+        b"Proxy-Other: 1"
+    )
+
+    assert forward.length == 5
+    assert forward.head == (
+        b"POST / HTTP/1.1\r\nHost: 10.20.0.15\r\nContent-Length: 5\r\nConnection: close\r\n\r\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"POST\n http://10.20.0.15/ HTTP/1.1",
+        b"POST http://10.20.0.15\n/ HTTP/1.1",
+        b"POST http://10.20.0.15/ HTTP/1.1\r\nTransfer-Encoding\n: chunked",
+        b"POST http://10.20.0.15/ HTTP/1.1\r\nProxy-Authorization\n: x",
+        b"POST http://10.20.0.15/ HTTP/1.1\r\nContent-Length: " + b"9" * 6000,
+        b"POST http://[fd00::7%25eth0]:8080/ HTTP/1.1",
+    ],
+    ids=["method-lf", "authority-lf", "name-lf", "proxy-name-lf", "huge-length", "zone"],
+)
+def test_a_line_end_a_huge_length_or_a_zone_is_refused(head):
+    with pytest.raises(proxy.RequestError) as caught:
+        proxy.parse_forward(head)
+
+    assert caught.value.status == 400
+
+
+@pytest.mark.parametrize("target", [b"10.0.0.5:" + b"9" * 6000, b"[fd00::7%eth0]:443"])
+def test_a_tunnel_target_with_a_huge_port_or_a_zone_is_refused(target):
+    with pytest.raises(proxy.RequestError) as caught:
+        proxy.parse_request(b"CONNECT " + target + b" HTTP/1.1")
+
+    assert caught.value.status == 400
+
+
+@pytest.mark.parametrize("address", ["fd00:ec2::254", "fd20:ce::254", "fd00:c1::a9fe:a9fe"])
+def test_a_metadata_service_stays_blocked_in_an_opened_unique_local_range(address):
+    source = {"name": "probe", "alias": "egress-probe",
+              "allow": [{"host": address, "ports": [80]}], "internal": ["fc00::/7"]}
+
+    decision = proxy.decide(
+        _config(sources=[source], protected=[]), "probe", address, 80, _ips(address), set()
+    )
+
+    assert (decision.result, decision.error_code) == ("denied", "blocked_address")
+
+
+def _through_the_proxy(tmp_path, monkeypatch, reply: bytes) -> bytes:
+    """What the source gets for one forwarded request to a target that answers `reply`."""
+
+    async def target(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(reply)
+        await writer.drain()
+        writer.close()
+
+    async def scenario():
+        server = await asyncio.start_server(target, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        front, front_port = await _serve(_forward_instance(tmp_path, monkeypatch, port))
+        reader, writer = await asyncio.open_connection("127.0.0.1", front_port)
+        writer.write(f"GET http://127.0.0.1:{port}/ HTTP/1.1\r\n\r\n".encode())
+        answer = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        front.close()
+        server.close()
+        return answer
+
+    return asyncio.run(scenario())
+
+
+_REDIRECT = b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://qdrant:6333/\r\n\r\n"
+_CONTINUE = b"HTTP/1.1 100 Continue\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _REDIRECT,
+        _CONTINUE + _REDIRECT,
+        b"HTTP/1.0 302 Found\r\nLocation: http://qdrant:6333/\r\n\r\n",
+    ],
+    ids=["307", "behind-100", "302"],
+)
+def test_a_redirect_of_a_plain_http_target_is_not_handed_back(
+    tmp_path, monkeypatch, capsys, reply
+):
+    answer = _through_the_proxy(tmp_path, monkeypatch, reply)
+
+    assert answer.startswith(b"HTTP/1.1 502 Bad Gateway\r\nX-Papaia-Error: redirect_refused\r\n")
+    assert b"qdrant" not in answer
+    rows = _audit_rows(capsys.readouterr().out)
+    assert [(r["result"], r["error_code"]) for r in rows] == [
+        ("allowed", None),
+        ("denied", "redirect_refused"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"HTTP/1.1 200 OK\nLocation: http://qdrant:6333/\r\n\r\n",
+        b"HTTP/1.1  307 Temporary Redirect\r\nLocation: http://qdrant:6333/\r\n\r\n",
+        b"\r\n" + _REDIRECT,
+        _CONTINUE * 20,
+    ],
+    ids=["bare-lf", "double-space", "leading-line", "endless-interim"],
+)
+def test_a_response_head_that_is_not_plain_is_refused(tmp_path, monkeypatch, reply):
+    answer = _through_the_proxy(tmp_path, monkeypatch, reply)
+
+    assert answer.startswith(b"HTTP/1.1 502 Bad Gateway\r\nX-Papaia-Error: upstream_failed\r\n")
+    assert b"qdrant" not in answer
+
+
+def test_an_interim_response_is_dropped(tmp_path, monkeypatch):
+    answer = _through_the_proxy(
+        tmp_path, monkeypatch, _CONTINUE + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    )
+
+    assert answer == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"

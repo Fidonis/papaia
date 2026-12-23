@@ -34,8 +34,9 @@ plain-HTTP request in absolute form (`POST http://host:port/path HTTP/1.1`) per 
 to exactly those `host:port` pairs. The same checks decide it; the request goes on in
 origin form with `Connection: close`, without `Proxy-*` and hop-by-hop headers, and with
 the body of its `Content-Length` only (no chunked body), and the connection ends with the
-response. Such a request is never sent through a corporate proxy. Every other source gets
-405 for anything but CONNECT.
+response. A redirect (3xx) is answered with 502 instead of being passed on. Such a request
+is never sent through a corporate proxy. Every other source gets 405 for anything but
+CONNECT.
 
 Connections are capped in total and per source, and a tunnel without traffic in either
 direction is closed after a while, so one source cannot use up the exit of the others.
@@ -84,11 +85,14 @@ MAX_CONNECTIONS = 512
 MAX_CONNECTIONS_PER_SOURCE = 128
 # The largest body of a plain-HTTP request (`http` targets only).
 MAX_FORWARD_BODY_BYTES = 256 * 1024 * 1024
+# Interim (1xx) response heads in front of the final one that a forward passes over.
+MAX_INTERIM_RESPONSES = 8
 
 _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
 _HOST_RE = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _CORRELATION_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_STATUS_LINE_RE = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?")
 _TOKEN_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 # Headers of one hop that a forwarded plain-HTTP request or its response does not carry on.
 _HOP_HEADERS = frozenset(
@@ -109,6 +113,11 @@ _BLOCKED = tuple(
         "::ffff:0:0/96",
         "fe80::/10",
         "ff00::/8",
+        # Cloud metadata services with a unique local address (AWS, Google, Oracle): they
+        # sit in fc00::/7, which an operator may open for a source.
+        "fd00:ec2::254/128",
+        "fd20:ce::254/128",
+        "fd00:c1::a9fe:a9fe/128",
     )
 )
 # Not global, whatever the Python release thinks of `is_global`: refused unless the
@@ -199,15 +208,16 @@ class Decision:
 
 def normalise_host(value: object) -> str:
     """A host name in lower case without the trailing dot, or an IP address in normal
-    form. Raises ValueError for anything else (wildcards, ranges, URLs)."""
-    if not isinstance(value, str) or not value:
+    form. Raises ValueError for anything else (wildcards, ranges, URLs, IPv6 zones: an
+    address with a zone does not compare equal to the same address without one)."""
+    if not isinstance(value, str) or not value or "%" in value:
         raise ValueError(f"not a host: {value!r}")
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
         pass
     host = value.lower().rstrip(".")
-    if not _HOST_RE.match(host):
+    if not _HOST_RE.fullmatch(host):
         raise ValueError(f"not a host: {value!r}")
     return host
 
@@ -384,10 +394,10 @@ def parse_request(head: bytes) -> tuple[str, int, dict[str, str]]:
         host = host[1:-1]
     if not sep or not port_text.isdigit():
         raise RequestError(400, "target is not host:port")
-    port = int(port_text)
     try:
+        # int() refuses a number of a few thousand digits with a ValueError of its own.
+        port = _port(int(port_text), "target")
         host = normalise_host(host)
-        _port(port, "target")
     except ValueError as exc:
         raise RequestError(400, str(exc)) from exc
     headers = {}
@@ -416,7 +426,8 @@ def parse_forward(head: bytes) -> Forward:
     if len(parts) != 3 or parts[2] not in ("HTTP/1.1", "HTTP/1.0"):
         raise RequestError(400, "malformed request line")
     method, target, version = parts
-    if not _TOKEN_RE.match(method) or method == "CONNECT":
+    # fullmatch: `$` also matches before a final line feed, which would go on as a line end.
+    if not _TOKEN_RE.fullmatch(method) or method == "CONNECT":
         raise RequestError(400, "malformed request line")
     if not target.startswith("http://"):
         raise RequestError(400, "target is not an absolute http URL")
@@ -426,7 +437,7 @@ def parse_forward(head: bytes) -> Forward:
         not authority
         or "@" in authority
         or "#" in path
-        or any(not "\x21" <= char <= "\x7e" for char in path)
+        or any(not "\x21" <= char <= "\x7e" for char in authority + path)
     ):
         raise RequestError(400, "target is not an absolute http URL")
     if authority.startswith("["):
@@ -445,12 +456,13 @@ def parse_forward(head: bytes) -> Forward:
     except ValueError as exc:
         raise RequestError(400, str(exc)) from exc
     headers: dict[str, str] = {}
-    kept: list[str] = []
+    kept: list[tuple[str, str]] = []
+    per_hop: set[str] = set()  # the headers `Connection` names
     for line in lines[1:]:
         name, sep, value = line.partition(":")
         if (
             not sep
-            or not _TOKEN_RE.match(name)
+            or not _TOKEN_RE.fullmatch(name)
             or any(char != "\t" and not " " <= char <= "\x7e" for char in value)
         ):
             # Also an obsolete folded line or a bare CR or LF in a value: one reader takes
@@ -460,23 +472,32 @@ def parse_forward(head: bytes) -> Forward:
         if key in headers and key in ("content-length", "host", "transfer-encoding"):
             raise RequestError(400, f"repeated {key}")
         headers[key] = value.strip()
-        if key not in _HOP_HEADERS:
-            kept.append(f"{name}: {value.strip()}")
+        if key == "connection":
+            per_hop.update(token.strip().lower() for token in value.split(","))
+        if key not in _HOP_HEADERS and not key.startswith("proxy-"):
+            kept.append((key, f"{name}: {value.strip()}"))
     if "transfer-encoding" in headers:
         raise RequestError(411, "a plain-http request needs a Content-Length")
     length_text = headers.get("content-length", "0")
-    if not length_text.isdigit() or int(length_text) > MAX_FORWARD_BODY_BYTES:
+    if (
+        not length_text.isdigit()
+        or len(length_text) > 10
+        or int(length_text) > MAX_FORWARD_BODY_BYTES
+    ):
         raise RequestError(400, "bad Content-Length")
-    dropped = {
-        token.strip().lower() for token in headers.get("connection", "").split(",")
-    }
-    kept = [line for line in kept if line.split(":", 1)[0].lower() not in dropped]
+    length = int(length_text)
+    # `Content-Length` is written from the number the body is cut by, and `Connection`
+    # cannot take it away: without it the target would read the body as a request of its own.
+    passed_on = [
+        f"Content-Length: {length}" if key == "content-length" else line
+        for key, line in kept
+        if key == "content-length" or key not in per_hop
+    ]
     shown = f"[{host}]" if ":" in host else host
     authority = shown if port == 80 else f"{shown}:{port}"
-    out = [f"{method} {path} {version}", f"Host: {authority}", *kept, "Connection: close"]
+    out = [f"{method} {path} {version}", f"Host: {authority}", *passed_on, "Connection: close"]
     return Forward(
-        host, port, ("\r\n".join(out) + "\r\n\r\n").encode("ascii"), int(length_text),
-        headers,
+        host, port, ("\r\n".join(out) + "\r\n\r\n").encode("ascii"), length, headers
     )
 
 
@@ -491,6 +512,23 @@ def response_head(head: bytes) -> bytes:
             kept.append(line)
     kept.append(b"Connection: close")
     return b"\r\n".join(kept) + b"\r\n\r\n"
+
+
+async def final_response(reader, idle: float) -> tuple[int, bytes]:
+    """Status and head (without the blank line) of the final response of a forwarded
+    request; interim 1xx heads are dropped, so none can hide the status behind it. A head
+    with a bare CR or LF or without a plain status line is refused: the source may read it
+    differently."""
+    for _ in range(MAX_INTERIM_RESPONSES + 1):
+        head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle))[:-4]
+        lines = head.split(b"\r\n")
+        match = _STATUS_LINE_RE.fullmatch(lines[0])
+        if match is None or any(b"\r" in line or b"\n" in line for line in lines):
+            raise ConnectionError("malformed response")
+        status = int(match.group(1))
+        if status >= 200:
+            return status, head
+    raise ConnectionError("too many interim responses")
 
 
 def _ipv4_le(text: str):
@@ -864,7 +902,9 @@ class Proxy:
             await _reply(writer, 502, "upstream_failed", correlation)
             return
         if forward is not None:
-            await _forward(reader, writer, *remote, forward, correlation)
+            refused = await _forward(reader, writer, *remote, forward, correlation)
+            if refused:
+                _audit(Decision("denied", refused, "operation"), source, host, port, correlation)
             return
         await _reply(writer, 200, None, correlation)
         await _tunnel(reader, writer, *remote)
@@ -978,10 +1018,13 @@ async def _forward(
     request: Forward,
     correlation: str,
     idle=IDLE_TIMEOUT_SECONDS,
-) -> None:
+) -> str | None:
     """Send one plain-HTTP request and the bytes of its Content-Length, hand back the
     response, then close both sides: nothing the source sends after the body reaches the
-    target, and the source cannot reuse the connection for another target."""
+    target, and the source cannot reuse the connection for another target. A redirect is
+    not handed back: the model gateway follows one with the whole request body, also to a
+    name it reaches without this proxy, and on plain http anyone on the way can write one.
+    Returns the error code of such a refusal."""
     answered = False
     try:
         remote_writer.write(request.head)
@@ -994,8 +1037,14 @@ async def _forward(
             remote_writer.write(data)
             await remote_writer.drain()
         await remote_writer.drain()
-        head = await asyncio.wait_for(remote_reader.readuntil(b"\r\n\r\n"), idle)
-        client_writer.write(response_head(head[:-4]))
+        status, head = await final_response(remote_reader, idle)
+        if 300 <= status < 400:
+            answered = True
+            # The refusal is audited also when the source is gone by now.
+            with contextlib.suppress(Exception):
+                await _reply(client_writer, 502, "redirect_refused", correlation)
+            return "redirect_refused"
+        client_writer.write(response_head(head))
         answered = True
         await client_writer.drain()
         while True:
@@ -1017,6 +1066,7 @@ async def _forward(
         for writer in (remote_writer, client_writer):
             with contextlib.suppress(Exception):
                 writer.close()
+    return None
 
 
 async def serve(config_path: Path, port: int) -> None:
