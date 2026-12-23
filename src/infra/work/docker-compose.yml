@@ -42,7 +42,7 @@ services:
 
   work-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-web:0.4.1@sha256:0136f2c994be277ae8bdb439c7f818162489ed7b89b6156560eeeb077b6a6264
+    image: ghcr.io/fidonis/papaia-work-web:0.5.0@sha256:bb77f20b6421c2a8bbb59444eb21b637f6cda18fb748fbae7fa2c71e2bb3300d
     restart: unless-stopped
     # nginx resolves papaia-work-bff once, when it starts. `restart: true` makes Compose
     # restart this service whenever it recreates the backend (a changed `infra/work/.env`,
@@ -72,7 +72,7 @@ services:
 
   papaia-work-bff:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-work-bff:0.4.1@sha256:9d191b85253d4cf288ad5e202dbf974cefad8c1b5e04736beeec74496dbcf6c3
+    image: ghcr.io/fidonis/papaia-work-bff:0.5.0@sha256:51c5a9d9c38ea49ccd59c6bcb408f6a054d72738b736bc307a9e31220968d6a6
     restart: unless-stopped
     depends_on:
       work-db:
